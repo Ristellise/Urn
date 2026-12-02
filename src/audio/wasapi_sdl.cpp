@@ -76,6 +76,9 @@ struct WasapiAudioClient {
   std::vector<uint8_t> scratch;
   HANDLE event_handle = nullptr;
   std::atomic<bool> running{false};
+  std::atomic<bool> started{false};
+  std::chrono::steady_clock::time_point start_time{};
+  uint64_t total_frames_written = 0;
   std::thread event_thread;
   WasapiRenderClient* render_client = nullptr;
 };
@@ -110,7 +113,17 @@ URN_MS_ABI LONG rc_GetBuffer(WasapiRenderClient* self, DWORD num_frames, BYTE** 
 
 URN_MS_ABI LONG rc_ReleaseBuffer(WasapiRenderClient* self, DWORD num_frames, DWORD flags) {
   auto* ac = self->parent;
-  if (num_frames == 0 || !ac->stream) return 0;
+  if (num_frames == 0) return 0;
+  ac->total_frames_written += num_frames;
+  if (ac->started.load() && (ac->total_frames_written % 48000) < num_frames) {
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - ac->start_time).count();
+    URN_TRACE("audio", "WASAPI mixed %llu frames (%.2fs audio) in %.2fs wall time",
+              static_cast<unsigned long long>(ac->total_frames_written),
+              static_cast<double>(ac->total_frames_written) / ac->sample_rate,
+              static_cast<double>(ms) / 1000.0);
+  }
+  if (!ac->stream) return 0;
   size_t bytes = static_cast<size_t>(num_frames) * ac->frame_bytes;
   if (flags & 2) { // AUDCLNT_BUFFERFLAGS_SILENT
     std::memset(ac->scratch.data(), 0, std::min(bytes, ac->scratch.size()));
@@ -193,11 +206,26 @@ URN_MS_ABI LONG ac_GetStreamLatency(WasapiAudioClient*, int64_t* out_hns) {
 
 URN_MS_ABI LONG ac_GetCurrentPadding(WasapiAudioClient* self, DWORD* out_padding) {
   DWORD pad = 0;
+  if (self->started.load()) {
+    auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - self->start_time).count();
+    uint64_t consumed = (elapsed_us > 0)
+                            ? (static_cast<uint64_t>(elapsed_us) * self->sample_rate / 1000000ULL)
+                            : 0ULL;
+    if (self->total_frames_written > consumed) {
+      uint64_t pending = self->total_frames_written - consumed;
+      pad = static_cast<DWORD>(std::min<uint64_t>(pending, self->buffer_frames));
+    } else {
+      // Catch up after an underrun/pause so FMOD doesn't burst-mix to catch up!
+      self->total_frames_written = consumed;
+      pad = 0;
+    }
+  }
   if (self->stream && self->frame_bytes > 0) {
     int queued = SDL_GetAudioStreamQueued(self->stream);
     if (queued > 0) {
-      pad = static_cast<DWORD>(static_cast<uint32_t>(queued) / self->frame_bytes);
-      if (pad > self->buffer_frames) pad = self->buffer_frames;
+      DWORD sdl_pad = static_cast<DWORD>(static_cast<uint32_t>(queued) / self->frame_bytes);
+      pad = std::max(pad, std::min(sdl_pad, self->buffer_frames));
     }
   }
   if (out_padding) *out_padding = pad;
@@ -233,6 +261,9 @@ URN_MS_ABI LONG ac_GetDevicePeriod(WasapiAudioClient*, int64_t* def_p, int64_t* 
 }
 
 URN_MS_ABI LONG ac_Start(WasapiAudioClient* self) {
+  self->start_time = std::chrono::steady_clock::now();
+  self->total_frames_written = 0;
+  self->started.store(true);
   if (self->stream) SDL_ResumeAudioStreamDevice(self->stream);
   if (self->event_handle && !self->running.exchange(true)) {
     using FnSetEvent = BOOL (URN_MS_ABI *)(HANDLE);
@@ -251,6 +282,7 @@ URN_MS_ABI LONG ac_Start(WasapiAudioClient* self) {
 
 URN_MS_ABI LONG ac_Stop(WasapiAudioClient* self) {
   self->running.store(false);
+  self->started.store(false);
   if (self->event_handle) {
     using FnSetEvent = BOOL (URN_MS_ABI *)(HANDLE);
     auto* k32 = Runtime::instance().find_loaded_module("kernel32.dll");
@@ -262,6 +294,8 @@ URN_MS_ABI LONG ac_Stop(WasapiAudioClient* self) {
 }
 
 URN_MS_ABI LONG ac_Reset(WasapiAudioClient* self) {
+  self->total_frames_written = 0;
+  self->start_time = std::chrono::steady_clock::now();
   if (self->stream) SDL_ClearAudioStream(self->stream);
   return 0;
 }

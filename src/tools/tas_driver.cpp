@@ -182,6 +182,7 @@ void on_frame_presented(void* real_swapchain, uint64_t frame_num) {
       case Op::Quit:
         URN_INFO("tas", "Frame #%llu: TAS quit reached, exiting cleanly.",
                  static_cast<unsigned long long>(frame_num));
+        gpu::stop_video_recording();
         std::_Exit(0);
     }
   }

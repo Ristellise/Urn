@@ -1,6 +1,7 @@
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 #include "cpu/win64_ctx.hpp"
+#include "gpu/dxvk_capture.hpp"
 #include "scanner/game_scanner.hpp"
 #include "tools/tas_driver.hpp"
 #include "win32/runtime.hpp"
@@ -17,7 +18,7 @@ using Win64ExeEntryFn = int32_t (URN_MS_ABI *)();
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--tas <script_or_inline>]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--record <out.mp4>] [--tas <script_or_inline>]\n", argv[0]);
     return 1;
   }
 
@@ -26,6 +27,8 @@ int main(int argc, char** argv) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
       urn::log::set_level(urn::log::Level::Trace);
+    } else if (arg == "--record" && i + 1 < argc) {
+      urn::gpu::start_video_recording(argv[++i], 60);
     } else if (arg == "--tas" && i + 1 < argc) {
       urn::tas::load_script(argv[++i]);
     }
