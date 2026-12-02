@@ -1,0 +1,188 @@
+#include "cpu/win64_ctx.hpp"
+#include "common/crash_report.hpp"
+#include "common/log.hpp"
+#include "win32/runtime.hpp"
+
+#include <atomic>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <pthread.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#if defined(__linux__) && defined(URN_HOST_X86_64)
+#include <asm/prctl.h>
+#endif
+
+namespace urn::cpu {
+
+namespace {
+Win64PEB g_peb{};
+alignas(16) uint8_t g_proc_params[1024]{};
+bool g_peb_ready = false;
+
+thread_local Win64TEB* t_teb = nullptr;
+
+void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
+  static std::atomic<bool> s_in_crash{false};
+  if (s_in_crash.exchange(true)) {
+    std::_Exit(128 + sig);
+  }
+  const char* sig_name = "SIG?";
+  switch (sig) {
+    case SIGSEGV: sig_name = "SIGSEGV"; break;
+    case SIGILL:  sig_name = "SIGILL";  break;
+    case SIGBUS:  sig_name = "SIGBUS";  break;
+    case SIGFPE:  sig_name = "SIGFPE";  break;
+    case SIGTRAP: sig_name = "SIGTRAP"; break;
+    case SIGABRT: sig_name = "SIGABRT"; break;
+  }
+
+  crash::CrashContext cctx;
+  cctx.kind = std::string("SIGNAL ") + sig_name;
+
+#if defined(URN_HOST_X86_64)
+  auto* uc = static_cast<ucontext_t*>(uctx_raw);
+  auto& g = uc->uc_mcontext.gregs;
+  cctx.regs.valid = true;
+  cctx.regs.rip = static_cast<uint64_t>(g[REG_RIP]);
+  cctx.regs.rsp = static_cast<uint64_t>(g[REG_RSP]);
+  cctx.regs.rbp = static_cast<uint64_t>(g[REG_RBP]);
+  cctx.regs.rax = static_cast<uint64_t>(g[REG_RAX]);
+  cctx.regs.rbx = static_cast<uint64_t>(g[REG_RBX]);
+  cctx.regs.rcx = static_cast<uint64_t>(g[REG_RCX]);
+  cctx.regs.rdx = static_cast<uint64_t>(g[REG_RDX]);
+  cctx.regs.rsi = static_cast<uint64_t>(g[REG_RSI]);
+  cctx.regs.rdi = static_cast<uint64_t>(g[REG_RDI]);
+  cctx.regs.r8  = static_cast<uint64_t>(g[REG_R8]);
+  cctx.regs.r9  = static_cast<uint64_t>(g[REG_R9]);
+  cctx.regs.r10 = static_cast<uint64_t>(g[REG_R10]);
+  cctx.regs.r11 = static_cast<uint64_t>(g[REG_R11]);
+  cctx.regs.r12 = static_cast<uint64_t>(g[REG_R12]);
+  cctx.regs.r13 = static_cast<uint64_t>(g[REG_R13]);
+  cctx.regs.r14 = static_cast<uint64_t>(g[REG_R14]);
+  cctx.regs.r15 = static_cast<uint64_t>(g[REG_R15]);
+  cctx.regs.eflags = static_cast<uint64_t>(g[REG_EFL]);
+  cctx.regs.fault_addr = reinterpret_cast<uint64_t>(info ? info->si_addr : nullptr);
+  cctx.regs.si_code = info ? info->si_code : 0;
+
+  std::string loc = win32::Runtime::instance().format_guest_address(cctx.regs.rip);
+  char sbuf[256];
+  std::snprintf(sbuf, sizeof(sbuf), "%s at %s (FaultAddr=0x%llx)",
+                sig_name, loc.c_str(), static_cast<unsigned long long>(cctx.regs.fault_addr));
+  cctx.summary = sbuf;
+#else
+  (void)info;
+  (void)uctx_raw;
+  cctx.summary = sig_name;
+#endif
+  crash::write_crash_report(cctx);
+  std::_Exit(128 + sig);
+}
+
+} // namespace
+
+Win64PEB* init_process_peb(uint64_t main_image_base) {
+  if (!g_peb_ready) {
+    std::memset(&g_peb, 0, sizeof(g_peb));
+    g_peb.BeingDebugged = 0;
+    g_peb.ImageBaseAddress = main_image_base;
+    g_peb.ProcessParameters = reinterpret_cast<uint64_t>(g_proc_params);
+    // Use a distinct magic heap handle for GetProcessHeap()
+    g_peb.ProcessHeap = 0x00000000CAFE0001ULL;
+    g_peb_ready = true;
+  } else if (main_image_base != 0) {
+    g_peb.ImageBaseAddress = main_image_base;
+  }
+  return &g_peb;
+}
+
+Win64PEB* get_process_peb() {
+  if (!g_peb_ready) {
+    return init_process_peb(0);
+  }
+  return &g_peb;
+}
+
+Win64TEB* init_current_thread_teb() {
+  if (t_teb) {
+    return t_teb;
+  }
+
+  auto* teb = new Win64TEB{};
+  teb->Self = teb;
+  teb->ProcessEnvironmentBlock = get_process_peb();
+  teb->ClientIdUniqueProcess = static_cast<uint64_t>(getpid());
+  teb->ClientIdUniqueThread  = static_cast<uint64_t>(syscall(SYS_gettid));
+
+  // Query real pthread stack bounds for BoehmGC / IL2CPP stack root scanning!
+  pthread_attr_t attr;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    void* stack_addr = nullptr;
+    size_t stack_size = 0;
+    if (pthread_attr_getstack(&attr, &stack_addr, &stack_size) == 0 && stack_addr && stack_size > 0) {
+      teb->StackLimit = reinterpret_cast<uint64_t>(stack_addr);
+      teb->StackBase  = reinterpret_cast<uint64_t>(stack_addr) + stack_size;
+    }
+    pthread_attr_destroy(&attr);
+  }
+
+  // Allocate static TLS module pointer table (up to 256 modules)
+  teb->ThreadLocalStoragePointer = new void*[256]();
+
+#if defined(__linux__) && defined(URN_HOST_X86_64)
+  if (syscall(SYS_arch_prctl, ARCH_SET_GS, reinterpret_cast<uintptr_t>(teb)) != 0) {
+    URN_ERROR("cpu", "ARCH_SET_GS failed for TEB %p!", static_cast<void*>(teb));
+  }
+#endif
+
+  t_teb = teb;
+  win32::Runtime::instance().init_thread_static_tls(teb);
+  return teb;
+}
+
+Win64TEB* current_teb() {
+  if (!t_teb) {
+    return init_current_thread_teb();
+  }
+  return t_teb;
+}
+
+Win64TEB* try_current_teb() {
+  return t_teb;
+}
+
+uint32_t get_last_error() {
+  return current_teb()->LastErrorValue;
+}
+
+void set_last_error(uint32_t err) {
+  current_teb()->LastErrorValue = err;
+}
+
+void install_exception_handlers() {
+  // Allocate an alternate signal stack so stack overflows or tight guest stacks never break diagnostics
+  stack_t ss{};
+  ss.ss_size = 256 * 1024;
+  ss.ss_sp = std::malloc(ss.ss_size);
+  ss.ss_flags = 0;
+  if (ss.ss_sp) {
+    sigaltstack(&ss, nullptr);
+  }
+
+  struct sigaction sa{};
+  sa.sa_sigaction = crash_signal_handler;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+
+  sigaction(SIGSEGV, &sa, nullptr);
+  sigaction(SIGILL,  &sa, nullptr);
+  sigaction(SIGBUS,  &sa, nullptr);
+  sigaction(SIGFPE,  &sa, nullptr);
+  sigaction(SIGTRAP, &sa, nullptr);
+  sigaction(SIGABRT, &sa, nullptr);
+}
+
+} // namespace urn::cpu

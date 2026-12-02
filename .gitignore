@@ -1,0 +1,16 @@
+# Local test games & scratch files
+.tmp/
+*.tmp
+*.log
+
+# Build artifacts
+build/
+build-*/
+out/
+.cache/
+compile_commands.json
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

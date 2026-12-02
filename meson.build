@@ -1,0 +1,106 @@
+project('urn', ['c', 'cpp'],
+  version : '0.1.0',
+  default_options : [
+    'c_std=c17',
+    'cpp_std=c++20',
+    'warning_level=2',
+    'b_ndebug=if-release',
+  ]
+)
+
+cpp = meson.get_compiler('cpp')
+host_cpu = host_machine.cpu_family()
+
+add_project_arguments(
+  '-Wno-unused-parameter',
+  language : ['c', 'cpp']
+)
+
+if host_cpu == 'x86_64'
+  add_project_arguments('-DURN_HOST_X86_64=1', language : ['c', 'cpp'])
+elif host_cpu == 'aarch64'
+  add_project_arguments('-DURN_HOST_ARM64=1', language : ['c', 'cpp'])
+endif
+
+threads_dep = dependency('threads')
+dl_dep = cpp.find_library('dl', required : false)
+vulkan_dep = dependency('vulkan', required : false)
+
+sdl3_dep = dependency('', required : false)
+if get_option('use_system_sdl3')
+  sdl3_dep = dependency('sdl3', required : false)
+endif
+if not sdl3_dep.found()
+  cmake = import('cmake')
+  sdl_opts = cmake.subproject_options()
+  sdl_opts.add_cmake_defines({
+    'SDL_SHARED': true,
+    'SDL_STATIC': false,
+    'SDL_TEST_LIBRARY': false,
+  })
+  sdl_sub = cmake.subproject('SDL', options : sdl_opts)
+  sdl3_dep = sdl_sub.dependency('SDL3-shared')
+endif
+
+urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk')
+
+urn_core_sources = files(
+  'src/common/crash_report.cpp',
+  'src/common/log.cpp',
+  'src/common/utf.cpp',
+  'src/vfs/vfs.cpp',
+  'src/vfs/font_alias.cpp',
+  'src/pe/pe_image.cpp',
+  'src/pe/pe_loader.cpp',
+  'src/scanner/game_scanner.cpp',
+  'src/cpu/win64_ctx.cpp',
+  'src/cpu/win64_seh.cpp',
+  'src/win32/runtime.cpp',
+  'src/win32/k32_mem.cpp',
+  'src/win32/k32_tls.cpp',
+  'src/win32/k32_sync.cpp',
+  'src/win32/k32_proc.cpp',
+  'src/win32/k32_str.cpp',
+  'src/win32/k32_file.cpp',
+  'src/win32/k32_fs_extra.cpp',
+  'src/win32/k32_gc_ctx.cpp',
+  'src/win32/k32_sys.cpp',
+  'src/win32/shell_ole.cpp',
+  'src/win32/advapi32_reg.cpp',
+  'src/win32/ntdll_fs.cpp',
+  'src/win32/ws2_net.cpp',
+  'src/win32/user32_win.cpp',
+  'src/win32/user32_input.cpp',
+  'src/win32/xinput_sdl.cpp',
+  'src/win32/misc_apis.cpp',
+  'src/audio/wasapi_sdl.cpp',
+  'src/gpu/dxvk_bridge.cpp',
+  'src/gpu/dxvk_capture.cpp',
+  'src/gpu/dxvk_vtables_gen.cpp',
+  'src/tools/tas_driver.cpp',
+)
+
+urn_core_lib = static_library('urn_core',
+  urn_core_sources,
+  include_directories : urn_inc,
+  dependencies : [threads_dep, dl_dep, sdl3_dep],
+)
+
+urn_core_dep = declare_dependency(
+  link_with : urn_core_lib,
+  include_directories : urn_inc,
+  dependencies : [threads_dep, dl_dep, sdl3_dep],
+)
+
+if get_option('build_tools')
+  executable('urn-inspect',
+    'src/tools/urn_inspect.cpp',
+    dependencies : [urn_core_dep],
+    install : true,
+  )
+  executable('urn-run',
+    'src/tools/urn_run.cpp',
+    dependencies : [urn_core_dep],
+    install : true,
+  )
+endif

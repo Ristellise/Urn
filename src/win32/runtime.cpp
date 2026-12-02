@@ -1,0 +1,616 @@
+#include "win32/runtime.hpp"
+#include "common/crash_report.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <cstdlib>
+#include <cstring>
+#include <sys/mman.h>
+#include <unistd.h>
+
+namespace urn::win32 {
+
+namespace {
+
+#if defined(URN_HOST_X86_64)
+// Called by the 10-byte per-stub trampoline with stub_id in RAX!
+// Notice how Win64 caller passed:
+//   RCX = arg1, RDX = arg2, R8 = arg3, R9 = arg4, [RSP] = return RIP!
+// Because our assembly bridge uses SysV C++ helper, it shuffles registers cleanly
+// and preserves Win64 non-volatile registers (RBX, RBP, RDI, RSI, R12-R15, XMM6-XMM15).
+extern "C" uint64_t urn_win64_stub_dispatch_c(uint32_t stub_id,
+                                              uint64_t ret_rip,
+                                              uint64_t arg1_rcx,
+                                              uint64_t arg2_rdx,
+                                              uint64_t arg3_r8,
+                                              uint64_t arg4_r9) {
+  return Runtime::instance().handle_stub_call(stub_id, ret_rip, arg1_rcx, arg2_rdx, arg3_r8, arg4_r9);
+}
+
+extern "C" void urn_win64_stub_common_entry();
+__asm__(
+  ".text\n"
+  ".global urn_win64_stub_common_entry\n"
+  ".type urn_win64_stub_common_entry, @function\n"
+  "urn_win64_stub_common_entry:\n"
+  // At entry from per-stub `mov eax, imm32; jmp rel32`:
+  //   EAX   = stub_id
+  //   [RSP] = guest return RIP (RSP is 16-byte misaligned by 8, just like any x86_64 call)
+  //   RCX, RDX, R8, R9 = Win64 integer args 1..4
+  // Save Win64 callee-saved GPRs that SysV considers volatile (RDI, RSI) + align stack!
+  "  pushq %rbp\n"
+  "  movq  %rsp, %rbp\n"
+  "  pushq %rdi\n"
+  "  pushq %rsi\n"
+  "  subq  $176, %rsp\n" // 160 bytes for XMM6..XMM15 + 16 alignment
+  "  movdqu %xmm6,   0(%rsp)\n"
+  "  movdqu %xmm7,  16(%rsp)\n"
+  "  movdqu %xmm8,  32(%rsp)\n"
+  "  movdqu %xmm9,  48(%rsp)\n"
+  "  movdqu %xmm10, 64(%rsp)\n"
+  "  movdqu %xmm11, 80(%rsp)\n"
+  "  movdqu %xmm12, 96(%rsp)\n"
+  "  movdqu %xmm13, 112(%rsp)\n"
+  "  movdqu %xmm14, 128(%rsp)\n"
+  "  movdqu %xmm15, 144(%rsp)\n"
+  // Shuffle into SysV ABI (RDI, RSI, RDX, RCX, R8, R9):
+  //   arg1 (RDI) = EAX (stub_id)
+  //   arg2 (RSI) = 8(%rbp) (guest return RIP)
+  //   arg3 (RDX) = Win64 RCX
+  //   arg4 (RCX) = Win64 RDX
+  //   arg5 (R8)  = Win64 R8 (already in R8!)
+  //   arg6 (R9)  = Win64 R9 (already in R9!)
+  "  movq  %rcx, %r10\n"
+  "  movq  %rdx, %rcx\n"
+  "  movq  %r10, %rdx\n"
+  "  movl  %eax, %edi\n"
+  "  movq  8(%rbp), %rsi\n"
+  "  call  urn_win64_stub_dispatch_c\n"
+  "  movdqu   0(%rsp), %xmm6\n"
+  "  movdqu  16(%rsp), %xmm7\n"
+  "  movdqu  32(%rsp), %xmm8\n"
+  "  movdqu  48(%rsp), %xmm9\n"
+  "  movdqu  64(%rsp), %xmm10\n"
+  "  movdqu  80(%rsp), %xmm11\n"
+  "  movdqu  96(%rsp), %xmm12\n"
+  "  movdqu 112(%rsp), %xmm13\n"
+  "  movdqu 128(%rsp), %xmm14\n"
+  "  movdqu 144(%rsp), %xmm15\n"
+  "  addq  $176, %rsp\n"
+  "  popq  %rsi\n"
+  "  popq  %rdi\n"
+  "  popq  %rbp\n"
+  "  retq\n"
+);
+#endif
+
+using Win64DllMainFn  = int32_t (URN_MS_ABI *)(void* hinstDLL, uint32_t fdwReason, void* lpvReserved);
+using Win64TlsCbFn    = void    (URN_MS_ABI *)(void* DllHandle, uint32_t Reason, void* Reserved);
+
+constexpr uint32_t kDllProcessAttach = 1;
+
+} // namespace
+
+Runtime& Runtime::instance() {
+  static Runtime rt;
+  return rt;
+}
+
+void Runtime::init(const std::filesystem::path& game_dir,
+                   const std::filesystem::path& save_dir,
+                   const std::string& company,
+                   const std::string& product,
+                   const std::filesystem::path& main_exe_path) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  vfs.init(game_dir, save_dir, company, product);
+
+  std::string exe_win = vfs.to_win_path(main_exe_path);
+  cmdline_utf8_ = "\"" + exe_win + "\"";
+  cmdline_utf16_ = utf::utf8_to_utf16(cmdline_utf8_);
+
+  // Allocate executable trampoline slab near low 32-bit/RIP-reachable space if needed,
+  // or use 16-byte absolute indirect jump so distance to `urn_win64_stub_common_entry` never matters!
+  if (!stub_exec_page_) {
+    stub_exec_capacity_ = 256 * 1024; // room for 16,384 unique Win32 stub trampolines
+    void* p = mmap(nullptr, stub_exec_capacity_,
+                   PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+      URN_ERROR("win32", "Failed to allocate RWX stub trampoline arena!");
+      std::abort();
+    }
+    stub_exec_page_ = static_cast<uint8_t*>(p);
+  }
+
+  register_kernel32_apis(*this);
+  register_misc_apis(*this);
+
+  // Core OS DLLs are always loaded in every Win32 process (so GetModuleHandleW works immediately)
+  for (const char* core_dll : {"ntdll.dll", "kernel32.dll", "kernelbase.dll",
+                               "user32.dll", "gdi32.dll", "advapi32.dll",
+                               "ole32.dll", "shell32.dll", "ws2_32.dll"}) {
+    ensure_synthetic_dll(normalize_dll_key(core_dll));
+  }
+}
+
+std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
+  std::string s(raw_name);
+  for (char& c : s) {
+    if (c == '/') c = '\\';
+  }
+  auto pos = s.find_last_of('\\');
+  if (pos != std::string::npos) {
+    s = s.substr(pos + 1);
+  }
+  s = utf::ascii_lower(s);
+  if (!s.ends_with(".dll") && !s.ends_with(".exe") && !s.ends_with(".drv")) {
+    s += ".dll";
+  }
+  // Route Windows API-set forwarder contracts (`api-ms-win-core-synch-l1-2-0.dll`, etc.) cleanly to kernel32/ucrtbase
+  if (s.starts_with("api-ms-win-core-winrt") || s.starts_with("api-ms-win-core-com")) {
+    return "combase.dll";
+  }
+  if (s.starts_with("api-ms-win-core-")) {
+    return "kernel32.dll";
+  }
+  if (s == "kernelbase.dll") {
+    return "kernel32.dll";
+  }
+  return s;
+}
+
+void Runtime::register_api(std::string_view dll_name, std::string_view func_name, void* fn_ptr) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  api_table_[key][std::string(func_name)] = fn_ptr;
+}
+
+void Runtime::register_soft_stub(std::string_view dll_name,
+                                 std::string_view func_name,
+                                 StubBehavior behavior) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  soft_stubs_[key][std::string(func_name)] = behavior;
+}
+
+pe::LoadedModule* Runtime::ensure_synthetic_dll(const std::string& dll_lower) {
+  if (auto it = modules_by_name_.find(dll_lower); it != modules_by_name_.end()) {
+    return it->second;
+  }
+  auto mod = std::make_unique<pe::LoadedModule>();
+  mod->is_synthetic = true;
+  mod->is_dll = true;
+  mod->dll_main_called = true;
+  mod->name = dll_lower;
+  mod->name_lower = dll_lower;
+  mod->win_path = "C:\\Windows\\System32\\" + dll_lower;
+  // Give each synthetic DLL a distinct non-null fake HMODULE page so GetModuleHandleW != NULL
+  void* fake_base = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  mod->base = static_cast<uint8_t*>(fake_base);
+  mod->mapped_size = 4096;
+  // Write MZ signature at base just in case guest checks *(uint16_t*)hModule == 'MZ'
+  mod->base[0] = 'M';
+  mod->base[1] = 'Z';
+
+  pe::LoadedModule* raw = mod.get();
+  modules_by_name_[dll_lower] = raw;
+  modules_by_base_[raw->base] = raw;
+  modules_.push_back(std::move(mod));
+  return raw;
+}
+
+void* Runtime::create_stub_trampoline(const std::string& dll_lower,
+                                      const std::string& func_name,
+                                      StubBehavior behavior) {
+  std::string cache_key = dll_lower + "!" + func_name;
+  if (auto it = stub_cache_.find(cache_key); it != stub_cache_.end()) {
+    return it->second;
+  }
+
+#if defined(URN_HOST_X86_64)
+  if (stub_exec_used_ + 24 > stub_exec_capacity_) {
+    URN_ERROR("win32", "Exhausted stub trampoline arena!");
+    std::abort();
+  }
+  uint32_t id = static_cast<uint32_t>(stub_records_.size());
+  stub_records_.push_back(StubRecord{dll_lower, func_name, behavior, 0});
+
+  // 16-byte position-independent x86_64 stub:
+  //   B8 <id32>                 mov eax, id32        (5 bytes)
+  //   FF 25 02 00 00 00         jmp qword [rip + 2]  (6 bytes)
+  //   90 90                     nop; nop             (2 bytes -> 8-byte align target)
+  //   <64-bit addr of urn_win64_stub_common_entry>   (8 bytes)
+  uint8_t* code = stub_exec_page_ + stub_exec_used_;
+  stub_exec_used_ += 24;
+
+  code[0] = 0xB8;
+  std::memcpy(code + 1, &id, 4);
+  code[5] = 0xFF;
+  code[6] = 0x25;
+  uint32_t disp = 1; // rip is at code+11, target qword at code+12 -> disp = 1
+  std::memcpy(code + 7, &disp, 4);
+  code[11] = 0x90;
+  uint64_t target = reinterpret_cast<uint64_t>(&urn_win64_stub_common_entry);
+  std::memcpy(code + 12, &target, 8);
+
+  stub_cache_[cache_key] = code;
+  return code;
+#else
+  (void)behavior;
+  return nullptr;
+#endif
+}
+
+uint64_t Runtime::handle_stub_call(uint32_t stub_id,
+                                   uint64_t ret_rip,
+                                   uint64_t rcx,
+                                   uint64_t rdx,
+                                   uint64_t r8,
+                                   uint64_t r9) {
+  StubRecord rec;
+  uint32_t count = 0;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mtx_);
+    if (stub_id >= stub_records_.size()) {
+      URN_ERROR("stub", "Invalid stub_id %u from RIP=0x%llx",
+                stub_id, static_cast<unsigned long long>(ret_rip));
+      std::_Exit(2);
+    }
+    auto& r = stub_records_[stub_id];
+    count = ++r.call_count;
+    rec = r;
+  }
+
+  std::string caller = format_guest_address(ret_rip);
+  if (rec.behavior == StubBehavior::ReturnZero || rec.behavior == StubBehavior::ReturnOne) {
+    uint64_t ret_val = (rec.behavior == StubBehavior::ReturnOne) ? 1ULL : 0ULL;
+    if (count <= 3) {
+      URN_WARN("stub", "%s!%s -> %llu (called from %s, rcx=0x%llx, rdx=0x%llx)",
+               rec.dll_name.c_str(), rec.func_name.c_str(),
+               static_cast<unsigned long long>(ret_val),
+               caller.c_str(),
+               static_cast<unsigned long long>(rcx),
+               static_cast<unsigned long long>(rdx));
+    }
+    return ret_val;
+  }
+
+  URN_ERROR("UNIMPL",
+            "%s!%s called from %s (RIP=0x%llx)\n"
+            "         Args: RCX=0x%llx  RDX=0x%llx  R8=0x%llx  R9=0x%llx",
+            rec.dll_name.c_str(), rec.func_name.c_str(),
+            caller.c_str(), static_cast<unsigned long long>(ret_rip),
+            static_cast<unsigned long long>(rcx),
+            static_cast<unsigned long long>(rdx),
+            static_cast<unsigned long long>(r8),
+            static_cast<unsigned long long>(r9));
+  crash::CrashContext cctx;
+  cctx.kind = "UNIMPLEMENTED_API";
+  cctx.summary = rec.dll_name + "!" + rec.func_name + " called from " + caller;
+  cctx.regs.valid = true;
+  cctx.regs.rip = ret_rip;
+  cctx.regs.rcx = rcx; cctx.regs.rdx = rdx; cctx.regs.r8 = r8; cctx.regs.r9 = r9;
+  crash::write_crash_report(cctx);
+  std::_Exit(42);
+}
+
+pe::LoadedModule* Runtime::find_loaded_module(std::string_view name_or_path) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  if (name_or_path.empty()) {
+    return main_module_;
+  }
+  std::string key = normalize_dll_key(name_or_path);
+  if (auto it = modules_by_name_.find(key); it != modules_by_name_.end()) {
+    return it->second;
+  }
+  return nullptr;
+}
+
+pe::LoadedModule* Runtime::find_module_by_handle(void* hmodule) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  if (!hmodule) {
+    return main_module_;
+  }
+  if (auto it = modules_by_base_.find(hmodule); it != modules_by_base_.end()) {
+    return it->second;
+  }
+  return nullptr;
+}
+
+pe::LoadedModule* Runtime::find_module_containing_address(uint64_t addr) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  for (const auto& m : modules_) {
+    uint64_t lo = reinterpret_cast<uint64_t>(m->base);
+    uint64_t hi = lo + m->mapped_size;
+    if (addr >= lo && addr < hi) {
+      return m.get();
+    }
+  }
+  return nullptr;
+}
+
+std::string Runtime::format_guest_address(uint64_t addr) {
+  auto* m = find_module_containing_address(addr);
+  if (!m) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(addr));
+    return buf;
+  }
+  uint64_t rva = addr - reinterpret_cast<uint64_t>(m->base);
+  char buf[256];
+  std::snprintf(buf, sizeof(buf), "%s+0x%llx", m->name.c_str(), static_cast<unsigned long long>(rva));
+  return buf;
+}
+
+std::vector<std::string> Runtime::format_loaded_modules() {
+  std::vector<std::string> out;
+  if (!mtx_.try_lock()) return out;
+  for (const auto& m : modules_) {
+    if (m->is_synthetic) continue;
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "0x%016llx .. 0x%016llx  (%6.2f MB, pdata=%6zu)  %s",
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(m->base)),
+                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(m->base) + m->mapped_size),
+                  static_cast<double>(m->mapped_size) / (1024.0 * 1024.0),
+                  m->pdata.size(),
+                  m->name.c_str());
+    out.emplace_back(buf);
+  }
+  mtx_.unlock();
+  return out;
+}
+
+void* Runtime::get_proc_address(pe::LoadedModule* mod,
+                                std::string_view func_name,
+                                uint16_t ordinal,
+                                bool by_ordinal,
+                                bool allow_stub) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  if (!mod) return nullptr;
+
+  std::string sym_name = by_ordinal ? ("ord_" + std::to_string(ordinal)) : std::string(func_name);
+
+  // 1. Check host Win32 shim override table first (even for real DLLs if we ever hook an export)
+  if (auto dit = api_table_.find(mod->name_lower); dit != api_table_.end()) {
+    if (auto fit = dit->second.find(sym_name); fit != dit->second.end()) {
+      return fit->second;
+    }
+  }
+
+  // 2. If real PE module, check its PE Export Directory
+  if (!mod->is_synthetic) {
+    if (by_ordinal) {
+      if (auto it = mod->exports_by_ordinal.find(ordinal); it != mod->exports_by_ordinal.end()) {
+        return it->second;
+      }
+    } else {
+      if (auto it = mod->exports_by_name.find(sym_name); it != mod->exports_by_name.end()) {
+        return it->second;
+      }
+      // Check forwarded exports (e.g. "NTDLL.RtlEnterCriticalSection")
+      for (const auto& exp : mod->meta.exports) {
+        if (exp.name == sym_name && !exp.forwarder.empty()) {
+          auto dot = exp.forwarder.find('.');
+          if (dot != std::string::npos) {
+            std::string fwd_dll = exp.forwarder.substr(0, dot) + ".dll";
+            std::string fwd_fn  = exp.forwarder.substr(dot + 1);
+            auto* target_mod = load_module(fwd_dll, true);
+            return get_proc_address(target_mod, fwd_fn, 0, false, allow_stub);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Check soft-stub policies
+  StubBehavior behavior = StubBehavior::AbortOnCall;
+  bool has_soft = false;
+  if (auto sit = soft_stubs_.find(mod->name_lower); sit != soft_stubs_.end()) {
+    if (auto fit = sit->second.find(sym_name); fit != sit->second.end()) {
+      behavior = fit->second;
+      has_soft = true;
+    }
+  }
+
+  if (allow_stub || has_soft) {
+    return create_stub_trampoline(mod->name_lower, sym_name, behavior);
+  }
+
+  return nullptr;
+}
+
+void Runtime::init_thread_static_tls(cpu::Win64TEB* teb) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  if (!teb || !teb->ThreadLocalStoragePointer) return;
+
+  for (const auto& m : modules_) {
+    if (!m->tls.present) continue;
+    uint32_t slot = m->tls.slot_index;
+    if (slot >= 256 || teb->ThreadLocalStoragePointer[slot] != nullptr) continue;
+
+    size_t raw_sz = 0;
+    if (m->tls.raw_data_end_va > m->tls.raw_data_start_va) {
+      raw_sz = static_cast<size_t>(m->tls.raw_data_end_va - m->tls.raw_data_start_va);
+    }
+    size_t total_sz = raw_sz + m->tls.zero_fill_size;
+    if (total_sz == 0) total_sz = 16;
+
+    uint8_t* block = new uint8_t[total_sz]();
+    if (raw_sz > 0 && m->tls.raw_data_start_va != 0) {
+      std::memcpy(block, reinterpret_cast<const void*>(m->tls.raw_data_start_va), raw_sz);
+    }
+    teb->ThreadLocalStoragePointer[slot] = block;
+  }
+}
+
+bool Runtime::initialize_module_tls_and_entry(pe::LoadedModule* mod) {
+  if (!mod || mod->is_synthetic || mod->dll_main_called) {
+    return true;
+  }
+  mod->dll_main_called = true;
+
+  // Ensure static TLS block is ready on current thread before running TLS callbacks or DllMain
+  auto* teb = cpu::current_teb();
+  init_thread_static_tls(teb);
+
+  // Run static TLS callbacks if present
+  if (mod->tls.present && mod->tls.callbacks_va != 0) {
+    auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
+    for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
+      URN_INFO("loader", "Running TLS callback #%zu for %s", i, mod->name.c_str());
+      cb_list[i](mod->base, kDllProcessAttach, nullptr);
+    }
+  }
+
+  // Run DllMain(hinstDLL, DLL_PROCESS_ATTACH, NULL) for DLLs
+  if (mod->is_dll && mod->entry_rva != 0) {
+    auto entry = reinterpret_cast<Win64DllMainFn>(mod->base + mod->entry_rva);
+    URN_INFO("loader", "Calling DllMain(DLL_PROCESS_ATTACH) for %s @ %p",
+             mod->name.c_str(), reinterpret_cast<void*>(entry));
+    int32_t ok = entry(mod->base, kDllProcessAttach, nullptr);
+    URN_INFO("loader", "DllMain(%s) returned %d", mod->name.c_str(), ok);
+    return ok != 0;
+  }
+  return true;
+}
+
+pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_dll_main) {
+  std::unique_lock<std::recursive_mutex> lock(mtx_);
+
+  std::string key = normalize_dll_key(name_or_path);
+  if (auto it = modules_by_name_.find(key); it != modules_by_name_.end()) {
+    pe::LoadedModule* existing = it->second;
+    if (run_dll_main && !existing->dll_main_called) {
+      initialize_module_tls_and_entry(existing);
+    }
+    return existing;
+  }
+
+  // If we have registered host Win32 APIs for this DLL name (e.g. kernel32.dll, user32.dll, advapi32.dll),
+  // prefer our synthetic Win32 OS module unless a real game-local DLL exists in the game folder!
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path candidate_host;
+
+  // Search order:
+  //   1. Exact VFS path if path separators or drive letters were supplied
+  //   2. Game root directory (<Game>/)
+  //   3. Unity Plugins directory (<Game>/<Game>_Data/Plugins/x86_64/ and Plugins/)
+  if (name_or_path.find('\\') != std::string_view::npos ||
+      name_or_path.find('/') != std::string_view::npos ||
+      name_or_path.find(':') != std::string_view::npos) {
+    fs::path p = vfs.to_host_path(name_or_path);
+    if (fs::is_regular_file(p, ec)) {
+      candidate_host = p;
+    }
+  }
+
+  if (candidate_host.empty()) {
+    fs::path p1 = vfs.to_host_path("C:\\Game\\" + std::string(name_or_path));
+    if (!fs::is_regular_file(p1, ec) && !std::string(name_or_path).ends_with(".dll")) {
+      p1 = vfs.to_host_path("C:\\Game\\" + key);
+    }
+    if (fs::is_regular_file(p1, ec)) {
+      candidate_host = p1;
+    } else if (!vfs.product_name.empty()) {
+      fs::path p2 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\x86_64\\" + key);
+      if (fs::is_regular_file(p2, ec)) {
+        candidate_host = p2;
+      } else {
+        fs::path p3 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\" + key);
+        if (fs::is_regular_file(p3, ec)) {
+          candidate_host = p3;
+        }
+      }
+    }
+  }
+
+  // If not a game-supplied file on disk, treat as an OS / system DLL!
+  if (candidate_host.empty()) {
+    // Only return synthetic OS module if it's a known system DLL or explicitly shimmed;
+    // unknown optional DLLs probed via LoadLibrary (like `nvapi64.dll`, `renderdoc.dll`, `steam_api64.dll`)
+    // should cleanly return NULL so Unity falls back gracefully!
+    if (api_table_.contains(key) || soft_stubs_.contains(key)) {
+      return ensure_synthetic_dll(key);
+    }
+    URN_INFO("loader", "LoadLibrary('%.*s') -> not found (returning NULL)",
+             static_cast<int>(name_or_path.size()), name_or_path.data());
+    cpu::set_last_error(126); // ERROR_MOD_NOT_FOUND
+    return nullptr;
+  }
+
+  std::string win_path = vfs.to_win_path(candidate_host);
+  std::string err;
+  auto mapped = pe::map_pe64_image(candidate_host, win_path, &err);
+  if (!mapped) {
+    URN_ERROR("loader", "Failed to map '%s': %s", candidate_host.string().c_str(), err.c_str());
+    cpu::set_last_error(193); // ERROR_BAD_EXE_FORMAT
+    return nullptr;
+  }
+
+  // Assign static TLS slot index and write it into guest module's `_tls_index` global BEFORE binding/running!
+  if (mapped->tls.present) {
+    uint32_t slot = next_tls_slot_++;
+    mapped->tls.slot_index = slot;
+    if (mapped->tls.index_va != 0) {
+      std::memcpy(reinterpret_cast<void*>(mapped->tls.index_va), &slot, sizeof(uint32_t));
+    }
+  }
+
+  pe::LoadedModule* raw = mapped.get();
+  if (!raw->is_dll && !main_module_) {
+    main_module_ = raw;
+    cpu::init_process_peb(reinterpret_cast<uint64_t>(raw->base));
+  }
+
+  // Register in module table BEFORE resolving imports to break any circular DLL dependencies cleanly!
+  modules_by_name_[raw->name_lower] = raw;
+  modules_by_base_[raw->base] = raw;
+  modules_.push_back(std::move(mapped));
+
+  // Track dependent PE modules in topological order so their DllMain runs before ours
+  std::vector<pe::LoadedModule*> deps;
+  for (const auto& imp_mod : raw->meta.imports) {
+    // Ensure dependent module is mapped (deferring its DllMain until after binding)
+    std::string dep_key = normalize_dll_key(imp_mod.dll_name_lower);
+    pe::LoadedModule* dep = load_module(imp_mod.dll_name, false);
+    if (!dep) {
+      // Static import of an OS DLL we haven't added explicit entries for yet -> create synthetic OS container
+      dep = ensure_synthetic_dll(dep_key);
+    }
+    deps.push_back(dep);
+  }
+
+  auto resolver = [&](const std::string& /*caller_mod*/,
+                      const std::string& dll_lower,
+                      const std::string& func_name,
+                      uint16_t ordinal,
+                      bool by_ordinal) -> void* {
+    std::string dep_key = normalize_dll_key(dll_lower);
+    pe::LoadedModule* dep = find_loaded_module(dep_key);
+    if (!dep) dep = ensure_synthetic_dll(dep_key);
+    return get_proc_address(dep, func_name, ordinal, by_ordinal, /*allow_stub=*/true);
+  };
+
+  if (!pe::bind_and_protect_pe64(*raw, resolver, &err)) {
+    URN_ERROR("loader", "Failed to bind imports for '%s': %s", raw->name.c_str(), err.c_str());
+    return nullptr;
+  }
+
+  if (run_dll_main) {
+    for (auto* dep : deps) {
+      if (dep && !dep->dll_main_called) {
+        initialize_module_tls_and_entry(dep);
+      }
+    }
+    if (raw->is_dll) {
+      initialize_module_tls_and_entry(raw);
+    } else {
+      init_thread_static_tls(cpu::current_teb());
+    }
+  }
+
+  return raw;
+}
+
+} // namespace urn::win32

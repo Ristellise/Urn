@@ -1,0 +1,560 @@
+#include "win32/win32_types.hpp"
+#include "cpu/win64_seh.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
+#include <mutex>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+#include <vector>
+
+namespace urn::win32 {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const HANDLE kStdInHandle  = reinterpret_cast<HANDLE>(0x100);
+const HANDLE kStdOutHandle = reinterpret_cast<HANDLE>(0x101);
+const HANDLE kStdErrHandle = reinterpret_cast<HANDLE>(0x102);
+
+struct FileHandleObj {
+  int fd = -1;
+  bool is_dir = false;
+  fs::path host_path;
+};
+
+struct FindHandleObj {
+  std::vector<fs::path> entries;
+  size_t index = 0;
+};
+
+struct WIN32_FIND_DATAW {
+  DWORD    dwFileAttributes;
+  FILETIME ftCreationTime;
+  FILETIME ftLastAccessTime;
+  FILETIME ftLastWriteTime;
+  DWORD    nFileSizeHigh;
+  DWORD    nFileSizeLow;
+  DWORD    dwReserved0;
+  DWORD    dwReserved1;
+  char16_t cFileName[260];
+  char16_t cAlternateFileName[14];
+};
+
+struct WIN32_FILE_ATTRIBUTE_DATA {
+  DWORD    dwFileAttributes;
+  FILETIME ftCreationTime;
+  FILETIME ftLastAccessTime;
+  FILETIME ftLastWriteTime;
+  DWORD    nFileSizeHigh;
+  DWORD    nFileSizeLow;
+};
+
+std::mutex g_file_mtx;
+std::unordered_map<HANDLE, FileHandleObj*> g_files;
+std::unordered_map<HANDLE, FindHandleObj*> g_finds;
+
+bool wildcard_match(std::string_view pat, std::string_view str) {
+  size_t p = 0, s = 0, star = std::string_view::npos, match = 0;
+  while (s < str.size()) {
+    if (p < pat.size() && (pat[p] == '?' || pat[p] == str[s])) {
+      ++p; ++s;
+    } else if (p < pat.size() && pat[p] == '*') {
+      star = p++; match = s;
+    } else if (star != std::string_view::npos) {
+      p = star + 1; s = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.size() && pat[p] == '*') ++p;
+  return p == pat.size();
+}
+
+struct OVERLAPPED {
+  ULONG_PTR Internal;
+  ULONG_PTR InternalHigh;
+  union {
+    struct {
+      DWORD Offset;
+      DWORD OffsetHigh;
+    };
+    void* Pointer;
+  };
+  HANDLE hEvent;
+};
+
+constexpr uint64_t kWinEpochDiff100ns = 116444736000000000ULL;
+
+FILETIME timespec_to_filetime(const struct timespec& ts) {
+  uint64_t t100 = static_cast<uint64_t>(ts.tv_sec) * 10000000ULL +
+                  static_cast<uint64_t>(ts.tv_nsec) / 100ULL + kWinEpochDiff100ns;
+  return FILETIME{static_cast<DWORD>(t100 & 0xFFFFFFFFULL), static_cast<DWORD>(t100 >> 32)};
+}
+
+void fill_find_data(const fs::path& p, WIN32_FIND_DATAW* out) {
+  std::memset(out, 0, sizeof(WIN32_FIND_DATAW));
+  struct stat st{};
+  if (::stat(p.c_str(), &st) == 0) {
+    bool is_dir = S_ISDIR(st.st_mode);
+    out->dwFileAttributes = is_dir ? 0x10u : 0x80u;
+    out->ftCreationTime   = timespec_to_filetime(st.st_ctim);
+    out->ftLastAccessTime = timespec_to_filetime(st.st_atim);
+    out->ftLastWriteTime  = timespec_to_filetime(st.st_mtim);
+    if (!is_dir) {
+      uint64_t sz = static_cast<uint64_t>(st.st_size);
+      out->nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFULL);
+      out->nFileSizeHigh = static_cast<DWORD>(sz >> 32);
+    }
+  } else {
+    out->dwFileAttributes = 0x80u;
+  }
+  std::u16string name = utf::utf8_to_utf16(p.filename().string());
+  size_t n = std::min<size_t>(name.size(), 259);
+  std::memcpy(out->cFileName, name.data(), n * sizeof(char16_t));
+  out->cFileName[n] = 0;
+}
+
+URN_MS_ABI HANDLE k32_GetStdHandle(DWORD nStdHandle) {
+  switch (static_cast<int32_t>(nStdHandle)) {
+    case -10: return kStdInHandle;
+    case -11: return kStdOutHandle;
+    case -12: return kStdErrHandle;
+    default:  return kInvalidHandle;
+  }
+}
+
+URN_MS_ABI BOOL k32_SetStdHandle(DWORD, HANDLE) { return 1; }
+
+URN_MS_ABI DWORD k32_GetFileType(HANDLE h) {
+  if (h == kStdInHandle || h == kStdOutHandle || h == kStdErrHandle) return 2; // FILE_TYPE_CHAR
+  return 1; // FILE_TYPE_DISK
+}
+
+URN_MS_ABI DWORD k32_GetConsoleOutputCP() { return 65001; }
+URN_MS_ABI BOOL  k32_GetConsoleMode(HANDLE, DWORD* mode) { if (mode) *mode = 0; return 0; }
+URN_MS_ABI BOOL  k32_AttachConsole(DWORD) { cpu::set_last_error(5); return 0; }
+URN_MS_ABI BOOL  k32_AllocConsole()       { return 1; }
+URN_MS_ABI BOOL  k32_FreeConsole()        { return 1; }
+
+URN_MS_ABI BOOL k32_WriteConsoleW(HANDLE /*h*/, LPCWSTR buf, DWORD chars, DWORD* written, void*) {
+  std::string u8 = utf::utf16_to_utf8(std::u16string_view(buf, chars));
+  std::fwrite(u8.data(), 1, u8.size(), stdout);
+  std::fflush(stdout);
+  if (written) *written = chars;
+  return 1;
+}
+
+URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD /*share*/,
+                                  void* /*sa*/, DWORD dwCreationDisposition, DWORD /*flags*/, HANDLE /*tmpl*/) {
+  if (!lpFileName) {
+    cpu::set_last_error(kErrorInvalidParameter);
+    return kInvalidHandle;
+  }
+  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  if (win_path == "CONOUT$" || win_path == "CONIN$" || win_path == "NUL") {
+    return (win_path == "CONIN$") ? kStdInHandle : kStdOutHandle;
+  }
+
+  bool wants_write = (dwDesiredAccess & 0x40000000u) != 0; // GENERIC_WRITE
+  fs::path host = Runtime::instance().vfs.to_host_path(win_path, wants_write);
+
+  int flags = O_CLOEXEC;
+  bool wants_read = (dwDesiredAccess & 0x80000000u) != 0; // GENERIC_READ
+  if (wants_read && wants_write) flags |= O_RDWR;
+  else if (wants_write) flags |= O_WRONLY;
+  else flags |= O_RDONLY;
+
+  switch (dwCreationDisposition) {
+    case 1: flags |= O_CREAT | O_EXCL; break;  // CREATE_NEW
+    case 2: flags |= O_CREAT | O_TRUNC; break; // CREATE_ALWAYS
+    case 3: break;                             // OPEN_EXISTING
+    case 4: flags |= O_CREAT; break;           // OPEN_ALWAYS
+    case 5: flags |= O_TRUNC; break;           // TRUNCATE_EXISTING
+  }
+
+  int fd = ::open(host.c_str(), flags, 0644);
+  if (fd < 0) {
+    cpu::set_last_error(kErrorFileNotFound);
+    URN_TRACE("file", "CreateFileW('%s' -> '%s') FAILED", win_path.c_str(), host.string().c_str());
+    return kInvalidHandle;
+  }
+  URN_TRACE("file", "CreateFileW('%s' -> '%s') -> fd=%d", win_path.c_str(), host.string().c_str(), fd);
+
+  auto* obj = new FileHandleObj{fd, false, host};
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  g_files[obj] = obj;
+  return obj;
+}
+
+URN_MS_ABI HANDLE k32_CreateFileA(LPCSTR lpFileName, DWORD acc, DWORD share, void* sa,
+                                  DWORD disp, DWORD flags, HANDLE tmpl) {
+  if (!lpFileName) return kInvalidHandle;
+  std::u16string w = utf::utf8_to_utf16(lpFileName);
+  return k32_CreateFileW(w.c_str(), acc, share, sa, disp, flags, tmpl);
+}
+
+URN_MS_ABI BOOL k32_ReadFile(HANDLE h, LPVOID buf, DWORD to_read, DWORD* read_out, OVERLAPPED* ov) {
+  if (read_out) *read_out = 0;
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it == g_files.end()) {
+      cpu::set_last_error(kErrorInvalidHandle);
+      return 0;
+    }
+    fd = it->second->fd;
+  }
+  ssize_t n = 0;
+  if (ov) {
+    off_t off = static_cast<off_t>((static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset);
+    n = ::pread(fd, buf, to_read, off);
+  } else {
+    n = ::read(fd, buf, to_read);
+  }
+  if (n < 0) return 0;
+  if (read_out) *read_out = static_cast<DWORD>(n);
+  if (ov) {
+    ov->Internal = 0;
+    ov->InternalHigh = static_cast<ULONG_PTR>(n);
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_WriteFile(HANDLE h, LPCVOID buf, DWORD to_write, DWORD* written_out, OVERLAPPED* ov) {
+  if (written_out) *written_out = 0;
+  if (h == kStdOutHandle || h == kStdErrHandle) {
+    FILE* out = (h == kStdErrHandle) ? stderr : stdout;
+    size_t w = std::fwrite(buf, 1, to_write, out);
+    std::fflush(out);
+    if (written_out) *written_out = static_cast<DWORD>(w);
+    return 1;
+  }
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it == g_files.end()) {
+      cpu::set_last_error(kErrorInvalidHandle);
+      return 0;
+    }
+    fd = it->second->fd;
+  }
+  ssize_t n = 0;
+  if (ov) {
+    off_t off = static_cast<off_t>((static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset);
+    n = ::pwrite(fd, buf, to_write, off);
+  } else {
+    n = ::write(fd, buf, to_write);
+  }
+  if (n < 0) return 0;
+  if (written_out) *written_out = static_cast<DWORD>(n);
+  if (ov) {
+    ov->Internal = 0;
+    ov->InternalHigh = static_cast<ULONG_PTR>(n);
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetFilePointerEx(HANDLE h, int64_t dist, int64_t* new_pos, DWORD method) {
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it == g_files.end()) return 0;
+    fd = it->second->fd;
+  }
+  int whence = (method == 0) ? SEEK_SET : (method == 1 ? SEEK_CUR : SEEK_END);
+  off_t res = ::lseek(fd, dist, whence);
+  if (res < 0) return 0;
+  if (new_pos) *new_pos = static_cast<int64_t>(res);
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_GetFileSizeEx(HANDLE h, int64_t* size_out) {
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it == g_files.end()) return 0;
+    fd = it->second->fd;
+  }
+  struct stat st{};
+  if (::fstat(fd, &st) != 0) return 0;
+  if (size_out) *size_out = static_cast<int64_t>(st.st_size);
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_FlushFileBuffers(HANDLE h) {
+  if (h == kStdOutHandle) { std::fflush(stdout); return 1; }
+  if (h == kStdErrHandle) { std::fflush(stderr); return 1; }
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_GetFileAttributesW(LPCWSTR lpFileName) {
+  if (!lpFileName) return 0xFFFFFFFFu;
+  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  fs::path host = Runtime::instance().vfs.to_host_path(win_path);
+  std::error_code ec;
+  if (!fs::exists(host, ec)) {
+    cpu::set_last_error(kErrorFileNotFound);
+    return 0xFFFFFFFFu;
+  }
+  return fs::is_directory(host, ec) ? 0x10u : 0x80u;
+}
+
+URN_MS_ABI BOOL k32_GetFileAttributesExW(LPCWSTR lpFileName, DWORD /*info_level*/, WIN32_FILE_ATTRIBUTE_DATA* out) {
+  if (!lpFileName || !out) return 0;
+  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  fs::path host = Runtime::instance().vfs.to_host_path(win_path);
+  struct stat st{};
+  if (::stat(host.c_str(), &st) != 0) {
+    cpu::set_last_error(kErrorFileNotFound);
+    return 0;
+  }
+  std::memset(out, 0, sizeof(WIN32_FILE_ATTRIBUTE_DATA));
+  bool is_dir = S_ISDIR(st.st_mode);
+  out->dwFileAttributes = is_dir ? 0x10u : 0x80u;
+  out->ftCreationTime   = timespec_to_filetime(st.st_ctim);
+  out->ftLastAccessTime = timespec_to_filetime(st.st_atim);
+  out->ftLastWriteTime  = timespec_to_filetime(st.st_mtim);
+  if (!is_dir) {
+    uint64_t sz = static_cast<uint64_t>(st.st_size);
+    out->nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFULL);
+    out->nFileSizeHigh = static_cast<DWORD>(sz >> 32);
+  }
+  return 1;
+}
+
+URN_MS_ABI HANDLE k32_FindFirstFileExW(LPCWSTR lpFileName, DWORD, WIN32_FIND_DATAW* lpFindData, DWORD, void*, DWORD) {
+  if (!lpFileName || !lpFindData) return kInvalidHandle;
+  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  for (char& c : win_path) if (c == '\\') c = '/';
+
+  auto slash = win_path.find_last_of('/');
+  std::string dir_part = (slash == std::string::npos) ? "" : win_path.substr(0, slash);
+  std::string pat = utf::ascii_lower((slash == std::string::npos) ? win_path : win_path.substr(slash + 1));
+
+  fs::path host_dir = dir_part.empty()
+                          ? Runtime::instance().vfs.to_host_path(".")
+                          : Runtime::instance().vfs.to_host_path(dir_part);
+  std::error_code ec;
+  auto* fh = new FindHandleObj();
+  if (fs::is_directory(host_dir, ec)) {
+    for (const auto& e : fs::directory_iterator(host_dir, ec)) {
+      std::string low = utf::ascii_lower(e.path().filename().string());
+      if (wildcard_match(pat, low)) {
+        fh->entries.push_back(e.path());
+      }
+    }
+  }
+  if (fh->entries.empty()) {
+    delete fh;
+    cpu::set_last_error(kErrorFileNotFound);
+    return kInvalidHandle;
+  }
+  fill_find_data(fh->entries[0], lpFindData);
+  fh->index = 1;
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  g_finds[fh] = fh;
+  return fh;
+}
+
+URN_MS_ABI HANDLE k32_FindFirstFileW(LPCWSTR lpFileName, WIN32_FIND_DATAW* data) {
+  return k32_FindFirstFileExW(lpFileName, 0, data, 0, nullptr, 0);
+}
+
+URN_MS_ABI BOOL k32_FindNextFileW(HANDLE h, WIN32_FIND_DATAW* data) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  auto it = g_finds.find(h);
+  if (it == g_finds.end() || it->second->index >= it->second->entries.size()) {
+    cpu::set_last_error(kErrorNoMoreFiles);
+    return 0;
+  }
+  fill_find_data(it->second->entries[it->second->index++], data);
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_FindClose(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  auto it = g_finds.find(h);
+  if (it == g_finds.end()) return 0;
+  delete it->second;
+  g_finds.erase(it);
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_CreatePipe(HANDLE* hReadPipe, HANDLE* hWritePipe, void* /*sa*/, DWORD /*sz*/) {
+  int fds[2]{-1, -1};
+  if (::pipe(fds) != 0) return 0;
+  auto* r = new FileHandleObj{fds[0], false, {}};
+  auto* w = new FileHandleObj{fds[1], false, {}};
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    g_files[r] = r;
+    g_files[w] = w;
+  }
+  if (hReadPipe)  *hReadPipe  = r;
+  if (hWritePipe) *hWritePipe = w;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetHandleInformation(HANDLE, DWORD, DWORD) { return 1; }
+
+URN_MS_ABI DWORD k32_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR lpBuffer) {
+  std::u16string w = utf::utf8_to_utf16(Runtime::instance().vfs.current_win_dir());
+  if (!lpBuffer || nBufferLength <= w.size()) return static_cast<DWORD>(w.size() + 1);
+  std::memcpy(lpBuffer, w.data(), w.size() * sizeof(char16_t));
+  lpBuffer[w.size()] = 0;
+  return static_cast<DWORD>(w.size());
+}
+
+URN_MS_ABI BOOL k32_SetCurrentDirectoryW(LPCWSTR lpPathName) {
+  if (!lpPathName) return 0;
+  std::string p = utf::utf16_to_utf8(std::u16string_view(lpPathName, w16len(lpPathName)));
+  return Runtime::instance().vfs.set_current_win_dir(p) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_CreateDirectoryW(LPCWSTR lpPathName, void* /*sa*/) {
+  if (!lpPathName) return 0;
+  std::string win = utf::utf16_to_utf8(std::u16string_view(lpPathName, w16len(lpPathName)));
+  fs::path host = Runtime::instance().vfs.to_host_path(win, false);
+  std::error_code ec;
+  if (fs::exists(host, ec)) {
+    cpu::set_last_error(kErrorAlreadyExists);
+    return 0;
+  }
+  return fs::create_directories(host, ec) ? 1 : 0;
+}
+
+URN_MS_ABI DWORD k32_GetTempPathW(DWORD nBufferLength, LPWSTR lpBuffer) {
+  std::u16string w = u"C:\\Temp\\";
+  if (!lpBuffer || nBufferLength <= w.size()) return static_cast<DWORD>(w.size() + 1);
+  std::memcpy(lpBuffer, w.data(), w.size() * sizeof(char16_t));
+  lpBuffer[w.size()] = 0;
+  return static_cast<DWORD>(w.size());
+}
+
+URN_MS_ABI DWORD k32_GetSystemDirectoryW(LPWSTR lpBuffer, DWORD uSize) {
+  std::u16string w = u"C:\\Windows\\System32";
+  if (!lpBuffer || uSize <= w.size()) return static_cast<DWORD>(w.size() + 1);
+  std::memcpy(lpBuffer, w.data(), w.size() * sizeof(char16_t));
+  lpBuffer[w.size()] = 0;
+  return static_cast<DWORD>(w.size());
+}
+
+URN_MS_ABI DWORD k32_GetWindowsDirectoryW(LPWSTR lpBuffer, DWORD uSize) {
+  std::u16string w = u"C:\\Windows";
+  if (!lpBuffer || uSize <= w.size()) return static_cast<DWORD>(w.size() + 1);
+  std::memcpy(lpBuffer, w.data(), w.size() * sizeof(char16_t));
+  lpBuffer[w.size()] = 0;
+  return static_cast<DWORD>(w.size());
+}
+
+URN_MS_ABI DWORD k32_GetLongPathNameW(LPCWSTR lpszShortPath, LPWSTR lpszLongPath, DWORD cchBuffer) {
+  if (!lpszShortPath) return 0;
+  size_t len = w16len(lpszShortPath);
+  if (!lpszLongPath || cchBuffer <= len) return static_cast<DWORD>(len + 1);
+  if (lpszLongPath != lpszShortPath) {
+    std::memmove(lpszLongPath, lpszShortPath, (len + 1) * sizeof(char16_t));
+  }
+  return static_cast<DWORD>(len);
+}
+
+URN_MS_ABI DWORD k32_GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLength, LPWSTR lpBuffer, LPWSTR* lpFilePart) {
+  if (!lpFileName) return 0;
+  std::string win = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  fs::path host = Runtime::instance().vfs.to_host_path(win, false);
+  std::string canon = Runtime::instance().vfs.to_win_path(host);
+  std::u16string w = utf::utf8_to_utf16(canon);
+  if (!lpBuffer || nBufferLength <= w.size()) return static_cast<DWORD>(w.size() + 1);
+  std::memcpy(lpBuffer, w.data(), w.size() * sizeof(char16_t));
+  lpBuffer[w.size()] = 0;
+  if (lpFilePart) {
+    auto pos = w.find_last_of(u'\\');
+    *lpFilePart = (pos == std::u16string::npos) ? lpBuffer : (lpBuffer + pos + 1);
+  }
+  return static_cast<DWORD>(w.size());
+}
+
+URN_MS_ABI BOOL k32_CloseHandle(HANDLE h) {
+  if (!h || h == kInvalidHandle || h == kStdInHandle || h == kStdOutHandle || h == kStdErrHandle) {
+    return 1;
+  }
+  close_ntdir_handle(h);
+  if (close_file_handle(h)) return 1;
+  if (close_mapping_handle(h)) return 1;
+  if (close_sync_handle(h)) return 1;
+  return 1;
+}
+
+} // namespace
+
+int get_fd_for_file_handle(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  auto it = g_files.find(h);
+  return (it == g_files.end()) ? -1 : it->second->fd;
+}
+
+bool get_path_for_file_handle(HANDLE h, std::filesystem::path* out_path) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  auto it = g_files.find(h);
+  if (it == g_files.end() || it->second->host_path.empty()) return false;
+  if (out_path) *out_path = it->second->host_path;
+  return true;
+}
+
+bool close_file_handle(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  auto it = g_files.find(h);
+  if (it == g_files.end()) return false;
+  if (it->second->fd >= 0) ::close(it->second->fd);
+  delete it->second;
+  g_files.erase(it);
+  return true;
+}
+
+void register_k32_file(Runtime& rt) {
+  URN_REG_K32(rt, "GetStdHandle",          k32_GetStdHandle);
+  URN_REG_K32(rt, "SetStdHandle",          k32_SetStdHandle);
+  URN_REG_K32(rt, "GetFileType",           k32_GetFileType);
+  URN_REG_K32(rt, "GetConsoleOutputCP",    k32_GetConsoleOutputCP);
+  URN_REG_K32(rt, "GetConsoleMode",        k32_GetConsoleMode);
+  URN_REG_K32(rt, "AttachConsole",         k32_AttachConsole);
+  URN_REG_K32(rt, "AllocConsole",          k32_AllocConsole);
+  URN_REG_K32(rt, "FreeConsole",           k32_FreeConsole);
+  URN_REG_K32(rt, "WriteConsoleW",         k32_WriteConsoleW);
+  URN_REG_K32(rt, "CreateFileW",           k32_CreateFileW);
+  URN_REG_K32(rt, "CreateFileA",           k32_CreateFileA);
+  URN_REG_K32(rt, "ReadFile",              k32_ReadFile);
+  URN_REG_K32(rt, "WriteFile",             k32_WriteFile);
+  URN_REG_K32(rt, "SetFilePointerEx",      k32_SetFilePointerEx);
+  URN_REG_K32(rt, "GetFileSizeEx",         k32_GetFileSizeEx);
+  URN_REG_K32(rt, "FlushFileBuffers",      k32_FlushFileBuffers);
+  URN_REG_K32(rt, "GetFileAttributesW",    k32_GetFileAttributesW);
+  URN_REG_K32(rt, "GetFileAttributesExW",  k32_GetFileAttributesExW);
+  URN_REG_K32(rt, "FindFirstFileExW",      k32_FindFirstFileExW);
+  URN_REG_K32(rt, "FindFirstFileW",        k32_FindFirstFileW);
+  URN_REG_K32(rt, "FindNextFileW",         k32_FindNextFileW);
+  URN_REG_K32(rt, "FindClose",             k32_FindClose);
+  URN_REG_K32(rt, "CreatePipe",            k32_CreatePipe);
+  URN_REG_K32(rt, "SetHandleInformation",  k32_SetHandleInformation);
+  URN_REG_K32(rt, "GetCurrentDirectoryW",  k32_GetCurrentDirectoryW);
+  URN_REG_K32(rt, "SetCurrentDirectoryW",  k32_SetCurrentDirectoryW);
+  URN_REG_K32(rt, "CreateDirectoryW",      k32_CreateDirectoryW);
+  URN_REG_K32(rt, "GetTempPathW",          k32_GetTempPathW);
+  URN_REG_K32(rt, "GetSystemDirectoryW",   k32_GetSystemDirectoryW);
+  URN_REG_K32(rt, "GetWindowsDirectoryW",  k32_GetWindowsDirectoryW);
+  URN_REG_K32(rt, "GetFullPathNameW",      k32_GetFullPathNameW);
+  URN_REG_K32(rt, "GetLongPathNameW",      k32_GetLongPathNameW);
+  URN_REG_K32(rt, "GetShortPathNameW",     k32_GetLongPathNameW);
+  URN_REG_K32(rt, "CloseHandle",           k32_CloseHandle);
+}
+
+} // namespace urn::win32

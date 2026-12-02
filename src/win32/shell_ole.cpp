@@ -1,0 +1,183 @@
+#include "win32/win32_types.hpp"
+#include "audio/wasapi_sdl.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <cstdlib>
+#include <cstring>
+#include <sys/random.h>
+#include <vector>
+
+namespace urn::win32 {
+
+namespace {
+
+struct GUID {
+  uint32_t Data1;
+  uint16_t Data2;
+  uint16_t Data3;
+  uint8_t  Data4[8];
+};
+
+bool guid_eq(const GUID* a, uint32_t d1, uint16_t d2, uint16_t d3) {
+  return a && a->Data1 == d1 && a->Data2 == d2 && a->Data3 == d3;
+}
+
+URN_MS_ABI LPVOID ole_CoTaskMemAlloc(SIZE_T cb) {
+  return std::malloc(cb ? cb : 1);
+}
+
+URN_MS_ABI void ole_CoTaskMemFree(LPVOID pv) {
+  std::free(pv);
+}
+
+URN_MS_ABI LONG ole_CoInitializeEx(LPVOID, DWORD) { return 0; } // S_OK
+URN_MS_ABI LONG ole_CoInitialize(LPVOID)          { return 0; }
+URN_MS_ABI void ole_CoUninitialize()              {}
+
+URN_MS_ABI LONG ole_CoGetContextToken(ULONG_PTR* pToken) {
+  if (pToken) *pToken = 0x1;
+  return 0; // S_OK
+}
+
+URN_MS_ABI LONG ole_CoGetApartmentType(int32_t* pAptType, int32_t* pAptQual) {
+  if (pAptType) *pAptType = 1; // APTTYPE_MTA
+  if (pAptQual) *pAptQual = 0; // APTTYPEQUALIFIER_NONE
+  return 0; // S_OK
+}
+
+URN_MS_ABI LONG ole_CoCreateInstance(const GUID* clsid, void* /*outer*/, DWORD /*clsctx*/,
+                                     const GUID* riid, void** ppv) {
+  if (ppv) *ppv = nullptr;
+  if (audio::try_create_wasapi_instance(clsid, riid, ppv)) {
+    return 0; // S_OK
+  }
+  if (clsid && riid) {
+    URN_INFO("com", "CoCreateInstance(CLSID={%08x-%04x-%04x-...}, IID={%08x-%04x-%04x-...}) -> REGDB_E_CLASSNOTREG",
+             clsid->Data1, clsid->Data2, clsid->Data3, riid->Data1, riid->Data2, riid->Data3);
+  }
+  return static_cast<LONG>(0x80040154u); // REGDB_E_CLASSNOTREG
+}
+
+URN_MS_ABI LONG ole_PropVariantClear(void* pv) {
+  if (pv) std::memset(pv, 0, 24);
+  return 0;
+}
+
+URN_MS_ABI LONG ole_CoCreateGuid(GUID* out) {
+  if (!out) return static_cast<LONG>(0x80070057u);
+  if (getrandom(out, sizeof(GUID), 0) != sizeof(GUID)) {
+    std::memset(out, 0x42, sizeof(GUID));
+  }
+  out->Data3 = (out->Data3 & 0x0FFFu) | 0x4000u;
+  out->Data4[0] = (out->Data4[0] & 0x3Fu) | 0x80u;
+  return 0;
+}
+
+// Parses a Windows command line into a single LocalAlloc-compatible contiguous block:
+//   [LPWSTR argv[argc + 1]] [char16_t strings...]
+URN_MS_ABI LPWSTR* shell_CommandLineToArgvW(LPCWSTR lpCmdLine, int32_t* pNumArgs) {
+  std::u16string cmd = lpCmdLine ? std::u16string(lpCmdLine, w16len(lpCmdLine)) : u"C:\\Game\\Game.exe";
+  std::vector<std::u16string> args;
+
+  size_t i = 0;
+  while (i < cmd.size()) {
+    while (i < cmd.size() && (cmd[i] == u' ' || cmd[i] == u'\t')) ++i;
+    if (i >= cmd.size()) break;
+    std::u16string tok;
+    bool in_quotes = false;
+    while (i < cmd.size()) {
+      char16_t c = cmd[i];
+      if (c == u'"') {
+        in_quotes = !in_quotes;
+        ++i;
+      } else if (!in_quotes && (c == u' ' || c == u'\t')) {
+        break;
+      } else {
+        tok.push_back(c);
+        ++i;
+      }
+    }
+    args.push_back(std::move(tok));
+  }
+  if (args.empty()) args.push_back(u"C:\\Game\\Game.exe");
+
+  size_t ptr_bytes = (args.size() + 1) * sizeof(LPWSTR);
+  size_t str_chars = 0;
+  for (const auto& a : args) str_chars += a.size() + 1;
+  uint8_t* block = static_cast<uint8_t*>(std::calloc(1, ptr_bytes + str_chars * sizeof(char16_t)));
+  auto** argv = reinterpret_cast<LPWSTR*>(block);
+  auto* dst = reinterpret_cast<char16_t*>(block + ptr_bytes);
+
+  for (size_t k = 0; k < args.size(); ++k) {
+    argv[k] = dst;
+    std::memcpy(dst, args[k].data(), args[k].size() * sizeof(char16_t));
+    dst[args[k].size()] = 0;
+    dst += args[k].size() + 1;
+  }
+  argv[args.size()] = nullptr;
+
+  if (pNumArgs) *pNumArgs = static_cast<int32_t>(args.size());
+  return argv;
+}
+
+URN_MS_ABI LONG shell_SHGetKnownFolderPath(const GUID* rfid, DWORD /*flags*/, HANDLE /*tok*/, LPWSTR* ppszPath) {
+  if (!ppszPath) return static_cast<LONG>(0x80070057u);
+  std::string win_path = "C:\\Users\\urn\\AppData\\LocalLow";
+  // FOLDERID_LocalAppDataLow = {A520A1A4-1780-4FF6-BD18-167343C5AF16}
+  // FOLDERID_LocalAppData    = {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}
+  // FOLDERID_RoamingAppData  = {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}
+  // FOLDERID_Documents       = {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+  if (guid_eq(rfid, 0xA520A1A4, 0x1780, 0x4FF6)) {
+    win_path = "C:\\Users\\urn\\AppData\\LocalLow";
+  } else if (guid_eq(rfid, 0xF1B32785, 0x6FBA, 0x4FCF)) {
+    win_path = "C:\\Users\\urn\\AppData\\Local";
+  } else if (guid_eq(rfid, 0x3EB685DB, 0x65F9, 0x4CF6)) {
+    win_path = "C:\\Users\\urn\\AppData\\Roaming";
+  } else if (guid_eq(rfid, 0xFDD39AD0, 0x238F, 0x46AF)) {
+    win_path = "C:\\Users\\urn\\Documents";
+  } else if (guid_eq(rfid, 0xFD228CB7, 0xAE11, 0x4AE3)) { // FOLDERID_Fonts
+    win_path = "C:\\Windows\\Fonts";
+  }
+  std::u16string w = utf::utf8_to_utf16(win_path);
+  auto* out = static_cast<LPWSTR>(ole_CoTaskMemAlloc((w.size() + 1) * sizeof(char16_t)));
+  std::memcpy(out, w.data(), w.size() * sizeof(char16_t));
+  out[w.size()] = 0;
+  *ppszPath = out;
+  return 0; // S_OK
+}
+
+URN_MS_ABI LONG shell_SHGetFolderPathW(HANDLE /*hwnd*/, int32_t csidl, HANDLE /*tok*/, DWORD /*flags*/, LPWSTR pszPath) {
+  if (!pszPath) return static_cast<LONG>(0x80070057u);
+  std::string win_path = "C:\\Users\\urn\\AppData\\Local";
+  int32_t id = csidl & 0xFF;
+  if (id == 0x05) win_path = "C:\\Users\\urn\\Documents";       // CSIDL_PERSONAL
+  else if (id == 0x14) win_path = "C:\\Windows\\Fonts";         // CSIDL_FONTS
+  else if (id == 0x1A) win_path = "C:\\Users\\urn\\AppData\\Roaming"; // CSIDL_APPDATA
+  else if (id == 0x1C) win_path = "C:\\Users\\urn\\AppData\\Local";   // CSIDL_LOCAL_APPDATA
+  std::u16string w = utf::utf8_to_utf16(win_path);
+  std::memcpy(pszPath, w.data(), w.size() * sizeof(char16_t));
+  pszPath[w.size()] = 0;
+  return 0;
+}
+
+} // namespace
+
+void register_shell_ole_apis(Runtime& rt) {
+  rt.register_api("shell32.dll", "CommandLineToArgvW",   reinterpret_cast<void*>(&shell_CommandLineToArgvW));
+  rt.register_api("shell32.dll", "SHGetKnownFolderPath", reinterpret_cast<void*>(&shell_SHGetKnownFolderPath));
+  rt.register_api("shell32.dll", "SHGetFolderPathW",     reinterpret_cast<void*>(&shell_SHGetFolderPathW));
+
+  rt.register_api("ole32.dll",   "CoInitializeEx",       reinterpret_cast<void*>(&ole_CoInitializeEx));
+  rt.register_api("ole32.dll",   "CoInitialize",         reinterpret_cast<void*>(&ole_CoInitialize));
+  rt.register_api("ole32.dll",   "CoUninitialize",       reinterpret_cast<void*>(&ole_CoUninitialize));
+  rt.register_api("ole32.dll",   "CoTaskMemAlloc",       reinterpret_cast<void*>(&ole_CoTaskMemAlloc));
+  rt.register_api("ole32.dll",   "CoTaskMemFree",        reinterpret_cast<void*>(&ole_CoTaskMemFree));
+  rt.register_api("ole32.dll",   "CoCreateGuid",         reinterpret_cast<void*>(&ole_CoCreateGuid));
+  rt.register_api("ole32.dll",   "CoCreateInstance",     reinterpret_cast<void*>(&ole_CoCreateInstance));
+  rt.register_api("ole32.dll",   "PropVariantClear",     reinterpret_cast<void*>(&ole_PropVariantClear));
+  rt.register_api("ole32.dll",   "CoGetContextToken",    reinterpret_cast<void*>(&ole_CoGetContextToken));
+  rt.register_api("ole32.dll",   "CoGetApartmentType",   reinterpret_cast<void*>(&ole_CoGetApartmentType));
+}
+
+} // namespace urn::win32

@@ -1,0 +1,123 @@
+#pragma once
+
+#include "cpu/win64_ctx.hpp"
+#include "pe/pe_loader.hpp"
+#include "vfs/vfs.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace urn::win32 {
+
+enum class StubBehavior : uint8_t {
+  AbortOnCall = 0, // Logs [UNIMPLEMENTED] with caller RIP + args and exits cleanly
+  ReturnZero  = 1, // Logs [STUB->0] once and returns 0
+  ReturnOne   = 2, // Logs [STUB->1] once and returns 1
+};
+
+struct StubRecord {
+  std::string dll_name;
+  std::string func_name;
+  StubBehavior behavior = StubBehavior::AbortOnCall;
+  uint32_t call_count = 0;
+};
+
+class Runtime {
+public:
+  static Runtime& instance();
+
+  vfs::VirtualFilesystem vfs;
+
+  void init(const std::filesystem::path& game_dir,
+            const std::filesystem::path& save_dir,
+            const std::string& company,
+            const std::string& product,
+            const std::filesystem::path& main_exe_path);
+
+  // Registers a host C++ `ms_abi` Win32 API implementation for `<dll_lower>!<func_name>`.
+  void register_api(std::string_view dll_name, std::string_view func_name, void* fn_ptr);
+
+  // Registers a safe non-fatal stub policy for harmless telemetry/desktop-only APIs.
+  void register_soft_stub(std::string_view dll_name,
+                          std::string_view func_name,
+                          StubBehavior behavior);
+
+  // Loads (or returns already-loaded) PE module or synthetic OS DLL.
+  // If `run_dll_main` is true, initializes static TLS and runs DllMain(DLL_PROCESS_ATTACH).
+  pe::LoadedModule* load_module(std::string_view name_or_path, bool run_dll_main = true);
+
+  pe::LoadedModule* find_loaded_module(std::string_view name_or_path);
+  pe::LoadedModule* find_module_by_handle(void* hmodule);
+  pe::LoadedModule* find_module_containing_address(uint64_t addr);
+
+  // Resolves an export from a module (or synthesizes a diagnostic stub if `allow_stub` is true).
+  void* get_proc_address(pe::LoadedModule* mod,
+                         std::string_view func_name,
+                         uint16_t ordinal = 0,
+                         bool by_ordinal = false,
+                         bool allow_stub = false);
+
+  // Allocates & initializes per-thread static `.tls` blocks for all loaded PE modules
+  // into `teb->ThreadLocalStoragePointer`.
+  void init_thread_static_tls(cpu::Win64TEB* teb);
+
+  // Formats an address as "<Module>+0xRVA" if inside a loaded PE image.
+  std::string format_guest_address(uint64_t addr);
+  std::vector<std::string> format_loaded_modules();
+
+  const std::string& cmdline_utf8() const { return cmdline_utf8_; }
+  const std::u16string& cmdline_utf16() const { return cmdline_utf16_; }
+  pe::LoadedModule* main_module() const { return main_module_; }
+
+  // Invoked by generated assembly trampolines when an unimplemented Win32 API is called!
+  uint64_t handle_stub_call(uint32_t stub_id,
+                            uint64_t ret_rip,
+                            uint64_t rcx,
+                            uint64_t rdx,
+                            uint64_t r8,
+                            uint64_t r9);
+
+private:
+  Runtime() = default;
+
+  std::string normalize_dll_key(std::string_view raw_name) const;
+  pe::LoadedModule* ensure_synthetic_dll(const std::string& dll_lower);
+  void* create_stub_trampoline(const std::string& dll_lower,
+                               const std::string& func_name,
+                               StubBehavior behavior);
+  bool initialize_module_tls_and_entry(pe::LoadedModule* mod);
+
+  std::recursive_mutex mtx_;
+  std::vector<std::unique_ptr<pe::LoadedModule>> modules_;
+  std::unordered_map<std::string, pe::LoadedModule*> modules_by_name_;
+  std::unordered_map<void*, pe::LoadedModule*> modules_by_base_;
+
+  // Registered host Win32 APIs: dll_lower -> (func_name -> fn_ptr)
+  std::unordered_map<std::string, std::unordered_map<std::string, void*>> api_table_;
+  std::unordered_map<std::string, std::unordered_map<std::string, StubBehavior>> soft_stubs_;
+
+  // Executable trampoline arena for synthesized stubs
+  uint8_t* stub_exec_page_ = nullptr;
+  size_t   stub_exec_capacity_ = 0;
+  size_t   stub_exec_used_ = 0;
+  std::vector<StubRecord> stub_records_;
+  std::unordered_map<std::string, void*> stub_cache_;
+
+  uint32_t next_tls_slot_ = 0;
+  pe::LoadedModule* main_module_ = nullptr;
+
+  std::string cmdline_utf8_;
+  std::u16string cmdline_utf16_;
+};
+
+// Built-in subsystem registrars
+void register_kernel32_apis(Runtime& rt);
+void register_misc_apis(Runtime& rt);
+
+} // namespace urn::win32

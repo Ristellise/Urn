@@ -1,0 +1,833 @@
+#include "win32/user32_win.hpp"
+#include "win32/input_sdl.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <SDL3/SDL.h>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+
+namespace urn::win32 {
+
+namespace {
+
+constexpr int32_t kDefaultWidth  = 1280;
+constexpr int32_t kDefaultHeight = 720;
+
+struct POINT { LONG x; LONG y; };
+struct RECT  { LONG left; LONG top; LONG right; LONG bottom; };
+
+struct MSG {
+  HANDLE   hwnd;
+  DWORD    message;
+  uint64_t wParam;
+  int64_t  lParam;
+  DWORD    time;
+  POINT    pt;
+};
+
+struct WNDCLASSEXW {
+  DWORD   cbSize;
+  DWORD   style;
+  void*   lpfnWndProc;
+  int32_t cbClsExtra;
+  int32_t cbWndExtra;
+  HANDLE  hInstance;
+  HANDLE  hIcon;
+  HANDLE  hCursor;
+  HANDLE  hbrBackground;
+  LPCWSTR lpszMenuName;
+  LPCWSTR lpszClassName;
+  HANDLE  hIconSm;
+};
+
+struct MONITORINFOEXW {
+  DWORD    cbSize;
+  RECT     rcMonitor;
+  RECT     rcWork;
+  DWORD    dwFlags;
+  char16_t szDevice[32];
+};
+
+using WndProcFn = int64_t (URN_MS_ABI *)(HANDLE hwnd, DWORD msg, uint64_t wParam, int64_t lParam);
+using MonitorEnumProcFn = BOOL (URN_MS_ABI *)(HANDLE hMon, HANDLE hDC, RECT* lprc, int64_t lParam);
+
+struct WinClass {
+  std::string name;
+  WndProcFn wndproc = nullptr;
+};
+
+struct WinObj {
+  SDL_Window* sdl_win = nullptr;
+  WndProcFn wndproc = nullptr;
+  int32_t width = kDefaultWidth;
+  int32_t height = kDefaultHeight;
+  DWORD style = 0;
+  DWORD ex_style = 0;
+  int64_t user_data = 0;
+  bool visible = false;
+  std::string title;
+};
+
+std::mutex g_u32_mtx;
+bool g_sdl_inited = false;
+std::unordered_map<std::string, WinClass> g_classes;
+std::unordered_map<HANDLE, WinObj*> g_windows;
+WinObj* g_primary_win = nullptr;
+int32_t g_swapchain_w = 0;
+int32_t g_swapchain_h = 0;
+int32_t g_cursor_show_count = 0;
+bool    g_cursor_clipped = false;
+std::deque<MSG> g_msg_queue;
+
+void update_sdl_mouse_grab_locked() {
+  if (!g_primary_win || !g_primary_win->sdl_win) return;
+  bool want_relative = (g_cursor_show_count < 0) || g_cursor_clipped;
+  SDL_SetWindowRelativeMouseMode(g_primary_win->sdl_win, want_relative);
+  if (g_cursor_show_count < 0) SDL_HideCursor();
+  else SDL_ShowCursor();
+}
+const HANDLE kPrimaryMonitor = reinterpret_cast<HANDLE>(0x4D4F4E31ULL);
+
+void ensure_sdl() {
+  if (g_sdl_inited) return;
+  g_sdl_inited = true;
+  SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+    URN_WARN("user32", "SDL_Init warning: %s", SDL_GetError());
+  }
+}
+
+URN_MS_ABI int32_t u32_GetSystemMetrics(int32_t idx) {
+  switch (idx) {
+    case 0:  return 1920; // SM_CXSCREEN
+    case 1:  return 1080; // SM_CYSCREEN
+    case 76: return 0;    // SM_XVIRTUALSCREEN
+    case 77: return 0;    // SM_YVIRTUALSCREEN
+    case 78: return 1920; // SM_CXVIRTUALSCREEN
+    case 79: return 1080; // SM_CYVIRTUALSCREEN
+    case 80: return 1;    // SM_CMONITORS
+    default: return 0;
+  }
+}
+
+URN_MS_ABI WORD u32_RegisterClassExW(const WNDCLASSEXW* wc) {
+  if (!wc || !wc->lpszClassName) return 0;
+  std::string cname = utf::ascii_lower(
+      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  g_classes[cname] = WinClass{cname, reinterpret_cast<WndProcFn>(wc->lpfnWndProc)};
+  return static_cast<WORD>(g_classes.size() + 0xC000);
+}
+
+URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR, HANDLE) { return 1; }
+
+URN_MS_ABI int64_t u32_DefWindowProcW(HANDLE, DWORD msg, uint64_t, int64_t) {
+  if (msg == 0x0081 || msg == 0x0001) return 1; // WM_NCCREATE / WM_CREATE
+  return 0;
+}
+
+URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title, DWORD style,
+                                      int32_t /*x*/, int32_t /*y*/, int32_t w, int32_t h,
+                                      HANDLE /*parent*/, HANDLE /*menu*/, HANDLE /*inst*/, LPVOID /*param*/) {
+  ensure_sdl();
+  std::string cname = cls ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(cls, w16len(cls)))) : "";
+  std::string tstr  = title ? utf::utf16_to_utf8(std::u16string_view(title, w16len(title))) : "Urn";
+
+  int32_t win_w = (w > 0 && w < 8192) ? w : kDefaultWidth;
+  int32_t win_h = (h > 0 && h < 8192) ? h : kDefaultHeight;
+
+  auto* obj = new WinObj();
+  obj->width = win_w;
+  obj->height = win_h;
+  obj->style = style;
+  obj->ex_style = ex_style;
+  obj->title = tstr;
+
+  {
+    std::lock_guard<std::mutex> lock(g_u32_mtx);
+    if (auto it = g_classes.find(cname); it != g_classes.end()) {
+      obj->wndproc = it->second.wndproc;
+    }
+    // Create a real Vulkan-capable SDL3 window for the main Unity game window
+    URN_INFO("user32", "CreateWindowExW class='%s' title='%s' size=%dx%d style=0x%x",
+             cname.c_str(), tstr.c_str(), win_w, win_h, style);
+    if (!g_primary_win && (cname.find("unity") != std::string::npos || win_w >= 320)) {
+      obj->sdl_win = SDL_CreateWindow(tstr.c_str(), win_w, win_h,
+                                      SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+      if (obj->sdl_win) {
+        URN_INFO("user32", "Created SDL3 Vulkan window '%s' (%dx%d) hwnd=%p",
+                 tstr.c_str(), win_w, win_h, static_cast<void*>(obj));
+      } else {
+        URN_WARN("user32", "SDL_CreateWindow failed (%s), continuing headless", SDL_GetError());
+      }
+      g_primary_win = obj;
+    }
+    g_windows[obj] = obj;
+  }
+
+  if (obj->wndproc) {
+    obj->wndproc(obj, 0x0001 /*WM_CREATE*/, 0, 0);
+  }
+  return obj;
+}
+
+URN_MS_ABI BOOL u32_DestroyWindow(HANDLE hwnd) {
+  bool was_primary = false;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_mtx);
+    auto it = g_windows.find(hwnd);
+    if (it == g_windows.end()) return 1;
+    was_primary = (g_primary_win == it->second);
+    URN_INFO("user32", "DestroyWindow(hwnd=%p, primary=%d)", hwnd, was_primary ? 1 : 0);
+    if (it->second->sdl_win) SDL_DestroyWindow(it->second->sdl_win);
+    if (was_primary) g_primary_win = nullptr;
+    delete it->second;
+    g_windows.erase(it);
+  }
+  if (was_primary) {
+    // Watchdog: Unity has already saved & destroyed its main window. If a background thread
+    // stalls il2cpp_shutdown() for >1.5s, exit cleanly with status 0 instead of hanging!
+    std::thread([]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+      URN_INFO("user32", "Clean shutdown complete (exiting process)");
+      std::_Exit(0);
+    }).detach();
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_ShowWindow(HANDLE hwnd, int32_t cmd) {
+  URN_INFO("user32", "ShowWindow(hwnd=%p, cmd=%d)", hwnd, cmd);
+  bool gained_focus = false;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_mtx);
+    if (auto it = g_windows.find(hwnd); it != g_windows.end()) {
+      bool was_vis = it->second->visible;
+      it->second->visible = (cmd != 0);
+      if (it->second->sdl_win) {
+        if (cmd == 0) SDL_HideWindow(it->second->sdl_win);
+        else SDL_ShowWindow(it->second->sdl_win);
+      }
+      if (!was_vis && cmd != 0 && it->second == g_primary_win) {
+        gained_focus = true;
+        DWORD ts = static_cast<DWORD>(SDL_GetTicks());
+        g_msg_queue.push_back(MSG{hwnd, 0x001C /*WM_ACTIVATEAPP*/, 1, 0, ts, {0, 0}});
+        g_msg_queue.push_back(MSG{hwnd, 0x0006 /*WM_ACTIVATE*/, 1, 0, ts, {0, 0}});
+        g_msg_queue.push_back(MSG{hwnd, 0x0007 /*WM_SETFOCUS*/, 0, 0, ts, {0, 0}});
+      }
+    }
+  }
+  (void)gained_focus;
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_UpdateWindow(HANDLE) { return 1; }
+URN_MS_ABI BOOL u32_IsWindow(HANDLE hwnd) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  return g_windows.contains(hwnd) ? 1 : 0;
+}
+URN_MS_ABI BOOL u32_IsWindowVisible(HANDLE hwnd) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  return (it != g_windows.end() && it->second->visible) ? 1 : 0;
+}
+URN_MS_ABI BOOL u32_IsIconic(HANDLE) { return 0; }
+URN_MS_ABI BOOL u32_SetForegroundWindow(HANDLE) { return 1; }
+URN_MS_ABI HANDLE u32_GetForegroundWindow() { return g_primary_win; }
+URN_MS_ABI HANDLE u32_GetActiveWindow()     { return g_primary_win; }
+URN_MS_ABI HANDLE u32_GetFocus()            { return g_primary_win; }
+URN_MS_ABI HANDLE u32_SetFocus(HANDLE h)    { return h; }
+
+URN_MS_ABI BOOL u32_GetClientRect(HANDLE hwnd, RECT* rc) {
+  if (!rc) return 0;
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  rc->left = 0; rc->top = 0;
+  if (it != g_windows.end()) {
+    if (it->second == g_primary_win && g_swapchain_w > 0 && g_swapchain_h > 0) {
+      rc->right  = g_swapchain_w;
+      rc->bottom = g_swapchain_h;
+    } else {
+      rc->right  = it->second->width;
+      rc->bottom = it->second->height;
+    }
+  } else {
+    rc->right  = kDefaultWidth;
+    rc->bottom = kDefaultHeight;
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_GetWindowRect(HANDLE hwnd, RECT* rc) { return u32_GetClientRect(hwnd, rc); }
+
+URN_MS_ABI BOOL u32_AdjustWindowRectEx(RECT*, DWORD, BOOL, DWORD) { return 1; }
+
+URN_MS_ABI BOOL u32_SetWindowPos(HANDLE hwnd, HANDLE, int32_t, int32_t, int32_t cx, int32_t cy, DWORD flags) {
+  URN_INFO("user32", "SetWindowPos(hwnd=%p, cx=%d, cy=%d, flags=0x%x)", hwnd, cx, cy, flags);
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  if (it != g_windows.end() && !(flags & 0x0001) && cx > 0 && cy > 0) {
+    it->second->width = cx;
+    it->second->height = cy;
+    if (it->second->sdl_win) SDL_SetWindowSize(it->second->sdl_win, cx, cy);
+  }
+  return 1;
+}
+
+URN_MS_ABI int64_t u32_GetWindowLongPtrW(HANDLE hwnd, int32_t idx) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  if (it == g_windows.end()) return 0;
+  if (idx == -16) return it->second->style;
+  if (idx == -20) return it->second->ex_style;
+  if (idx == -21) return it->second->user_data;
+  if (idx == -4)  return reinterpret_cast<int64_t>(it->second->wndproc);
+  return 0;
+}
+
+URN_MS_ABI int64_t u32_SetWindowLongPtrW(HANDLE hwnd, int32_t idx, int64_t val) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  if (it == g_windows.end()) return 0;
+  int64_t prev = 0;
+  if (idx == -16) { prev = it->second->style; it->second->style = static_cast<DWORD>(val); }
+  else if (idx == -20) { prev = it->second->ex_style; it->second->ex_style = static_cast<DWORD>(val); }
+  else if (idx == -21) { prev = it->second->user_data; it->second->user_data = val; }
+  else if (idx == -4)  { prev = reinterpret_cast<int64_t>(it->second->wndproc); it->second->wndproc = reinterpret_cast<WndProcFn>(val); }
+  return prev;
+}
+
+URN_MS_ABI BOOL u32_EnumDisplayMonitors(HANDLE /*hdc*/, const RECT*, void* cb, int64_t lParam) {
+  if (!cb) return 1;
+  RECT rc{0, 0, 1920, 1080};
+  reinterpret_cast<MonitorEnumProcFn>(cb)(kPrimaryMonitor, nullptr, &rc, lParam);
+  return 1;
+}
+
+URN_MS_ABI HANDLE u32_MonitorFromWindow(HANDLE, DWORD) { return kPrimaryMonitor; }
+URN_MS_ABI HANDLE u32_MonitorFromPoint(POINT, DWORD)   { return kPrimaryMonitor; }
+URN_MS_ABI HANDLE u32_MonitorFromRect(const RECT*, DWORD) { return kPrimaryMonitor; }
+
+struct MONITORINFOEXA {
+  DWORD cbSize;
+  RECT  rcMonitor;
+  RECT  rcWork;
+  DWORD dwFlags;
+  char  szDevice[32];
+};
+
+URN_MS_ABI BOOL u32_GetMonitorInfoA(HANDLE, MONITORINFOEXA* info) {
+  if (!info) return 0;
+  info->rcMonitor = {0, 0, 1920, 1080};
+  info->rcWork    = {0, 0, 1920, 1080};
+  info->dwFlags   = 1;
+  if (info->cbSize >= sizeof(MONITORINFOEXA)) {
+    std::strcpy(info->szDevice, "\\\\.\\DISPLAY1");
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_EnumDisplaySettingsA(LPCSTR, DWORD mode_num, void* devmode) {
+  if (mode_num != 0xFFFFFFFFu && mode_num != 0xFFFFFFFEu && mode_num != 0) return 0;
+  if (!devmode) return 0;
+  // DEVMODEA key offsets: dmBitsPerPel@104, dmPelsWidth@108, dmPelsHeight@112, dmDisplayFrequency@120
+  auto* b = static_cast<uint8_t*>(devmode);
+  DWORD bpp = 32, w = 1920, h = 1080, hz = 60;
+  std::memcpy(b + 104, &bpp, 4);
+  std::memcpy(b + 108, &w, 4);
+  std::memcpy(b + 112, &h, 4);
+  std::memcpy(b + 120, &hz, 4);
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_GetMonitorInfoW(HANDLE, MONITORINFOEXW* info) {
+  if (!info) return 0;
+  info->rcMonitor = {0, 0, 1920, 1080};
+  info->rcWork    = {0, 0, 1920, 1080};
+  info->dwFlags   = 1; // MONITORINFOF_PRIMARY
+  if (info->cbSize >= sizeof(MONITORINFOEXW)) {
+    const char16_t dev[] = u"\\\\.\\DISPLAY1";
+    std::memcpy(info->szDevice, dev, sizeof(dev));
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_EnumDisplaySettingsW(LPCWSTR, DWORD mode_num, void* devmode) {
+  if (mode_num != 0xFFFFFFFFu && mode_num != 0xFFFFFFFEu && mode_num != 0) return 0;
+  if (!devmode) return 0;
+  // DEVMODEW key offsets: dmSize@68, dmBitsPerPel@168, dmPelsWidth@172, dmPelsHeight@176, dmDisplayFrequency@184
+  auto* b = static_cast<uint8_t*>(devmode);
+  DWORD bpp = 32, w = 1920, h = 1080, hz = 60;
+  std::memcpy(b + 168, &bpp, 4);
+  std::memcpy(b + 172, &w, 4);
+  std::memcpy(b + 176, &h, 4);
+  std::memcpy(b + 184, &hz, 4);
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_EnumDisplaySettingsExW(LPCWSTR dev, DWORD mode, void* dm, DWORD) {
+  return u32_EnumDisplaySettingsW(dev, mode, dm);
+}
+
+URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_msg) {
+  ensure_sdl();
+  auto& inp = live_input();
+  SDL_Event ev;
+  while (SDL_PollEvent(&ev)) {
+    uint32_t ts = static_cast<uint32_t>(SDL_GetTicks());
+    auto pack_xy = [](int32_t x, int32_t y) -> int64_t {
+      return static_cast<int64_t>((static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF));
+    };
+    auto mouse_wparam = [&]() -> uint64_t {
+      uint64_t wp = 0;
+      if (inp.keys[0x01] & 0x80) wp |= 0x0001; // MK_LBUTTON
+      if (inp.keys[0x02] & 0x80) wp |= 0x0002; // MK_RBUTTON
+      if (inp.keys[0x04] & 0x80) wp |= 0x0010; // MK_MBUTTON
+      return wp;
+    };
+    auto map_sdl_mouse = [&](float mx, float my) -> std::pair<int32_t, int32_t> {
+      float sx = 1.0f, sy = 1.0f;
+      if (g_primary_win && g_primary_win->sdl_win) {
+        int lw = 0, lh = 0;
+        SDL_GetWindowSize(g_primary_win->sdl_win, &lw, &lh);
+        int target_w = (g_swapchain_w > 0) ? g_swapchain_w : g_primary_win->width;
+        int target_h = (g_swapchain_h > 0) ? g_swapchain_h : g_primary_win->height;
+        if (lw > 0 && lh > 0 && target_w > 0 && target_h > 0) {
+          sx = static_cast<float>(target_w) / static_cast<float>(lw);
+          sy = static_cast<float>(target_h) / static_cast<float>(lh);
+        }
+      }
+      return {static_cast<int32_t>(mx * sx), static_cast<int32_t>(my * sy)};
+    };
+    switch (ev.type) {
+      case SDL_EVENT_QUIT:
+      case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        // Send ONLY WM_CLOSE so Unity cleanly shuts down and posts WM_QUIT itself
+        g_msg_queue.push_back(MSG{g_primary_win, 0x0010 /*WM_CLOSE*/, 0, 0, ts, {inp.mouse_x, inp.mouse_y}});
+        break;
+      case SDL_EVENT_MOUSE_MOTION: {
+        auto [x, y] = map_sdl_mouse(ev.motion.x, ev.motion.y);
+        inp.mouse_x = x;
+        inp.mouse_y = y;
+        g_msg_queue.push_back(MSG{g_primary_win, 0x0200 /*WM_MOUSEMOVE*/, mouse_wparam(),
+                                  pack_xy(inp.mouse_x, inp.mouse_y), ts, {inp.mouse_x, inp.mouse_y}});
+        int64_t rseq = push_raw_mouse_event(static_cast<int32_t>(ev.motion.xrel),
+                                            static_cast<int32_t>(ev.motion.yrel), 0, 0);
+        g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        break;
+      }
+      case SDL_EVENT_MOUSE_BUTTON_DOWN:
+      case SDL_EVENT_MOUSE_BUTTON_UP: {
+        bool down = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        auto [x, y] = map_sdl_mouse(ev.button.x, ev.button.y);
+        inp.mouse_x = x;
+        inp.mouse_y = y;
+        DWORD wm = 0;
+        uint8_t vk = 0;
+        uint16_t raw_bf = 0;
+        if (ev.button.button == SDL_BUTTON_LEFT)   { vk = 0x01; wm = down ? 0x0201 : 0x0202; raw_bf = down ? 0x0001 : 0x0002; }
+        if (ev.button.button == SDL_BUTTON_RIGHT)  { vk = 0x02; wm = down ? 0x0204 : 0x0205; raw_bf = down ? 0x0004 : 0x0008; }
+        if (ev.button.button == SDL_BUTTON_MIDDLE) { vk = 0x04; wm = down ? 0x0207 : 0x0208; raw_bf = down ? 0x0010 : 0x0020; }
+        if (vk) inp.keys[vk] = down ? 0x80 : 0x00;
+        if (wm) {
+          g_msg_queue.push_back(MSG{g_primary_win, wm, mouse_wparam(),
+                                    pack_xy(inp.mouse_x, inp.mouse_y), ts, {inp.mouse_x, inp.mouse_y}});
+          int64_t rseq = push_raw_mouse_event(0, 0, raw_bf, 0);
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        }
+        break;
+      }
+      case SDL_EVENT_MOUSE_WHEEL: {
+        int16_t delta = static_cast<int16_t>(ev.wheel.y * 120.0f);
+        uint64_t wp = (static_cast<uint64_t>(static_cast<uint16_t>(delta)) << 16) | mouse_wparam();
+        g_msg_queue.push_back(MSG{g_primary_win, 0x020A /*WM_MOUSEWHEEL*/, wp,
+                                  pack_xy(inp.mouse_x, inp.mouse_y), ts, {inp.mouse_x, inp.mouse_y}});
+        int64_t rseq = push_raw_mouse_event(0, 0, 0x0400 /*RI_MOUSE_WHEEL*/, delta);
+        g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        break;
+      }
+      case SDL_EVENT_KEY_DOWN:
+      case SDL_EVENT_KEY_UP: {
+        bool down = (ev.type == SDL_EVENT_KEY_DOWN);
+        uint8_t vk = sdl_scancode_to_vk(ev.key.scancode);
+        bool is_e0 = false;
+        uint16_t ps2 = sdl_scancode_to_ps2(ev.key.scancode, &is_e0);
+        if (vk) {
+          inp.keys[vk] = down ? 0x80 : 0x00;
+          if (vk == 0xA0 || vk == 0xA1) inp.keys[0x10] = down ? 0x80 : 0x00; // VK_SHIFT
+          if (vk == 0xA2 || vk == 0xA3) inp.keys[0x11] = down ? 0x80 : 0x00; // VK_CONTROL
+          if (vk == 0xA4 || vk == 0xA5) inp.keys[0x12] = down ? 0x80 : 0x00; // VK_MENU
+          int64_t lp = 1 | (static_cast<int64_t>(ps2 & 0xFF) << 16) |
+                       (is_e0 ? (1LL << 24) : 0LL) |
+                       (down ? 0LL : ((1LL << 30) | (1LL << 31)));
+          g_msg_queue.push_back(MSG{g_primary_win, down ? 0x0100u : 0x0101u, vk, lp, ts, {inp.mouse_x, inp.mouse_y}});
+          int64_t rseq = push_raw_key_event(vk, ps2, is_e0, down);
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        }
+        break;
+      }
+      case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        g_msg_queue.push_back(MSG{g_primary_win, 0x001C /*WM_ACTIVATEAPP*/, 1, 0, ts, {0, 0}});
+        g_msg_queue.push_back(MSG{g_primary_win, 0x0006 /*WM_ACTIVATE*/, 1, 0, ts, {0, 0}});
+        g_msg_queue.push_back(MSG{g_primary_win, 0x0007 /*WM_SETFOCUS*/, 0, 0, ts, {0, 0}});
+        break;
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+        g_msg_queue.push_back(MSG{g_primary_win, 0x0008 /*WM_KILLFOCUS*/, 0, 0, ts, {0, 0}});
+        g_msg_queue.push_back(MSG{g_primary_win, 0x0006 /*WM_ACTIVATE*/, 0, 0, ts, {0, 0}});
+        g_msg_queue.push_back(MSG{g_primary_win, 0x001C /*WM_ACTIVATEAPP*/, 0, 0, ts, {0, 0}});
+        break;
+      case SDL_EVENT_WINDOW_RESIZED:
+      case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        // Only notify Unity of resize if the game opted into WS_THICKFRAME (resizable window);
+        // otherwise keep Unity's SwapChain viewport stable and let DXVK + map_sdl_mouse scale cleanly!
+        if (g_primary_win && (g_primary_win->style & 0x00040000u)) {
+          int pw = ev.window.data1, ph = ev.window.data2;
+          if (g_primary_win->sdl_win) {
+            SDL_GetWindowSizeInPixels(g_primary_win->sdl_win, &pw, &ph);
+          }
+          if (pw > 0 && ph > 0) {
+            g_primary_win->width  = pw;
+            g_primary_win->height = ph;
+            g_msg_queue.push_back(MSG{g_primary_win, 0x0005 /*WM_SIZE*/, 0,
+                                      pack_xy(pw, ph), ts, {0, 0}});
+            g_msg_queue.push_back(MSG{g_primary_win, 0x0232 /*WM_EXITSIZEMOVE*/, 0, 0, ts, {0, 0}});
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  if (g_msg_queue.empty()) return 0;
+  if (msg) *msg = g_msg_queue.front();
+  if (remove_msg & 1) g_msg_queue.pop_front();
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_TranslateMessage(const MSG*) { return 1; }
+URN_MS_ABI int64_t u32_DispatchMessageW(const MSG* msg) {
+  if (!msg) return 0;
+  WndProcFn wp = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_mtx);
+    if (auto it = g_windows.find(msg->hwnd); it != g_windows.end()) wp = it->second->wndproc;
+  }
+  return wp ? wp(msg->hwnd, msg->message, msg->wParam, msg->lParam) : 0;
+}
+
+URN_MS_ABI HANDLE u32_LoadCursorW(HANDLE, LPCWSTR) { return reinterpret_cast<HANDLE>(0x3001); }
+URN_MS_ABI HANDLE u32_LoadCursorA(HANDLE, LPCSTR)  { return reinterpret_cast<HANDLE>(0x3001); }
+URN_MS_ABI HANDLE u32_LoadIconW(HANDLE, LPCWSTR)   { return reinterpret_cast<HANDLE>(0x3002); }
+URN_MS_ABI HANDLE u32_LoadIconA(HANDLE, LPCSTR)    { return reinterpret_cast<HANDLE>(0x3002); }
+URN_MS_ABI HANDLE u32_LoadImageW(HANDLE, LPCWSTR, DWORD, int32_t, int32_t, DWORD) { return reinterpret_cast<HANDLE>(0x3003); }
+URN_MS_ABI HANDLE u32_SetCursor(HANDLE h)          { return h; }
+URN_MS_ABI int32_t u32_ShowCursor(BOOL bShow) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  g_cursor_show_count += bShow ? 1 : -1;
+  update_sdl_mouse_grab_locked();
+  return g_cursor_show_count;
+}
+URN_MS_ABI HANDLE u32_GetDC(HANDLE)                { return reinterpret_cast<HANDLE>(0xDC01); }
+URN_MS_ABI int32_t u32_ReleaseDC(HANDLE, HANDLE)   { return 1; }
+URN_MS_ABI HANDLE u32_GetDesktopWindow()           { return reinterpret_cast<HANDLE>(0xDE50); }
+URN_MS_ABI BOOL u32_SetWindowTextW(HANDLE hwnd, LPCWSTR title) {
+  if (!title) return 1;
+  std::string t = utf::utf16_to_utf8(std::u16string_view(title, w16len(title)));
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  if (auto it = g_windows.find(hwnd); it != g_windows.end()) {
+    it->second->title = t;
+    if (it->second->sdl_win) SDL_SetWindowTitle(it->second->sdl_win, t.c_str());
+  }
+  return 1;
+}
+URN_MS_ABI DWORD u32_GetWindowThreadProcessId(HANDLE, DWORD* pid_out) {
+  if (pid_out) *pid_out = static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueProcess);
+  return static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueThread);
+}
+URN_MS_ABI int64_t u32_SendMessageW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
+  WndProcFn wproc = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_mtx);
+    if (auto it = g_windows.find(hwnd); it != g_windows.end()) wproc = it->second->wndproc;
+  }
+  return wproc ? wproc(hwnd, msg, wp, lp) : 0;
+}
+URN_MS_ABI BOOL u32_PostMessageW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
+  {
+    std::lock_guard<std::mutex> lock(g_u32_mtx);
+    g_msg_queue.push_back(MSG{hwnd, msg, wp, lp, 0, {0, 0}});
+  }
+  if (msg == 0x0010 /*WM_CLOSE*/ || msg == 0x0012 /*WM_QUIT*/) {
+    static bool s_close_wd = false;
+    if (!s_close_wd) {
+      s_close_wd = true;
+      std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        URN_INFO("user32", "Window close shutdown complete (exiting cleanly)");
+        std::_Exit(0);
+      }).detach();
+    }
+  }
+  return 1;
+}
+URN_MS_ABI void u32_PostQuitMessage(int32_t code) {
+  u32_PostMessageW(g_primary_win, 0x0012 /*WM_QUIT*/, static_cast<uint64_t>(code), 0);
+  static bool s_watchdog = false;
+  if (!s_watchdog) {
+    s_watchdog = true;
+    std::thread([code]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+      URN_INFO("user32", "PostQuitMessage(%d) shutdown complete (exiting process)", code);
+      std::_Exit(code);
+    }).detach();
+  }
+}
+URN_MS_ABI ULONG_PTR u32_SetTimer(HANDLE, ULONG_PTR id, DWORD, void*) { return id ? id : 1; }
+URN_MS_ABI BOOL u32_KillTimer(HANDLE, ULONG_PTR) { return 1; }
+URN_MS_ABI BOOL u32_ClipCursor(const RECT* rc) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  if (!rc) {
+    g_cursor_clipped = false;
+  } else {
+    int32_t w = rc->right - rc->left;
+    int32_t h = rc->bottom - rc->top;
+    // Unity locks the cursor by clipping to a tiny center rect or while cursor is hidden
+    g_cursor_clipped = (w <= 32 && h <= 32) || (g_cursor_show_count < 0);
+  }
+  update_sdl_mouse_grab_locked();
+  return 1;
+}
+URN_MS_ABI HANDLE u32_SetCapture(HANDLE h) { return h; }
+URN_MS_ABI BOOL u32_ReleaseCapture() { return 1; }
+URN_MS_ABI HANDLE u32_GetParent(HANDLE) { return nullptr; }
+URN_MS_ABI HANDLE u32_GetAncestor(HANDLE h, DWORD) { return h; }
+URN_MS_ABI BOOL   u32_IsChild(HANDLE, HANDLE) { return 0; }
+URN_MS_ABI BOOL   u32_EnableWindow(HANDLE, BOOL) { return 1; }
+URN_MS_ABI BOOL   u32_InvalidateRect(HANDLE, const RECT*, BOOL) { return 1; }
+URN_MS_ABI BOOL   u32_RedrawWindow(HANDLE, const RECT*, HANDLE, DWORD) { return 1; }
+URN_MS_ABI BOOL   u32_MoveWindow(HANDLE h, int32_t x, int32_t y, int32_t w, int32_t hgt, BOOL) {
+  return u32_SetWindowPos(h, nullptr, x, y, w, hgt, 0);
+}
+URN_MS_ABI BOOL   u32_GetWindowPlacement(HANDLE, void* wp) {
+  if (wp) std::memset(wp, 0, 44);
+  return 1;
+}
+URN_MS_ABI BOOL   u32_SetWindowPlacement(HANDLE, const void*) { return 1; }
+URN_MS_ABI BOOL   u32_RegisterTouchWindow(HANDLE, ULONG) { return 1; }
+URN_MS_ABI BOOL   u32_UnregisterTouchWindow(HANDLE) { return 1; }
+URN_MS_ABI DWORD   u32_GetMessagePos()  { return 0; }
+URN_MS_ABI LONG    u32_GetMessageTime() { return static_cast<LONG>(SDL_GetTicks()); }
+URN_MS_ABI int64_t u32_GetMessageExtraInfo() { return 0; }
+URN_MS_ABI DWORD   u32_GetDpiForWindow(HANDLE) { return 96; }
+URN_MS_ABI int32_t u32_GetSystemMetricsForDpi(int32_t idx, DWORD) { return u32_GetSystemMetrics(idx); }
+URN_MS_ABI BOOL    u32_AdjustWindowRectExForDpi(RECT*, DWORD, BOOL, DWORD, DWORD) { return 1; }
+URN_MS_ABI BOOL    u32_EnableNonClientDpiScaling(HANDLE) { return 1; }
+URN_MS_ABI BOOL    u32_SystemParametersInfoForDpi(DWORD, DWORD, void*, DWORD, DWORD) {
+  return 0;
+}
+URN_MS_ABI BOOL    u32_WaitMessage() { SDL_Delay(1); return 1; }
+
+URN_MS_ABI BOOL u32_SetWindowDisplayAffinity(HANDLE, DWORD) { return 1; }
+URN_MS_ABI HANDLE gdi_GetStockObject(int32_t) { return reinterpret_cast<HANDLE>(0x6D01); }
+URN_MS_ABI BOOL u32_GetCursorPos(POINT* pt) {
+  if (pt) {
+    auto& inp = live_input();
+    pt->x = inp.mouse_x;
+    pt->y = inp.mouse_y;
+  }
+  return 1;
+}
+URN_MS_ABI BOOL u32_SetCursorPos(int32_t x, int32_t y) {
+  auto& inp = live_input();
+  inp.mouse_x = x;
+  inp.mouse_y = y;
+  return 1;
+}
+URN_MS_ABI BOOL u32_ScreenToClient(HANDLE, POINT*) { return 1; }
+URN_MS_ABI BOOL u32_ClientToScreen(HANDLE, POINT*) { return 1; }
+URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD, DWORD, void*, DWORD) { return 0; }
+URN_MS_ABI int32_t gdi_GetDeviceCaps(HANDLE, int32_t idx) {
+  if (idx == 88 || idx == 90) return 96; // LOGPIXELSX / LOGPIXELSY
+  if (idx == 116) return 60;             // VREFRESH
+  return 32;
+}
+URN_MS_ABI int32_t u32_MessageBoxW(HANDLE, LPCWSTR text, LPCWSTR cap, DWORD) {
+  std::string t = text ? utf::utf16_to_utf8(std::u16string_view(text, w16len(text))) : "";
+  std::string c = cap  ? utf::utf16_to_utf8(std::u16string_view(cap, w16len(cap))) : "";
+  URN_WARN("msgbox", "[%s] %s", c.c_str(), t.c_str());
+  return 1; // IDOK
+}
+
+} // namespace
+
+SDL_Window* get_sdl_window_for_hwnd(HANDLE hwnd) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  if (auto it = g_windows.find(hwnd); it != g_windows.end() && it->second->sdl_win) {
+    return it->second->sdl_win;
+  }
+  return g_primary_win ? g_primary_win->sdl_win : nullptr;
+}
+
+HANDLE get_primary_hwnd() {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  return g_primary_win;
+}
+
+void notify_swapchain_size(int32_t w, int32_t h) {
+  if (w <= 0 || h <= 0) return;
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  g_swapchain_w = w;
+  g_swapchain_h = h;
+}
+
+void inject_mouse_move(int32_t x, int32_t y) {
+  auto& inp = live_input();
+  inp.mouse_x = x;
+  inp.mouse_y = y;
+  int64_t lp = static_cast<int64_t>((static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF));
+  uint64_t wp = ((inp.keys[0x01] & 0x80) ? 1ULL : 0ULL) | ((inp.keys[0x02] & 0x80) ? 2ULL : 0ULL);
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  g_msg_queue.push_back(MSG{g_primary_win, 0x0200 /*WM_MOUSEMOVE*/, wp, lp, static_cast<DWORD>(SDL_GetTicks()), {x, y}});
+}
+
+void inject_mouse_button(int button, bool down) {
+  auto& inp = live_input();
+  DWORD wm = 0;
+  uint8_t vk = 0;
+  if (button == 1)      { vk = 0x01; wm = down ? 0x0201u : 0x0202u; }
+  else if (button == 2) { vk = 0x02; wm = down ? 0x0204u : 0x0205u; }
+  else if (button == 3) { vk = 0x04; wm = down ? 0x0207u : 0x0208u; }
+  if (vk) inp.keys[vk] = down ? 0x80 : 0x00;
+  if (!wm) return;
+  int64_t lp = static_cast<int64_t>((static_cast<uint32_t>(inp.mouse_y & 0xFFFF) << 16) |
+                                    static_cast<uint32_t>(inp.mouse_x & 0xFFFF));
+  uint64_t wp = ((inp.keys[0x01] & 0x80) ? 1ULL : 0ULL) | ((inp.keys[0x02] & 0x80) ? 2ULL : 0ULL);
+  uint16_t raw_bf = 0;
+  if (button == 1)      raw_bf = down ? 0x0001u : 0x0002u;
+  else if (button == 2) raw_bf = down ? 0x0004u : 0x0008u;
+  else if (button == 3) raw_bf = down ? 0x0010u : 0x0020u;
+  DWORD ts = static_cast<DWORD>(SDL_GetTicks());
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  g_msg_queue.push_back(MSG{g_primary_win, wm, wp, lp, ts, {inp.mouse_x, inp.mouse_y}});
+  if (raw_bf) {
+    int64_t rseq = push_raw_mouse_event(0, 0, raw_bf, 0);
+    g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+  }
+}
+
+void inject_key(uint8_t vk, bool down) {
+  auto& inp = live_input();
+  inp.keys[vk] = down ? 0x80 : 0x00;
+  int64_t lp = 1 | (down ? 0LL : ((1LL << 30) | (1LL << 31)));
+  DWORD ts = static_cast<DWORD>(SDL_GetTicks());
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  g_msg_queue.push_back(MSG{g_primary_win, down ? 0x0100u : 0x0101u, vk, lp, ts, {inp.mouse_x, inp.mouse_y}});
+  int64_t rseq = push_raw_key_event(vk, 0, false, down);
+  g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+}
+
+void register_user32_apis(Runtime& rt) {
+  auto reg = [&](const char* name, void* fn) { rt.register_api("user32.dll", name, fn); };
+  reg("GetSystemMetrics",        reinterpret_cast<void*>(&u32_GetSystemMetrics));
+  reg("RegisterClassExW",        reinterpret_cast<void*>(&u32_RegisterClassExW));
+  reg("UnregisterClassW",        reinterpret_cast<void*>(&u32_UnregisterClassW));
+  reg("DefWindowProcW",          reinterpret_cast<void*>(&u32_DefWindowProcW));
+  reg("CreateWindowExW",         reinterpret_cast<void*>(&u32_CreateWindowExW));
+  reg("DestroyWindow",           reinterpret_cast<void*>(&u32_DestroyWindow));
+  reg("ShowWindow",              reinterpret_cast<void*>(&u32_ShowWindow));
+  reg("UpdateWindow",            reinterpret_cast<void*>(&u32_UpdateWindow));
+  reg("IsWindow",                reinterpret_cast<void*>(&u32_IsWindow));
+  reg("IsWindowVisible",         reinterpret_cast<void*>(&u32_IsWindowVisible));
+  reg("IsIconic",                reinterpret_cast<void*>(&u32_IsIconic));
+  reg("SetForegroundWindow",     reinterpret_cast<void*>(&u32_SetForegroundWindow));
+  reg("GetForegroundWindow",     reinterpret_cast<void*>(&u32_GetForegroundWindow));
+  reg("GetActiveWindow",         reinterpret_cast<void*>(&u32_GetActiveWindow));
+  reg("GetFocus",                reinterpret_cast<void*>(&u32_GetFocus));
+  reg("SetFocus",                reinterpret_cast<void*>(&u32_SetFocus));
+  reg("GetClientRect",           reinterpret_cast<void*>(&u32_GetClientRect));
+  reg("GetWindowRect",           reinterpret_cast<void*>(&u32_GetWindowRect));
+  reg("AdjustWindowRectEx",      reinterpret_cast<void*>(&u32_AdjustWindowRectEx));
+  reg("SetWindowPos",            reinterpret_cast<void*>(&u32_SetWindowPos));
+  reg("GetWindowLongPtrW",       reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
+  reg("SetWindowLongPtrW",       reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
+  reg("GetWindowLongPtrA",       reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
+  reg("SetWindowLongPtrA",       reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
+  reg("GetWindowLongW",          reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
+  reg("SetWindowLongW",          reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
+  reg("GetWindowLongA",          reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
+  reg("SetWindowLongA",          reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
+  reg("EnumDisplayMonitors",     reinterpret_cast<void*>(&u32_EnumDisplayMonitors));
+  reg("MonitorFromWindow",       reinterpret_cast<void*>(&u32_MonitorFromWindow));
+  reg("MonitorFromPoint",        reinterpret_cast<void*>(&u32_MonitorFromPoint));
+  reg("MonitorFromRect",         reinterpret_cast<void*>(&u32_MonitorFromRect));
+  reg("GetMonitorInfoW",         reinterpret_cast<void*>(&u32_GetMonitorInfoW));
+  reg("GetMonitorInfoA",         reinterpret_cast<void*>(&u32_GetMonitorInfoA));
+  reg("EnumDisplaySettingsW",    reinterpret_cast<void*>(&u32_EnumDisplaySettingsW));
+  reg("EnumDisplaySettingsExW",  reinterpret_cast<void*>(&u32_EnumDisplaySettingsExW));
+  reg("EnumDisplaySettingsA",    reinterpret_cast<void*>(&u32_EnumDisplaySettingsA));
+  reg("PeekMessageW",            reinterpret_cast<void*>(&u32_PeekMessageW));
+  reg("PeekMessageA",            reinterpret_cast<void*>(&u32_PeekMessageW));
+  reg("TranslateMessage",        reinterpret_cast<void*>(&u32_TranslateMessage));
+  reg("DispatchMessageW",        reinterpret_cast<void*>(&u32_DispatchMessageW));
+  reg("DispatchMessageA",        reinterpret_cast<void*>(&u32_DispatchMessageW));
+  reg("SendMessageA",            reinterpret_cast<void*>(&u32_SendMessageW));
+  reg("PostMessageA",            reinterpret_cast<void*>(&u32_PostMessageW));
+  reg("LoadCursorW",             reinterpret_cast<void*>(&u32_LoadCursorW));
+  reg("LoadCursorA",             reinterpret_cast<void*>(&u32_LoadCursorA));
+  reg("LoadIconW",               reinterpret_cast<void*>(&u32_LoadIconW));
+  reg("LoadIconA",               reinterpret_cast<void*>(&u32_LoadIconA));
+  reg("LoadImageW",              reinterpret_cast<void*>(&u32_LoadImageW));
+  reg("SetCursor",               reinterpret_cast<void*>(&u32_SetCursor));
+  reg("ShowCursor",              reinterpret_cast<void*>(&u32_ShowCursor));
+  reg("GetDC",                   reinterpret_cast<void*>(&u32_GetDC));
+  reg("ReleaseDC",               reinterpret_cast<void*>(&u32_ReleaseDC));
+  reg("GetDesktopWindow",        reinterpret_cast<void*>(&u32_GetDesktopWindow));
+  reg("SetWindowTextW",          reinterpret_cast<void*>(&u32_SetWindowTextW));
+  reg("GetWindowThreadProcessId",reinterpret_cast<void*>(&u32_GetWindowThreadProcessId));
+  reg("SendMessageW",            reinterpret_cast<void*>(&u32_SendMessageW));
+  reg("PostMessageW",            reinterpret_cast<void*>(&u32_PostMessageW));
+  reg("PostQuitMessage",         reinterpret_cast<void*>(&u32_PostQuitMessage));
+  reg("SetTimer",                reinterpret_cast<void*>(&u32_SetTimer));
+  reg("KillTimer",               reinterpret_cast<void*>(&u32_KillTimer));
+  reg("ClipCursor",              reinterpret_cast<void*>(&u32_ClipCursor));
+  reg("SetCapture",              reinterpret_cast<void*>(&u32_SetCapture));
+  reg("ReleaseCapture",          reinterpret_cast<void*>(&u32_ReleaseCapture));
+  reg("SetWindowDisplayAffinity",reinterpret_cast<void*>(&u32_SetWindowDisplayAffinity));
+  reg("GetParent",               reinterpret_cast<void*>(&u32_GetParent));
+  reg("GetAncestor",             reinterpret_cast<void*>(&u32_GetAncestor));
+  reg("IsChild",                 reinterpret_cast<void*>(&u32_IsChild));
+  reg("EnableWindow",            reinterpret_cast<void*>(&u32_EnableWindow));
+  reg("InvalidateRect",          reinterpret_cast<void*>(&u32_InvalidateRect));
+  reg("RedrawWindow",            reinterpret_cast<void*>(&u32_RedrawWindow));
+  reg("MoveWindow",              reinterpret_cast<void*>(&u32_MoveWindow));
+  reg("GetWindowPlacement",      reinterpret_cast<void*>(&u32_GetWindowPlacement));
+  reg("SetWindowPlacement",      reinterpret_cast<void*>(&u32_SetWindowPlacement));
+  reg("RegisterTouchWindow",     reinterpret_cast<void*>(&u32_RegisterTouchWindow));
+  reg("UnregisterTouchWindow",   reinterpret_cast<void*>(&u32_UnregisterTouchWindow));
+  reg("GetMessagePos",           reinterpret_cast<void*>(&u32_GetMessagePos));
+  reg("GetMessageTime",          reinterpret_cast<void*>(&u32_GetMessageTime));
+  reg("GetMessageExtraInfo",     reinterpret_cast<void*>(&u32_GetMessageExtraInfo));
+  reg("WaitMessage",             reinterpret_cast<void*>(&u32_WaitMessage));
+  reg("GetDpiForWindow",         reinterpret_cast<void*>(&u32_GetDpiForWindow));
+  reg("GetSystemMetricsForDpi",  reinterpret_cast<void*>(&u32_GetSystemMetricsForDpi));
+  reg("AdjustWindowRectExForDpi",reinterpret_cast<void*>(&u32_AdjustWindowRectExForDpi));
+  reg("EnableNonClientDpiScaling",reinterpret_cast<void*>(&u32_EnableNonClientDpiScaling));
+  reg("SystemParametersInfoForDpi",reinterpret_cast<void*>(&u32_SystemParametersInfoForDpi));
+  reg("GetCursorPos",            reinterpret_cast<void*>(&u32_GetCursorPos));
+  reg("SetCursorPos",            reinterpret_cast<void*>(&u32_SetCursorPos));
+  reg("ScreenToClient",          reinterpret_cast<void*>(&u32_ScreenToClient));
+  reg("ClientToScreen",          reinterpret_cast<void*>(&u32_ClientToScreen));
+  reg("SystemParametersInfoW",   reinterpret_cast<void*>(&u32_SystemParametersInfoW));
+  reg("MessageBoxW",             reinterpret_cast<void*>(&u32_MessageBoxW));
+  rt.register_api("gdi32.dll", "GetDeviceCaps",  reinterpret_cast<void*>(&gdi_GetDeviceCaps));
+  rt.register_api("gdi32.dll", "GetStockObject", reinterpret_cast<void*>(&gdi_GetStockObject));
+}
+
+} // namespace urn::win32

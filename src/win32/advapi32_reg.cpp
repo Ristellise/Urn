@@ -1,0 +1,407 @@
+#include "win32/win32_types.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <cstring>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace urn::win32 {
+
+namespace {
+
+struct OSVERSIONINFOEXW {
+  DWORD    dwOSVersionInfoSize;
+  DWORD    dwMajorVersion;
+  DWORD    dwMinorVersion;
+  DWORD    dwBuildNumber;
+  DWORD    dwPlatformId;
+  char16_t szCSDVersion[128];
+  WORD     wServicePackMajor;
+  WORD     wServicePackMinor;
+  WORD     wSuiteMask;
+  BYTE     wProductType;
+  BYTE     wReserved;
+};
+
+struct RegValue {
+  std::string orig_name;
+  DWORD type = 1; // REG_SZ
+  std::vector<uint8_t> data;
+};
+
+struct RegKeyObj {
+  std::string path;
+  std::unordered_map<std::string, RegValue> values;
+};
+
+std::mutex g_reg_mtx;
+std::unordered_map<std::string, RegKeyObj*> g_reg_keys;
+std::unordered_map<HANDLE, RegKeyObj*> g_reg_handles;
+
+std::string root_key_name(HANDLE hKey) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(hKey);
+  uint32_t lo = static_cast<uint32_t>(v & 0xFFFFFFFFULL);
+  if ((v >> 32) == 0 || (v >> 32) == 0xFFFFFFFFULL) {
+    switch (lo) {
+      case 0x80000000u: return "HKCR";
+      case 0x80000001u: return "HKCU";
+      case 0x80000002u: return "HKLM";
+      case 0x80000003u: return "HKU";
+    }
+  }
+  auto it = g_reg_handles.find(hKey);
+  if (it != g_reg_handles.end()) return it->second->path;
+  return "HKCU";
+}
+
+RegKeyObj* get_or_create_key(const std::string& full_path) {
+  std::string low = utf::ascii_lower(full_path);
+  auto it = g_reg_keys.find(low);
+  if (it != g_reg_keys.end()) return it->second;
+  auto* k = new RegKeyObj{full_path, {}};
+  g_reg_keys[low] = k;
+  g_reg_handles[k] = k;
+  return k;
+}
+
+void set_reg_sz(RegKeyObj* k, const std::string& name, const std::string& val_u8) {
+  std::u16string w = utf::utf8_to_utf16(val_u8);
+  RegValue rv;
+  rv.orig_name = name;
+  rv.type = 1; // REG_SZ
+  rv.data.resize((w.size() + 1) * sizeof(char16_t));
+  std::memcpy(rv.data.data(), w.data(), w.size() * sizeof(char16_t));
+  rv.data[w.size() * 2] = 0;
+  rv.data[w.size() * 2 + 1] = 0;
+  k->values[utf::ascii_lower(name)] = std::move(rv);
+}
+
+void save_hkcu_registry() {
+  const auto& save_root = Runtime::instance().vfs.save_root;
+  if (save_root.empty()) return;
+  std::ofstream out(save_root / "registry.bin", std::ios::binary | std::ios::trunc);
+  if (!out) return;
+  const uint32_t magic = 0x55524E52u; // 'URNR'
+  out.write(reinterpret_cast<const char*>(&magic), 4);
+  for (const auto& [klow, kobj] : g_reg_keys) {
+    if (!klow.starts_with("hkcu\\")) continue;
+    for (const auto& [vlow, rv] : kobj->values) {
+      uint32_t klen = static_cast<uint32_t>(kobj->path.size());
+      const std::string& vn = rv.orig_name.empty() ? vlow : rv.orig_name;
+      uint32_t vlen = static_cast<uint32_t>(vn.size());
+      uint32_t dlen = static_cast<uint32_t>(rv.data.size());
+      out.write(reinterpret_cast<const char*>(&klen), 4);
+      out.write(kobj->path.data(), klen);
+      out.write(reinterpret_cast<const char*>(&vlen), 4);
+      out.write(vn.data(), vlen);
+      out.write(reinterpret_cast<const char*>(&rv.type), 4);
+      out.write(reinterpret_cast<const char*>(&dlen), 4);
+      if (dlen > 0) out.write(reinterpret_cast<const char*>(rv.data.data()), dlen);
+    }
+  }
+}
+
+void load_hkcu_registry() {
+  const auto& save_root = Runtime::instance().vfs.save_root;
+  if (save_root.empty()) return;
+  std::ifstream in(save_root / "registry.bin", std::ios::binary);
+  if (!in) return;
+  uint32_t magic = 0;
+  if (!in.read(reinterpret_cast<char*>(&magic), 4) || magic != 0x55524E52u) return;
+  while (in.peek() != EOF) {
+    uint32_t klen = 0, vlen = 0, dtype = 0, dlen = 0;
+    if (!in.read(reinterpret_cast<char*>(&klen), 4) || klen > 4096) break;
+    std::string kpath(klen, '\0');
+    if (!in.read(kpath.data(), klen)) break;
+    if (!in.read(reinterpret_cast<char*>(&vlen), 4) || vlen > 4096) break;
+    std::string vname(vlen, '\0');
+    if (!in.read(vname.data(), vlen)) break;
+    if (!in.read(reinterpret_cast<char*>(&dtype), 4)) break;
+    if (!in.read(reinterpret_cast<char*>(&dlen), 4) || dlen > 1048576) break;
+    std::vector<uint8_t> data(dlen);
+    if (dlen > 0 && !in.read(reinterpret_cast<char*>(data.data()), dlen)) break;
+    auto* k = get_or_create_key(kpath);
+    k->values[utf::ascii_lower(vname)] = RegValue{vname, dtype, std::move(data)};
+  }
+}
+
+void init_default_registry_keys() {
+  static bool inited = false;
+  if (inited) return;
+  inited = true;
+  auto* cur_ver = get_or_create_key("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+  set_reg_sz(cur_ver, "ProductName", "Windows 10 Pro");
+  set_reg_sz(cur_ver, "CurrentBuild", "19045");
+  set_reg_sz(cur_ver, "CurrentVersion", "6.3");
+
+  auto* fonts = get_or_create_key("HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+  set_reg_sz(fonts, "Arial (TrueType)",                "arial.ttf");
+  set_reg_sz(fonts, "Segoe UI (TrueType)",             "segoeui.ttf");
+  set_reg_sz(fonts, "Tahoma (TrueType)",               "tahoma.ttf");
+  set_reg_sz(fonts, "Yu Gothic (TrueType)",            "yugothic.ttf");
+  set_reg_sz(fonts, "Meiryo (TrueType)",               "meiryo.ttf");
+  set_reg_sz(fonts, "MS Gothic (TrueType)",            "msgothic.ttf");
+  set_reg_sz(fonts, "Microsoft YaHei (TrueType)",      "msyh.ttf");
+  set_reg_sz(fonts, "Malgun Gothic (TrueType)",        "malgun.ttf");
+
+  get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+  get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+  load_hkcu_registry();
+}
+
+URN_MS_ABI LONG ntdll_RtlGetVersion(OSVERSIONINFOEXW* info) {
+  if (!info) return static_cast<LONG>(0xC000000Du);
+  DWORD sz = info->dwOSVersionInfoSize;
+  std::memset(info, 0, sz >= sizeof(OSVERSIONINFOEXW) ? sizeof(OSVERSIONINFOEXW) : 276);
+  info->dwOSVersionInfoSize = sz;
+  info->dwMajorVersion = 10;
+  info->dwMinorVersion = 0;
+  info->dwBuildNumber  = 19045; // Windows 10 22H2
+  info->dwPlatformId   = 2;     // VER_PLATFORM_WIN32_NT
+  if (sz >= sizeof(OSVERSIONINFOEXW)) {
+    info->wProductType = 1; // VER_NT_WORKSTATION
+  }
+  return 0; // STATUS_SUCCESS
+}
+
+URN_MS_ABI ULONGLONG k32_VerSetConditionMask(ULONGLONG mask, DWORD /*type_mask*/, BYTE /*cond*/) {
+  return mask;
+}
+
+URN_MS_ABI BOOL k32_VerifyVersionInfoW(const OSVERSIONINFOEXW* info, DWORD /*type_mask*/, ULONGLONG /*cond*/) {
+  if (!info) return 0;
+  // Report Windows 10 (10.0.19045): satisfy checks for <= Windows 10
+  return (info->dwMajorVersion <= 10) ? 1 : 0;
+}
+
+URN_MS_ABI LONG ntdll_RtlVerifyVersionInfo(const OSVERSIONINFOEXW* info, DWORD type_mask, ULONGLONG cond) {
+  return k32_VerifyVersionInfoW(info, type_mask, cond) ? 0 : static_cast<LONG>(0xC0000059u);
+}
+
+URN_MS_ABI BOOL adv_OpenProcessToken(HANDLE, DWORD, HANDLE* out_tok) {
+  if (out_tok) *out_tok = reinterpret_cast<HANDLE>(0x2001);
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_GetTokenInformation(HANDLE, DWORD info_class, void* buf, DWORD len, DWORD* ret_len) {
+  if (info_class == 20) { // TokenElevation
+    if (ret_len) *ret_len = 4;
+    if (!buf || len < 4) {
+      cpu::set_last_error(kErrorInsufficientBuffer);
+      return 0;
+    }
+    DWORD elevated = 0;
+    std::memcpy(buf, &elevated, 4);
+    return 1;
+  }
+  if (ret_len) *ret_len = 0;
+  return 0;
+}
+
+URN_MS_ABI LONG adv_RegOpenKeyExW(HANDLE hKey, LPCWSTR lpSubKey, DWORD, DWORD, HANDLE* phkResult) {
+  if (!phkResult) return kErrorInvalidParameter;
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  init_default_registry_keys();
+  std::string base = root_key_name(hKey);
+  std::string sub = lpSubKey ? utf::utf16_to_utf8(std::u16string_view(lpSubKey, w16len(lpSubKey))) : "";
+  std::string full = sub.empty() ? base : (base + "\\" + sub);
+  std::string low = utf::ascii_lower(full);
+  auto it = g_reg_keys.find(low);
+  if (it == g_reg_keys.end()) {
+    *phkResult = nullptr;
+    return kErrorFileNotFound;
+  }
+  *phkResult = it->second;
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegCreateKeyExW(HANDLE hKey, LPCWSTR lpSubKey, DWORD, LPWSTR, DWORD, DWORD,
+                                    void*, HANDLE* phkResult, DWORD* lpdwDisp) {
+  if (!phkResult) return kErrorInvalidParameter;
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  init_default_registry_keys();
+  std::string base = root_key_name(hKey);
+  std::string sub = lpSubKey ? utf::utf16_to_utf8(std::u16string_view(lpSubKey, w16len(lpSubKey))) : "";
+  std::string full = sub.empty() ? base : (base + "\\" + sub);
+  bool existed = g_reg_keys.contains(utf::ascii_lower(full));
+  *phkResult = get_or_create_key(full);
+  if (lpdwDisp) *lpdwDisp = existed ? 2u : 1u;
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegCreateKeyW(HANDLE hKey, LPCWSTR lpSubKey, HANDLE* phkResult) {
+  return adv_RegCreateKeyExW(hKey, lpSubKey, 0, nullptr, 0, 0, nullptr, phkResult, nullptr);
+}
+
+URN_MS_ABI LONG adv_RegOpenKeyW(HANDLE hKey, LPCWSTR lpSubKey, HANDLE* phkResult) {
+  return adv_RegOpenKeyExW(hKey, lpSubKey, 0, 0, phkResult);
+}
+
+URN_MS_ABI LONG adv_RegCloseKey(HANDLE) { return kErrorSuccess; }
+
+URN_MS_ABI LONG adv_RegQueryValueExW(HANDLE hKey, LPCWSTR lpValueName, DWORD*, DWORD* lpType,
+                                     BYTE* lpData, DWORD* lpcbData) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return kErrorFileNotFound;
+  std::string vname = lpValueName ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(lpValueName, w16len(lpValueName)))) : "";
+  auto vit = it->second->values.find(vname);
+  if (vit == it->second->values.end()) return kErrorFileNotFound;
+  const auto& rv = vit->second;
+  if (lpType) *lpType = rv.type;
+  DWORD sz = static_cast<DWORD>(rv.data.size());
+  if (!lpcbData) return kErrorSuccess;
+  if (!lpData) {
+    *lpcbData = sz;
+    return kErrorSuccess;
+  }
+  if (*lpcbData < sz) {
+    *lpcbData = sz;
+    return 234; // ERROR_MORE_DATA
+  }
+  if (sz > 0) std::memcpy(lpData, rv.data.data(), sz);
+  *lpcbData = sz;
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegSetValueExW(HANDLE hKey, LPCWSTR lpValueName, DWORD, DWORD dwType,
+                                   const BYTE* lpData, DWORD cbData) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return kErrorInvalidHandle;
+  std::string raw_name = lpValueName ? utf::utf16_to_utf8(std::u16string_view(lpValueName, w16len(lpValueName))) : "";
+  std::string vname = utf::ascii_lower(raw_name);
+  RegValue rv;
+  rv.orig_name = raw_name;
+  rv.type = dwType;
+  if (lpData && cbData > 0) rv.data.assign(lpData, lpData + cbData);
+  it->second->values[vname] = std::move(rv);
+  save_hkcu_registry();
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegDeleteValueW(HANDLE hKey, LPCWSTR lpValueName) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return kErrorFileNotFound;
+  std::string vname = lpValueName ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(lpValueName, w16len(lpValueName)))) : "";
+  it->second->values.erase(vname);
+  save_hkcu_registry();
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegEnumValueW(HANDLE hKey, DWORD dwIndex, LPWSTR lpValueName, DWORD* lpcchValueName,
+                                  DWORD*, DWORD* lpType, BYTE* lpData, DWORD* lpcbData) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end() || dwIndex >= it->second->values.size()) {
+    return 259; // ERROR_NO_MORE_ITEMS
+  }
+  auto vit = it->second->values.begin();
+  std::advance(vit, dwIndex);
+  const auto& rv = vit->second;
+
+  std::u16string wname = utf::utf8_to_utf16(rv.orig_name.empty() ? vit->first : rv.orig_name);
+  if (lpcchValueName) {
+    if (!lpValueName || *lpcchValueName <= wname.size()) {
+      *lpcchValueName = static_cast<DWORD>(wname.size() + 1);
+      return 234; // ERROR_MORE_DATA
+    }
+    std::memcpy(lpValueName, wname.data(), wname.size() * sizeof(char16_t));
+    lpValueName[wname.size()] = 0;
+    *lpcchValueName = static_cast<DWORD>(wname.size());
+  }
+  if (lpType) *lpType = rv.type;
+  if (lpcbData) {
+    DWORD sz = static_cast<DWORD>(rv.data.size());
+    if (!lpData) {
+      *lpcbData = sz;
+    } else if (*lpcbData < sz) {
+      *lpcbData = sz;
+      return 234;
+    } else {
+      if (sz > 0) std::memcpy(lpData, rv.data.data(), sz);
+      *lpcbData = sz;
+    }
+  }
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegQueryInfoKeyW(HANDLE hKey, LPWSTR, DWORD*, DWORD*, DWORD* subkeys, DWORD* max_subkey,
+                                     DWORD*, DWORD* values, DWORD* max_val_name, DWORD* max_val_len,
+                                     DWORD*, void*) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return kErrorInvalidHandle;
+  if (subkeys) *subkeys = 0;
+  if (max_subkey) *max_subkey = 0;
+  if (values) *values = static_cast<DWORD>(it->second->values.size());
+  DWORD mn = 0, mv = 0;
+  for (const auto& [k, rv] : it->second->values) {
+    mn = std::max<DWORD>(mn, static_cast<DWORD>(k.size() + 1));
+    mv = std::max<DWORD>(mv, static_cast<DWORD>(rv.data.size()));
+  }
+  if (max_val_name) *max_val_name = mn;
+  if (max_val_len)  *max_val_len  = mv;
+  return kErrorSuccess;
+}
+
+URN_MS_ABI LONG adv_RegQueryValueExA(HANDLE hKey, LPCSTR lpValueName, DWORD* r, DWORD* lpType,
+                                     BYTE* lpData, DWORD* lpcbData) {
+  std::u16string w = lpValueName ? utf::utf8_to_utf16(lpValueName) : u"";
+  return adv_RegQueryValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, lpType, lpData, lpcbData);
+}
+
+URN_MS_ABI LONG adv_RegSetValueExA(HANDLE hKey, LPCSTR lpValueName, DWORD r, DWORD dwType,
+                                   const BYTE* lpData, DWORD cbData) {
+  std::u16string w = lpValueName ? utf::utf8_to_utf16(lpValueName) : u"";
+  return adv_RegSetValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, dwType, lpData, cbData);
+}
+
+URN_MS_ABI LONG adv_RegOpenKeyExA(HANDLE hKey, LPCSTR lpSubKey, DWORD o, DWORD s, HANDLE* out) {
+  std::u16string w = lpSubKey ? utf::utf8_to_utf16(lpSubKey) : u"";
+  return adv_RegOpenKeyExW(hKey, lpSubKey ? w.c_str() : nullptr, o, s, out);
+}
+
+URN_MS_ABI LONG adv_RegCreateKeyExA(HANDLE hKey, LPCSTR lpSubKey, DWORD r, LPSTR, DWORD o, DWORD s,
+                                    void* sa, HANDLE* out, DWORD* disp) {
+  std::u16string w = lpSubKey ? utf::utf8_to_utf16(lpSubKey) : u"";
+  return adv_RegCreateKeyExW(hKey, lpSubKey ? w.c_str() : nullptr, r, nullptr, o, s, sa, out, disp);
+}
+
+URN_MS_ABI LONG adv_RegEnumValueA(HANDLE, DWORD, LPSTR, DWORD*, DWORD*, DWORD*, BYTE*, DWORD*) {
+  return 259;
+}
+
+} // namespace
+
+void register_advapi_ntdll_apis(Runtime& rt) {
+  rt.register_api("ntdll.dll",    "RtlGetVersion",       reinterpret_cast<void*>(&ntdll_RtlGetVersion));
+  rt.register_api("ntdll.dll",    "RtlVerifyVersionInfo",reinterpret_cast<void*>(&ntdll_RtlVerifyVersionInfo));
+  rt.register_api("ntdll.dll",    "VerSetConditionMask", reinterpret_cast<void*>(&k32_VerSetConditionMask));
+  URN_REG_K32(rt, "VerSetConditionMask", k32_VerSetConditionMask);
+  URN_REG_K32(rt, "VerifyVersionInfoW",  k32_VerifyVersionInfoW);
+  rt.register_api("advapi32.dll", "OpenProcessToken",    reinterpret_cast<void*>(&adv_OpenProcessToken));
+  rt.register_api("advapi32.dll", "GetTokenInformation", reinterpret_cast<void*>(&adv_GetTokenInformation));
+  rt.register_api("advapi32.dll", "RegOpenKeyExW",       reinterpret_cast<void*>(&adv_RegOpenKeyExW));
+  rt.register_api("advapi32.dll", "RegOpenKeyW",         reinterpret_cast<void*>(&adv_RegOpenKeyW));
+  rt.register_api("advapi32.dll", "RegCreateKeyExW",     reinterpret_cast<void*>(&adv_RegCreateKeyExW));
+  rt.register_api("advapi32.dll", "RegCreateKeyW",       reinterpret_cast<void*>(&adv_RegCreateKeyW));
+  rt.register_api("advapi32.dll", "RegCloseKey",         reinterpret_cast<void*>(&adv_RegCloseKey));
+  rt.register_api("advapi32.dll", "RegQueryValueExW",    reinterpret_cast<void*>(&adv_RegQueryValueExW));
+  rt.register_api("advapi32.dll", "RegQueryValueExA",    reinterpret_cast<void*>(&adv_RegQueryValueExA));
+  rt.register_api("advapi32.dll", "RegSetValueExW",      reinterpret_cast<void*>(&adv_RegSetValueExW));
+  rt.register_api("advapi32.dll", "RegSetValueExA",      reinterpret_cast<void*>(&adv_RegSetValueExA));
+  rt.register_api("advapi32.dll", "RegOpenKeyExA",       reinterpret_cast<void*>(&adv_RegOpenKeyExA));
+  rt.register_api("advapi32.dll", "RegCreateKeyExA",     reinterpret_cast<void*>(&adv_RegCreateKeyExA));
+  rt.register_api("advapi32.dll", "RegDeleteValueW",     reinterpret_cast<void*>(&adv_RegDeleteValueW));
+  rt.register_api("advapi32.dll", "RegEnumValueW",       reinterpret_cast<void*>(&adv_RegEnumValueW));
+  rt.register_api("advapi32.dll", "RegEnumValueA",       reinterpret_cast<void*>(&adv_RegEnumValueA));
+  rt.register_api("advapi32.dll", "RegQueryInfoKeyW",    reinterpret_cast<void*>(&adv_RegQueryInfoKeyW));
+}
+
+} // namespace urn::win32

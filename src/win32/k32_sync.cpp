@@ -1,0 +1,726 @@
+#include "win32/win32_types.hpp"
+#include "common/log.hpp"
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <climits>
+#include <condition_variable>
+#include <cstring>
+#include <linux/futex.h>
+#include <mutex>
+#include <pthread.h>
+#include <shared_mutex>
+#include <sys/syscall.h>
+#include <thread>
+#include <unistd.h>
+#include <unordered_map>
+
+namespace urn::win32 {
+
+namespace {
+
+// --- CRITICAL_SECTION ---
+std::mutex g_cs_map_mtx;
+std::unordered_map<CRITICAL_SECTION*, std::recursive_mutex*> g_cs_map;
+
+std::recursive_mutex* get_or_create_cs_mutex(CRITICAL_SECTION* cs) {
+  std::lock_guard<std::mutex> lock(g_cs_map_mtx);
+  auto it = g_cs_map.find(cs);
+  if (it != g_cs_map.end()) return it->second;
+  auto* m = new std::recursive_mutex();
+  g_cs_map[cs] = m;
+  return m;
+}
+
+URN_MS_ABI void k32_InitializeCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  std::memset(cs, 0, sizeof(CRITICAL_SECTION));
+  cs->LockCount = -1;
+  get_or_create_cs_mutex(cs);
+}
+
+URN_MS_ABI BOOL k32_InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION* cs, DWORD spin) {
+  k32_InitializeCriticalSection(cs);
+  if (cs) cs->SpinCount = spin;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_InitializeCriticalSectionEx(CRITICAL_SECTION* cs, DWORD spin, DWORD /*flags*/) {
+  return k32_InitializeCriticalSectionAndSpinCount(cs, spin);
+}
+
+URN_MS_ABI void k32_EnterCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  get_or_create_cs_mutex(cs)->lock();
+}
+
+URN_MS_ABI BOOL k32_TryEnterCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return 0;
+  return get_or_create_cs_mutex(cs)->try_lock() ? 1 : 0;
+}
+
+URN_MS_ABI void k32_LeaveCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  get_or_create_cs_mutex(cs)->unlock();
+}
+
+URN_MS_ABI void k32_DeleteCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  std::lock_guard<std::mutex> lock(g_cs_map_mtx);
+  if (auto it = g_cs_map.find(cs); it != g_cs_map.end()) {
+    delete it->second;
+    g_cs_map.erase(it);
+  }
+}
+
+// --- SRWLOCK ---
+std::mutex g_srw_map_mtx;
+std::unordered_map<void*, std::shared_mutex*> g_srw_map;
+
+std::shared_mutex* get_or_create_srw(void* srw) {
+  std::lock_guard<std::mutex> lock(g_srw_map_mtx);
+  auto it = g_srw_map.find(srw);
+  if (it != g_srw_map.end()) return it->second;
+  auto* m = new std::shared_mutex();
+  g_srw_map[srw] = m;
+  return m;
+}
+
+URN_MS_ABI void k32_InitializeSRWLock(void* srw) {
+  if (!srw) return;
+  std::memset(srw, 0, sizeof(void*));
+  get_or_create_srw(srw);
+}
+
+URN_MS_ABI void k32_AcquireSRWLockExclusive(void* srw) { get_or_create_srw(srw)->lock(); }
+URN_MS_ABI void k32_ReleaseSRWLockExclusive(void* srw) { get_or_create_srw(srw)->unlock(); }
+URN_MS_ABI void k32_AcquireSRWLockShared(void* srw)    { get_or_create_srw(srw)->lock_shared(); }
+URN_MS_ABI void k32_ReleaseSRWLockShared(void* srw)    { get_or_create_srw(srw)->unlock_shared(); }
+URN_MS_ABI BYTE k32_TryAcquireSRWLockExclusive(void* srw) { return get_or_create_srw(srw)->try_lock() ? 1 : 0; }
+URN_MS_ABI BYTE k32_TryAcquireSRWLockShared(void* srw)    { return get_or_create_srw(srw)->try_lock_shared() ? 1 : 0; }
+
+// --- InitOnceExecuteOnce ---
+using Win64InitOnceFn = BOOL (URN_MS_ABI *)(void* init_once, void* param, void** ctx);
+std::mutex g_init_once_mtx;
+
+URN_MS_ABI BOOL k32_InitOnceExecuteOnce(uint64_t* init_once, void* init_fn, void* param, void** ctx) {
+  if (!init_once) return 0;
+  std::atomic_ref<uint64_t> state(*init_once);
+  if ((state.load(std::memory_order_acquire) & 3ULL) == 2ULL) {
+    if (ctx) *ctx = reinterpret_cast<void*>(state.load(std::memory_order_acquire) & ~3ULL);
+    return 1;
+  }
+  std::lock_guard<std::mutex> lock(g_init_once_mtx);
+  if ((state.load(std::memory_order_acquire) & 3ULL) == 2ULL) {
+    if (ctx) *ctx = reinterpret_cast<void*>(state.load(std::memory_order_acquire) & ~3ULL);
+    return 1;
+  }
+  void* out_ctx = nullptr;
+  BOOL ok = reinterpret_cast<Win64InitOnceFn>(init_fn)(init_once, param, &out_ctx);
+  if (ok) {
+    state.store((reinterpret_cast<uint64_t>(out_ctx) & ~3ULL) | 2ULL, std::memory_order_release);
+    if (ctx) *ctx = out_ctx;
+  }
+  return ok;
+}
+
+// --- CONDITION_VARIABLE ---
+std::mutex g_cv_map_mtx;
+std::unordered_map<void*, std::condition_variable_any*> g_cv_map;
+
+std::condition_variable_any* get_or_create_cv(void* cv) {
+  std::lock_guard<std::mutex> lock(g_cv_map_mtx);
+  auto it = g_cv_map.find(cv);
+  if (it != g_cv_map.end()) return it->second;
+  auto* c = new std::condition_variable_any();
+  g_cv_map[cv] = c;
+  return c;
+}
+
+URN_MS_ABI void k32_InitializeConditionVariable(void* cv) {
+  if (!cv) return;
+  std::memset(cv, 0, sizeof(void*));
+  get_or_create_cv(cv);
+}
+
+URN_MS_ABI void k32_WakeConditionVariable(void* cv) {
+  if (cv) get_or_create_cv(cv)->notify_one();
+}
+
+URN_MS_ABI void k32_WakeAllConditionVariable(void* cv) {
+  if (cv) get_or_create_cv(cv)->notify_all();
+}
+
+URN_MS_ABI BOOL k32_SleepConditionVariableCS(void* cv, CRITICAL_SECTION* cs, DWORD ms) {
+  if (!cv || !cs) return 0;
+  auto* c = get_or_create_cv(cv);
+  auto* m = get_or_create_cs_mutex(cs);
+  std::unique_lock<std::recursive_mutex> lk(*m, std::adopt_lock);
+  bool ok = true;
+  if (ms == 0xFFFFFFFFu) {
+    c->wait(lk);
+  } else {
+    if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+      cpu::set_last_error(kErrorTimeout);
+      ok = false;
+    }
+  }
+  lk.release(); // caller still holds cs
+  return ok ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_SleepConditionVariableSRW(void* cv, void* srw, DWORD ms, ULONG flags) {
+  if (!cv || !srw) return 0;
+  auto* c = get_or_create_cv(cv);
+  auto* m = get_or_create_srw(srw);
+  bool ok = true;
+  if (flags & 1) { // CONDITION_VARIABLE_LOCKMODE_SHARED
+    std::shared_lock<std::shared_mutex> lk(*m, std::adopt_lock);
+    if (ms == 0xFFFFFFFFu) c->wait(lk);
+    else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+      cpu::set_last_error(kErrorTimeout);
+      ok = false;
+    }
+    lk.release();
+  } else {
+    std::unique_lock<std::shared_mutex> lk(*m, std::adopt_lock);
+    if (ms == 0xFFFFFFFFu) c->wait(lk);
+    else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+      cpu::set_last_error(kErrorTimeout);
+      ok = false;
+    }
+    lk.release();
+  }
+  return ok ? 1 : 0;
+}
+
+// --- WaitOnAddress / WakeByAddress (used heavily by Unity baselib.dll!) ---
+constexpr size_t kWaitBuckets = 256;
+struct WaitBucket {
+  std::mutex mtx;
+  std::condition_variable cv;
+};
+WaitBucket g_wait_buckets[kWaitBuckets];
+
+WaitBucket& wait_bucket_for(const volatile void* addr) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(addr);
+  return g_wait_buckets[(v >> 4) & (kWaitBuckets - 1)];
+}
+
+URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWORD timeout_ms) {
+  if (!addr || !cmp || (sz != 1 && sz != 2 && sz != 4 && sz != 8)) {
+    cpu::set_last_error(kErrorInvalidParameter);
+    return 0;
+  }
+  if (sz == 4 && (reinterpret_cast<uintptr_t>(addr) & 3u) == 0) {
+    uint32_t expected = 0;
+    std::memcpy(&expected, cmp, 4);
+    struct timespec ts{};
+    struct timespec* tsp = nullptr;
+    if (timeout_ms != 0xFFFFFFFFu) {
+      ts.tv_sec  = timeout_ms / 1000u;
+      ts.tv_nsec = static_cast<long>(timeout_ms % 1000u) * 1000000L;
+      tsp = &ts;
+    }
+    long r = syscall(SYS_futex, const_cast<void*>(addr), FUTEX_WAIT_PRIVATE, expected, tsp, nullptr, 0);
+    if (r == -1 && errno == ETIMEDOUT) {
+      cpu::set_last_error(kErrorTimeout);
+      return 0;
+    }
+    return 1;
+  }
+  auto& b = wait_bucket_for(addr);
+  std::unique_lock<std::mutex> lock(b.mtx);
+  auto equals = [&]() -> bool {
+    return std::memcmp(const_cast<const void*>(addr), cmp, sz) == 0;
+  };
+  if (!equals()) return 1;
+  if (timeout_ms == 0xFFFFFFFFu) {
+    b.cv.wait(lock);
+    return 1;
+  }
+  auto st = b.cv.wait_for(lock, std::chrono::milliseconds(timeout_ms));
+  if (st == std::cv_status::timeout && equals()) {
+    cpu::set_last_error(kErrorTimeout);
+    return 0;
+  }
+  return 1;
+}
+
+URN_MS_ABI void k32_WakeByAddressSingle(void* addr) {
+  if (!addr) return;
+  if ((reinterpret_cast<uintptr_t>(addr) & 3u) == 0) {
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  }
+  auto& b = wait_bucket_for(addr);
+  std::lock_guard<std::mutex> lock(b.mtx);
+  b.cv.notify_all();
+}
+
+URN_MS_ABI void k32_WakeByAddressAll(void* addr) {
+  if (!addr) return;
+  if ((reinterpret_cast<uintptr_t>(addr) & 3u) == 0) {
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+  }
+  auto& b = wait_bucket_for(addr);
+  std::lock_guard<std::mutex> lock(b.mtx);
+  b.cv.notify_all();
+}
+
+// --- Events & Threads ---
+struct SyncObj {
+  uint32_t magic = 0x53594E43; // 'SYNC'
+  bool is_thread = false;
+  bool is_semaphore = false;
+  bool is_timer = false;
+  bool manual_reset = false;
+  bool signaled = false;
+  bool started_suspended = false;
+  LONG sem_count = 0;
+  LONG sem_max = 0;
+  std::chrono::steady_clock::time_point timer_due{};
+  std::mutex mtx;
+  std::condition_variable cv;
+  pthread_t tid = 0;
+  DWORD win_tid = 0;
+  DWORD exit_code = 0;
+};
+
+std::mutex g_sync_handles_mtx;
+std::unordered_map<HANDLE, SyncObj*> g_sync_handles;
+
+URN_MS_ABI BOOL k32_SetEvent(HANDLE h);
+
+URN_MS_ABI HANDLE k32_CreateEventW(void* /*sa*/, BOOL manual_reset, BOOL initial_state, LPCWSTR /*name*/) {
+  auto* ev = new SyncObj();
+  ev->manual_reset = (manual_reset != 0);
+  ev->signaled = (initial_state != 0);
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  g_sync_handles[ev] = ev;
+  return ev;
+}
+
+URN_MS_ABI HANDLE k32_CreateEventA(void* sa, BOOL manual_reset, BOOL initial_state, LPCSTR /*name*/) {
+  return k32_CreateEventW(sa, manual_reset, initial_state, nullptr);
+}
+
+URN_MS_ABI HANDLE k32_CreateMutexW(void* sa, BOOL initial_owner, LPCWSTR name) {
+  return k32_CreateEventW(sa, 0, initial_owner ? 0 : 1, name);
+}
+
+URN_MS_ABI HANDLE k32_CreateMutexA(void* sa, BOOL initial_owner, LPCSTR /*name*/) {
+  return k32_CreateEventW(sa, 0, initial_owner ? 0 : 1, nullptr);
+}
+
+URN_MS_ABI BOOL k32_ReleaseMutex(HANDLE h) {
+  return k32_SetEvent(h);
+}
+
+URN_MS_ABI HANDLE k32_CreateEventExW(void* sa, LPCWSTR name, DWORD flags, DWORD /*access*/) {
+  return k32_CreateEventW(sa, (flags & 1) ? 1 : 0, (flags & 2) ? 1 : 0, name);
+}
+
+URN_MS_ABI BOOL k32_SetEvent(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  auto it = g_sync_handles.find(h);
+  if (it == g_sync_handles.end()) return 0;
+  auto* ev = it->second;
+  {
+    std::lock_guard<std::mutex> el(ev->mtx);
+    ev->signaled = true;
+  }
+  if (ev->manual_reset) ev->cv.notify_all();
+  else ev->cv.notify_one();
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_ResetEvent(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  auto it = g_sync_handles.find(h);
+  if (it == g_sync_handles.end()) return 0;
+  std::lock_guard<std::mutex> el(it->second->mtx);
+  it->second->signaled = false;
+  return 1;
+}
+
+URN_MS_ABI HANDLE k32_CreateSemaphoreExW(void* /*sa*/, LONG initial_count, LONG max_count,
+                                         LPCWSTR /*name*/, DWORD /*flags*/, DWORD /*access*/) {
+  auto* obj = new SyncObj();
+  obj->is_semaphore = true;
+  obj->sem_count = initial_count;
+  obj->sem_max = max_count;
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  g_sync_handles[obj] = obj;
+  return obj;
+}
+
+URN_MS_ABI HANDLE k32_CreateSemaphoreW(void* sa, LONG initial_count, LONG max_count, LPCWSTR name) {
+  return k32_CreateSemaphoreExW(sa, initial_count, max_count, name, 0, 0);
+}
+
+URN_MS_ABI BOOL k32_ReleaseSemaphore(HANDLE h, LONG release_count, LONG* prev_count) {
+  SyncObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it == g_sync_handles.end() || !it->second->is_semaphore) return 0;
+    obj = it->second;
+  }
+  {
+    std::lock_guard<std::mutex> lock(obj->mtx);
+    if (prev_count) *prev_count = obj->sem_count;
+    obj->sem_count += release_count;
+    if (obj->sem_count > obj->sem_max) obj->sem_count = obj->sem_max;
+  }
+  if (release_count == 1) obj->cv.notify_one();
+  else obj->cv.notify_all();
+  return 1;
+}
+
+URN_MS_ABI HANDLE k32_CreateWaitableTimerExW(void*, LPCWSTR, DWORD flags, DWORD) {
+  auto* obj = new SyncObj();
+  obj->is_timer = true;
+  obj->manual_reset = (flags & 1) != 0;
+  obj->signaled = true;
+  obj->timer_due = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  g_sync_handles[obj] = obj;
+  return obj;
+}
+
+URN_MS_ABI HANDLE k32_CreateWaitableTimerW(void* sa, BOOL manual_reset, LPCWSTR name) {
+  return k32_CreateWaitableTimerExW(sa, name, manual_reset ? 1u : 0u, 0);
+}
+
+URN_MS_ABI BOOL k32_SetWaitableTimer(HANDLE h, const int64_t* due_time, LONG /*period*/, void*, void*, BOOL) {
+  SyncObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it == g_sync_handles.end() || !it->second->is_timer) return 0;
+    obj = it->second;
+  }
+  std::lock_guard<std::mutex> lock(obj->mtx);
+  int64_t dt100ns = due_time ? *due_time : 0;
+  if (dt100ns < 0) {
+    obj->timer_due = std::chrono::steady_clock::now() + std::chrono::nanoseconds((-dt100ns) * 100LL);
+  } else {
+    obj->timer_due = std::chrono::steady_clock::now();
+  }
+  obj->signaled = false;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_CancelWaitableTimer(HANDLE) { return 1; }
+
+URN_MS_ABI DWORD k32_WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL /*alertable*/) {
+  SyncObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it == g_sync_handles.end()) return 0xFFFFFFFFu;
+    obj = it->second;
+  }
+  if (obj->is_timer) {
+    std::chrono::steady_clock::time_point due;
+    {
+      std::lock_guard<std::mutex> lock(obj->mtx);
+      due = obj->timer_due;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (due > now) {
+      if (ms == 0) return 0x00000102u;
+      auto target = (ms == 0xFFFFFFFFu) ? due : std::min(due, now + std::chrono::milliseconds(ms));
+      std::this_thread::sleep_until(target);
+      if (std::chrono::steady_clock::now() < due) return 0x00000102u;
+    }
+    return 0;
+  }
+  std::unique_lock<std::mutex> lock(obj->mtx);
+  auto pred = [&]() { return obj->is_semaphore ? (obj->sem_count > 0) : obj->signaled; };
+  if (ms == 0xFFFFFFFFu) {
+    obj->cv.wait(lock, pred);
+  } else {
+    if (!obj->cv.wait_for(lock, std::chrono::milliseconds(ms), pred)) {
+      return 0x00000102u; // WAIT_TIMEOUT
+    }
+  }
+  if (obj->is_semaphore) {
+    --obj->sem_count;
+  } else if (!obj->manual_reset && !obj->is_thread) {
+    obj->signaled = false;
+  }
+  return 0; // WAIT_OBJECT_0
+}
+
+URN_MS_ABI DWORD k32_WaitForSingleObject(HANDLE h, DWORD ms) {
+  return k32_WaitForSingleObjectEx(h, ms, 0);
+}
+
+using Win64ThreadStartFn = DWORD (URN_MS_ABI *)(LPVOID param);
+
+struct ThreadLaunchArgs {
+  Win64ThreadStartFn fn;
+  LPVOID param;
+  SyncObj* sync;
+};
+
+void* urn_pthread_trampoline(void* raw) {
+  auto* args = static_cast<ThreadLaunchArgs*>(raw);
+  auto* teb = cpu::init_current_thread_teb();
+  SyncObj* sync = args->sync;
+  sync->win_tid = static_cast<DWORD>(teb->ClientIdUniqueThread);
+
+  // Guaranteed to signal the thread handle even if guest calls ExitThread / FreeLibraryAndExitThread (pthread_exit)!
+  struct ExitGuard {
+    SyncObj* s;
+    DWORD code = 0;
+    ~ExitGuard() {
+      run_thread_fls_destructors();
+      {
+        std::lock_guard<std::mutex> lock(s->mtx);
+        s->exit_code = code;
+        s->signaled = true;
+      }
+      s->cv.notify_all();
+    }
+  };
+  ExitGuard guard{sync, 0};
+
+  {
+    std::unique_lock<std::mutex> lock(sync->mtx);
+    sync->cv.wait(lock, [&]() { return !sync->started_suspended; });
+  }
+  auto fn = args->fn;
+  auto param = args->param;
+  delete args;
+  guard.code = fn(param);
+  return nullptr;
+}
+
+URN_MS_ABI HANDLE k32_CreateThread(void* /*sa*/, SIZE_T /*stack_sz*/, void* start_addr,
+                                   LPVOID param, DWORD flags, DWORD* out_tid) {
+  auto* obj = new SyncObj();
+  obj->is_thread = true;
+  obj->manual_reset = true;
+  obj->started_suspended = (flags & 0x00000004u) != 0; // CREATE_SUSPENDED
+  {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    g_sync_handles[obj] = obj;
+  }
+  auto* args = new ThreadLaunchArgs{reinterpret_cast<Win64ThreadStartFn>(start_addr), param, obj};
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int rc = pthread_create(&obj->tid, &attr, urn_pthread_trampoline, args);
+  pthread_attr_destroy(&attr);
+  if (rc != 0) {
+    delete args;
+    return nullptr;
+  }
+  if (out_tid) *out_tid = static_cast<DWORD>(reinterpret_cast<uintptr_t>(obj->tid) & 0x7FFFFFFFu);
+  return obj;
+}
+
+URN_MS_ABI DWORD k32_ResumeThread(HANDLE h) {
+  DWORD gc_prev = 0;
+  if (gc_resume_thread_handle(h, &gc_prev)) {
+    return gc_prev;
+  }
+  SyncObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it == g_sync_handles.end() || !it->second->is_thread) return 0;
+    obj = it->second;
+  }
+  DWORD prev = 0;
+  {
+    std::lock_guard<std::mutex> lock(obj->mtx);
+    if (obj->started_suspended) {
+      prev = 1;
+      obj->started_suspended = false;
+    }
+  }
+  obj->cv.notify_all();
+  return prev;
+}
+
+URN_MS_ABI DWORD k32_GetThreadId(HANDLE h) {
+  if (h == kCurrentThreadPseudo) {
+    return static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueThread);
+  }
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  auto it = g_sync_handles.find(h);
+  if (it != g_sync_handles.end() && it->second->is_thread) {
+    return it->second->win_tid;
+  }
+  return 0;
+}
+
+URN_MS_ABI BOOL k32_DuplicateHandle(HANDLE /*src_proc*/, HANDLE src_handle,
+                                    HANDLE /*dst_proc*/, HANDLE* dst_handle,
+                                    DWORD /*access*/, BOOL /*inherit*/, DWORD /*opts*/) {
+  if (!dst_handle) return 0;
+  if (src_handle == kCurrentThreadPseudo) {
+    auto* obj = new SyncObj();
+    obj->is_thread = true;
+    obj->manual_reset = true;
+    obj->tid = pthread_self();
+    obj->win_tid = static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueThread);
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    g_sync_handles[obj] = obj;
+    *dst_handle = obj;
+    return 1;
+  }
+  *dst_handle = src_handle;
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_SuspendThread(HANDLE h) {
+  return gc_suspend_thread_handle(h);
+}
+
+URN_MS_ABI BOOL k32_GetExitCodeThread(HANDLE h, DWORD* out_code) {
+  SyncObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it == g_sync_handles.end() || !it->second->is_thread) return 0;
+    obj = it->second;
+  }
+  std::lock_guard<std::mutex> lock(obj->mtx);
+  if (out_code) *out_code = obj->signaled ? obj->exit_code : 259u; // STILL_ACTIVE
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_WaitForMultipleObjectsEx(DWORD count, const HANDLE* handles, BOOL wait_all,
+                                              DWORD ms, BOOL alertable) {
+  if (count == 0 || !handles) return 0xFFFFFFFFu;
+  if (count == 1) return k32_WaitForSingleObjectEx(handles[0], ms, alertable);
+  if (wait_all) {
+    for (DWORD i = 0; i < count; ++i) {
+      DWORD r = k32_WaitForSingleObjectEx(handles[i], ms, alertable);
+      if (r != 0) return r;
+    }
+    return 0;
+  }
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms == 0xFFFFFFFFu ? 0 : ms);
+  uint64_t spins = 0;
+  while (true) {
+    bool any_valid = false;
+    for (DWORD i = 0; i < count; ++i) {
+      DWORD r = k32_WaitForSingleObjectEx(handles[i], 0, 0);
+      if (r == 0) return i;
+      if (r != 0xFFFFFFFFu) any_valid = true;
+    }
+    if (!any_valid) return 0xFFFFFFFFu;
+    if (++spins == 4000) {
+      URN_WARN("sync", "WaitForMultipleObjectsEx(count=%u, h0=%p, h1=%p, ms=%u, alert=%d) still waiting after 1s",
+               count, handles[0], count > 1 ? handles[1] : nullptr, ms, alertable);
+    }
+    if (ms != 0xFFFFFFFFu && std::chrono::steady_clock::now() >= deadline) {
+      return 0x00000102u; // WAIT_TIMEOUT
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(250));
+  }
+}
+
+URN_MS_ABI DWORD k32_WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wait_all, DWORD ms) {
+  return k32_WaitForMultipleObjectsEx(count, handles, wait_all, ms, 0);
+}
+
+URN_MS_ABI void k32_Sleep(DWORD ms) {
+  if (ms == 0) std::this_thread::yield();
+  else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+URN_MS_ABI DWORD k32_SleepEx(DWORD ms, BOOL /*alertable*/) {
+  k32_Sleep(ms);
+  return 0;
+}
+
+URN_MS_ABI BOOL k32_SwitchToThread() {
+  std::this_thread::yield();
+  return 1;
+}
+
+} // namespace
+
+bool get_thread_pthread(HANDLE h, pthread_t* out_pt, bool* is_start_suspended) {
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  auto it = g_sync_handles.find(h);
+  if (it == g_sync_handles.end() || !it->second->is_thread) return false;
+  if (out_pt) *out_pt = it->second->tid;
+  if (is_start_suspended) *is_start_suspended = it->second->started_suspended;
+  return true;
+}
+
+bool close_sync_handle(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  auto it = g_sync_handles.find(h);
+  if (it == g_sync_handles.end()) return false;
+  // Threads are created PTHREAD_CREATE_DETACHED; never call pthread_detach on a potentially exited tid!
+  if (!it->second->is_thread) {
+    delete it->second;
+  }
+  g_sync_handles.erase(it);
+  return true;
+}
+
+void register_k32_sync(Runtime& rt) {
+  URN_REG_K32(rt, "InitializeCriticalSection",             k32_InitializeCriticalSection);
+  URN_REG_K32(rt, "InitializeCriticalSectionAndSpinCount", k32_InitializeCriticalSectionAndSpinCount);
+  URN_REG_K32(rt, "InitializeCriticalSectionEx",           k32_InitializeCriticalSectionEx);
+  URN_REG_K32(rt, "EnterCriticalSection",                  k32_EnterCriticalSection);
+  URN_REG_K32(rt, "TryEnterCriticalSection",               k32_TryEnterCriticalSection);
+  URN_REG_K32(rt, "LeaveCriticalSection",                  k32_LeaveCriticalSection);
+  URN_REG_K32(rt, "DeleteCriticalSection",                 k32_DeleteCriticalSection);
+  URN_REG_K32(rt, "InitializeSRWLock",                     k32_InitializeSRWLock);
+  URN_REG_K32(rt, "AcquireSRWLockExclusive",               k32_AcquireSRWLockExclusive);
+  URN_REG_K32(rt, "ReleaseSRWLockExclusive",               k32_ReleaseSRWLockExclusive);
+  URN_REG_K32(rt, "AcquireSRWLockShared",                  k32_AcquireSRWLockShared);
+  URN_REG_K32(rt, "ReleaseSRWLockShared",                  k32_ReleaseSRWLockShared);
+  URN_REG_K32(rt, "TryAcquireSRWLockExclusive",            k32_TryAcquireSRWLockExclusive);
+  URN_REG_K32(rt, "TryAcquireSRWLockShared",               k32_TryAcquireSRWLockShared);
+  URN_REG_K32(rt, "InitOnceExecuteOnce",                   k32_InitOnceExecuteOnce);
+  URN_REG_K32(rt, "InitializeConditionVariable",           k32_InitializeConditionVariable);
+  URN_REG_K32(rt, "WakeConditionVariable",                 k32_WakeConditionVariable);
+  URN_REG_K32(rt, "WakeAllConditionVariable",              k32_WakeAllConditionVariable);
+  URN_REG_K32(rt, "SleepConditionVariableCS",              k32_SleepConditionVariableCS);
+  URN_REG_K32(rt, "SleepConditionVariableSRW",             k32_SleepConditionVariableSRW);
+  URN_REG_K32(rt, "WaitOnAddress",                         k32_WaitOnAddress);
+  URN_REG_K32(rt, "WakeByAddressSingle",                   k32_WakeByAddressSingle);
+  URN_REG_K32(rt, "WakeByAddressAll",                      k32_WakeByAddressAll);
+  URN_REG_K32(rt, "CreateEventW",                          k32_CreateEventW);
+  URN_REG_K32(rt, "CreateEventA",                          k32_CreateEventA);
+  URN_REG_K32(rt, "CreateEventExW",                        k32_CreateEventExW);
+  URN_REG_K32(rt, "CreateMutexW",                          k32_CreateMutexW);
+  URN_REG_K32(rt, "CreateMutexA",                          k32_CreateMutexA);
+  URN_REG_K32(rt, "ReleaseMutex",                          k32_ReleaseMutex);
+  URN_REG_K32(rt, "CreateSemaphoreW",                      k32_CreateSemaphoreW);
+  URN_REG_K32(rt, "CreateSemaphoreExW",                    k32_CreateSemaphoreExW);
+  URN_REG_K32(rt, "ReleaseSemaphore",                      k32_ReleaseSemaphore);
+  URN_REG_K32(rt, "CreateWaitableTimerW",                  k32_CreateWaitableTimerW);
+  URN_REG_K32(rt, "CreateWaitableTimerExW",                k32_CreateWaitableTimerExW);
+  URN_REG_K32(rt, "SetWaitableTimer",                      k32_SetWaitableTimer);
+  URN_REG_K32(rt, "CancelWaitableTimer",                   k32_CancelWaitableTimer);
+  URN_REG_K32(rt, "SetEvent",                              k32_SetEvent);
+  URN_REG_K32(rt, "ResetEvent",                            k32_ResetEvent);
+  URN_REG_K32(rt, "WaitForSingleObject",                   k32_WaitForSingleObject);
+  URN_REG_K32(rt, "WaitForSingleObjectEx",                 k32_WaitForSingleObjectEx);
+  URN_REG_K32(rt, "WaitForMultipleObjects",                k32_WaitForMultipleObjects);
+  URN_REG_K32(rt, "WaitForMultipleObjectsEx",              k32_WaitForMultipleObjectsEx);
+  URN_REG_K32(rt, "CreateThread",                          k32_CreateThread);
+  URN_REG_K32(rt, "ResumeThread",                          k32_ResumeThread);
+  URN_REG_K32(rt, "SuspendThread",                         k32_SuspendThread);
+  URN_REG_K32(rt, "GetThreadId",                           k32_GetThreadId);
+  URN_REG_K32(rt, "DuplicateHandle",                       k32_DuplicateHandle);
+  URN_REG_K32(rt, "GetExitCodeThread",                     k32_GetExitCodeThread);
+  URN_REG_K32(rt, "Sleep",                                 k32_Sleep);
+  URN_REG_K32(rt, "SleepEx",                               k32_SleepEx);
+  URN_REG_K32(rt, "SwitchToThread",                        k32_SwitchToThread);
+}
+
+} // namespace urn::win32

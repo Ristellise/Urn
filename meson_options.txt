@@ -1,0 +1,4 @@
+option('use_system_sdl3', type : 'boolean', value : true,
+       description : 'Use system SDL3 via pkg-config on Linux dev builds when available')
+option('build_tools', type : 'boolean', value : true,
+       description : 'Build CLI tools (urn-inspect, urn-run)')
