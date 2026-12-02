@@ -57,8 +57,16 @@ URN_MS_ABI HANDLE k32_GetCurrentProcess()   { return kCurrentProcessPseudo; }
 URN_MS_ABI HANDLE k32_GetCurrentThread()    { return kCurrentThreadPseudo; }
 URN_MS_ABI BOOL   k32_IsDebuggerPresent()   { return 0; }
 
+URN_MS_ABI BOOL k32_DisableThreadLibraryCalls(HMODULE mod_handle) {
+  if (auto* mod = Runtime::instance().find_module_by_handle(mod_handle)) {
+    mod->disable_thread_calls = true;
+    return 1;
+  }
+  return 1;
+}
+
 URN_MS_ABI BOOL k32_QueryPerformanceFrequency(int64_t* freq) {
-  if (freq) *freq = 10000000LL; // 10 MHz standard Windows QPC frequency
+  if (freq) *freq = 1000000000LL; // 1 GHz — matches DXVK-Native CLOCK_MONOTONIC SyncQPCTime!
   return 1;
 }
 
@@ -66,7 +74,7 @@ URN_MS_ABI BOOL k32_QueryPerformanceCounter(int64_t* counter) {
   struct timespec ts{};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   if (counter) {
-    *counter = static_cast<int64_t>(ts.tv_sec) * 10000000LL + static_cast<int64_t>(ts.tv_nsec) / 100LL;
+    *counter = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
   }
   return 1;
 }
@@ -276,11 +284,13 @@ URN_MS_ABI BOOL k32_FreeLibrary(HMODULE /*hLibModule*/) {
   return 1;
 }
 
-URN_MS_ABI void k32_ExitThread(DWORD /*code*/) {
+URN_MS_ABI void k32_ExitThread(DWORD code) {
+  on_current_thread_exit(code);
   pthread_exit(nullptr);
 }
 
-URN_MS_ABI void k32_FreeLibraryAndExitThread(HMODULE /*hLibModule*/, DWORD /*exitCode*/) {
+URN_MS_ABI void k32_FreeLibraryAndExitThread(HMODULE /*hLibModule*/, DWORD exitCode) {
+  on_current_thread_exit(exitCode);
   pthread_exit(nullptr);
 }
 
@@ -582,6 +592,7 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "SetDllDirectoryW",           k32_SetDllDirectoryW);
   URN_REG_K32(rt, "AddDllDirectory",            k32_AddDllDirectory);
   URN_REG_K32(rt, "FreeLibrary",                k32_FreeLibrary);
+  URN_REG_K32(rt, "DisableThreadLibraryCalls",  k32_DisableThreadLibraryCalls);
   URN_REG_K32(rt, "ExitThread",                 k32_ExitThread);
   URN_REG_K32(rt, "FreeLibraryAndExitThread",   k32_FreeLibraryAndExitThread);
   URN_REG_K32(rt, "GetProcAddress",             k32_GetProcAddress);

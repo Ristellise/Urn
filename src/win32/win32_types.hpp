@@ -101,6 +101,7 @@ bool close_file_handle(HANDLE h);
 bool close_mapping_handle(HANDLE h);
 bool close_ntdir_handle(HANDLE h);
 void run_thread_fls_destructors();
+void on_current_thread_exit(DWORD exit_code);
 void register_k32_fs_extra(Runtime& rt);
 void register_ntdll_fs_apis(Runtime& rt);
 void register_k32_gc_ctx(Runtime& rt);

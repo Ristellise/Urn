@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "common/log.hpp"
 
 #include <atomic>
 #include <cstring>

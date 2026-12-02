@@ -1,6 +1,7 @@
 #include "common/log.hpp"
 #include "common/crash_report.hpp"
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,8 @@ namespace urn::log {
 namespace {
 Level g_level = Level::Info;
 std::mutex g_log_mutex;
+FILE* g_log_file = nullptr;
+const auto g_start_time = std::chrono::steady_clock::now();
 } // namespace
 
 void set_level(Level lvl) {
@@ -19,6 +22,20 @@ void set_level(Level lvl) {
 
 Level get_level() {
   return g_level;
+}
+
+void open_log_file(const std::filesystem::path& path) {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (g_log_file) {
+    std::fclose(g_log_file);
+    g_log_file = nullptr;
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(path.parent_path(), ec);
+  g_log_file = std::fopen(path.c_str(), "w");
+  if (g_log_file) {
+    std::setvbuf(g_log_file, nullptr, _IOLBF, 0);
+  }
 }
 
 void vprint(Level lvl, const char* tag, const char* fmt, ...) {
@@ -34,8 +51,14 @@ void vprint(Level lvl, const char* tag, const char* fmt, ...) {
     case Level::Error: prefix = "ERR "; break;
   }
 
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - g_start_time).count();
+
   char msg[1024];
-  int hdr = std::snprintf(msg, sizeof(msg), "[%s][%-8s] ", prefix, tag ? tag : "urn");
+  int hdr = std::snprintf(msg, sizeof(msg), "[%7lld.%03lld][%s][%-8s] ",
+                          static_cast<long long>(ms / 1000),
+                          static_cast<long long>(ms % 1000),
+                          prefix, tag ? tag : "urn");
   va_list args;
   va_start(args, fmt);
   if (hdr > 0 && static_cast<size_t>(hdr) < sizeof(msg)) {
@@ -47,6 +70,10 @@ void vprint(Level lvl, const char* tag, const char* fmt, ...) {
 
   std::lock_guard<std::mutex> lock(g_log_mutex);
   std::fprintf(stderr, "%s\n", msg);
+  if (g_log_file) {
+    std::fprintf(g_log_file, "%s\n", msg);
+    std::fflush(g_log_file);
+  }
 }
 
 } // namespace urn::log

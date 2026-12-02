@@ -88,6 +88,8 @@ using Win64DllMainFn  = int32_t (URN_MS_ABI *)(void* hinstDLL, uint32_t fdwReaso
 using Win64TlsCbFn    = void    (URN_MS_ABI *)(void* DllHandle, uint32_t Reason, void* Reserved);
 
 constexpr uint32_t kDllProcessAttach = 1;
+constexpr uint32_t kDllThreadAttach  = 2;
+constexpr uint32_t kDllThreadDetach  = 3;
 
 } // namespace
 
@@ -440,6 +442,53 @@ void Runtime::init_thread_static_tls(cpu::Win64TEB* teb) {
       std::memcpy(block, reinterpret_cast<const void*>(m->tls.raw_data_start_va), raw_sz);
     }
     teb->ThreadLocalStoragePointer[slot] = block;
+  }
+}
+
+void Runtime::notify_thread_attach() {
+  std::vector<pe::LoadedModule*> mods;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mtx_);
+    mods.reserve(modules_.size());
+    for (const auto& m : modules_) {
+      if (!m->is_synthetic && m->dll_main_called) mods.push_back(m.get());
+    }
+  }
+  for (pe::LoadedModule* mod : mods) {
+    if (mod->tls.present && mod->tls.callbacks_va != 0) {
+      auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
+      for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
+        cb_list[i](mod->base, kDllThreadAttach, nullptr);
+      }
+    }
+    if (mod->is_dll && !mod->disable_thread_calls && mod->entry_rva != 0) {
+      auto entry = reinterpret_cast<Win64DllMainFn>(mod->base + mod->entry_rva);
+      entry(mod->base, kDllThreadAttach, nullptr);
+    }
+  }
+}
+
+void Runtime::notify_thread_detach() {
+  std::vector<pe::LoadedModule*> mods;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mtx_);
+    mods.reserve(modules_.size());
+    for (const auto& m : modules_) {
+      if (!m->is_synthetic && m->dll_main_called) mods.push_back(m.get());
+    }
+  }
+  for (auto it = mods.rbegin(); it != mods.rend(); ++it) {
+    pe::LoadedModule* mod = *it;
+    if (mod->tls.present && mod->tls.callbacks_va != 0) {
+      auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
+      for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
+        cb_list[i](mod->base, kDllThreadDetach, nullptr);
+      }
+    }
+    if (mod->is_dll && !mod->disable_thread_calls && mod->entry_rva != 0) {
+      auto entry = reinterpret_cast<Win64DllMainFn>(mod->base + mod->entry_rva);
+      entry(mod->base, kDllThreadDetach, nullptr);
+    }
   }
 }
 

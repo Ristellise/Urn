@@ -53,7 +53,12 @@ static_assert(offsetof(FullWin64Context, Rip) == 0xF8);
 static_assert(offsetof(FullWin64Context, Xmm) == 0x200);
 static_assert(sizeof(FullWin64Context) == 0x4D0);
 
-thread_local FullWin64Context* t_active_raise_ctx = nullptr;
+struct SehBridgeFrame {
+  FullWin64Context ctx;
+  SehBridgeFrame* prev = nullptr;
+};
+
+thread_local SehBridgeFrame* t_bridge_head = nullptr;
 
 struct RUNTIME_FUNCTION {
   DWORD BeginAddress;
@@ -464,7 +469,7 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
   if (!target_frame) exc_rec->ExceptionFlags |= 0x04u;
 
   FullWin64Context cur_ctx = *start_ctx;
-  bool jumped_to_raise_ctx = false;
+  SehBridgeFrame* bridge_cursor = t_bridge_head;
 
   for (int depth = 0; depth < 256; ++depth) {
     uint64_t img_base = 0;
@@ -472,9 +477,9 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
     RUNTIME_FUNCTION* rf = lookup_pdata(lookup_pc, &img_base);
     if (!rf) {
       if (!win32::Runtime::instance().find_module_containing_address(cur_ctx.Rip)) {
-        if (!jumped_to_raise_ctx && t_active_raise_ctx) {
-          jumped_to_raise_ctx = true;
-          cur_ctx = *t_active_raise_ctx;
+        if (bridge_cursor) {
+          cur_ctx = bridge_cursor->ctx;
+          bridge_cursor = bridge_cursor->prev;
           continue;
         }
         break;
@@ -519,17 +524,21 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
     if (at_target) {
       if (exc_rec && exc_rec->ExceptionCode == 0x80000029u && exc_rec->NumberParameters >= 1) {
         // STATUS_UNWIND_CONSOLIDATE: MSVC __CxxFrameHandler4 catch-block consolidation callback!
+        // Push the target guest frame onto the bridge chain so any re-throw (`throw;`) inside the
+        // catch block can unwind cleanly across this host frame back into the outer guest frames.
         using ConsolidateFn = uint64_t (URN_MS_ABI *)(EXCEPTION_RECORD*);
         auto cb = reinterpret_cast<ConsolidateFn>(exc_rec->ExceptionInformation[0]);
-        t_active_raise_ctx = nullptr;
+        SehBridgeFrame cons_frame{cur_ctx, bridge_cursor};
+        t_bridge_head = &cons_frame;
         uint64_t cont_ip = cb(exc_rec);
+        t_bridge_head = bridge_cursor;
         cur_ctx.Rip = cont_ip;
         URN_TRACE("seh", "STATUS_UNWIND_CONSOLIDATE -> cont_ip=%s",
                   win32::Runtime::instance().format_guest_address(cont_ip).c_str());
       } else {
         cur_ctx.Rax = reinterpret_cast<uint64_t>(return_value);
         if (target_ip) cur_ctx.Rip = reinterpret_cast<uint64_t>(target_ip);
-        t_active_raise_ctx = nullptr;
+        t_bridge_head = bridge_cursor;
       }
       if (out_ctx) *out_ctx = cur_ctx;
       seh_RtlRestoreContext(&cur_ctx, exc_rec);
@@ -556,17 +565,34 @@ extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD 
   URN_TRACE("seh", "RaiseException(code=0x%x, flags=0x%x, argc=%u) from %s",
             code, flags, argc, win32::Runtime::instance().format_guest_address(ctx->Rip).c_str());
 
-  FullWin64Context* prev_active = t_active_raise_ctx;
-  t_active_raise_ctx = ctx;
+  SehBridgeFrame* prev_head = t_bridge_head;
+  SehBridgeFrame raise_frame{*ctx, prev_head};
+  t_bridge_head = &raise_frame;
 
   FullWin64Context walk = *ctx;
+  SehBridgeFrame* bridge_cursor = prev_head;
   for (int depth = 0; depth < 256; ++depth) {
     uint64_t img_base = 0;
     uint64_t lookup_pc = (depth > 0 && walk.Rip > 0) ? (walk.Rip - 1) : walk.Rip;
     RUNTIME_FUNCTION* rf = lookup_pdata(lookup_pc, &img_base);
     if (!rf) {
+      if (!win32::Runtime::instance().find_module_containing_address(walk.Rip)) {
+        if (bridge_cursor) {
+          walk = bridge_cursor->ctx;
+          bridge_cursor = bridge_cursor->prev;
+          continue;
+        }
+        break;
+      }
       uint64_t next_rip = *reinterpret_cast<uint64_t*>(walk.Rsp);
-      if (!win32::Runtime::instance().find_module_containing_address(next_rip)) break;
+      if (!win32::Runtime::instance().find_module_containing_address(next_rip)) {
+        if (bridge_cursor) {
+          walk = bridge_cursor->ctx;
+          bridge_cursor = bridge_cursor->prev;
+          continue;
+        }
+        break;
+      }
       walk.Rip = next_rip;
       walk.Rsp += 8;
       continue;
@@ -592,7 +618,7 @@ extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD 
       if (disp == 0 /*ExceptionContinueExecution*/) {
         URN_INFO("seh", "Handler returned ExceptionContinueExecution at %s!",
                  win32::Runtime::instance().format_guest_address(walk.Rip).c_str());
-        t_active_raise_ctx = prev_active;
+        t_bridge_head = prev_head;
         return;
       }
       // Note: MSVC __CxxFrameHandler3/4 calls RtlUnwindEx directly (never returns!) when catching!
@@ -603,7 +629,8 @@ extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD 
   if (code == 0xE06D7363u && syscall(SYS_gettid) != getpid()) {
     URN_WARN("seh", "Unhandled C++ exception on worker thread tid=%ld at %s — exiting worker thread cleanly",
              syscall(SYS_gettid), win32::Runtime::instance().format_guest_address(ctx->Rip).c_str());
-    t_active_raise_ctx = prev_active;
+    t_bridge_head = prev_head;
+    win32::on_current_thread_exit(code);
     pthread_exit(nullptr);
   }
 

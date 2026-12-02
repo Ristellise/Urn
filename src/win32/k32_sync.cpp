@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
 
 #include <atomic>
@@ -271,12 +272,14 @@ URN_MS_ABI void k32_WakeByAddressAll(void* addr) {
 // --- Events & Threads ---
 struct SyncObj {
   uint32_t magic = 0x53594E43; // 'SYNC'
+  std::atomic<int> refs{1};
   bool is_thread = false;
   bool is_semaphore = false;
   bool is_timer = false;
   bool manual_reset = false;
   bool signaled = false;
   bool started_suspended = false;
+  bool tid_ready = false;
   LONG sem_count = 0;
   LONG sem_max = 0;
   std::chrono::steady_clock::time_point timer_due{};
@@ -289,6 +292,8 @@ struct SyncObj {
 
 std::mutex g_sync_handles_mtx;
 std::unordered_map<HANDLE, SyncObj*> g_sync_handles;
+thread_local SyncObj* t_current_thread_sync = nullptr;
+thread_local bool t_thread_exit_notified = false;
 
 URN_MS_ABI BOOL k32_SetEvent(HANDLE h);
 
@@ -470,23 +475,23 @@ void* urn_pthread_trampoline(void* raw) {
   auto* args = static_cast<ThreadLaunchArgs*>(raw);
   auto* teb = cpu::init_current_thread_teb();
   SyncObj* sync = args->sync;
-  sync->win_tid = static_cast<DWORD>(teb->ClientIdUniqueThread);
+  t_current_thread_sync = sync;
+  {
+    std::lock_guard<std::mutex> lock(sync->mtx);
+    sync->win_tid = static_cast<DWORD>(teb->ClientIdUniqueThread);
+    sync->tid_ready = true;
+  }
+  sync->cv.notify_all();
 
   // Guaranteed to signal the thread handle even if guest calls ExitThread / FreeLibraryAndExitThread (pthread_exit)!
   struct ExitGuard {
-    SyncObj* s;
     DWORD code = 0;
     ~ExitGuard() {
-      run_thread_fls_destructors();
-      {
-        std::lock_guard<std::mutex> lock(s->mtx);
-        s->exit_code = code;
-        s->signaled = true;
-      }
-      s->cv.notify_all();
+      on_current_thread_exit(code);
     }
   };
-  ExitGuard guard{sync, 0};
+  ExitGuard guard{0};
+  Runtime::instance().notify_thread_attach();
 
   {
     std::unique_lock<std::mutex> lock(sync->mtx);
@@ -519,7 +524,11 @@ URN_MS_ABI HANDLE k32_CreateThread(void* /*sa*/, SIZE_T /*stack_sz*/, void* star
     delete args;
     return nullptr;
   }
-  if (out_tid) *out_tid = static_cast<DWORD>(reinterpret_cast<uintptr_t>(obj->tid) & 0x7FFFFFFFu);
+  {
+    std::unique_lock<std::mutex> lock(obj->mtx);
+    obj->cv.wait(lock, [&]() { return obj->tid_ready; });
+  }
+  if (out_tid) *out_tid = obj->win_tid;
   return obj;
 }
 
@@ -564,11 +573,17 @@ URN_MS_ABI BOOL k32_DuplicateHandle(HANDLE /*src_proc*/, HANDLE src_handle,
                                     DWORD /*access*/, BOOL /*inherit*/, DWORD /*opts*/) {
   if (!dst_handle) return 0;
   if (src_handle == kCurrentThreadPseudo) {
+    if (t_current_thread_sync) {
+      t_current_thread_sync->refs.fetch_add(1);
+      *dst_handle = t_current_thread_sync;
+      return 1;
+    }
     auto* obj = new SyncObj();
     obj->is_thread = true;
     obj->manual_reset = true;
     obj->tid = pthread_self();
     obj->win_tid = static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueThread);
+    t_current_thread_sync = obj;
     std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
     g_sync_handles[obj] = obj;
     *dst_handle = obj;
@@ -657,11 +672,26 @@ bool get_thread_pthread(HANDLE h, pthread_t* out_pt, bool* is_start_suspended) {
   return true;
 }
 
+void on_current_thread_exit(DWORD exit_code) {
+  if (t_thread_exit_notified) return;
+  t_thread_exit_notified = true;
+  Runtime::instance().notify_thread_detach();
+  run_thread_fls_destructors();
+  if (SyncObj* s = t_current_thread_sync) {
+    {
+      std::lock_guard<std::mutex> lock(s->mtx);
+      s->exit_code = exit_code;
+      s->signaled = true;
+    }
+    s->cv.notify_all();
+  }
+}
+
 bool close_sync_handle(HANDLE h) {
   std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
   auto it = g_sync_handles.find(h);
   if (it == g_sync_handles.end()) return false;
-  // Threads are created PTHREAD_CREATE_DETACHED; never call pthread_detach on a potentially exited tid!
+  if (it->second->refs.fetch_sub(1) > 1) return true;
   if (!it->second->is_thread) {
     delete it->second;
   }

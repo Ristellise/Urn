@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <filesystem>
 
 namespace urn::log {
 
@@ -14,6 +15,7 @@ enum class Level : uint8_t {
 
 void set_level(Level lvl);
 Level get_level();
+void open_log_file(const std::filesystem::path& path);
 void vprint(Level lvl, const char* tag, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 
 } // namespace urn::log

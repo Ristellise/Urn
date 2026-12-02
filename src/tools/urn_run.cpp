@@ -55,6 +55,8 @@ int main(int argc, char** argv) {
 
   // Route all saves/temp writes outside the game directory (keeping .tmp/ read-only)
   fs::path save_dir = fs::temp_directory_path() / "urn_saves" / p.product_name;
+  urn::log::open_log_file(save_dir / "urn_latest.log");
+  URN_INFO("run", "Session log: %s", (save_dir / "urn_latest.log").string().c_str());
 
   urn::crash::configure(
       save_dir / "crashes",

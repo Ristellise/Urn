@@ -67,6 +67,10 @@ public:
   // into `teb->ThreadLocalStoragePointer`.
   void init_thread_static_tls(cpu::Win64TEB* teb);
 
+  // Dispatches DLL_THREAD_ATTACH / DLL_THREAD_DETACH to static `.tls` callbacks and DllMain.
+  void notify_thread_attach();
+  void notify_thread_detach();
+
   // Formats an address as "<Module>+0xRVA" if inside a loaded PE image.
   std::string format_guest_address(uint64_t addr);
   std::vector<std::string> format_loaded_modules();
