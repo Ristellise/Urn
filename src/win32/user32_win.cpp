@@ -93,6 +93,17 @@ void update_sdl_mouse_grab_locked() {
   if (g_cursor_show_count < 0) SDL_HideCursor();
   else SDL_ShowCursor();
 }
+
+void arm_shutdown_watchdog(int code = 0) {
+  static bool s_armed = false;
+  if (s_armed) return;
+  s_armed = true;
+  std::thread([code]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    URN_INFO("user32", "Shutdown complete (exiting cleanly with code %d)", code);
+    std::_Exit(code);
+  }).detach();
+}
 const HANDLE kPrimaryMonitor = reinterpret_cast<HANDLE>(0x4D4F4E31ULL);
 
 void ensure_sdl() {
@@ -192,13 +203,7 @@ URN_MS_ABI BOOL u32_DestroyWindow(HANDLE hwnd) {
     g_windows.erase(it);
   }
   if (was_primary) {
-    // Watchdog: Unity has already saved & destroyed its main window. If a background thread
-    // stalls il2cpp_shutdown() for >1.5s, exit cleanly with status 0 instead of hanging!
-    std::thread([]() {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-      URN_INFO("user32", "Clean shutdown complete (exiting process)");
-      std::_Exit(0);
-    }).detach();
+    arm_shutdown_watchdog(0);
   }
   return 1;
 }
@@ -409,8 +414,8 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
     switch (ev.type) {
       case SDL_EVENT_QUIT:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        // Send ONLY WM_CLOSE so Unity cleanly shuts down and posts WM_QUIT itself
         g_msg_queue.push_back(MSG{g_primary_win, 0x0010 /*WM_CLOSE*/, 0, 0, ts, {inp.mouse_x, inp.mouse_y}});
+        arm_shutdown_watchdog(0);
         break;
       case SDL_EVENT_MOUSE_MOTION: {
         auto [x, y] = map_sdl_mouse(ev.motion.x, ev.motion.y);
@@ -565,29 +570,13 @@ URN_MS_ABI BOOL u32_PostMessageW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp
     g_msg_queue.push_back(MSG{hwnd, msg, wp, lp, 0, {0, 0}});
   }
   if (msg == 0x0010 /*WM_CLOSE*/ || msg == 0x0012 /*WM_QUIT*/) {
-    static bool s_close_wd = false;
-    if (!s_close_wd) {
-      s_close_wd = true;
-      std::thread([]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-        URN_INFO("user32", "Window close shutdown complete (exiting cleanly)");
-        std::_Exit(0);
-      }).detach();
-    }
+    arm_shutdown_watchdog(0);
   }
   return 1;
 }
 URN_MS_ABI void u32_PostQuitMessage(int32_t code) {
   u32_PostMessageW(g_primary_win, 0x0012 /*WM_QUIT*/, static_cast<uint64_t>(code), 0);
-  static bool s_watchdog = false;
-  if (!s_watchdog) {
-    s_watchdog = true;
-    std::thread([code]() {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-      URN_INFO("user32", "PostQuitMessage(%d) shutdown complete (exiting process)", code);
-      std::_Exit(code);
-    }).detach();
-  }
+  arm_shutdown_watchdog(code);
 }
 URN_MS_ABI ULONG_PTR u32_SetTimer(HANDLE, ULONG_PTR id, DWORD, void*) { return id ? id : 1; }
 URN_MS_ABI BOOL u32_KillTimer(HANDLE, ULONG_PTR) { return 1; }

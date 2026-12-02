@@ -25,6 +25,12 @@ endif
 threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
+avformat_dep   = dependency('libavformat',   required : true)
+avcodec_dep    = dependency('libavcodec',    required : true)
+swscale_dep    = dependency('libswscale',    required : true)
+swresample_dep = dependency('libswresample', required : true)
+avutil_dep     = dependency('libavutil',     required : true)
+ffmpeg_deps = [avformat_dep, avcodec_dep, swscale_dep, swresample_dep, avutil_dep]
 
 sdl3_dep = dependency('', required : false)
 if get_option('use_system_sdl3')
@@ -74,6 +80,8 @@ urn_core_sources = files(
   'src/win32/xinput_sdl.cpp',
   'src/win32/misc_apis.cpp',
   'src/audio/wasapi_sdl.cpp',
+  'src/video/mf_attrs.cpp',
+  'src/video/mf_reader.cpp',
   'src/gpu/dxvk_bridge.cpp',
   'src/gpu/dxvk_capture.cpp',
   'src/gpu/dxvk_vtables_gen.cpp',
@@ -83,13 +91,13 @@ urn_core_sources = files(
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, sdl3_dep],
+  dependencies : [threads_dep, dl_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, sdl3_dep],
+  dependencies : [threads_dep, dl_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 if get_option('build_tools')
