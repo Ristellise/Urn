@@ -613,8 +613,7 @@ void release_h32(uint32_t h32) {
 }
 
 void* dll_host64(std::string_view dll_lower, const char* name) {
-  auto* m = Runtime::instance().find_loaded_module(dll_lower);
-  return m ? Runtime::instance().get_proc_address(m, name, 0, false, false) : nullptr;
+  return Runtime::instance().get_host_proc_address(dll_lower, name);
 }
 
 void reg32_custom(std::string_view dll, std::string_view fn, uint32_t nargs, Custom32Fn impl) {

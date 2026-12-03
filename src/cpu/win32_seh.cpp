@@ -177,7 +177,7 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
       // Push ntdll's NestedHandler sentinel onto the 32-bit guest stack (inside [StackLimit, StackBase])
       // and link it at FS:[0] before calling the frame handler!
       auto* teb64 = cpu::current_teb();
-      uint32_t saved_esp32 = teb64->Wow32SavedEsp32;
+      uint32_t saved_esp32 = teb64->Wow32SavedEsp32 ? teb64->Wow32SavedEsp32 : regs->esp;
       uint32_t nreg_addr = (saved_esp32 - 32u) & ~0xFu;
       teb64->Wow32SavedEsp32 = nreg_addr;
 

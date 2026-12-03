@@ -10,6 +10,31 @@ namespace urn::vfs {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+std::mutex g_vfs_cache_mtx;
+std::string g_ro_game_root;
+std::unordered_map<std::string, std::unordered_map<std::string, std::string>> g_ro_dir_cache;
+
+const std::unordered_map<std::string, std::string>& get_ro_dir_entries(const fs::path& dir) {
+  std::string key = dir.string();
+  std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
+  if (auto it = g_ro_dir_cache.find(key); it != g_ro_dir_cache.end()) {
+    return it->second;
+  }
+  auto& entries = g_ro_dir_cache[key];
+  std::error_code ec;
+  if (fs::is_directory(dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      std::string fn = entry.path().filename().string();
+      entries[utf::ascii_lower(fn)] = std::move(fn);
+    }
+  }
+  return entries;
+}
+
+} // namespace
+
 void VirtualFilesystem::init(const fs::path& game_dir,
                              const fs::path& save_dir,
                              std::string company,
@@ -17,9 +42,16 @@ void VirtualFilesystem::init(const fs::path& game_dir,
   std::error_code ec;
   game_root = fs::canonical(game_dir, ec);
   if (ec) game_root = fs::absolute(game_dir, ec);
+  {
+    std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
+    g_ro_game_root = game_root.string();
+    g_ro_dir_cache.clear();
+  }
 
   save_root = fs::absolute(save_dir, ec);
   temp_root = save_root / "_temp";
+  fs::remove_all(temp_root, ec);
+  fs::create_directories(temp_root, ec);
   company_name = std::move(company);
   product_name = std::move(product);
 
@@ -76,52 +108,45 @@ void VirtualFilesystem::init(const fs::path& game_dir,
   current_dir_ = "C:\\Game";
 }
 
-namespace {
-
-std::mutex g_vfs_cache_mtx;
-std::unordered_map<std::string, std::unordered_map<std::string, std::string>> g_ro_dir_cache;
-
-const std::unordered_map<std::string, std::string>& get_ro_dir_entries(const fs::path& dir) {
-  std::string key = dir.string();
-  std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
-  if (auto it = g_ro_dir_cache.find(key); it != g_ro_dir_cache.end()) {
-    return it->second;
-  }
-  auto& entries = g_ro_dir_cache[key];
-  std::error_code ec;
-  if (fs::is_directory(dir, ec)) {
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-      std::string fn = entry.path().filename().string();
-      entries[utf::ascii_lower(fn)] = std::move(fn);
-    }
-  }
-  return entries;
-}
-
-} // namespace
-
 fs::path VirtualFilesystem::resolve_case_insensitive(const fs::path& base,
                                                      const std::vector<std::string>& parts) {
   std::error_code ec;
   fs::path cur = base;
+  bool use_ro_cache = false;
+  {
+    std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
+    use_ro_cache = !g_ro_game_root.empty() && base.string().starts_with(g_ro_game_root);
+  }
   for (const auto& part : parts) {
     if (part.empty() || part == ".") continue;
     if (part == "..") {
       if (cur != base) cur = cur.parent_path();
       continue;
     }
-    const auto& entries = get_ro_dir_entries(cur);
-    auto it = entries.find(utf::ascii_lower(part));
-    if (it != entries.end()) {
-      cur /= it->second;
+    if (use_ro_cache) {
+      const auto& entries = get_ro_dir_entries(cur);
+      auto it = entries.find(utf::ascii_lower(part));
+      cur /= (it != entries.end()) ? it->second : part;
       continue;
     }
     fs::path exact = cur / part;
     if (fs::exists(exact, ec)) {
       cur = exact;
-    } else {
-      cur = exact;
+      continue;
     }
+    bool matched = false;
+    if (fs::is_directory(cur, ec)) {
+      std::string want_low = utf::ascii_lower(part);
+      for (const auto& entry : fs::directory_iterator(cur, ec)) {
+        std::string cand_name = entry.path().filename().string();
+        if (utf::ascii_lower(cand_name) == want_low) {
+          cur = entry.path();
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (!matched) cur = exact;
   }
   return cur;
 }

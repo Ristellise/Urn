@@ -332,7 +332,12 @@ uint32_t w32_FreeLibraryAndExitThread(const uint32_t* a, cpu::Guest32Regs*) {
   if (auto fn = reinterpret_cast<ExFn>(host64_fn("kernel32.dll", "ExitThread"))) fn(a[1]);
   return 0;
 }
-uint32_t w32_FlushInstructionCache(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t w32_FlushInstructionCache(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) {
+    cpu::backend().flush_code_range(static_cast<uintptr_t>(a[1]), a[2] ? static_cast<size_t>(a[2]) : 4096u);
+  }
+  return 1;
+}
 
 uint32_t w32_MapViewOfFileEx(const uint32_t* a, cpu::Guest32Regs*) {
   // LPVOID MapViewOfFileEx(hMap, access, offHi, offLo, bytes, baseAddr) -> forward to MapViewOfFile

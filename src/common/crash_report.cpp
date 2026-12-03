@@ -142,8 +142,9 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
                   ctx.regs.si_code);
     out << line;
 
-    // Dump 16 bytes at RIP if inside a loaded PE module
-    if (rt.find_module_containing_address(ctx.regs.rip)) {
+    // Dump 16 bytes at RIP if inside a loaded PE module or < 2 GB lowmem32 heap
+    if (rt.find_module_containing_address(ctx.regs.rip) ||
+        (ctx.regs.rip >= 0x100000ULL && ctx.regs.rip < 0x7FFF0000ULL)) {
       out << "Code @ RIP :";
       const auto* code = reinterpret_cast<const uint8_t*>(ctx.regs.rip);
       for (int i = 0; i < 16; ++i) {

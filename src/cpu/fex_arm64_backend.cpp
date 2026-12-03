@@ -113,11 +113,18 @@ public:
                                                PROT_READ | PROT_WRITE | PROT_EXEC,
                                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     }
-    // Reserve FEX built-in CallbackReturn stub (`0F 3E`) at offset 0 for both PE64 & PE32!
+    // Reserve FEX built-in CallbackReturn stub (`0F 3E`) at offset 0 for both PE64 & PE32,
+    // plus a 4-byte 32-bit call trampoline at offset 8 (`89 DC FF E0` = mov esp, ebx; jmp eax)
+    // so ExecuteJITCallback's 8-byte stack write never clobbers 32-bit [esp+4] arg0!
     ret_stub64_ = reinterpret_cast<uint64_t>(stub_arena_ + 0);
     ret_stub32_ = static_cast<uint32_t>(ret_stub64_);
     stub_arena_[0] = 0x0F;
     stub_arena_[1] = 0x3E;
+    enter32_stub_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(stub_arena_ + 8));
+    stub_arena_[8]  = 0x89;
+    stub_arena_[9]  = 0xCC; // mov esp, ecx (caller-saved! preserves callee-saved EBX!)
+    stub_arena_[10] = 0xFF;
+    stub_arena_[11] = 0xE0; // jmp eax
     stub_used_ = 16;
   }
 
@@ -262,25 +269,35 @@ public:
 
     uint64_t saved_gregs[16];
     std::memcpy(saved_gregs, st.gregs, sizeof(saved_gregs));
+    auto saved_xmm = st.xmm;
     uint64_t saved_rip = st.rip;
 
-    // Note: FEX ExecuteJITCallback subtracts 12 from ESP and writes ThunkCallbackRet at [esp],
-    // so place args right above that 12-byte slot (`esp + 4..`) via a 4-byte gap so [esp+4]=arg0!
-    uint32_t esp = (static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSP]) - 32u) & ~0xFu;
+    uint32_t cur_esp = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSP]);
+    auto* t64 = current_teb();
+    uint32_t base_esp = (t64 && t64->Wow32SavedEsp32 != 0 && t64->Wow32SavedEsp32 < cur_esp)
+        ? t64->Wow32SavedEsp32 : cur_esp;
+    uint32_t esp = (base_esp - 64u) & ~0xFu;
     for (int i = nargs - 1; i >= 0; --i) {
       esp -= 4;
       *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp)) = args[i];
     }
-    // ExecuteJITCallback will do `sub esp, 12; mov [esp], ThunkCallbackRet`, so pre-add 8 -> net `sub esp, 4`!
-    st.gregs[FEXCore::X86State::REG_RSP] = esp + 8u;
-    st.rip = entry_va;
+    esp -= 4;
+    *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp)) = ret_stub32_;
 
-    ctx_->HandleCallback(th, entry_va);
+    // Enter via enter32_stub_ (`mov esp, ecx; jmp eax`) using ONLY caller-saved EAX/ECX
+    // so callee-saved EBX/ESI/EDI/EBP stay intact if a 32-bit SEH handler jumps to catch!
+    st.gregs[FEXCore::X86State::REG_RAX] = entry_va;
+    st.gregs[FEXCore::X86State::REG_RCX] = esp;
+    st.gregs[FEXCore::X86State::REG_RSP] = esp - 32u;
+    st.rip = enter32_stub_;
+
+    ctx_->HandleCallback(th, enter32_stub_);
 
     uint32_t eax = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
     if (out_edx) *out_edx = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RDX]);
     (void)is_cdecl;
     std::memcpy(st.gregs, saved_gregs, sizeof(saved_gregs));
+    st.xmm = saved_xmm;
     st.rip = saved_rip;
     return eax;
   }
@@ -474,15 +491,20 @@ public:
       // Push synthetic thunk_id slot below ESP to match native wow32_thunk_dispatch layout:
       // [esp+0]=thunk_id, [esp+4]=retaddr, [esp+8]=arg0...
       uint32_t orig_esp = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSP]);
+      if (auto* t64 = current_teb()) t64->Wow32SavedEsp32 = orig_esp;
       regs.esp = orig_esp - 4;
       *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(regs.esp)) = thunk_id;
 
       urn_win32_thunk_dispatch_c(&regs);
 
+      // Push return address back onto guest ESP and resume at the `ret` (0xC3) right after `int 0x80`
+      // so FEX's CallRetStack pops 1:1 with the guest's `call` and NEVER overflows!
+      uint32_t ret_esp = regs.esp - 4;
+      *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ret_esp)) = regs.eip;
       st.gregs[FEXCore::X86State::REG_RAX] = regs.eax;
       st.gregs[FEXCore::X86State::REG_RDX] = regs.edx;
-      st.gregs[FEXCore::X86State::REG_RSP] = regs.esp;
-      st.rip = regs.eip;
+      st.gregs[FEXCore::X86State::REG_RSP] = ret_esp;
+      st.rip = st.rip + 2; // skip 2-byte `CD 80` (`int 0x80`) -> execute `C3` (`ret`)!
     }
   }
 
@@ -519,6 +541,12 @@ private:
       st.gs_cached = reinterpret_cast<uint64_t>(teb64);
       teb64->StackBase  = t_guest_stack_base_ + t_guest_stack_size_;
       teb64->StackLimit = t_guest_stack_base_;
+      if (is_32bit_) {
+        auto* teb32 = init_current_thread_teb32();
+        teb32->StackBase  = static_cast<uint32_t>(t_guest_stack_base_ + t_guest_stack_size_);
+        teb32->StackLimit = static_cast<uint32_t>(t_guest_stack_base_);
+        st.fs_cached = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(teb32));
+      }
       t_fex_thread_->CurrentFrame->Pointers.ThunkCallbackRet = static_cast<uintptr_t>(ret_stub64_);
       URN_INFO("fex", "Thread ready: LoopTop=0x%llx SyscallFn=0x%llx ThunkRet=0x%llx",
                static_cast<unsigned long long>(t_fex_thread_->CurrentFrame->Pointers.DispatcherLoopTop),
@@ -569,6 +597,7 @@ private:
   size_t stub_used_ = 0;
   uint64_t ret_stub64_ = 0;
   uint32_t ret_stub32_ = 0;
+  uint32_t enter32_stub_ = 0;
   fextl::unique_ptr<FEXCore::Context::Context> ctx_;
   std::unique_ptr<UrnFexSignalDelegator> sig_delegator_;
   std::unique_ptr<UrnFexSyscallHandler> syscall_handler_;
