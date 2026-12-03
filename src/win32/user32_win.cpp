@@ -692,6 +692,77 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
         break;
     }
   }
+  // Lock-free fast-path drain of decoupled touch/virtual input queue (0 locks when idle)
+  if (g_primary_win) {
+    static std::vector<VirtualInputEvent> s_vbatch;
+    if (drain_virtual_input_events(s_vbatch)) {
+      uint32_t ts = static_cast<uint32_t>(SDL_GetTicks());
+      auto v_mwp = [&]() -> uint64_t {
+        uint64_t w = 0;
+        if (inp.keys[0x01] & 0x80) w |= 0x0001;
+        if (inp.keys[0x02] & 0x80) w |= 0x0002;
+        if (inp.keys[0x04] & 0x80) w |= 0x0010;
+        return w;
+      };
+      auto v_pxy = [](int32_t x, int32_t y) -> int64_t {
+        return static_cast<int64_t>((static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF));
+      };
+      for (const auto& iv : s_vbatch) {
+        if (iv.kind == VirtualInputEvent::Key) {
+          bool e0 = false;
+          uint16_t sc = vk_to_ps2_scancode(iv.vk, &e0);
+          uint8_t vk = iv.vk;
+          auto set_k = [&](uint8_t k) {
+            if (iv.pressed) inp.keys[k] = static_cast<uint8_t>((inp.keys[k] ^ 0x01u) | 0x80u);
+            else inp.keys[k] &= static_cast<uint8_t>(~0x80u);
+          };
+          set_k(vk);
+          if (vk == 0xA0 || vk == 0xA1) set_k(0x10);
+          else if (vk == 0x10) set_k(0xA0);
+          else if (vk == 0xA2 || vk == 0xA3) set_k(0x11);
+          else if (vk == 0x11) set_k(0xA2);
+          else if (vk == 0xA4 || vk == 0xA5) set_k(0x12);
+          else if (vk == 0x12) set_k(0xA4);
+          int64_t lp = 1LL | (static_cast<int64_t>(sc) << 16) | (e0 ? (1LL << 24) : 0LL)
+                     | (iv.pressed ? 0LL : (3LL << 30));
+          g_msg_queue.push_back(MSG{g_primary_win, iv.pressed ? 0x0100u : 0x0101u, vk, lp, ts, {inp.mouse_x, inp.mouse_y}});
+          if (iv.pressed && ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || vk == 0x20 || vk == 0x0D || vk == 0x08)) {
+            bool shift = (inp.keys[0x10] & 0x80) != 0;
+            uint32_t ch = (vk >= 'A' && vk <= 'Z' && !shift) ? (vk + 32u) : vk;
+            g_msg_queue.push_back(MSG{g_primary_win, 0x0102u, ch, lp, ts, {inp.mouse_x, inp.mouse_y}});
+          }
+          int64_t rseq = push_raw_key_event(vk, sc, e0, iv.pressed);
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FFu, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        } else if (iv.kind == VirtualInputEvent::MouseBtn) {
+          uint8_t vk = (iv.a == 1) ? 0x01 : (iv.a == 2) ? 0x02 : 0x04;
+          if (iv.pressed) inp.keys[vk] |= 0x80u; else inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
+          DWORD wm = (iv.a == 1) ? (iv.pressed ? 0x0201u : 0x0202u)
+                   : (iv.a == 2) ? (iv.pressed ? 0x0204u : 0x0205u)
+                                 : (iv.pressed ? 0x0207u : 0x0208u);
+          uint16_t bf = (iv.a == 1) ? (iv.pressed ? 0x0001u : 0x0002u)
+                      : (iv.a == 2) ? (iv.pressed ? 0x0004u : 0x0008u)
+                                    : (iv.pressed ? 0x0010u : 0x0020u);
+          g_msg_queue.push_back(MSG{g_primary_win, wm, v_mwp(),
+                                    v_pxy(inp.mouse_x, inp.mouse_y), ts, {inp.mouse_x, inp.mouse_y}});
+          int64_t rseq = push_raw_mouse_event(0, 0, bf, 0);
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FFu, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        } else if (iv.kind == VirtualInputEvent::MouseDelta) {
+          inp.mouse_x = std::clamp(inp.mouse_x + iv.a, 0, std::max(1, g_primary_win->width - 1));
+          inp.mouse_y = std::clamp(inp.mouse_y + iv.b, 0, std::max(1, g_primary_win->height - 1));
+          g_msg_queue.push_back(MSG{g_primary_win, 0x0200u, v_mwp(),
+                                    v_pxy(inp.mouse_x, inp.mouse_y), ts, {inp.mouse_x, inp.mouse_y}});
+          int64_t rseq = push_raw_mouse_event(iv.a, iv.b, 0, 0);
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FFu, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        } else if (iv.kind == VirtualInputEvent::MouseWheel) {
+          uint64_t wp = (static_cast<uint64_t>(static_cast<uint16_t>(iv.a)) << 16) | v_mwp();
+          g_msg_queue.push_back(MSG{g_primary_win, 0x020Au, wp,
+                                    v_pxy(inp.mouse_x, inp.mouse_y), ts, {inp.mouse_x, inp.mouse_y}});
+          int64_t rseq = push_raw_mouse_event(0, 0, 0x0400u, static_cast<int16_t>(iv.a));
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FFu, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        }
+      }
+    }
+  }
   if (g_msg_queue.empty()) return 0;
   if (msg) *msg = g_msg_queue.front();
   if (remove_msg & 1) g_msg_queue.pop_front();
@@ -1097,6 +1168,12 @@ void register_user32_apis(Runtime& rt) {
   reg("MessageBoxW",             &u32_MessageBoxW);
   rt.register_api("gdi32.dll", "GetDeviceCaps",  &gdi_GetDeviceCaps);
   rt.register_api("gdi32.dll", "GetStockObject", &gdi_GetStockObject);
+}
+
+bool is_relative_mouse_mode() {
+  std::lock_guard<std::mutex> lk(g_u32_mtx);
+  if (!g_primary_win || !g_primary_win->sdl_win) return false;
+  return SDL_GetWindowRelativeMouseMode(g_primary_win->sdl_win);
 }
 
 } // namespace urn::win32

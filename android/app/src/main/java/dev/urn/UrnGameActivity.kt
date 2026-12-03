@@ -8,14 +8,21 @@ import android.os.Bundle
 import android.os.Process
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.RelativeLayout
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
+import dev.urn.touch.*
 import org.libsdl.app.SDLActivity
+import java.io.File
+import java.util.UUID
 
 class UrnGameActivity : SDLActivity() {
     companion object {
@@ -24,7 +31,13 @@ class UrnGameActivity : SDLActivity() {
     }
 
     private var keepAspect16by9 = true
-    private var menuPill: TextView? = null
+    private var gameSaveDir: File? = null
+    private lateinit var touchProfileFile: File
+    private lateinit var touchProfile: TouchProfile
+    private var touchOverlay: TouchOverlayView? = null
+    private var pcKeyboard: PcKeyboardOverlayView? = null
+    private var chevronBtn: TextView? = null
+    private var editDoneBtn: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val gameDir = intent?.getStringExtra(EXTRA_GAME_DIR) ?: ""
@@ -32,6 +45,11 @@ class UrnGameActivity : SDLActivity() {
             ?: GameLibraryStore.saveRoot(this).absolutePath
         val cfg = SettingsStore.load(this)
         keepAspect16by9 = cfg.keepAspectRatio
+
+        val gameName = File(gameDir).name.ifBlank { "default" }
+        gameSaveDir = File(saveRoot, gameName).apply { mkdirs() }
+        touchProfileFile = File(gameSaveDir, "touch_layout.json")
+        touchProfile = TouchDefaults.loadProfile(touchProfileFile, TouchPreset.DIRECT_VN)
 
         UrnNative.ensureLoaded()
         if (gameDir.isNotBlank()) {
@@ -56,7 +74,7 @@ class UrnGameActivity : SDLActivity() {
         mLayout?.setBackgroundColor(Color.BLACK)
         window.decorView.setBackgroundColor(Color.BLACK)
 
-        installOverlayPill()
+        installTouchAndChrome()
         window.decorView.post {
             applyImmersiveFullscreen()
             applySurfaceAspectRatio()
@@ -72,6 +90,12 @@ class UrnGameActivity : SDLActivity() {
             applyImmersiveFullscreen()
             applySurfaceAspectRatio()
         }
+    }
+
+    override fun onDestroy() {
+        touchOverlay?.releaseAllInputs()
+        pcKeyboard?.releaseAll()
+        super.onDestroy()
     }
 
     private fun applyImmersiveFullscreen() {
@@ -119,58 +143,289 @@ class UrnGameActivity : SDLActivity() {
         }
     }
 
-    private fun installOverlayPill() {
-        val root = window.decorView as? ViewGroup ?: return
+    private fun makePill(text: String, onClick: () -> Unit): TextView {
         val dp = resources.displayMetrics.density
-        val pill = TextView(this).apply {
-            text = "☰  Urn"
+        return TextView(this).apply {
+            this.text = text
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            alpha = 0.55f
-            setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+            alpha = 0.62f
+            setPadding((11 * dp).toInt(), (6 * dp).toInt(), (11 * dp).toInt(), (6 * dp).toInt())
             background = GradientDrawable().apply {
-                setColor(Color.argb(180, 18, 22, 30))
+                setColor(Color.argb(185, 18, 22, 30))
                 cornerRadius = 18 * dp
-                setStroke((1 * dp).toInt(), Color.argb(110, 224, 159, 62))
+                setStroke((1 * dp).toInt(), Color.argb(115, 224, 159, 62))
             }
-            setOnClickListener { showQuickMenu() }
+            setOnClickListener { onClick() }
         }
-        val lp = FrameLayout.LayoutParams(
+    }
+
+    private fun installTouchAndChrome() {
+        val root = window.decorView as? ViewGroup ?: return
+        val dp = resources.displayMetrics.density
+
+        // 1. Fullscreen zero-GC multitouch overlay
+        val overlay = TouchOverlayView(
+            this,
+            touchProfile,
+            onInspectControl = { ctrl -> showControlInspector(ctrl) },
+            onProfileChanged = { TouchDefaults.saveProfile(touchProfileFile, touchProfile) }
+        )
+        root.addView(overlay, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        touchOverlay = overlay
+
+        // 2. Translucent PC Mini-Keyboard (hidden until toggled)
+        val kbd = PcKeyboardOverlayView(this) {
+            pcKeyboard?.visibility = View.GONE
+            applyImmersiveFullscreen()
+        }.apply { visibility = View.GONE }
+        val kbdLp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            (225 * dp).toInt(),
+            Gravity.BOTTOM
+        ).apply {
+            leftMargin = (24 * dp).toInt()
+            rightMargin = (24 * dp).toInt()
+            bottomMargin = (8 * dp).toInt()
+        }
+        root.addView(kbd, kbdLp)
+        pcKeyboard = kbd
+
+        // 3. Top-left compact chrome bar: [☰ Urn] [‹/› Hide/Show Controls] [⌨]
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val urnPill = makePill("☰ Urn") { showQuickMenu() }
+        val chevron = makePill(if (touchProfile.overlayVisible) "‹" else "›") {
+            touchProfile.overlayVisible = !touchProfile.overlayVisible
+            if (!touchProfile.overlayVisible) touchOverlay?.releaseAllInputs()
+            chevronBtn?.text = if (touchProfile.overlayVisible) "‹" else "›"
+            TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+            touchOverlay?.invalidate()
+        }
+        chevronBtn = chevron
+        val kbdBtn = makePill("⌨") { togglePcKeyboard() }
+
+        val spacer = (6 * dp).toInt()
+        bar.addView(urnPill)
+        bar.addView(chevron, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = spacer })
+        bar.addView(kbdBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = spacer })
+
+        val doneEdit = makePill("✓ Done Editing") { setEditMode(false) }.apply {
+            visibility = View.GONE
+            alpha = 0.95f
+        }
+        editDoneBtn = doneEdit
+        bar.addView(doneEdit, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = spacer })
+
+        val barLp = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.START
         ).apply {
-            topMargin = (14 * dp).toInt()
-            leftMargin = (18 * dp).toInt()
+            topMargin = (12 * dp).toInt()
+            leftMargin = (16 * dp).toInt()
         }
-        root.addView(pill, lp)
-        menuPill = pill
+        root.addView(bar, barLp)
+    }
+
+    private fun togglePcKeyboard() {
+        val kbd = pcKeyboard ?: return
+        if (kbd.visibility == View.VISIBLE) {
+            kbd.releaseAll()
+            kbd.visibility = View.GONE
+        } else {
+            kbd.visibility = View.VISIBLE
+        }
+        applyImmersiveFullscreen()
+    }
+
+    private fun setEditMode(on: Boolean) {
+        touchOverlay?.editMode = on
+        editDoneBtn?.visibility = if (on) View.VISIBLE else View.GONE
+        if (!on) TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+        applyImmersiveFullscreen()
     }
 
     private fun showQuickMenu() {
         val aspectLabel = if (keepAspect16by9) "Aspect Ratio: 16:9 (switch to Fill)" else "Aspect Ratio: Fill (switch to 16:9)"
+        val presetLabel = "Touch Preset: ${touchProfile.preset.displayName}"
         val items = arrayOf(
+            presetLabel,
+            "Edit Touch Layout (Drag / Resize / Rebind)",
+            "Touch Opacity & Look Sensitivity",
+            "Toggle PC Mini-Keyboard",
+            "Android System IME (CJK Text Input)",
             aspectLabel,
-            "Toggle On-Screen Keyboard",
             "Quit Back to Urn"
         )
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Urn")
+            .setTitle("Urn Controls")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> {
+                    0 -> showPresetPicker()
+                    1 -> {
+                        touchProfile.overlayVisible = true
+                        chevronBtn?.text = "‹"
+                        setEditMode(true)
+                    }
+                    2 -> showTouchTuningDialog()
+                    3 -> togglePcKeyboard()
+                    4 -> showTextInput(0, 0, 1, 1, 0)
+                    5 -> {
                         keepAspect16by9 = !keepAspect16by9
                         val cur = SettingsStore.load(this)
                         SettingsStore.save(this, cur.copy(keepAspectRatio = keepAspect16by9))
                         applySurfaceAspectRatio()
-                        applyImmersiveFullscreen()
                     }
-                    1 -> {
-                        showTextInput(0, 0, 1, 1, 0)
-                    }
-                    2 -> {
+                    6 -> {
+                        touchOverlay?.releaseAllInputs()
+                        pcKeyboard?.releaseAll()
                         finishAndRemoveTask()
                         Process.killProcess(Process.myPid())
+                    }
+                }
+            }
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun showPresetPicker() {
+        val presets = TouchPreset.values()
+        val names = presets.map { it.displayName }.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Select Touch Preset")
+            .setSingleChoiceItems(names, presets.indexOf(touchProfile.preset)) { dlg, idx ->
+                touchProfile.overlayVisible = true
+                chevronBtn?.text = "‹"
+                touchOverlay?.applyPreset(presets[idx])
+                dlg.dismiss()
+            }
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun showTouchTuningDialog() {
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (8 * dp).toInt())
+        }
+        val opLabel = TextView(this).apply { text = "Opacity: ${(touchProfile.opacity * 100).toInt()}%"; setTextColor(Color.WHITE) }
+        val opSeek = SeekBar(this).apply {
+            max = 80
+            progress = ((touchProfile.opacity - 0.15f) * 100f).toInt().coerceIn(0, 80)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                    touchProfile.opacity = 0.15f + p / 100f
+                    opLabel.text = "Opacity: ${(touchProfile.opacity * 100).toInt()}%"
+                    touchOverlay?.invalidate()
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        val sensLabel = TextView(this).apply { text = "Camera Look Sensitivity: ${"%.1f".format(touchProfile.lookSensitivity)}x"; setTextColor(Color.WHITE) }
+        val sensSeek = SeekBar(this).apply {
+            max = 37
+            progress = ((touchProfile.lookSensitivity - 0.3f) * 10f).toInt().coerceIn(0, 37)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                    touchProfile.lookSensitivity = 0.3f + p / 10f
+                    sensLabel.text = "Camera Look Sensitivity: ${"%.1f".format(touchProfile.lookSensitivity)}x"
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        val floatSw = Switch(this).apply {
+            text = "Floating Left Stick"
+            setTextColor(Color.WHITE)
+            isChecked = touchProfile.floatingLeftStick
+            setOnCheckedChangeListener { _, v -> touchProfile.floatingLeftStick = v }
+        }
+        val sprintSw = Switch(this).apply {
+            text = "Outer-Ring Auto-Sprint (WASD)"
+            setTextColor(Color.WHITE)
+            isChecked = touchProfile.outerRingSprint
+            setOnCheckedChangeListener { _, v -> touchProfile.outerRingSprint = v }
+        }
+        box.addView(opLabel); box.addView(opSeek)
+        box.addView(sensLabel); box.addView(sensSeek)
+        box.addView(floatSw); box.addView(sprintSw)
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Touch Controls Tuning")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ -> TouchDefaults.saveProfile(touchProfileFile, touchProfile) }
+            .setNeutralButton("+ Add Button") { _, _ ->
+                touchProfile.controls.add(
+                    TouchControl("btn_${UUID.randomUUID().toString().take(6)}", "E", ControlKind.BUTTON, 0.50f, 0.50f, 52f, ActionType.KEY, 'E'.code)
+                )
+                TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+                setEditMode(true)
+                touchOverlay?.invalidate()
+            }
+            .setOnDismissListener { applyImmersiveFullscreen() }
+            .show()
+    }
+
+    private fun showControlInspector(ctrl: TouchControl) {
+        val actions = arrayListOf(
+            "Resize (${ctrl.sizeDp.toInt()}dp)",
+            if (ctrl.toggleHold) "Mode: Toggle-Hold (switch to Momentary)" else "Mode: Momentary (switch to Toggle-Hold)",
+            "Rebind Key / Action",
+            "Delete Control"
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Control: ${ctrl.label}")
+            .setItems(actions.toTypedArray()) { _, idx ->
+                when (idx) {
+                    0 -> {
+                        ctrl.sizeDp = when {
+                            ctrl.sizeDp < 52f -> 56f
+                            ctrl.sizeDp < 68f -> 72f
+                            ctrl.sizeDp < 100f -> 110f
+                            ctrl.sizeDp < 140f -> 148f
+                            else -> 44f
+                        }
+                        TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+                        touchOverlay?.invalidate()
+                    }
+                    1 -> {
+                        ctrl.toggleHold = !ctrl.toggleHold
+                        TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+                        touchOverlay?.invalidate()
+                    }
+                    2 -> {
+                        val cat = TouchDefaults.rebindCatalog
+                        val labels = cat.map { it.label }.toTypedArray()
+                        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("Bind ${ctrl.label} to...")
+                            .setItems(labels) { _, which ->
+                                val opt = cat[which]
+                                ctrl.label = opt.label
+                                ctrl.actionType = opt.type
+                                ctrl.actionCode = opt.code
+                                TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+                                touchOverlay?.invalidate()
+                            }
+                            .show()
+                    }
+                    3 -> {
+                        touchProfile.controls.removeAll { it.id == ctrl.id }
+                        TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+                        touchOverlay?.invalidate()
                     }
                 }
             }

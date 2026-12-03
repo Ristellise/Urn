@@ -100,11 +100,34 @@ SDL_Gamepad* get_or_open_pad(DWORD idx) {
   return g_pads[idx];
 }
 
+struct VirtualGamepadState {
+  bool active = false;
+  uint16_t buttons = 0;
+  uint8_t lt = 0, rt = 0;
+  int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+};
+VirtualGamepadState g_vpad;
+
 DWORD fill_xinput_state(DWORD idx, XINPUT_STATE* out, bool include_guide) {
   if (!out || idx >= 4) return 1167; // ERROR_DEVICE_NOT_CONNECTED
   std::lock_guard<std::mutex> lock(g_pad_mtx);
   SDL_Gamepad* pad = get_or_open_pad(idx);
-  if (!pad) return 1167;
+  if (!pad) {
+    if (idx == 0 && g_vpad.active) {
+      std::memset(out, 0, sizeof(XINPUT_STATE));
+      out->dwPacketNumber = ++g_packet_num[0];
+      if (!g_xinput_enabled.load()) return 0;
+      out->Gamepad.wButtons      = include_guide ? g_vpad.buttons : static_cast<WORD>(g_vpad.buttons & ~0x0400u);
+      out->Gamepad.bLeftTrigger  = g_vpad.lt;
+      out->Gamepad.bRightTrigger = g_vpad.rt;
+      out->Gamepad.sThumbLX      = g_vpad.lx;
+      out->Gamepad.sThumbLY      = g_vpad.ly;
+      out->Gamepad.sThumbRX      = g_vpad.rx;
+      out->Gamepad.sThumbRY      = g_vpad.ry;
+      return 0;
+    }
+    return 1167;
+  }
 
   std::memset(out, 0, sizeof(XINPUT_STATE));
   out->dwPacketNumber = ++g_packet_num[idx];
@@ -152,7 +175,7 @@ URN_MS_ABI DWORD xinput_SetState(DWORD idx, XINPUT_VIBRATION* vib) {
   if (!vib || idx >= 4) return 1167;
   std::lock_guard<std::mutex> lock(g_pad_mtx);
   SDL_Gamepad* pad = get_or_open_pad(idx);
-  if (!pad) return 1167;
+  if (!pad) return (idx == 0 && g_vpad.active) ? 0u : 1167u;
   SDL_RumbleGamepad(pad, vib->wLeftMotorSpeed, vib->wRightMotorSpeed, 1000);
   return 0;
 }
@@ -160,7 +183,7 @@ URN_MS_ABI DWORD xinput_SetState(DWORD idx, XINPUT_VIBRATION* vib) {
 URN_MS_ABI DWORD xinput_GetCapabilities(DWORD idx, DWORD /*flags*/, XINPUT_CAPABILITIES* caps) {
   if (!caps || idx >= 4) return 1167;
   std::lock_guard<std::mutex> lock(g_pad_mtx);
-  if (!get_or_open_pad(idx)) return 1167;
+  if (!get_or_open_pad(idx) && !(idx == 0 && g_vpad.active)) return 1167;
   std::memset(caps, 0, sizeof(XINPUT_CAPABILITIES));
   caps->Type = 1;    // XINPUT_DEVTYPE_GAMEPAD
   caps->SubType = 1; // XINPUT_DEVSUBTYPE_GAMEPAD
@@ -250,7 +273,36 @@ uint32_t xinput_connected_gamepad_mask() {
   for (int i = 0; i < 4; ++i) {
     if (g_pads[i] && SDL_GamepadConnected(g_pads[i])) mask |= (1u << i);
   }
+  if (g_vpad.active) mask |= 1u;
   return mask;
+}
+
+bool has_physical_gamepad() {
+  std::lock_guard<std::mutex> lock(g_pad_mtx);
+  refresh_pads_locked();
+  for (int i = 0; i < 4; ++i) {
+    if (g_pads[i] && SDL_GamepadConnected(g_pads[i])) return true;
+  }
+  return false;
+}
+
+void set_virtual_gamepad_state(bool active,
+                               uint16_t buttons,
+                               uint8_t lt,
+                               uint8_t rt,
+                               int16_t lx,
+                               int16_t ly,
+                               int16_t rx,
+                               int16_t ry) {
+  std::lock_guard<std::mutex> lock(g_pad_mtx);
+  g_vpad.active  = active;
+  g_vpad.buttons = buttons;
+  g_vpad.lt      = lt;
+  g_vpad.rt      = rt;
+  g_vpad.lx      = lx;
+  g_vpad.ly      = ly;
+  g_vpad.rx      = rx;
+  g_vpad.ry      = ry;
 }
 
 void xinput_refresh_gamepads() {

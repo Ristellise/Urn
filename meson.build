@@ -154,6 +154,7 @@ urn_core_sources = files(
   'src/win32/ws2_net.cpp',
   'src/win32/user32_win.cpp',
   'src/win32/user32_input.cpp',
+  'src/win32/touch_input.cpp',
   'src/win32/sdl_icon_cursor.cpp',
   'src/win32/xinput_sdl.cpp',
   'src/win32/misc_apis.cpp',

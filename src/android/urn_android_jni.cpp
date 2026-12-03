@@ -5,6 +5,7 @@
 #include "cpu/win64_ctx.hpp"
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
+#include "win32/input_sdl.hpp"
 #include "win32/runtime.hpp"
 
 #include <SDL3/SDL.h>
@@ -115,6 +116,50 @@ Java_dev_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_dev_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
   Java_dev_urn_UrnNative_nativeSetLaunchConfig(env, cls, jGameDir, jSaveRoot, 60, JNI_FALSE, JNI_FALSE, JNI_FALSE);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeInjectKey(JNIEnv*, jclass, jint vk, jboolean pressed) {
+  urn::win32::inject_virtual_key(static_cast<uint8_t>(vk & 0xFF), pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeInjectMouseButton(JNIEnv*, jclass, jint button, jboolean pressed) {
+  urn::win32::inject_virtual_mouse_button(button, pressed == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeInjectMouseDelta(JNIEnv*, jclass, jint dx, jint dy) {
+  urn::win32::inject_virtual_mouse_delta(dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeInjectMouseWheel(JNIEnv*, jclass, jint delta) {
+  urn::win32::inject_virtual_mouse_wheel(static_cast<int16_t>(delta));
+}
+
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeSetVirtualGamepad(JNIEnv*, jclass,
+                                               jboolean active, jint buttons,
+                                               jint lt, jint rt,
+                                               jint lx, jint ly, jint rx, jint ry) {
+  urn::win32::set_virtual_gamepad_state(
+      active == JNI_TRUE,
+      static_cast<uint16_t>(buttons & 0xFFFF),
+      static_cast<uint8_t>(lt & 0xFF),
+      static_cast<uint8_t>(rt & 0xFF),
+      static_cast<int16_t>(lx), static_cast<int16_t>(ly),
+      static_cast<int16_t>(rx), static_cast<int16_t>(ry));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_urn_UrnNative_nativeIsRelativeMouseMode(JNIEnv*, jclass) {
+  return urn::win32::is_relative_mouse_mode() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_urn_UrnNative_nativeHasPhysicalGamepad(JNIEnv*, jclass) {
+  return urn::win32::has_physical_gamepad() ? JNI_TRUE : JNI_FALSE;
 }
 
 // Entry point invoked by SDLActivity on the dedicated native SDL thread!

@@ -25,4 +25,16 @@ object UrnNative {
         dxvkHud: Boolean,
         muteAudio: Boolean
     )
+
+    @JvmStatic external fun nativeInjectKey(vk: Int, pressed: Boolean)
+    @JvmStatic external fun nativeInjectMouseButton(button: Int, pressed: Boolean)
+    @JvmStatic external fun nativeInjectMouseDelta(dx: Int, dy: Int)
+    @JvmStatic external fun nativeInjectMouseWheel(delta: Int)
+    @JvmStatic external fun nativeSetVirtualGamepad(
+        active: Boolean, buttons: Int,
+        lt: Int, rt: Int,
+        lx: Int, ly: Int, rx: Int, ry: Int
+    )
+    @JvmStatic external fun nativeIsRelativeMouseMode(): Boolean
+    @JvmStatic external fun nativeHasPhysicalGamepad(): Boolean
 }
