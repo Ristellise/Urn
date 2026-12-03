@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 
 #include <atomic>
@@ -174,6 +175,7 @@ URN_MS_ABI WORD k32_QueryDepthSList(void* list_head) {
 } // namespace
 
 void run_thread_fls_destructors() {
+  bool is32 = Runtime::instance().is_32bit_process();
   for (uint32_t i = 0; i < kMaxFlsSlots; ++i) {
     void* val = t_fls_vals[i];
     if (!val) continue;
@@ -184,7 +186,12 @@ void run_thread_fls_destructors() {
     }
     t_fls_vals[i] = nullptr;
     if (cb) {
-      cb(val);
+      if (is32) {
+        uint32_t arg = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(val));
+        cpu::call_guest32(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(cb)), &arg, 1);
+      } else {
+        cb(val);
+      }
     }
   }
 }

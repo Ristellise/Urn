@@ -21,8 +21,6 @@ namespace urn::win32 {
 
 namespace {
 
-using Custom32Fn = uint32_t (*)(const uint32_t* args, cpu::Guest32Regs* regs);
-
 struct Thunk32Entry {
   std::string dll_name;
   std::string func_name;
@@ -41,38 +39,6 @@ std::unordered_map<std::string, uint32_t> g_thunk_by_key;
 // 32-bit handle table bridging 64-bit host HANDLEs (FileObj*, SyncObj*, etc.) <-> 32-bit guest HANDLEs
 std::mutex g_h32_mtx;
 std::vector<HANDLE> g_h32_table; // handle32 = 0x10000 + idx * 4
-
-uint32_t wrap_h32(HANDLE h64) {
-  if (!h64) return 0;
-  if (h64 == kInvalidHandle) return 0xFFFFFFFFu;
-  if (reinterpret_cast<uintptr_t>(h64) < 0x10000ULL) {
-    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h64));
-  }
-  std::lock_guard<std::mutex> lock(g_h32_mtx);
-  uint32_t idx = static_cast<uint32_t>(g_h32_table.size());
-  g_h32_table.push_back(h64);
-  return 0x10000u + idx * 4u;
-}
-
-HANDLE unwrap_h32(uint32_t h32) {
-  if (h32 == 0) return nullptr;
-  if (h32 == 0xFFFFFFFFu) return kInvalidHandle;
-  if (h32 < 0x10000u) return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h32));
-  if (((h32 - 0x10000u) & 3u) == 0) {
-    uint32_t idx = (h32 - 0x10000u) / 4u;
-    std::lock_guard<std::mutex> lock(g_h32_mtx);
-    if (idx < g_h32_table.size() && g_h32_table[idx]) return g_h32_table[idx];
-  }
-  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h32));
-}
-
-void release_h32(uint32_t h32) {
-  if (h32 >= 0x10000u && ((h32 - 0x10000u) & 3u) == 0) {
-    uint32_t idx = (h32 - 0x10000u) / 4u;
-    std::lock_guard<std::mutex> lock(g_h32_mtx);
-    if (idx < g_h32_table.size()) g_h32_table[idx] = nullptr;
-  }
-}
 
 // 32-bit CRITICAL_SECTION (exact 24-byte x86 layout)
 struct CRITICAL_SECTION32 {
@@ -153,14 +119,6 @@ uint64_t call_host64_ms_abi(void* fn, const uint32_t* a, uint32_t n) {
     case 10: return reinterpret_cast<F10>(fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
     default: return 0;
   }
-}
-
-void* p32(uint32_t addr) {
-  return reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
-}
-
-uint32_t to32(const void* p) {
-  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p));
 }
 
 // ---------------------------------------------------------------------------
@@ -458,8 +416,7 @@ uint32_t w32_DeleteCS(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 void* k32_host64(const char* name) {
-  auto* k = Runtime::instance().find_loaded_module("kernel32.dll");
-  return k ? Runtime::instance().get_proc_address(k, name, 0, false, false) : nullptr;
+  return dll_host64("kernel32.dll", name);
 }
 
 uint32_t w32_CreateFileW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -517,9 +474,12 @@ uint32_t w32_ResetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 0;
 }
 uint32_t w32_WaitForSingleObject(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE h = unwrap_h32(a[0]);
+  uint32_t t_res = 0;
+  if (wait_thread32_handle(h, a[1], &t_res)) return t_res;
   using Fn = DWORD (URN_MS_ABI *)(HANDLE, DWORD);
   auto fn = reinterpret_cast<Fn>(k32_host64("WaitForSingleObject"));
-  return fn ? fn(unwrap_h32(a[0]), a[1]) : 0xFFFFFFFFu;
+  return fn ? fn(h, a[1]) : 0xFFFFFFFFu;
 }
 uint32_t w32_GetFileType(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = DWORD (URN_MS_ABI *)(HANDLE);
@@ -548,6 +508,9 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
   }
 
   const uint32_t* args = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(regs->esp + 8));
+  URN_TRACE("wow32", "%s!%s(0x%x, 0x%x, 0x%x) from %s",
+            entry.dll_name.c_str(), entry.func_name.c_str(), args[0], args[1], args[2],
+            Runtime::instance().format_guest_address(regs->eip).c_str());
 
   if (entry.custom_fn) {
     regs->esp += 8 + entry.pop_bytes;
@@ -586,15 +549,52 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
   std::_Exit(42);
 }
 
+} // namespace
+
+uint32_t wrap_h32(void* h64) {
+  if (!h64) return 0;
+  if (h64 == kInvalidHandle) return 0xFFFFFFFFu;
+  if (reinterpret_cast<uintptr_t>(h64) < 0x10000ULL) {
+    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h64));
+  }
+  std::lock_guard<std::mutex> lock(g_h32_mtx);
+  uint32_t idx = static_cast<uint32_t>(g_h32_table.size());
+  g_h32_table.push_back(h64);
+  return 0x10000u + idx * 4u;
+}
+
+void* unwrap_h32(uint32_t h32) {
+  if (h32 == 0) return nullptr;
+  if (h32 == 0xFFFFFFFFu) return kInvalidHandle;
+  if (h32 < 0x10000u) return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h32));
+  if (((h32 - 0x10000u) & 3u) == 0) {
+    uint32_t idx = (h32 - 0x10000u) / 4u;
+    std::lock_guard<std::mutex> lock(g_h32_mtx);
+    if (idx < g_h32_table.size() && g_h32_table[idx]) return g_h32_table[idx];
+  }
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h32));
+}
+
+void release_h32(uint32_t h32) {
+  if (h32 >= 0x10000u && ((h32 - 0x10000u) & 3u) == 0) {
+    uint32_t idx = (h32 - 0x10000u) / 4u;
+    std::lock_guard<std::mutex> lock(g_h32_mtx);
+    if (idx < g_h32_table.size()) g_h32_table[idx] = nullptr;
+  }
+}
+
+void* dll_host64(std::string_view dll_lower, const char* name) {
+  auto* m = Runtime::instance().find_loaded_module(dll_lower);
+  return m ? Runtime::instance().get_proc_address(m, name, 0, false, false) : nullptr;
+}
+
 void reg32_custom(std::string_view dll, std::string_view fn, uint32_t nargs, Custom32Fn impl) {
   g_specs[make_key(dll, fn)] = Reg32Spec{nargs, false, impl};
 }
 
-void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64 = false) {
+void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64) {
   g_specs[make_key(dll, fn)] = Reg32Spec{nargs, ret64, nullptr};
 }
-
-} // namespace
 
 void init_wow32_bridge(Runtime& /*rt*/) {
   cpu::init_win32_thunk_bridge(&wow32_thunk_dispatch);
@@ -630,6 +630,7 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   reg32_custom("kernel32.dll", "GetStartupInfoA",        1, w32_GetStartupInfoW);
   reg32_custom("kernel32.dll", "GetVersion",             0, w32_GetVersion);
   reg32_custom("kernel32.dll", "GetVersionExW",          1, w32_GetVersionExW);
+  reg32_custom("kernel32.dll", "GetVersionExA",          1, w32_GetVersionExW);
   reg32_custom("kernel32.dll", "GetSystemInfo",          1, w32_GetSystemInfo);
   reg32_custom("kernel32.dll", "GetNativeSystemInfo",    1, w32_GetSystemInfo);
   reg32_custom("kernel32.dll", "GetProcAddress",         2, w32_GetProcAddress);
@@ -732,6 +733,10 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   reg32_fwd("ole32.dll",    "CoInitialize",              1);
   reg32_fwd("ole32.dll",    "CoInitializeEx",            2);
   reg32_fwd("ole32.dll",    "CoUninitialize",            0);
+  register_wow32_k32_extra();
+  register_wow32_user32();
+  register_wow32_gdi32();
+  register_wow32_seh();
 }
 
 void* resolve_wow32_import(std::string_view dll_lower,

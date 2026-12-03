@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <sched.h>
 #include <sys/sysinfo.h>
 #include <thread>
 #include <unistd.h>
@@ -155,18 +156,56 @@ URN_MS_ABI BOOL k32_SetThreadGroupAffinity(HANDLE, const GROUP_AFFINITY*, GROUP_
   return 1;
 }
 
+URN_MS_ABI BOOL k32_GetThreadGroupAffinity(HANDLE, GROUP_AFFINITY* aff) {
+  if (!aff) return 0;
+  std::memset(aff, 0, sizeof(GROUP_AFFINITY));
+  unsigned cores = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 64u);
+  aff->Mask = (cores >= 64u) ? ~0ULL : ((1ULL << cores) - 1ULL);
+  aff->Group = 0;
+  return 1;
+}
+
+struct PROCESSOR_NUMBER {
+  WORD Group;
+  BYTE Number;
+  BYTE Reserved;
+};
+
+URN_MS_ABI void k32_GetCurrentProcessorNumberEx(PROCESSOR_NUMBER* pn) {
+  if (!pn) return;
+  int cpu = sched_getcpu();
+  pn->Group = 0;
+  pn->Number = static_cast<BYTE>(cpu >= 0 ? (cpu & 0x3F) : 0);
+  pn->Reserved = 0;
+}
+
+URN_MS_ABI BOOL k32_GetNumaHighestNodeNumber(ULONG* highest) {
+  if (highest) *highest = 0;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_GetNumaNodeProcessorMaskEx(WORD, GROUP_AFFINITY* aff) {
+  return k32_GetThreadGroupAffinity(nullptr, aff);
+}
+
 } // namespace
 
 void register_k32_sys(Runtime& rt) {
   URN_REG_K32(rt, "GetLogicalProcessorInformationEx", k32_GetLogicalProcessorInformationEx);
   URN_REG_K32(rt, "GlobalMemoryStatusEx",             k32_GlobalMemoryStatusEx);
   URN_REG_K32(rt, "GetActiveProcessorGroupCount",     k32_GetActiveProcessorGroupCount);
+  URN_REG_K32(rt, "GetMaximumProcessorGroupCount",    k32_GetActiveProcessorGroupCount);
   URN_REG_K32(rt, "GetActiveProcessorCount",          k32_GetActiveProcessorCount);
+  URN_REG_K32(rt, "GetMaximumProcessorCount",         k32_GetActiveProcessorCount);
   URN_REG_K32(rt, "GetProcessAffinityMask",           k32_GetProcessAffinityMask);
   URN_REG_K32(rt, "SetThreadAffinityMask",            k32_SetThreadAffinityMask);
   URN_REG_K32(rt, "SetThreadPriority",                k32_SetThreadPriority);
   URN_REG_K32(rt, "GetThreadPriority",                k32_GetThreadPriority);
   URN_REG_K32(rt, "SetThreadGroupAffinity",           k32_SetThreadGroupAffinity);
+  URN_REG_K32(rt, "GetThreadGroupAffinity",           k32_GetThreadGroupAffinity);
+  URN_REG_K32(rt, "GetCurrentProcessorNumberEx",      k32_GetCurrentProcessorNumberEx);
+  URN_REG_K32(rt, "GetNumaHighestNodeNumber",         k32_GetNumaHighestNodeNumber);
+  URN_REG_K32(rt, "GetNumaNodeProcessorMaskEx",       k32_GetNumaNodeProcessorMaskEx);
 }
 
 } // namespace urn::win32

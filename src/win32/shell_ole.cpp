@@ -273,6 +273,14 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("ole32.dll",   "PropVariantClear",     reinterpret_cast<void*>(&ole_PropVariantClear));
   rt.register_api("ole32.dll",   "CoGetContextToken",    reinterpret_cast<void*>(&ole_CoGetContextToken));
   rt.register_api("ole32.dll",   "CoGetApartmentType",   reinterpret_cast<void*>(&ole_CoGetApartmentType));
+  rt.register_api("combase.dll", "CoInitializeEx",       reinterpret_cast<void*>(&ole_CoInitializeEx));
+  rt.register_api("combase.dll", "CoUninitialize",       reinterpret_cast<void*>(&ole_CoUninitialize));
+  rt.register_api("combase.dll", "CoTaskMemAlloc",       reinterpret_cast<void*>(&ole_CoTaskMemAlloc));
+  rt.register_api("combase.dll", "CoTaskMemFree",        reinterpret_cast<void*>(&ole_CoTaskMemFree));
+  rt.register_api("combase.dll", "CoGetContextToken",    reinterpret_cast<void*>(&ole_CoGetContextToken));
+  rt.register_api("combase.dll", "CoGetApartmentType",   reinterpret_cast<void*>(&ole_CoGetApartmentType));
+  rt.register_api("combase.dll", "RoInitialize",         reinterpret_cast<void*>(&ole_CoInitialize));
+  rt.register_api("combase.dll", "RoUninitialize",       reinterpret_cast<void*>(&ole_CoUninitialize));
 }
 
 } // namespace urn::win32

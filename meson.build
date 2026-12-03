@@ -27,6 +27,7 @@ threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
 crypto_dep = dependency('libcrypto', required : true)
+freetype_dep = dependency('freetype2', required : true)
 avformat_dep   = dependency('libavformat',   required : true)
 avcodec_dep    = dependency('libavcodec',    required : true)
 swscale_dep    = dependency('libswscale',    required : true)
@@ -63,10 +64,14 @@ urn_core_sources = files(
   'src/scanner/game_scanner.cpp',
   'src/cpu/win32_ctx.cpp',
   'src/cpu/win32_thunk.cpp',
+  'src/cpu/win32_seh.cpp',
   'src/cpu/win64_ctx.cpp',
   'src/cpu/win64_seh.cpp',
   'src/win32/lowmem32.cpp',
   'src/win32/wow32_bridge.cpp',
+  'src/win32/wow32_k32.cpp',
+  'src/win32/wow32_user32.cpp',
+  'src/win32/wow32_gdi32.cpp',
   'src/win32/runtime.cpp',
   'src/win32/k32_mem.cpp',
   'src/win32/k32_tls.cpp',
@@ -98,13 +103,13 @@ urn_core_sources = files(
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, crypto_dep, sdl3_dep] + ffmpeg_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, crypto_dep, sdl3_dep] + ffmpeg_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 if get_option('build_tools')

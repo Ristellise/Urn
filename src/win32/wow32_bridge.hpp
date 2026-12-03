@@ -10,8 +10,36 @@ namespace urn::win32 {
 
 class Runtime;
 
+using Custom32Fn = uint32_t (*)(const uint32_t* args, cpu::Guest32Regs* regs);
+
+// Helpers for modular wow32_*.cpp domain registrars:
+void reg32_custom(std::string_view dll, std::string_view fn, uint32_t nargs, Custom32Fn impl);
+void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64 = false);
+void* dll_host64(std::string_view dll_lower, const char* name);
+
+// 32-bit <-> 64-bit HANDLE table (bridges 64-bit host HANDLEs safely into 32-bit guest values)
+uint32_t wrap_h32(void* h64);
+void*    unwrap_h32(uint32_t h32);
+void     release_h32(uint32_t h32);
+
+inline void* p32(uint32_t addr) { return reinterpret_cast<void*>(static_cast<uintptr_t>(addr)); }
+inline uint32_t to32(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
+
 // Initializes the 32-bit WoW32 API bridge (low-4GB trampolines + 32->64 Win32 dispatch table).
 void init_wow32_bridge(Runtime& rt);
+
+// Sub-registrars in separate modular files:
+void register_wow32_k32_extra();
+void register_wow32_user32();
+void register_wow32_gdi32();
+void register_wow32_seh();
+
+// Shared PE .rsrc lookup helper (used by FindResourceW and LoadStringW)
+bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
+                       const uint8_t** out_data, uint32_t* out_size);
+
+// Waits on a 32-bit thread handle if `raw_handle` belongs to a 32-bit CreateThread; returns true if handled.
+bool wait_thread32_handle(void* raw_handle, uint32_t timeout_ms, uint32_t* out_result);
 
 // Resolves a 32-bit import `(dll_lower, func_name)` into a `< 2 GB` 32-bit trampoline address.
 // If `allow_stub` is true and the API is not yet implemented, returns a 32-bit diagnostic trap stub.

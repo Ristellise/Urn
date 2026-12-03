@@ -165,7 +165,13 @@ fs::path VirtualFilesystem::to_host_path(std::string_view win_path, bool create_
   if (!parts.empty()) {
     if (p0 == "game") {
       std::vector<std::string> sub(parts.begin() + 1, parts.end());
-      resolved = resolve_case_insensitive(game_root, sub);
+      fs::path overlay = resolve_case_insensitive(save_root / "_game_overlay", sub);
+      std::error_code ec;
+      if (create_parents || fs::exists(overlay, ec)) {
+        resolved = overlay;
+      } else {
+        resolved = resolve_case_insensitive(game_root, sub);
+      }
     } else if (p0 == "users" && parts.size() >= 2) {
       // C:/Users/<user>/... -> save_root/...
       std::vector<std::string> sub(parts.begin() + 2, parts.end());
