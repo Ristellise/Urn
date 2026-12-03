@@ -1,4 +1,4 @@
-# Urn
+# ⚱️ Urn
 
 **Urn** is a Wine-free, zero-container Windows game runner targeting **Linux (`x86_64`)** for rapid development and **Android (`arm64-v8a`)** for JoiPlay-style "point at a game folder and play" execution—starting with **Unity (IL2CPP & Mono)** and designed to expand cleanly to **Visual Novel (VN) engines**.
 
