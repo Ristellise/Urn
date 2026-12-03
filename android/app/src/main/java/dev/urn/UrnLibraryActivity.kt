@@ -366,7 +366,10 @@ private fun UrnLibraryScreen() {
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("Urn Settings") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     Text("Target FPS", fontWeight = FontWeight.Medium, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(30 to "30", 60 to "60", 120 to "120", 0 to "Max").forEach { (fps, label) ->

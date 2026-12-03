@@ -149,6 +149,16 @@ public:
     // FEXCore::Allocator::mmap/munmap already default directly to ::mmap/::munmap.
     FEXCore::Config::Initialize();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, is_32bit ? "0" : "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MAXINST, "5000");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_X87REDUCEDPRECISION, "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_HALFBARRIERTSOENABLED, "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_VECTORTSOENABLED, "0");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_MEMCPYSETTSOENABLED, "0");
+    const char* fast_tso = std::getenv("URN_FAST_TSO");
+    if (!fast_tso || fast_tso[0] != '0') {
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, "0");
+    }
     FEXCore::HostFeatures features{};
     features.DCacheLineLog2 = 4; // 64-byte cache line
     features.ProcessFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;

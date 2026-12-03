@@ -3,6 +3,8 @@
 #include "common/utf.hpp"
 
 #include <algorithm>
+#include <mutex>
+#include <unordered_map>
 
 namespace urn::vfs {
 
@@ -74,6 +76,30 @@ void VirtualFilesystem::init(const fs::path& game_dir,
   current_dir_ = "C:\\Game";
 }
 
+namespace {
+
+std::mutex g_vfs_cache_mtx;
+std::unordered_map<std::string, std::unordered_map<std::string, std::string>> g_ro_dir_cache;
+
+const std::unordered_map<std::string, std::string>& get_ro_dir_entries(const fs::path& dir) {
+  std::string key = dir.string();
+  std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
+  if (auto it = g_ro_dir_cache.find(key); it != g_ro_dir_cache.end()) {
+    return it->second;
+  }
+  auto& entries = g_ro_dir_cache[key];
+  std::error_code ec;
+  if (fs::is_directory(dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      std::string fn = entry.path().filename().string();
+      entries[utf::ascii_lower(fn)] = std::move(fn);
+    }
+  }
+  return entries;
+}
+
+} // namespace
+
 fs::path VirtualFilesystem::resolve_case_insensitive(const fs::path& base,
                                                      const std::vector<std::string>& parts) {
   std::error_code ec;
@@ -84,25 +110,16 @@ fs::path VirtualFilesystem::resolve_case_insensitive(const fs::path& base,
       if (cur != base) cur = cur.parent_path();
       continue;
     }
+    const auto& entries = get_ro_dir_entries(cur);
+    auto it = entries.find(utf::ascii_lower(part));
+    if (it != entries.end()) {
+      cur /= it->second;
+      continue;
+    }
     fs::path exact = cur / part;
     if (fs::exists(exact, ec)) {
       cur = exact;
-      continue;
-    }
-    // Case-insensitive scan in `cur` if `cur` is an existing directory
-    bool matched = false;
-    if (fs::is_directory(cur, ec)) {
-      std::string want_low = utf::ascii_lower(part);
-      for (const auto& entry : fs::directory_iterator(cur, ec)) {
-        std::string cand_name = entry.path().filename().string();
-        if (utf::ascii_lower(cand_name) == want_low) {
-          cur = entry.path();
-          matched = true;
-          break;
-        }
-      }
-    }
-    if (!matched) {
+    } else {
       cur = exact;
     }
   }

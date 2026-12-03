@@ -200,6 +200,9 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
   }
 
   int fd = ::open(host.c_str(), flags, 0644);
+  if (fd >= 0 && !wants_write) {
+    ::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+  }
   if (fd < 0) {
     if (errno == EEXIST) cpu::set_last_error(80 /*ERROR_FILE_EXISTS*/);
     else if (errno == EACCES || errno == EPERM) cpu::set_last_error(5 /*ERROR_ACCESS_DENIED*/);

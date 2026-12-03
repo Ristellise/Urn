@@ -203,6 +203,12 @@ int SDL_main(int argc, char* argv[]) {
   fs::path save_dir = save_root.empty()
       ? (fs::path("/data/local/tmp/urn_saves") / p.product_name)
       : (fs::path(save_root) / p.product_name);
+  // Keep DXVK pipeline/shader cache on fast internal f2fs app cache instead of slow FUSE /sdcard!
+  fs::path dxvk_cache = fs::path("/data/data/dev.urn/cache/dxvk") / p.product_name;
+  std::error_code ec;
+  fs::create_directories(dxvk_cache, ec);
+  setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
+  setenv("DXVK_LOG_LEVEL", "warn", 0);
   urn::log::open_log_file(save_dir / "urn_latest.log");
   __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
                       p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());
