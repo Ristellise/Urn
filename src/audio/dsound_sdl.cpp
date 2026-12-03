@@ -440,11 +440,19 @@ uint32_t w32_DirectSoundEnumerateW(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+uint32_t w32_GetDeviceID(const uint32_t* a, cpu::Guest32Regs*) {
+  // HRESULT GetDeviceID(LPCGUID pGuidSrc, LPGUID pGuidDest)
+  if (!a[0] || !a[1]) return 0x80070057u;
+  std::memcpy(p32(a[1]), p32(a[0]), 16);
+  return 0; // DS_OK
+}
+
 } // namespace
 
 void register_wow32_dsound() {
   reg32_custom("dsound.dll", "DirectSoundCreate",        3, w32_DirectSoundCreate);
   reg32_custom("dsound.dll", "DirectSoundCreate8",       3, w32_DirectSoundCreate);
+  reg32_custom("dsound.dll", "GetDeviceID",              2, w32_GetDeviceID);
   reg32_custom("dsound.dll", "DirectSoundEnumerateW",    2, w32_DirectSoundEnumerateW);
   reg32_custom("dsound.dll", "DirectSoundEnumerateA",    2, w32_DirectSoundEnumerateW);
 

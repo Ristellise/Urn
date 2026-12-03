@@ -331,6 +331,9 @@ uint32_t w32_CreateSemaphoreW(const uint32_t* a, cpu::Guest32Regs*) {
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateSemaphoreW"));
   return wrap_h32(fn ? fn(p32(a[0]), static_cast<LONG>(a[1]), static_cast<LONG>(a[2]), static_cast<LPCWSTR>(p32(a[3]))) : nullptr);
 }
+uint32_t w32_CreateSemaphoreExW(const uint32_t* a, cpu::Guest32Regs*) {
+  return w32_CreateSemaphoreW(a, nullptr);
+}
 uint32_t w32_ReleaseSemaphore(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = BOOL (URN_MS_ABI *)(HANDLE, LONG, LONG*);
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "ReleaseSemaphore"));
@@ -1015,6 +1018,13 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "CreateMutexW",          3, w32_CreateMutexW);
   reg32_custom("kernel32.dll", "ReleaseMutex",          1, w32_ReleaseMutex);
   reg32_custom("kernel32.dll", "CreateSemaphoreW",      4, w32_CreateSemaphoreW);
+  reg32_custom("kernel32.dll", "CreateSemaphoreExW",    6, w32_CreateSemaphoreExW);
+  reg32_fwd("kernel32.dll",    "FlsGetValue2",          1);
+  reg32_fwd("kernel32.dll",    "CreateSymbolicLinkW",   3);
+  reg32_fwd("kernel32.dll",    "GetDateFormatEx",       7);
+  reg32_fwd("kernel32.dll",    "GetTimeFormatEx",       6);
+  reg32_fwd("iphlpapi.dll",    "if_nametoindex",        1);
+  reg32_fwd("iphlpapi.dll",    "if_indextoname",        2);
   reg32_custom("kernel32.dll", "ReleaseSemaphore",      3, w32_ReleaseSemaphore);
   reg32_custom("kernel32.dll", "WaitForMultipleObjects",4, w32_WaitForMultipleObjects);
   reg32_custom("kernel32.dll", "GlobalMemoryStatus",    1, w32_GlobalMemoryStatus);

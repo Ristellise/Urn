@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 
 namespace urn::win32 {
 
@@ -353,6 +354,76 @@ URN_MS_ABI DWORD k32_LocaleNameToLCID(LPCWSTR loc, DWORD) {
   return find_locale_by_name(loc).lcid;
 }
 
+struct SYSTEMTIME_S {
+  WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+};
+
+struct tm systemtime_or_now(const SYSTEMTIME_S* st) {
+  struct tm t{};
+  if (st) {
+    t.tm_year = st->wYear - 1900;
+    t.tm_mon  = st->wMonth > 0 ? st->wMonth - 1 : 0;
+    t.tm_mday = st->wDay ? st->wDay : 1;
+    t.tm_wday = st->wDayOfWeek;
+    t.tm_hour = st->wHour;
+    t.tm_min  = st->wMinute;
+    t.tm_sec  = st->wSecond;
+  } else {
+    time_t now = std::time(nullptr);
+    localtime_r(&now, &t);
+  }
+  return t;
+}
+
+URN_MS_ABI int32_t k32_GetDateFormatEx(LPCWSTR, DWORD, const SYSTEMTIME_S* st, LPCWSTR,
+                                       LPWSTR out_buf, int32_t cch, LPCWSTR) {
+  struct tm t = systemtime_or_now(st);
+  char tmp[64]{};
+  std::strftime(tmp, sizeof(tmp), "%Y/%m/%d", &t);
+  std::u16string w = utf::utf8_to_utf16(tmp);
+  int32_t need = static_cast<int32_t>(w.size() + 1);
+  if (!out_buf || cch == 0) return need;
+  int32_t copy = std::min<int32_t>(cch - 1, static_cast<int32_t>(w.size()));
+  std::memcpy(out_buf, w.data(), static_cast<size_t>(copy) * 2);
+  out_buf[copy] = 0;
+  return copy + 1;
+}
+
+URN_MS_ABI int32_t k32_GetDateFormatW(DWORD, DWORD fl, const SYSTEMTIME_S* st, LPCWSTR fmt,
+                                      LPWSTR out_buf, int32_t cch) {
+  return k32_GetDateFormatEx(nullptr, fl, st, fmt, out_buf, cch, nullptr);
+}
+
+URN_MS_ABI int32_t k32_GetTimeFormatEx(LPCWSTR, DWORD, const SYSTEMTIME_S* st, LPCWSTR,
+                                       LPWSTR out_buf, int32_t cch) {
+  struct tm t = systemtime_or_now(st);
+  char tmp[64]{};
+  std::strftime(tmp, sizeof(tmp), "%H:%M:%S", &t);
+  std::u16string w = utf::utf8_to_utf16(tmp);
+  int32_t need = static_cast<int32_t>(w.size() + 1);
+  if (!out_buf || cch == 0) return need;
+  int32_t copy = std::min<int32_t>(cch - 1, static_cast<int32_t>(w.size()));
+  std::memcpy(out_buf, w.data(), static_cast<size_t>(copy) * 2);
+  out_buf[copy] = 0;
+  return copy + 1;
+}
+
+URN_MS_ABI int32_t k32_GetTimeFormatW(DWORD, DWORD fl, const SYSTEMTIME_S* st, LPCWSTR fmt,
+                                      LPWSTR out_buf, int32_t cch) {
+  return k32_GetTimeFormatEx(nullptr, fl, st, fmt, out_buf, cch);
+}
+
+URN_MS_ABI BOOL k32_EnumSystemLocalesEx(void* cb_raw, DWORD, int64_t lparam, void*) {
+  if (!cb_raw) return 0;
+  using CbFn = BOOL (URN_MS_ABI *)(LPWSTR, DWORD, int64_t);
+  auto cb = reinterpret_cast<CbFn>(cb_raw);
+  for (const auto& e : kLocaleTable) {
+    std::u16string w = utf::utf8_to_utf16(e.bcp47);
+    if (!cb(w.data(), 1, lparam)) break;
+  }
+  return 1;
+}
+
 URN_MS_ABI DWORD k32_FormatMessageW(DWORD flags, LPCVOID, DWORD msg_id, DWORD, LPWSTR buf, DWORD size, void*) {
   if (!buf) return 0;
   char tmp[64];
@@ -419,6 +490,11 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "IsValidLocale",       k32_IsValidLocale);
   URN_REG_K32(rt, "LCIDToLocaleName",    k32_LCIDToLocaleName);
   URN_REG_K32(rt, "LocaleNameToLCID",    k32_LocaleNameToLCID);
+  URN_REG_K32(rt, "GetDateFormatW",      k32_GetDateFormatW);
+  URN_REG_K32(rt, "GetDateFormatEx",     k32_GetDateFormatEx);
+  URN_REG_K32(rt, "GetTimeFormatW",      k32_GetTimeFormatW);
+  URN_REG_K32(rt, "GetTimeFormatEx",     k32_GetTimeFormatEx);
+  URN_REG_K32(rt, "EnumSystemLocalesEx", k32_EnumSystemLocalesEx);
   URN_REG_K32(rt, "FormatMessageW",      k32_FormatMessageW);
   URN_REG_K32(rt, "FormatMessageA",      k32_FormatMessageA);
 }

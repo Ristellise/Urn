@@ -91,6 +91,11 @@ URN_MS_ABI LPVOID k32_FlsGetValue(DWORD idx) {
   return nullptr;
 }
 
+// Win11 FlsGetValue2: identical to FlsGetValue without modifying LastError
+URN_MS_ABI LPVOID k32_FlsGetValue2(DWORD idx) {
+  return (idx < kMaxFlsSlots) ? t_fls_vals[idx] : nullptr;
+}
+
 URN_MS_ABI BOOL k32_FlsSetValue(DWORD idx, LPVOID val) {
   if (idx < kMaxFlsSlots) {
     t_fls_vals[idx] = val;
@@ -203,6 +208,7 @@ void register_k32_tls(Runtime& rt) {
   URN_REG_K32(rt, "TlsFree",             k32_TlsFree);
   URN_REG_K32(rt, "FlsAlloc",            k32_FlsAlloc);
   URN_REG_K32(rt, "FlsGetValue",         k32_FlsGetValue);
+  URN_REG_K32(rt, "FlsGetValue2",        k32_FlsGetValue2);
   URN_REG_K32(rt, "FlsSetValue",         k32_FlsSetValue);
   URN_REG_K32(rt, "FlsFree",             k32_FlsFree);
   URN_REG_K32(rt, "EncodePointer",       k32_EncodePointer);

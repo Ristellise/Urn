@@ -92,6 +92,7 @@ void register_misc_apis(Runtime& rt) {
   register_advapi_ntdll_apis(rt);
   register_ntdll_fs_apis(rt);
   register_crypt32_apis(rt);
+  register_iphlpapi_apis(rt);
   register_ws2_apis(rt);
   register_user32_apis(rt);
   register_user32_input_apis(rt);

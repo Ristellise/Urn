@@ -7,6 +7,7 @@
 #include <mutex>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -227,11 +228,49 @@ URN_MS_ABI BOOL k32_GetFileInformationByHandleEx(HANDLE h, DWORD info_class, voi
   return 0;
 }
 
-URN_MS_ABI BOOL k32_GetDiskFreeSpaceExW(LPCWSTR, ULONGLONG* avail, ULONGLONG* total, ULONGLONG* free_b) {
-  constexpr ULONGLONG kFake50GB = 50ULL * 1024 * 1024 * 1024;
-  if (avail)  *avail  = kFake50GB;
-  if (total)  *total  = kFake50GB * 2;
-  if (free_b) *free_b = kFake50GB;
+URN_MS_ABI BOOL k32_SetFileInformationByHandle(HANDLE h, DWORD info_class, void* buf, DWORD sz) {
+  int fd = get_fd_for_file_handle(h);
+  if (fd < 0 || !buf) return 0;
+  if (info_class == 6 /*FileEndOfFileInfo*/ && sz >= 8) {
+    int64_t new_len = 0;
+    std::memcpy(&new_len, buf, 8);
+    return (::ftruncate(fd, static_cast<off_t>(new_len)) == 0) ? 1 : 0;
+  }
+  if (info_class == 0 /*FileBasicInfo*/ && sz >= 32) {
+    constexpr int64_t kDiff = 116444736000000000LL;
+    auto to_ts = [](int64_t ft) -> struct timespec {
+      if (ft <= 0) return {0, UTIME_OMIT};
+      int64_t u = ft - kDiff;
+      return {static_cast<time_t>(u / 10000000LL), static_cast<long>((u % 10000000LL) * 100LL)};
+    };
+    const auto* fts = static_cast<const int64_t*>(buf);
+    struct timespec times[2] = {to_ts(fts[1]), to_ts(fts[2])};
+    ::futimens(fd, times);
+    return 1;
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_CreateSymbolicLinkW(LPCWSTR link_path, LPCWSTR target_path, DWORD) {
+  if (!link_path || !target_path) return 0;
+  std::string l8 = utf::utf16_to_utf8(std::u16string_view(link_path, w16len(link_path)));
+  std::string t8 = utf::utf16_to_utf8(std::u16string_view(target_path, w16len(target_path)));
+  auto hl = Runtime::instance().vfs.to_host_path(l8, true);
+  auto ht = Runtime::instance().vfs.to_host_path(t8, false);
+  return (::symlink(ht.c_str(), hl.c_str()) == 0) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_GetDiskFreeSpaceExW(LPCWSTR dir, ULONGLONG* avail, ULONGLONG* total, ULONGLONG* free_b) {
+  std::string p8 = dir ? utf::utf16_to_utf8(std::u16string_view(dir, w16len(dir))) : "C:\\Game";
+  auto hp = Runtime::instance().vfs.to_host_path(p8);
+  struct statvfs sv{};
+  if (::statvfs(hp.c_str(), &sv) != 0) {
+    ::statvfs(Runtime::instance().vfs.save_root.c_str(), &sv);
+  }
+  ULONGLONG bs = sv.f_frsize ? sv.f_frsize : 4096ULL;
+  if (avail)  *avail  = static_cast<ULONGLONG>(sv.f_bavail) * bs;
+  if (total)  *total  = static_cast<ULONGLONG>(sv.f_blocks) * bs;
+  if (free_b) *free_b = static_cast<ULONGLONG>(sv.f_bfree)  * bs;
   return 1;
 }
 
@@ -262,6 +301,8 @@ void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "GetVolumePathNameW", k32_GetVolumePathNameW);
   URN_REG_K32(rt, "GetFileInformationByHandle",   k32_GetFileInformationByHandle);
   URN_REG_K32(rt, "GetFileInformationByHandleEx", k32_GetFileInformationByHandleEx);
+  URN_REG_K32(rt, "SetFileInformationByHandle",   k32_SetFileInformationByHandle);
+  URN_REG_K32(rt, "CreateSymbolicLinkW",          k32_CreateSymbolicLinkW);
   URN_REG_K32(rt, "GetDiskFreeSpaceExW",k32_GetDiskFreeSpaceExW);
 }
 

@@ -89,6 +89,7 @@ urn_core_sources = files(
   'src/win32/advapi32_reg.cpp',
   'src/win32/ntdll_fs.cpp',
   'src/win32/crypt32_openssl.cpp',
+  'src/win32/iphlpapi_posix.cpp',
   'src/win32/ws2_net.cpp',
   'src/win32/user32_win.cpp',
   'src/win32/user32_input.cpp',
