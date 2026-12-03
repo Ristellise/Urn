@@ -78,13 +78,13 @@ Baseline snapshot:
 ## Phase C — OLE / COM Automation & URLMon (`ole32.dll`, `oleaut32.dll`, `urlmon.dll`)
 
 ### C1. PE64 `ole32.dll` & `oleaut32.dll` (19 functions)
-- [ ] `ole32.dll` (4): `StringFromGUID2`, `PropVariantCopy`, `CoSetProxyBlanket`, `CoCreateFreeThreadedMarshaler`
-- [ ] `oleaut32.dll` (15 ordinals): `ord_2` (`SysAllocString`), `ord_4` (`SysAllocStringLen`), `ord_6` (`SysFreeString`), `ord_7` (`SysStringLen`), `ord_8` (`VariantInit`), `ord_9` (`VariantClear`), `ord_12` (`VariantChangeType`), `ord_15` (`SafeArrayCreate`), `ord_16` (`SafeArrayDestroy`), `ord_17` (`SafeArrayGetDim`), `ord_19` (`SafeArrayGetUBound`), `ord_20` (`SafeArrayGetLBound`), `ord_23` (`SafeArrayAccessData`), `ord_24` (`SafeArrayUnaccessData`), `ord_77` (`SafeArrayGetVartype`)
+- [x] `ole32.dll` (4): `StringFromGUID2`, `PropVariantCopy`, `CoSetProxyBlanket`, `CoCreateFreeThreadedMarshaler`
+- [x] `oleaut32.dll` (15 ordinals): `ord_2` (`SysAllocString`), `ord_4` (`SysAllocStringLen`), `ord_6` (`SysFreeString`), `ord_7` (`SysStringLen`), `ord_8` (`VariantInit`), `ord_9` (`VariantClear`), `ord_12` (`VariantChangeType`), `ord_15` (`SafeArrayCreate`), `ord_16` (`SafeArrayDestroy`), `ord_17` (`SafeArrayGetDim`), `ord_19` (`SafeArrayGetUBound`), `ord_20` (`SafeArrayGetLBound`), `ord_23` (`SafeArrayAccessData`), `ord_24` (`SafeArrayUnaccessData`), `ord_77` (`SafeArrayGetVartype`)
 
 ### C2. PE32 `ole32.dll`, `oleaut32.dll`, `urlmon.dll` (29 functions)
-- [ ] `ole32.dll` (13): `OleInitialize`, `OleUninitialize`, `OleLockRunning`, `CoTaskMemRealloc`, `CoFreeUnusedLibraries`, `CoGetClassObject`, `CoSetProxyBlanket`, `StringFromGUID2`, `CLSIDFromString`, `CLSIDFromProgID`, `PropVariantClear`, `CreateItemMoniker`, `GetRunningObjectTable`
-- [ ] `oleaut32.dll` (15 ordinals): `ord_2` (`SysAllocString`), `ord_4` (`SysAllocStringLen`), `ord_6` (`SysFreeString`), `ord_7` (`SysStringLen`), `ord_8` (`VariantInit`), `ord_9` (`VariantClear`), `ord_15` (`SafeArrayCreate`), `ord_16` (`SafeArrayDestroy`), `ord_23` (`SafeArrayAccessData`), `ord_24` (`SafeArrayUnaccessData`), `ord_149` (`SysStringByteLen`), `ord_161` (`LoadTypeLib`), `ord_162` (`LoadRegTypeLib`), `ord_277` (`VarCmp`), `ord_420` (`OleLoadPicture`)
-- [ ] `urlmon.dll` (1): `CoInternetGetSession`
+- [x] `ole32.dll` (13): `OleInitialize`, `OleUninitialize`, `OleLockRunning`, `CoTaskMemRealloc`, `CoFreeUnusedLibraries`, `CoGetClassObject`, `CoSetProxyBlanket`, `StringFromGUID2`, `CLSIDFromString`, `CLSIDFromProgID`, `PropVariantClear`, `CreateItemMoniker`, `GetRunningObjectTable`
+- [x] `oleaut32.dll` (15 ordinals): `ord_2` (`SysAllocString`), `ord_4` (`SysAllocStringLen`), `ord_6` (`SysFreeString`), `ord_7` (`SysStringLen`), `ord_8` (`VariantInit`), `ord_9` (`VariantClear`), `ord_15` (`SafeArrayCreate`), `ord_16` (`SafeArrayDestroy`), `ord_23` (`SafeArrayAccessData`), `ord_24` (`SafeArrayUnaccessData`), `ord_149` (`SysStringByteLen`), `ord_161` (`LoadTypeLib`), `ord_162` (`LoadRegTypeLib`), `ord_277` (`VarCmp`), `ord_420` (`OleLoadPicture`)
+- [x] `urlmon.dll` (1): `CoInternetGetSession`
 
 ---
 

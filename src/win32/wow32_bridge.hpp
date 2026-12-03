@@ -41,6 +41,7 @@ void register_wow32_dshow();
 void register_wow32_ole();
 void register_wow32_k32_sweep();
 void register_wow32_user32_extra();
+void register_wow32_winmm_extra();
 void register_wow32_seh();
 
 // Initializes WoW32 API tables without booting a guest (for urn-inspect --check-missing on PE32).
