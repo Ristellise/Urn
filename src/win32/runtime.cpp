@@ -159,6 +159,11 @@ ApiStatus Runtime::query_api_status(std::string_view dll_name, std::string_view 
   return ApiStatus::Missing;
 }
 
+bool Runtime::has_dll_handler(std::string_view dll_name) const {
+  std::string key = normalize_dll_key(dll_name);
+  return api_table_.contains(key) || soft_stubs_.contains(key);
+}
+
 std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   std::string s(raw_name);
   for (char& c : s) {

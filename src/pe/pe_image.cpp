@@ -242,6 +242,74 @@ std::optional<PeMetadata> parse_metadata(const std::filesystem::path& file_path,
     }
   }
 
+  // Parse Delay-Load Import Directory (index 13)
+  if (dirs[13].rva != 0 && dirs[13].size >= 32) {
+    auto dly_off_opt = rva_to_offset(meta.sections, dirs[13].rva, buf.size());
+    if (dly_off_opt) {
+      size_t off = *dly_off_opt;
+      while (off + 32 <= buf.size()) {
+        uint32_t gr_attrs = 0, name_rva = 0, iat_rva = 0, int_rva = 0;
+        read_pod(buf, off + 0,  gr_attrs);
+        read_pod(buf, off + 4,  name_rva);
+        read_pod(buf, off + 12, iat_rva);
+        read_pod(buf, off + 16, int_rva);
+        off += 32;
+        if (name_rva == 0 && int_rva == 0) break;
+        // gr_attrs bit 0 == 1 means RVAs (standard on PE32+); 0 means VAs (subtract image_base)
+        auto to_rva = [&](uint32_t v) -> uint32_t {
+          return (gr_attrs & 1u) ? v : static_cast<uint32_t>(v - static_cast<uint32_t>(meta.image_base));
+        };
+        auto name_off = rva_to_offset(meta.sections, to_rva(name_rva), buf.size());
+        if (!name_off) continue;
+
+        ImportModule mod;
+        mod.dll_name = read_cstr(buf, *name_off);
+        mod.dll_name_lower = utf::ascii_lower(mod.dll_name);
+        auto thunk_off_opt = rva_to_offset(meta.sections, to_rva(int_rva), buf.size());
+        if (thunk_off_opt) {
+          size_t toff = *thunk_off_opt;
+          uint32_t idx = 0;
+          while (true) {
+            ImportSymbol sym;
+            sym.iat_rva = to_rva(iat_rva) + idx * (meta.is_64bit ? 8u : 4u);
+            if (meta.is_64bit) {
+              uint64_t val = 0;
+              if (!read_pod(buf, toff, val) || val == 0) break;
+              toff += 8;
+              if (val & (1ULL << 63)) {
+                sym.by_ordinal = true;
+                sym.ordinal = static_cast<uint16_t>(val & 0xFFFF);
+              } else {
+                auto hint_off = rva_to_offset(meta.sections, to_rva(static_cast<uint32_t>(val & 0x7FFFFFFF)), buf.size());
+                if (hint_off && *hint_off + 2 < buf.size()) {
+                  read_pod(buf, *hint_off, sym.ordinal);
+                  sym.name = read_cstr(buf, *hint_off + 2);
+                }
+              }
+            } else {
+              uint32_t val = 0;
+              if (!read_pod(buf, toff, val) || val == 0) break;
+              toff += 4;
+              if (val & (1U << 31)) {
+                sym.by_ordinal = true;
+                sym.ordinal = static_cast<uint16_t>(val & 0xFFFF);
+              } else {
+                auto hint_off = rva_to_offset(meta.sections, to_rva(val & 0x7FFFFFFF), buf.size());
+                if (hint_off && *hint_off + 2 < buf.size()) {
+                  read_pod(buf, *hint_off, sym.ordinal);
+                  sym.name = read_cstr(buf, *hint_off + 2);
+                }
+              }
+            }
+            mod.symbols.push_back(std::move(sym));
+            ++idx;
+          }
+        }
+        meta.delay_imports.push_back(std::move(mod));
+      }
+    }
+  }
+
   // Parse Export Directory (index 0)
   if (dirs[0].rva != 0 && dirs[0].size >= 40) {
     auto exp_off_opt = rva_to_offset(meta.sections, dirs[0].rva, buf.size());

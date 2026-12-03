@@ -67,6 +67,7 @@ struct PeMetadata {
 
   std::vector<SectionInfo> sections;
   std::vector<ImportModule> imports;
+  std::vector<ImportModule> delay_imports;
   std::vector<ExportSymbol> exports;
 };
 

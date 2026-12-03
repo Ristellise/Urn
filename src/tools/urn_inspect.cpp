@@ -1,8 +1,10 @@
 #include "common/log.hpp"
+#include "common/utf.hpp"
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
 #include "win32/runtime.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -24,11 +26,70 @@ const char* arch_str(urn::pe::Arch a) {
   }
 }
 
+bool is_dll_name_char(unsigned char c) {
+  return std::isalnum(c) || c == '_' || c == '-' || c == '.';
+}
+
+bool is_managed_csharp_dll(std::string_view s) {
+  return s.starts_with("unityengine.") || s.starts_with("unity.") ||
+         s.starts_with("system.") || s.starts_with("microsoft.") ||
+         s.starts_with("mono.") || s.starts_with("assembly-csharp") ||
+         s == "mscorlib.dll" || s == "netstandard.dll" || s == "system.dll";
+}
+
+// Scans a PE binary for NUL-terminated ASCII & UTF-16LE `*.dll` string literals
+// (catching LoadLibrary / GetModuleHandle / P/Invoke targets not in the static IAT).
+void scan_dynamic_dll_strings(const fs::path& pe_path, std::set<std::string>& out_dlls) {
+  std::ifstream in(pe_path, std::ios::binary);
+  if (!in) return;
+  std::vector<uint8_t> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const size_t n = buf.size();
+
+  // ASCII `*.dll\0`
+  for (size_t i = 4; i + 1 < n; ++i) {
+    if (buf[i] == 0 && (buf[i - 1] == 'l' || buf[i - 1] == 'L') &&
+        (buf[i - 2] == 'l' || buf[i - 2] == 'L') &&
+        (buf[i - 3] == 'd' || buf[i - 3] == 'D') && buf[i - 4] == '.') {
+      size_t start = i - 4;
+      while (start > 0 && is_dll_name_char(buf[start - 1]) && (i - start) < 48) --start;
+      if (i - start >= 6 && (start == 0 || !is_dll_name_char(buf[start - 1]))) {
+        std::string s(reinterpret_cast<const char*>(buf.data() + start), i - start);
+        s = urn::utf::ascii_lower(s);
+        if (!is_managed_csharp_dll(s) && std::isalpha(static_cast<unsigned char>(s[0]))) {
+          out_dlls.insert(std::move(s));
+        }
+      }
+    }
+  }
+
+  // UTF-16LE `*.dll\0`
+  for (size_t i = 8; i + 2 <= n; i += 2) {
+    if (buf[i] == 0 && buf[i + 1] == 0 &&
+        buf[i - 1] == 0 && (buf[i - 2] == 'l' || buf[i - 2] == 'L') &&
+        buf[i - 3] == 0 && (buf[i - 4] == 'l' || buf[i - 4] == 'L') &&
+        buf[i - 5] == 0 && (buf[i - 6] == 'd' || buf[i - 6] == 'D') &&
+        buf[i - 7] == 0 && buf[i - 8] == '.') {
+      size_t start = i - 8;
+      while (start >= 2 && buf[start - 1] == 0 && is_dll_name_char(buf[start - 2]) && (i - start) < 96) {
+        start -= 2;
+      }
+      if (i - start >= 12) {
+        std::string s;
+        for (size_t k = start; k < i; k += 2) s.push_back(static_cast<char>(buf[k]));
+        s = urn::utf::ascii_lower(s);
+        if (!is_managed_csharp_dll(s) && std::isalpha(static_cast<unsigned char>(s[0]))) {
+          out_dlls.insert(std::move(s));
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--extract-icon <out_path>] [--list-imports] [--check-missing] [--show-soft]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s <game_folder> [--extract-icon <out_path>] [--list-imports] [--check-missing] [--show-soft] [--scan-dynamic]\n", argv[0]);
     return 1;
   }
 
@@ -37,6 +98,7 @@ int main(int argc, char** argv) {
   bool list_imports = false;
   bool check_missing = false;
   bool show_soft = false;
+  bool scan_dynamic = false;
 
   for (int i = 2; i < argc; ++i) {
     std::string_view arg = argv[i];
@@ -49,6 +111,8 @@ int main(int argc, char** argv) {
     } else if (arg == "--show-soft") {
       check_missing = true;
       show_soft = true;
+    } else if (arg == "--scan-dynamic") {
+      scan_dynamic = true;
     }
   }
 
@@ -199,6 +263,61 @@ int main(int argc, char** argv) {
           std::printf("    - %s\n", fn.c_str());
         }
       }
+    }
+  }
+
+  if (scan_dynamic) {
+    auto& rt = urn::win32::Runtime::instance();
+    rt.init_for_audit();
+
+    std::set<std::string> bundled_dlls;
+    std::map<std::string, std::set<std::string>> delay_by_dll;
+    std::map<std::string, std::set<std::string>> dyn_refs; // dll_lower -> referencing modules
+    for (const auto& mod : p.native_modules) {
+      bundled_dlls.insert(urn::utf::ascii_lower(mod.filename().string()));
+      auto pm = urn::pe::parse_metadata(mod);
+      if (pm) {
+        for (const auto& dimp : pm->delay_imports) {
+          for (const auto& sym : dimp.symbols) {
+            std::string nm = sym.by_ordinal ? ("ord_" + std::to_string(sym.ordinal)) : sym.name;
+            delay_by_dll[dimp.dll_name_lower].insert(nm);
+          }
+        }
+      }
+      std::set<std::string> found;
+      scan_dynamic_dll_strings(mod, found);
+      std::string mname = mod.filename().string();
+      for (const auto& d : found) {
+        dyn_refs[d].insert(mname);
+      }
+    }
+
+    if (!delay_by_dll.empty()) {
+      std::printf("\nDelay-Load Imports:\n");
+      for (const auto& [dll, syms] : delay_by_dll) {
+        std::printf("  [%s] (%zu)\n", dll.c_str(), syms.size());
+        for (const auto& s : syms) {
+          auto st = rt.query_api_status(dll, s);
+          const char* tag = (st == urn::win32::ApiStatus::Implemented) ? "IMPL"
+                          : (st == urn::win32::ApiStatus::SoftStub)    ? "SOFT" : "MISS";
+          std::printf("    [%s] %s\n", tag, s.c_str());
+        }
+      }
+    }
+
+    std::printf("\nDynamic LoadLibrary / String DLL References (%zu unique):\n", dyn_refs.size());
+    for (const auto& [dll, mods] : dyn_refs) {
+      const char* status = bundled_dlls.contains(dll) ? "BUNDLED  "
+                         : rt.has_dll_handler(dll)    ? "HANDLED  "
+                                                      : "UNHANDLED";
+      std::printf("  [%s] %-36s (", status, dll.c_str());
+      bool first = true;
+      for (const auto& m : mods) {
+        if (!first) std::printf(", ");
+        std::printf("%s", m.c_str());
+        first = false;
+      }
+      std::printf(")\n");
     }
   }
 

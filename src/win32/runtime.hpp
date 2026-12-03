@@ -52,6 +52,9 @@ public:
   // Queries whether `dll_name!func_name` is Implemented, SoftStub, or Missing.
   ApiStatus query_api_status(std::string_view dll_name, std::string_view func_name) const;
 
+  // Returns true if Urn has at least one registered shim for the normalized DLL name.
+  bool has_dll_handler(std::string_view dll_name) const;
+
   // Registers a host C++ `ms_abi` Win32 API implementation for `<dll_lower>!<func_name>`.
   void register_api(std::string_view dll_name, std::string_view func_name, void* fn_ptr);
 
