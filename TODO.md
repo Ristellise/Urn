@@ -11,45 +11,45 @@ Baseline snapshot:
 ## Phase A — Core OS: `kernel32.dll`, `advapi32.dll`, `shlwapi.dll`, `version.dll`, `dbghelp.dll`
 
 ### A1. PE64 `kernel32.dll` (50 functions)
-- [ ] `CancelIo` / `CancelIoEx` / `GetOverlappedResult` (real fd/OVERLAPPED tracking)
-- [ ] `CreateTimerQueue` / `CreateTimerQueueTimer` / `ChangeTimerQueueTimer` / `DeleteTimerQueueTimer` (real background timer thread firing MS_ABI callbacks)
-- [ ] `CreateWaitableTimerA` (forward to `CreateWaitableTimerW`)
-- [ ] `RegisterWaitForSingleObject` / `UnregisterWait` / `UnregisterWaitEx` (real background wait thread firing MS_ABI callbacks)
-- [ ] `SignalObjectAndWait` (atomic signal + wait on sync objects)
-- [ ] `CreateToolhelp32Snapshot` / `Thread32First` / `Thread32Next` (enumerate `/proc/self/task`)
-- [ ] `OpenThread` / `OpenEventA` / `OpenFileMappingW`
-- [ ] `K32GetModuleBaseNameW` / `K32GetProcessImageFileNameW` / `K32GetProcessMemoryInfo` (PE module map + `/proc/self/statm`)
-- [ ] `ReadProcessMemory` / `GetProcessId` / `GetExitCodeProcess`
-- [ ] `GetSystemPowerStatus` (`SDL_GetPowerInfo`)
-- [ ] `GetLogicalProcessorInformation` (POSIX `sysconf` + `/sys/devices/system/cpu`)
-- [ ] `GetComputerNameW` (`gethostname`)
-- [ ] `GetLogicalDrives` / `GetDriveTypeW` / `DeleteVolumeMountPointW`
-- [ ] `ExpandEnvironmentStringsW` / `GetEnvironmentVariableA` / `GetCurrentDirectoryA` / `GetSystemDirectoryA` / `GetStartupInfoA`
-- [ ] `GetFileAttributesA` / `SetFileAttributesW` / `SetFileTime` (`futimens`) / `GetTempFileNameW`
-- [ ] `EnumSystemLocalesW` / `GetVersionExW` / `HeapQueryInformation`
-- [ ] `GlobalLock` / `GlobalUnlock`
-- [ ] `PeekNamedPipe` (`ioctl(FIONREAD)` / `poll`) / `ReadConsoleW` / `GetConsoleCP` / `SetConsoleCtrlHandler`
-- [ ] `DebugBreak` / `RtlUnwind`
+- [x] `CancelIo` / `CancelIoEx` / `GetOverlappedResult` (real fd/OVERLAPPED tracking)
+- [x] `CreateTimerQueue` / `CreateTimerQueueTimer` / `ChangeTimerQueueTimer` / `DeleteTimerQueueTimer` (real background timer thread firing MS_ABI callbacks)
+- [x] `CreateWaitableTimerA` (forward to `CreateWaitableTimerW`)
+- [x] `RegisterWaitForSingleObject` / `UnregisterWait` / `UnregisterWaitEx` (real background wait thread firing MS_ABI callbacks)
+- [x] `SignalObjectAndWait` (atomic signal + wait on sync objects)
+- [x] `CreateToolhelp32Snapshot` / `Thread32First` / `Thread32Next` (enumerate `/proc/self/task`)
+- [x] `OpenThread` / `OpenEventA` / `OpenFileMappingW`
+- [x] `K32GetModuleBaseNameW` / `K32GetProcessImageFileNameW` / `K32GetProcessMemoryInfo` (PE module map + `/proc/self/statm`)
+- [x] `ReadProcessMemory` / `GetProcessId` / `GetExitCodeProcess`
+- [x] `GetSystemPowerStatus` (`SDL_GetPowerInfo`)
+- [x] `GetLogicalProcessorInformation` (POSIX `sysconf` + `/sys/devices/system/cpu`)
+- [x] `GetComputerNameW` (`gethostname`)
+- [x] `GetLogicalDrives` / `GetDriveTypeW` / `DeleteVolumeMountPointW`
+- [x] `ExpandEnvironmentStringsW` / `GetEnvironmentVariableA` / `GetCurrentDirectoryA` / `GetSystemDirectoryA` / `GetStartupInfoA`
+- [x] `GetFileAttributesA` / `SetFileAttributesW` / `SetFileTime` (`futimens`) / `GetTempFileNameW`
+- [x] `EnumSystemLocalesW` / `GetVersionExW` / `HeapQueryInformation`
+- [x] `GlobalLock` / `GlobalUnlock`
+- [x] `PeekNamedPipe` (`ioctl(FIONREAD)` / `poll`) / `ReadConsoleW` / `GetConsoleCP` / `SetConsoleCtrlHandler`
+- [x] `DebugBreak` / `RtlUnwind`
 
 ### A2. PE64 `advapi32.dll`, `shlwapi.dll`, `version.dll`, `dbghelp.dll` (8 functions)
-- [ ] `advapi32.dll`: `GetSidSubAuthority`
-- [ ] `shlwapi.dll`: `PathCanonicalizeW`, `SHDeleteKeyW`
-- [ ] `version.dll`: `GetFileVersionInfoSizeA`, `GetFileVersionInfoA`, `VerQueryValueA` (PE `.rsrc` `RT_VERSION`)
-- [ ] `dbghelp.dll`: `SymInitialize`, `SymFromAddr` (PE export + `dladdr` symbol lookup)
+- [x] `advapi32.dll`: `GetSidSubAuthority`
+- [x] `shlwapi.dll`: `PathCanonicalizeW`, `SHDeleteKeyW`
+- [x] `version.dll`: `GetFileVersionInfoSizeA`, `GetFileVersionInfoA`, `VerQueryValueA` (PE `.rsrc` `RT_VERSION`)
+- [x] `dbghelp.dll`: `SymInitialize`, `SymFromAddr` (PE export + `dladdr` symbol lookup)
 
 ### A3. PE32 `kernel32.dll`, `advapi32.dll`, `dbghelp.dll` (57 functions)
-- [ ] `advapi32.dll` (9): `RegCreateKeyExW`, `RegSetValueExW`, `RegDeleteKeyW`, `RegDeleteValueW`, `RegEnumKeyExW`, `RegQueryInfoKeyW`, `InitializeSecurityDescriptor`, `SetSecurityDescriptorDacl`, `SystemFunction036` (forward to 64-bit registry + `getrandom`)
-- [ ] `dbghelp.dll` (1): `MiniDumpWriteDump` (write real MDMP header/streams to file handle)
-- [ ] `kernel32.dll` (47):
-  - [ ] `AttachConsole`, `FreeConsole`, `GenerateConsoleCtrlEvent`, `SetConsoleCtrlHandler`, `SetConsoleTitleW`, `ReadConsoleW`, `WriteConsoleA`, `WriteConsoleW`
-  - [ ] `CreatePipe` (`pipe2`), `PeekNamedPipe` (`FIONREAD`/`poll`)
-  - [ ] `CreateProcessW` (`posix_spawn`/`fork+exec`), `GetExitCodeProcess`, `GetExitCodeThread`, `GetProcessId`, `FatalAppExitA`
-  - [ ] `FindFirstFileExA`, `FindFirstFileExW`, `FindNextFileA`, `SearchPathW`, `SetFileAttributesW`, `DeviceIoControl`
-  - [ ] `ExpandEnvironmentStringsW`, `GetEnvironmentVariableA`, `SetEnvironmentVariableA`, `EnumSystemLocalesA`, `EnumSystemLocalesW`, `IsValidLocale`, `GetSystemDefaultUILanguage`
-  - [ ] `LoadLibraryExA`, `FreeLibraryAndExitThread`, `FlushInstructionCache`
-  - [ ] `MapViewOfFileEx`, `VirtualQuery`, `GlobalSize`, `HeapWalk`, `IsBadCodePtr`, `IsBadWritePtr`, `GlobalAddAtomA`
-  - [ ] `OpenMutexW`, `WaitForSingleObjectEx`, `SleepConditionVariableCS`, `TryAcquireSRWLockExclusive`, `SetProcessAffinityMask`, `SetThreadIdealProcessor`
-  - [ ] `lstrcmpW`, `lstrcmpiW`, `lstrlenW`
+- [x] `advapi32.dll` (9): `RegCreateKeyExW`, `RegSetValueExW`, `RegDeleteKeyW`, `RegDeleteValueW`, `RegEnumKeyExW`, `RegQueryInfoKeyW`, `InitializeSecurityDescriptor`, `SetSecurityDescriptorDacl`, `SystemFunction036` (forward to 64-bit registry + `getrandom`)
+- [x] `dbghelp.dll` (1): `MiniDumpWriteDump` (write real MDMP header/streams to file handle)
+- [x] `kernel32.dll` (47):
+  - [x] `AttachConsole`, `FreeConsole`, `GenerateConsoleCtrlEvent`, `SetConsoleCtrlHandler`, `SetConsoleTitleW`, `ReadConsoleW`, `WriteConsoleA`, `WriteConsoleW`
+  - [x] `CreatePipe` (`pipe2`), `PeekNamedPipe` (`FIONREAD`/`poll`)
+  - [x] `CreateProcessW` (`posix_spawn`/`fork+exec`), `GetExitCodeProcess`, `GetExitCodeThread`, `GetProcessId`, `FatalAppExitA`
+  - [x] `FindFirstFileExA`, `FindFirstFileExW`, `FindNextFileA`, `SearchPathW`, `SetFileAttributesW`, `DeviceIoControl`
+  - [x] `ExpandEnvironmentStringsW`, `GetEnvironmentVariableA`, `SetEnvironmentVariableA`, `EnumSystemLocalesA`, `EnumSystemLocalesW`, `IsValidLocale`, `GetSystemDefaultUILanguage`
+  - [x] `LoadLibraryExA`, `FreeLibraryAndExitThread`, `FlushInstructionCache`
+  - [x] `MapViewOfFileEx`, `VirtualQuery`, `GlobalSize`, `HeapWalk`, `IsBadCodePtr`, `IsBadWritePtr`, `GlobalAddAtomA`
+  - [x] `OpenMutexW`, `WaitForSingleObjectEx`, `SleepConditionVariableCS`, `TryAcquireSRWLockExclusive`, `SetProcessAffinityMask`, `SetThreadIdealProcessor`
+  - [x] `lstrcmpW`, `lstrcmpiW`, `lstrlenW`
 
 ---
 
