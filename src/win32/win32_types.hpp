@@ -114,6 +114,7 @@ void register_k32_gc_ctx(Runtime& rt);
 void register_k32_extra(Runtime& rt);
 void register_misc_core_extra(Runtime& rt);
 void register_user32_extra(Runtime& rt);
+void register_oleaut_com(Runtime& rt);
 DWORD gc_suspend_thread_handle(HANDLE h);
 bool  gc_resume_thread_handle(HANDLE h, DWORD* out_prev);
 

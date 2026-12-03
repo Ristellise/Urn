@@ -56,22 +56,22 @@ Baseline snapshot:
 ## Phase B — Windowing, Clipboard, Dialogs, Menus, Shell & IMM (`user32.dll`, `shell32.dll`, `comdlg32.dll`, `imm32.dll`)
 
 ### B1. PE64 `user32.dll`, `shell32.dll`, `imm32.dll` (35 functions)
-- [ ] Clipboard (`SDL_GetClipboardText`/`SDL_SetClipboardText` + `HGLOBAL` UTF-16/ANSI): `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`, `IsClipboardFormatAvailable`, `GetClipboardData`, `SetClipboardData`
-- [ ] Rect & geometry: `CopyRect`, `OffsetRect`, `PtInRect`, `ValidateRect`
-- [ ] Cursors/Icons/Focus/Desktop/Messages: `DestroyCursor`, `DestroyIcon`, `AllowSetForegroundWindow`, `DragDetect`, `EnumWindows`, `GetCaretBlinkTime`, `GetKeyNameTextW`, `GetKeyboardLayoutNameW`, `GetThreadDesktop`, `GetUserObjectInformationA`, `MessageBoxA`, `MsgWaitForMultipleObjects`, `RegisterClassW`, `RegisterWindowMessageA`, `SendMessageTimeoutA`
-- [ ] Dialogs: `DialogBoxParamW`, `EndDialog`, `SendDlgItemMessageW`, `SetDlgItemTextA`, `SetDlgItemTextW`
-- [ ] `shell32.dll` (1): `SHFileOperationW` (`std::filesystem` copy/move/delete/rename)
-- [ ] `imm32.dll` (4): `ImmAssociateContextEx`, `ImmGetConversionStatus`, `ImmNotifyIME`, `ImmSetCompositionStringW`
+- [x] Clipboard (`SDL_GetClipboardText`/`SDL_SetClipboardText` + `HGLOBAL` UTF-16/ANSI): `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`, `IsClipboardFormatAvailable`, `GetClipboardData`, `SetClipboardData`
+- [x] Rect & geometry: `CopyRect`, `OffsetRect`, `PtInRect`, `ValidateRect`
+- [x] Cursors/Icons/Focus/Desktop/Messages: `DestroyCursor`, `DestroyIcon`, `AllowSetForegroundWindow`, `DragDetect`, `EnumWindows`, `GetCaretBlinkTime`, `GetKeyNameTextW`, `GetKeyboardLayoutNameW`, `GetThreadDesktop`, `GetUserObjectInformationA`, `MessageBoxA`, `MsgWaitForMultipleObjects`, `RegisterClassW`, `RegisterWindowMessageA`, `SendMessageTimeoutA`
+- [x] Dialogs: `DialogBoxParamW`, `EndDialog`, `SendDlgItemMessageW`, `SetDlgItemTextA`, `SetDlgItemTextW`
+- [x] `shell32.dll` (1): `SHFileOperationW` (`std::filesystem` copy/move/delete/rename)
+- [x] `imm32.dll` (4): `ImmAssociateContextEx`, `ImmGetConversionStatus`, `ImmNotifyIME`, `ImmSetCompositionStringW`
 
 ### B2. PE32 `user32.dll`, `shell32.dll`, `comdlg32.dll` (80 functions)
-- [ ] `user32.dll` (68):
-  - [ ] Clipboard: `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`, `IsClipboardFormatAvailable`, `GetClipboardData`, `SetClipboardData`, `GetPriorityClipboardFormat`, `RegisterClipboardFormatW`
-  - [ ] ANSI Window/Class/Message APIs: `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DefWindowProcA`, `GetWindowLongA`, `SetWindowLongA`, `SendMessageA`, `PeekMessageA`, `MessageBoxA`, `LoadIconA`, `MapVirtualKeyA`, `RegisterWindowMessageA`, `PostThreadMessageA`, `PostThreadMessageW`
-  - [ ] Window hierarchy & properties: `FindWindowExW`, `EnumChildWindows`, `EnumThreadWindows`, `IsChild`, `SetParent`, `GetWindowTextLengthW`, `GetPropA`, `SetPropA`, `LockWindowUpdate`, `InvalidateRgn`, `FillRect`, `GetQueueStatus`, `GetMessageExtraInfo`
-  - [ ] Display/Device/Hotkeys/Cursor/Icon/Caret/Scroll/Menu: `ChangeDisplaySettingsW`, `EnumDisplaySettingsExW`, `RegisterDeviceNotificationW`, `UnregisterDeviceNotification`, `RegisterHotKey`, `UnregisterHotKey`, `CreateIconIndirect`, `DestroyIcon`, `GetCursor`, `LoadCursorFromFileW`, `CreateCaret`, `DestroyCaret`, `SetCaretPos`, `GetScrollInfo`, `SetScrollInfo`, `GetMenuItemID`, `TrackPopupMenuEx`, `CharNextW`
-  - [ ] Dialog controls: `CreateDialogParamW`, `CreateDialogIndirectParamW`, `DialogBoxParamW`, `DialogBoxIndirectParamW`, `EndDialog`, `IsDialogMessageW`, `GetDialogBaseUnits`, `GetDlgCtrlID`, `GetDlgItem`, `GetDlgItemInt`, `SetDlgItemInt`, `GetDlgItemTextW`, `SetDlgItemTextW`, `SendDlgItemMessageW`, `MapDialogRect`
-- [ ] `shell32.dll` (9): `ShellExecuteExW`, `DragQueryFileW`, `DragFinish`, `ExtractIconW`, `DuplicateIcon`, `SHGetFileInfoW`, `SHGetMalloc`, `SHGetDesktopFolder`, `SHBrowseForFolderW` (`SDL_ShowOpenFolderDialog`)
-- [ ] `comdlg32.dll` (3): `GetOpenFileNameW` (`SDL_ShowOpenFileDialog`), `GetSaveFileNameW` (`SDL_ShowSaveFileDialog`), `CommDlgExtendedError`
+- [x] `user32.dll` (68):
+  - [x] Clipboard: `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`, `IsClipboardFormatAvailable`, `GetClipboardData`, `SetClipboardData`, `GetPriorityClipboardFormat`, `RegisterClipboardFormatW`
+  - [x] ANSI Window/Class/Message APIs: `RegisterClassExA`, `UnregisterClassA`, `CreateWindowExA`, `DefWindowProcA`, `GetWindowLongA`, `SetWindowLongA`, `SendMessageA`, `PeekMessageA`, `MessageBoxA`, `LoadIconA`, `MapVirtualKeyA`, `RegisterWindowMessageA`, `PostThreadMessageA`, `PostThreadMessageW`
+  - [x] Window hierarchy & properties: `FindWindowExW`, `EnumChildWindows`, `EnumThreadWindows`, `IsChild`, `SetParent`, `GetWindowTextLengthW`, `GetPropA`, `SetPropA`, `LockWindowUpdate`, `InvalidateRgn`, `FillRect`, `GetQueueStatus`, `GetMessageExtraInfo`
+  - [x] Display/Device/Hotkeys/Cursor/Icon/Caret/Scroll/Menu: `ChangeDisplaySettingsW`, `EnumDisplaySettingsExW`, `RegisterDeviceNotificationW`, `UnregisterDeviceNotification`, `RegisterHotKey`, `UnregisterHotKey`, `CreateIconIndirect`, `DestroyIcon`, `GetCursor`, `LoadCursorFromFileW`, `CreateCaret`, `DestroyCaret`, `SetCaretPos`, `GetScrollInfo`, `SetScrollInfo`, `GetMenuItemID`, `TrackPopupMenuEx`, `CharNextW`
+  - [x] Dialog controls: `CreateDialogParamW`, `CreateDialogIndirectParamW`, `DialogBoxParamW`, `DialogBoxIndirectParamW`, `EndDialog`, `IsDialogMessageW`, `GetDialogBaseUnits`, `GetDlgCtrlID`, `GetDlgItem`, `GetDlgItemInt`, `SetDlgItemInt`, `GetDlgItemTextW`, `SetDlgItemTextW`, `SendDlgItemMessageW`, `MapDialogRect`
+- [x] `shell32.dll` (9): `ShellExecuteExW`, `DragQueryFileW`, `DragFinish`, `ExtractIconW`, `DuplicateIcon`, `SHGetFileInfoW`, `SHGetMalloc`, `SHGetDesktopFolder`, `SHBrowseForFolderW` (`SDL_ShowOpenFolderDialog`)
+- [x] `comdlg32.dll` (3): `GetOpenFileNameW` (`SDL_ShowOpenFileDialog`), `GetSaveFileNameW` (`SDL_ShowSaveFileDialog`), `CommDlgExtendedError`
 
 ---
 

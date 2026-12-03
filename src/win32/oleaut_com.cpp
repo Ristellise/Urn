@@ -1,0 +1,275 @@
+#include "win32/win32_types.hpp"
+#include "win32/runtime.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace urn::win32 {
+
+namespace {
+
+struct GUID_W {
+  uint32_t d1;
+  uint16_t d2, d3;
+  uint8_t  d4[8];
+};
+
+// ---------------------------------------------------------------------------
+// 64-bit ole32.dll (4 missing)
+// ---------------------------------------------------------------------------
+URN_MS_ABI int32_t ole_StringFromGUID2(const GUID_W* g, LPWSTR out, int32_t cch) {
+  if (!g || !out || cch < 39) return 0;
+  char buf[64];
+  std::snprintf(buf, sizeof(buf),
+                "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+                g->d1, g->d2, g->d3,
+                g->d4[0], g->d4[1], g->d4[2], g->d4[3],
+                g->d4[4], g->d4[5], g->d4[6], g->d4[7]);
+  std::u16string w = utf::utf8_to_utf16(buf);
+  std::memcpy(out, w.data(), (w.size() + 1) * sizeof(char16_t));
+  return static_cast<int32_t>(w.size() + 1);
+}
+
+struct PROPVARIANT64 {
+  uint16_t vt;
+  uint16_t r1, r2, r3;
+  uint64_t val1;
+  uint64_t val2;
+};
+
+URN_MS_ABI int32_t ole_PropVariantCopy(PROPVARIANT64* dst, const PROPVARIANT64* src) {
+  if (!dst || !src) return static_cast<int32_t>(0x80070057u);
+  *dst = *src;
+  if (src->vt == 31 /*VT_LPWSTR*/ && src->val1) {
+    auto* ws = reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(src->val1));
+    size_t n = (w16len(ws) + 1) * sizeof(char16_t);
+    void* cp = std::malloc(n);
+    if (cp) std::memcpy(cp, ws, n);
+    dst->val1 = reinterpret_cast<uintptr_t>(cp);
+  } else if (src->vt == 30 /*VT_LPSTR*/ && src->val1) {
+    auto* cs = reinterpret_cast<const char*>(static_cast<uintptr_t>(src->val1));
+    size_t n = std::strlen(cs) + 1;
+    void* cp = std::malloc(n);
+    if (cp) std::memcpy(cp, cs, n);
+    dst->val1 = reinterpret_cast<uintptr_t>(cp);
+  }
+  return 0;
+}
+
+URN_MS_ABI int32_t ole_CoSetProxyBlanket(void*, DWORD, DWORD, LPCWSTR, DWORD, DWORD, void*, DWORD) {
+  return 0; // S_OK
+}
+
+URN_MS_ABI int32_t ole_CoCreateFreeThreadedMarshaler(void*, void** ppunk) {
+  if (ppunk) *ppunk = nullptr;
+  return static_cast<int32_t>(0x80004001u); // E_NOTIMPL
+}
+
+// ---------------------------------------------------------------------------
+// 64-bit oleaut32.dll BSTR / VARIANT / SAFEARRAY (15 ordinals + named exports)
+// ---------------------------------------------------------------------------
+// Real Windows BSTR layout: [uint32_t byte_len][char16_t chars...][0x0000]
+URN_MS_ABI char16_t* oa_SysAllocStringLen(const char16_t* src, uint32_t cch) {
+  uint32_t bytes = cch * 2u;
+  auto* raw = static_cast<uint8_t*>(std::malloc(4u + bytes + 2u));
+  if (!raw) return nullptr;
+  std::memcpy(raw, &bytes, 4);
+  auto* str = reinterpret_cast<char16_t*>(raw + 4);
+  if (src && cch > 0) std::memcpy(str, src, bytes);
+  else if (cch > 0) std::memset(str, 0, bytes);
+  str[cch] = 0;
+  return str;
+}
+
+URN_MS_ABI char16_t* oa_SysAllocString(const char16_t* src) {
+  if (!src) return nullptr;
+  return oa_SysAllocStringLen(src, static_cast<uint32_t>(w16len(src)));
+}
+
+URN_MS_ABI void oa_SysFreeString(char16_t* bstr) {
+  if (!bstr) return;
+  std::free(reinterpret_cast<uint8_t*>(bstr) - 4);
+}
+
+URN_MS_ABI uint32_t oa_SysStringLen(const char16_t* bstr) {
+  if (!bstr) return 0;
+  uint32_t bytes = 0;
+  std::memcpy(&bytes, reinterpret_cast<const uint8_t*>(bstr) - 4, 4);
+  return bytes / 2u;
+}
+
+struct VARIANT64 {
+  uint16_t vt;
+  uint16_t r1, r2, r3;
+  uint64_t data1;
+  uint64_t data2;
+};
+
+struct SAFEARRAYBOUND_W {
+  uint32_t cElements;
+  int32_t  lLbound;
+};
+
+struct SAFEARRAY64 {
+  uint16_t cDims;
+  uint16_t fFeatures;
+  uint32_t cbElements;
+  uint32_t cLocks;
+  uint32_t pad;
+  void*    pvData;
+  SAFEARRAYBOUND_W rgsabound[1];
+};
+
+static uint32_t vt_elem_size(uint16_t vt) {
+  switch (vt) {
+    case 16: case 17: return 1;
+    case 2: case 11: case 18: return 2;
+    case 3: case 4: case 10: case 19: case 22: case 23: return 4;
+    case 5: case 6: case 7: case 8: case 9: case 13: case 20: case 21: return 8;
+    case 12: return sizeof(VARIANT64);
+    default: return 8;
+  }
+}
+
+URN_MS_ABI void oa_VariantInit(VARIANT64* v) {
+  if (v) std::memset(v, 0, sizeof(*v));
+}
+
+URN_MS_ABI int32_t oa_SafeArrayDestroy(SAFEARRAY64* sa) {
+  if (!sa) return 0;
+  if (sa->pvData) std::free(sa->pvData);
+  std::free(reinterpret_cast<uint8_t*>(sa) - 4); // stored vt prefix
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_VariantClear(VARIANT64* v) {
+  if (!v) return static_cast<int32_t>(0x80070057u);
+  if (v->vt == 8 /*VT_BSTR*/ && v->data1) {
+    oa_SysFreeString(reinterpret_cast<char16_t*>(static_cast<uintptr_t>(v->data1)));
+  } else if ((v->vt & 0x2000u /*VT_ARRAY*/) && v->data1) {
+    oa_SafeArrayDestroy(reinterpret_cast<SAFEARRAY64*>(static_cast<uintptr_t>(v->data1)));
+  }
+  std::memset(v, 0, sizeof(*v));
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_VariantChangeType(VARIANT64* dst, const VARIANT64* src, uint16_t, uint16_t vt) {
+  if (!dst || !src) return static_cast<int32_t>(0x80070057u);
+  if (src->vt == vt) {
+    if (dst != src) *dst = *src;
+    return 0;
+  }
+  double num = 0.0;
+  if (src->vt == 3 /*VT_I4*/) num = static_cast<double>(static_cast<int32_t>(src->data1));
+  else if (src->vt == 5 /*VT_R8*/) std::memcpy(&num, &src->data1, 8);
+  else if (src->vt == 11 /*VT_BOOL*/) num = (src->data1 & 0xFFFFu) ? 1.0 : 0.0;
+  else if (src->vt == 8 /*VT_BSTR*/ && src->data1) {
+    auto* ws = reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(src->data1));
+    num = std::strtod(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))).c_str(), nullptr);
+  }
+  std::memset(dst, 0, sizeof(*dst));
+  dst->vt = vt;
+  if (vt == 3) dst->data1 = static_cast<uint32_t>(static_cast<int32_t>(num));
+  else if (vt == 5) std::memcpy(&dst->data1, &num, 8);
+  else if (vt == 11) dst->data1 = (num != 0.0) ? 0xFFFFu : 0u;
+  else if (vt == 8) {
+    char tmp[64];
+    std::snprintf(tmp, sizeof(tmp), "%g", num);
+    std::u16string w = utf::utf8_to_utf16(tmp);
+    dst->data1 = reinterpret_cast<uintptr_t>(oa_SysAllocString(w.c_str()));
+  }
+  return 0;
+}
+
+URN_MS_ABI SAFEARRAY64* oa_SafeArrayCreate(uint16_t vt, uint32_t cDims, const SAFEARRAYBOUND_W* bounds) {
+  if (cDims == 0 || !bounds) return nullptr;
+  size_t hdr_sz = sizeof(SAFEARRAY64) + (cDims - 1) * sizeof(SAFEARRAYBOUND_W);
+  auto* raw = static_cast<uint8_t*>(std::calloc(1, 4 + hdr_sz));
+  if (!raw) return nullptr;
+  uint32_t vt32 = vt;
+  std::memcpy(raw, &vt32, 4);
+  auto* sa = reinterpret_cast<SAFEARRAY64*>(raw + 4);
+  sa->cDims = static_cast<uint16_t>(cDims);
+  sa->fFeatures = 0x0080u; // FADF_HAVEVARTYPE
+  sa->cbElements = vt_elem_size(vt);
+  size_t total = 1;
+  for (uint32_t i = 0; i < cDims; ++i) {
+    sa->rgsabound[i] = bounds[i];
+    total *= bounds[i].cElements;
+  }
+  sa->pvData = std::calloc(std::max<size_t>(1, total), sa->cbElements);
+  return sa;
+}
+
+URN_MS_ABI uint32_t oa_SafeArrayGetDim(const SAFEARRAY64* sa) {
+  return sa ? sa->cDims : 0;
+}
+
+URN_MS_ABI int32_t oa_SafeArrayGetLBound(const SAFEARRAY64* sa, uint32_t dim, int32_t* out) {
+  if (!sa || !out || dim == 0 || dim > sa->cDims) return static_cast<int32_t>(0x8002000Bu);
+  *out = sa->rgsabound[sa->cDims - dim].lLbound;
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_SafeArrayGetUBound(const SAFEARRAY64* sa, uint32_t dim, int32_t* out) {
+  if (!sa || !out || dim == 0 || dim > sa->cDims) return static_cast<int32_t>(0x8002000Bu);
+  const auto& b = sa->rgsabound[sa->cDims - dim];
+  *out = b.lLbound + static_cast<int32_t>(b.cElements) - 1;
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_SafeArrayAccessData(SAFEARRAY64* sa, void** ppv) {
+  if (!sa || !ppv) return static_cast<int32_t>(0x80070057u);
+  ++sa->cLocks;
+  *ppv = sa->pvData;
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_SafeArrayUnaccessData(SAFEARRAY64* sa) {
+  if (!sa) return static_cast<int32_t>(0x80070057u);
+  if (sa->cLocks > 0) --sa->cLocks;
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_SafeArrayGetVartype(const SAFEARRAY64* sa, uint16_t* pvt) {
+  if (!sa || !pvt) return static_cast<int32_t>(0x80070057u);
+  uint32_t vt32 = 0;
+  std::memcpy(&vt32, reinterpret_cast<const uint8_t*>(sa) - 4, 4);
+  *pvt = static_cast<uint16_t>(vt32);
+  return 0;
+}
+
+} // namespace
+
+void register_oleaut_com(Runtime& rt) {
+  rt.register_api("ole32.dll", "StringFromGUID2",               reinterpret_cast<void*>(&ole_StringFromGUID2));
+  rt.register_api("ole32.dll", "PropVariantCopy",               reinterpret_cast<void*>(&ole_PropVariantCopy));
+  rt.register_api("ole32.dll", "CoSetProxyBlanket",             reinterpret_cast<void*>(&ole_CoSetProxyBlanket));
+  rt.register_api("ole32.dll", "CoCreateFreeThreadedMarshaler", reinterpret_cast<void*>(&ole_CoCreateFreeThreadedMarshaler));
+
+  auto reg_oa = [&](const char* name, const char* ord, void* fn) {
+    rt.register_api("oleaut32.dll", name, fn);
+    rt.register_api("oleaut32.dll", ord,  fn);
+  };
+  reg_oa("SysAllocString",        "ord_2",  reinterpret_cast<void*>(&oa_SysAllocString));
+  reg_oa("SysAllocStringLen",     "ord_4",  reinterpret_cast<void*>(&oa_SysAllocStringLen));
+  reg_oa("SysFreeString",         "ord_6",  reinterpret_cast<void*>(&oa_SysFreeString));
+  reg_oa("SysStringLen",          "ord_7",  reinterpret_cast<void*>(&oa_SysStringLen));
+  reg_oa("VariantInit",           "ord_8",  reinterpret_cast<void*>(&oa_VariantInit));
+  reg_oa("VariantClear",          "ord_9",  reinterpret_cast<void*>(&oa_VariantClear));
+  reg_oa("VariantChangeType",     "ord_12", reinterpret_cast<void*>(&oa_VariantChangeType));
+  reg_oa("SafeArrayCreate",       "ord_15", reinterpret_cast<void*>(&oa_SafeArrayCreate));
+  reg_oa("SafeArrayDestroy",      "ord_16", reinterpret_cast<void*>(&oa_SafeArrayDestroy));
+  reg_oa("SafeArrayGetDim",       "ord_17", reinterpret_cast<void*>(&oa_SafeArrayGetDim));
+  reg_oa("SafeArrayGetUBound",    "ord_19", reinterpret_cast<void*>(&oa_SafeArrayGetUBound));
+  reg_oa("SafeArrayGetLBound",    "ord_20", reinterpret_cast<void*>(&oa_SafeArrayGetLBound));
+  reg_oa("SafeArrayAccessData",   "ord_23", reinterpret_cast<void*>(&oa_SafeArrayAccessData));
+  reg_oa("SafeArrayUnaccessData", "ord_24", reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
+  reg_oa("SafeArrayGetVartype",   "ord_77", reinterpret_cast<void*>(&oa_SafeArrayGetVartype));
+}
+
+} // namespace urn::win32

@@ -88,6 +88,7 @@ urn_core_sources = files(
   'src/win32/k32_extra.cpp',
   'src/win32/misc_core_extra.cpp',
   'src/win32/user32_extra.cpp',
+  'src/win32/oleaut_com.cpp',
   'src/win32/wow32_k32_extra.cpp',
   'src/win32/wow32_user32_extra.cpp',
   'src/win32/k32_sys.cpp',

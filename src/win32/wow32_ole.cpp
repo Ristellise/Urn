@@ -1,9 +1,12 @@
 #include "win32/wow32_bridge.hpp"
 #include "win32/lowmem32.hpp"
+#include "win32/win32_types.hpp"
 #include "common/log.hpp"
+#include "common/utf.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -266,11 +269,232 @@ uint32_t w32_GetHGlobalFromStream(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Remaining 32-bit ole32.dll (13), oleaut32.dll (15 ordinals), urlmon.dll (1)
+// ---------------------------------------------------------------------------
+struct GUID32 { uint32_t d1; uint16_t d2, d3; uint8_t d4[8]; };
+
+uint32_t w32_ole_ok0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t w32_ole_notimpl(const uint32_t*, cpu::Guest32Regs*) { return 0x80004001u; }
+
+uint32_t w32_CoTaskMemRealloc(const uint32_t* a, cpu::Guest32Regs*) {
+  return to32(low32_realloc(p32(a[0]), a[1]));
+}
+
+uint32_t w32_StringFromGUID2(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || a[2] < 39) return 0;
+  const auto* g = static_cast<const GUID32*>(p32(a[0]));
+  char buf[64];
+  std::snprintf(buf, sizeof(buf),
+                "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+                g->d1, g->d2, g->d3,
+                g->d4[0], g->d4[1], g->d4[2], g->d4[3],
+                g->d4[4], g->d4[5], g->d4[6], g->d4[7]);
+  std::u16string w = utf::utf8_to_utf16(buf);
+  std::memcpy(p32(a[1]), w.data(), (w.size() + 1) * sizeof(char16_t));
+  return static_cast<uint32_t>(w.size() + 1);
+}
+
+uint32_t w32_CLSIDFromString(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0x80070057u;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::string s = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  GUID32 g{};
+  unsigned d1, d2, d3, b0, b1, b2, b3, b4, b5, b6, b7;
+  if (std::sscanf(s.c_str(), "{%x-%x-%x-%2x%2x-%2x%2x%2x%2x%2x%2x}",
+                  &d1, &d2, &d3, &b0, &b1, &b2, &b3, &b4, &b5, &b6, &b7) == 11) {
+    g.d1 = d1; g.d2 = static_cast<uint16_t>(d2); g.d3 = static_cast<uint16_t>(d3);
+    g.d4[0] = static_cast<uint8_t>(b0); g.d4[1] = static_cast<uint8_t>(b1);
+    g.d4[2] = static_cast<uint8_t>(b2); g.d4[3] = static_cast<uint8_t>(b3);
+    g.d4[4] = static_cast<uint8_t>(b4); g.d4[5] = static_cast<uint8_t>(b5);
+    g.d4[6] = static_cast<uint8_t>(b6); g.d4[7] = static_cast<uint8_t>(b7);
+    std::memcpy(p32(a[1]), &g, sizeof(g));
+    return 0;
+  }
+  return 0x800401F3u; // CO_E_CLASSSTRING
+}
+
+uint32_t w32_CLSIDFromProgID(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) std::memset(p32(a[1]), 0, 16);
+  return 0x800401F3u;
+}
+
+uint32_t w32_CoGetClassObject(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
+  return 0x80040154u; // REGDB_E_CLASSNOTREG
+}
+
+uint32_t w32_PropVariantClear(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::memset(p32(a[0]), 0, 16);
+  return 0;
+}
+
+uint32_t w32_out0_notimpl(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 0x80004001u;
+}
+uint32_t w32_CreateItemMoniker(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
+  return 0x80004001u;
+}
+
+// 32-bit oleaut32.dll BSTR / VARIANT / SAFEARRAY (low-4GB)
+uint32_t w32_SysAllocStringLen(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t cch = a[1];
+  uint32_t bytes = cch * 2u;
+  auto* raw = static_cast<uint8_t*>(low32_malloc(4u + bytes + 2u));
+  if (!raw) return 0;
+  std::memcpy(raw, &bytes, 4);
+  auto* str = reinterpret_cast<char16_t*>(raw + 4);
+  if (a[0] && cch > 0) std::memcpy(str, p32(a[0]), bytes);
+  else if (cch > 0) std::memset(str, 0, bytes);
+  str[cch] = 0;
+  return to32(str);
+}
+
+uint32_t w32_SysAllocString(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  uint32_t len = static_cast<uint32_t>(w16len(static_cast<LPCWSTR>(p32(a[0]))));
+  uint32_t args[2] = {a[0], len};
+  return w32_SysAllocStringLen(args, nullptr);
+}
+
+uint32_t w32_SysFreeString(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0]) low32_free(static_cast<uint8_t*>(p32(a[0])) - 4);
+  return 0;
+}
+
+uint32_t w32_SysStringByteLen(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  uint32_t bytes = 0;
+  std::memcpy(&bytes, static_cast<const uint8_t*>(p32(a[0])) - 4, 4);
+  return bytes;
+}
+
+uint32_t w32_SysStringLen(const uint32_t* a, cpu::Guest32Regs*) {
+  return w32_SysStringByteLen(a, nullptr) / 2u;
+}
+
+struct SAFEARRAY32 {
+  uint16_t cDims;
+  uint16_t fFeatures;
+  uint32_t cbElements;
+  uint32_t cLocks;
+  uint32_t pvData32;
+  struct { uint32_t cElements; int32_t lLbound; } rgsabound[1];
+};
+
+uint32_t w32_SafeArrayCreate(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t vt = a[0], cDims = a[1];
+  if (cDims == 0 || !a[2]) return 0;
+  size_t hdr = sizeof(SAFEARRAY32) + (cDims - 1) * 8;
+  auto* sa = static_cast<SAFEARRAY32*>(low32_calloc(1, hdr));
+  if (!sa) return 0;
+  sa->cDims = static_cast<uint16_t>(cDims);
+  sa->cbElements = (vt == 16 || vt == 17) ? 1 : (vt == 2 || vt == 11) ? 2 : (vt == 5 || vt == 20) ? 8 : (vt == 12) ? 16 : 4;
+  auto* b = static_cast<const uint32_t*>(p32(a[2]));
+  size_t total = 1;
+  for (uint32_t i = 0; i < cDims; ++i) {
+    sa->rgsabound[i].cElements = b[i * 2];
+    sa->rgsabound[i].lLbound = static_cast<int32_t>(b[i * 2 + 1]);
+    total *= b[i * 2];
+  }
+  sa->pvData32 = to32(low32_calloc(std::max<size_t>(1, total), sa->cbElements));
+  return to32(sa);
+}
+
+uint32_t w32_SafeArrayDestroy(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  if (sa->pvData32) low32_free(p32(sa->pvData32));
+  low32_free(sa);
+  return 0;
+}
+
+uint32_t w32_SafeArrayAccessData(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0x80070057u;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  ++sa->cLocks;
+  *static_cast<uint32_t*>(p32(a[1])) = sa->pvData32;
+  return 0;
+}
+
+uint32_t w32_SafeArrayUnaccessData(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0x80070057u;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  if (sa->cLocks > 0) --sa->cLocks;
+  return 0;
+}
+
+uint32_t w32_VariantInit(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0]) std::memset(p32(a[0]), 0, 16);
+  return 0;
+}
+
+uint32_t w32_VariantClear(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0x80070057u;
+  auto* v = static_cast<uint8_t*>(p32(a[0]));
+  uint16_t vt = 0;
+  std::memcpy(&vt, v, 2);
+  uint32_t ptr32 = 0;
+  std::memcpy(&ptr32, v + 8, 4);
+  if (vt == 8 && ptr32) { uint32_t fa[1] = {ptr32}; w32_SysFreeString(fa, nullptr); }
+  else if ((vt & 0x2000u) && ptr32) { uint32_t fa[1] = {ptr32}; w32_SafeArrayDestroy(fa, nullptr); }
+  std::memset(v, 0, 16);
+  return 0;
+}
+
+uint32_t w32_VarCmp(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 3; // VARCMP_NULL
+  return (std::memcmp(p32(a[0]), p32(a[1]), 16) == 0) ? 1u /*VARCMP_EQ*/ : 2u /*VARCMP_GT*/;
+}
+
+uint32_t w32_OleLoadPicture(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
+  return 0x80004001u;
+}
+
 } // namespace
 
 void register_wow32_ole() {
   reg32_custom("ole32.dll", "CreateStreamOnHGlobal", 3, w32_CreateStreamOnHGlobal);
   reg32_custom("ole32.dll", "GetHGlobalFromStream",  2, w32_GetHGlobalFromStream);
+  reg32_custom("ole32.dll", "OleInitialize",         1, w32_ole_ok0);
+  reg32_custom("ole32.dll", "OleUninitialize",       0, w32_ole_ok0);
+  reg32_custom("ole32.dll", "OleLockRunning",        3, w32_ole_ok0);
+  reg32_custom("ole32.dll", "CoTaskMemRealloc",      2, w32_CoTaskMemRealloc);
+  reg32_custom("ole32.dll", "CoFreeUnusedLibraries", 0, w32_ole_ok0);
+  reg32_custom("ole32.dll", "CoGetClassObject",      5, w32_CoGetClassObject);
+  reg32_custom("ole32.dll", "CoSetProxyBlanket",     8, w32_ole_ok0);
+  reg32_custom("ole32.dll", "StringFromGUID2",       3, w32_StringFromGUID2);
+  reg32_custom("ole32.dll", "CLSIDFromString",       2, w32_CLSIDFromString);
+  reg32_custom("ole32.dll", "CLSIDFromProgID",       2, w32_CLSIDFromProgID);
+  reg32_custom("ole32.dll", "PropVariantClear",      1, w32_PropVariantClear);
+  reg32_custom("ole32.dll", "CreateItemMoniker",     3, w32_CreateItemMoniker);
+  reg32_custom("ole32.dll", "GetRunningObjectTable", 2, w32_out0_notimpl);
+
+  auto reg_oa32 = [](const char* nm, const char* ord, uint32_t n, Custom32Fn f) {
+    reg32_custom("oleaut32.dll", nm,  n, f);
+    reg32_custom("oleaut32.dll", ord, n, f);
+  };
+  reg_oa32("SysAllocString",        "ord_2",   1, w32_SysAllocString);
+  reg_oa32("SysAllocStringLen",     "ord_4",   2, w32_SysAllocStringLen);
+  reg_oa32("SysFreeString",         "ord_6",   1, w32_SysFreeString);
+  reg_oa32("SysStringLen",          "ord_7",   1, w32_SysStringLen);
+  reg_oa32("VariantInit",           "ord_8",   1, w32_VariantInit);
+  reg_oa32("VariantClear",          "ord_9",   1, w32_VariantClear);
+  reg_oa32("SafeArrayCreate",       "ord_15",  3, w32_SafeArrayCreate);
+  reg_oa32("SafeArrayDestroy",      "ord_16",  1, w32_SafeArrayDestroy);
+  reg_oa32("SafeArrayAccessData",   "ord_23",  2, w32_SafeArrayAccessData);
+  reg_oa32("SafeArrayUnaccessData", "ord_24",  1, w32_SafeArrayUnaccessData);
+  reg_oa32("SysStringByteLen",      "ord_149", 1, w32_SysStringByteLen);
+  reg_oa32("LoadTypeLib",           "ord_161", 2, w32_out0_notimpl);
+  reg_oa32("LoadRegTypeLib",        "ord_162", 5, w32_ole_notimpl);
+  reg_oa32("VarCmp",                "ord_277", 4, w32_VarCmp);
+  reg_oa32("OleLoadPicture",        "ord_420", 5, w32_OleLoadPicture);
+
+  reg32_custom("urlmon.dll", "CoInternetGetSession", 3, w32_out0_notimpl);
 }
 
 } // namespace urn::win32
