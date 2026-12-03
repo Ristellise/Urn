@@ -46,10 +46,13 @@ class UrnGameActivity : SDLActivity() {
         val cfg = SettingsStore.load(this)
         keepAspect16by9 = cfg.keepAspectRatio
 
+        val dm = resources.displayMetrics
+        val landW = maxOf(dm.widthPixels, dm.heightPixels) / dm.density
+        val landH = minOf(dm.widthPixels, dm.heightPixels) / dm.density
         val gameName = File(gameDir).name.ifBlank { "default" }
         gameSaveDir = File(saveRoot, gameName).apply { mkdirs() }
         touchProfileFile = File(gameSaveDir, "touch_layout.json")
-        touchProfile = TouchDefaults.loadProfile(touchProfileFile, TouchPreset.DIRECT_VN)
+        touchProfile = TouchDefaults.loadProfile(touchProfileFile, TouchPreset.DIRECT_VN, landW, landH)
 
         UrnNative.ensureLoaded()
         if (gameDir.isNotBlank()) {
@@ -143,18 +146,20 @@ class UrnGameActivity : SDLActivity() {
         }
     }
 
-    private fun makePill(text: String, onClick: () -> Unit): TextView {
+    private fun makeIconTile(glyph: String, onClick: () -> Unit): TextView {
         val dp = resources.displayMetrics.density
+        val sz = (36 * dp).toInt()
         return TextView(this).apply {
-            this.text = text
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            alpha = 0.62f
-            setPadding((11 * dp).toInt(), (6 * dp).toInt(), (11 * dp).toInt(), (6 * dp).toInt())
+            text = glyph
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(230, 235, 240, 248))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            alpha = 0.58f
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { bottomMargin = (8 * dp).toInt() }
             background = GradientDrawable().apply {
-                setColor(Color.argb(185, 18, 22, 30))
-                cornerRadius = 18 * dp
-                setStroke((1 * dp).toInt(), Color.argb(115, 224, 159, 62))
+                setColor(Color.argb(180, 26, 30, 38))
+                cornerRadius = 8 * dp
+                setStroke((1 * dp).toInt(), Color.argb(70, 200, 210, 225))
             }
             setOnClickListener { onClick() }
         }
@@ -194,49 +199,64 @@ class UrnGameActivity : SDLActivity() {
         root.addView(kbd, kbdLp)
         pcKeyboard = kbd
 
-        // 3. Top-left compact chrome bar: [☰ Urn] [‹/› Hide/Show Controls] [⌨]
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // 3. Clean vertical top-right icon rail tucked neatly in the black pillarbox margin:
+        //    [☰ Menu] [👁/◌ Hide/Show Controls] [✎ Edit Layout] [⌨ PC Keyboard]
+        val rail = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
-        val urnPill = makePill("☰ Urn") { showQuickMenu() }
-        val chevron = makePill(if (touchProfile.overlayVisible) "‹" else "›") {
+        val menuTile = makeIconTile("☰") { showQuickMenu() }
+        val hideTile = makeIconTile(if (touchProfile.overlayVisible) "◉" else "◎") {
             touchProfile.overlayVisible = !touchProfile.overlayVisible
             if (!touchProfile.overlayVisible) touchOverlay?.releaseAllInputs()
-            chevronBtn?.text = if (touchProfile.overlayVisible) "‹" else "›"
+            chevronBtn?.text = if (touchProfile.overlayVisible) "◉" else "◎"
             TouchDefaults.saveProfile(touchProfileFile, touchProfile)
             touchOverlay?.invalidate()
         }
-        chevronBtn = chevron
-        val kbdBtn = makePill("⌨") { togglePcKeyboard() }
+        chevronBtn = hideTile
+        val editTile = makeIconTile("✎") {
+            val next = !(touchOverlay?.editMode ?: false)
+            if (next) {
+                touchProfile.overlayVisible = true
+                chevronBtn?.text = "◉"
+            }
+            setEditMode(next)
+        }
+        val kbdTile = makeIconTile("⌨") { togglePcKeyboard() }
 
-        val spacer = (6 * dp).toInt()
-        bar.addView(urnPill)
-        bar.addView(chevron, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = spacer })
-        bar.addView(kbdBtn, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = spacer })
+        rail.addView(menuTile)
+        rail.addView(hideTile)
+        rail.addView(editTile)
+        rail.addView(kbdTile)
 
-        val doneEdit = makePill("✓ Done Editing") { setEditMode(false) }.apply {
+        val railLp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply {
+            topMargin = (14 * dp).toInt()
+            rightMargin = (12 * dp).toInt()
+        }
+        root.addView(rail, railLp)
+
+        val doneEdit = TextView(this).apply {
+            text = "✓ Done"
+            setTextColor(Color.BLACK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding((14 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(224, 159, 62))
+                cornerRadius = 16 * dp
+            }
             visibility = View.GONE
-            alpha = 0.95f
+            setOnClickListener { setEditMode(false) }
         }
         editDoneBtn = doneEdit
-        bar.addView(doneEdit, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = spacer })
-
-        val barLp = FrameLayout.LayoutParams(
+        root.addView(doneEdit, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        ).apply {
-            topMargin = (12 * dp).toInt()
-            leftMargin = (16 * dp).toInt()
-        }
-        root.addView(bar, barLp)
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = (46 * dp).toInt() })
     }
 
     private fun togglePcKeyboard() {

@@ -19,6 +19,12 @@ enum class ControlKind {
     BUTTON
 }
 
+enum class ButtonShape {
+    CIRCLE,
+    ROUND_RECT, // crisp rounded square (RPG / VN clusters)
+    PILL        // slim horizontal pill (LB/LT/RB/RT/Back/Start)
+}
+
 enum class ActionType {
     KEY,          // code = Win32 VK_*
     MOUSE_BTN,    // code = 1(LMB), 2(RMB), 3(MMB)
@@ -31,17 +37,18 @@ data class TouchControl(
     val id: String,
     var label: String,
     val kind: ControlKind,
-    var x: Float,         // normalized 0..1
+    var x: Float,         // normalized 0..1 (computed symmetrically in dp on preset init!)
     var y: Float,         // normalized 0..1
     var sizeDp: Float,
     var actionType: ActionType = ActionType.KEY,
     var actionCode: Int = 0,
-    var toggleHold: Boolean = false
+    var toggleHold: Boolean = false,
+    var shape: ButtonShape = ButtonShape.CIRCLE
 )
 
 data class TouchProfile(
     var preset: TouchPreset = TouchPreset.DIRECT_VN,
-    var opacity: Float = 0.55f,
+    var opacity: Float = 0.52f,
     var lookSensitivity: Float = 1.4f,
     var floatingLeftStick: Boolean = true,
     var outerRingSprint: Boolean = true,
@@ -86,58 +93,100 @@ object TouchDefaults {
         RebindOption("Back", ActionType.XINPUT_BTN, 0x0020)
     )
 
-    fun controlsForPreset(preset: TouchPreset): MutableList<TouchControl> = when (preset) {
-        TouchPreset.DIRECT_VN -> mutableListOf(
-            TouchControl("vn_rmb",   "RMB",  ControlKind.BUTTON, 0.93f, 0.86f, 52f, ActionType.MOUSE_BTN, 2, false),
-            TouchControl("vn_skip",  "Skip", ControlKind.BUTTON, 0.85f, 0.86f, 52f, ActionType.KEY, 0xA2, true),
-            TouchControl("vn_space", "Next", ControlKind.BUTTON, 0.93f, 0.68f, 52f, ActionType.KEY, 0x20, false),
-            TouchControl("vn_esc",   "Esc",  ControlKind.BUTTON, 0.93f, 0.14f, 44f, ActionType.KEY, 0x1B, false)
-        )
-        TouchPreset.WASD_LOOK -> mutableListOf(
-            TouchControl("wasd",    "WASD",  ControlKind.STICK_WASD, 0.12f, 0.72f, 132f),
-            TouchControl("shift",   "Run",   ControlKind.BUTTON, 0.06f, 0.42f, 48f, ActionType.KEY, 0xA0, true),
-            TouchControl("ctrl",    "Crouch",ControlKind.BUTTON, 0.15f, 0.42f, 48f, ActionType.KEY, 0xA2, true),
-            TouchControl("space",   "Jump",  ControlKind.BUTTON, 0.92f, 0.78f, 58f, ActionType.KEY, 0x20, false),
-            TouchControl("e_btn",   "E",     ControlKind.BUTTON, 0.82f, 0.84f, 52f, ActionType.KEY, 'E'.code, false),
-            TouchControl("lmb",     "LMB",   ControlKind.BUTTON, 0.83f, 0.63f, 54f, ActionType.MOUSE_BTN, 1, false),
-            TouchControl("rmb",     "RMB",   ControlKind.BUTTON, 0.92f, 0.56f, 52f, ActionType.MOUSE_BTN, 2, false),
-            TouchControl("tab",     "Tab",   ControlKind.BUTTON, 0.85f, 0.14f, 44f, ActionType.KEY, 0x09, false),
-            TouchControl("esc",     "Esc",   ControlKind.BUTTON, 0.93f, 0.14f, 44f, ActionType.KEY, 0x1B, false)
-        )
-        TouchPreset.XINPUT_GAMEPAD -> mutableListOf(
-            TouchControl("lstick",  "L",     ControlKind.STICK_XINPUT_L, 0.12f, 0.72f, 132f),
-            TouchControl("rstick",  "R",     ControlKind.STICK_XINPUT_R, 0.74f, 0.78f, 108f),
-            TouchControl("btn_a",   "A",     ControlKind.BUTTON, 0.90f, 0.82f, 52f, ActionType.XINPUT_BTN, 0x1000),
-            TouchControl("btn_b",   "B",     ControlKind.BUTTON, 0.96f, 0.68f, 52f, ActionType.XINPUT_BTN, 0x2000),
-            TouchControl("btn_x",   "X",     ControlKind.BUTTON, 0.84f, 0.68f, 52f, ActionType.XINPUT_BTN, 0x4000),
-            TouchControl("btn_y",   "Y",     ControlKind.BUTTON, 0.90f, 0.54f, 52f, ActionType.XINPUT_BTN, 0x8000),
-            TouchControl("lb",      "LB",    ControlKind.BUTTON, 0.08f, 0.34f, 48f, ActionType.XINPUT_BTN, 0x0100),
-            TouchControl("lt",      "LT",    ControlKind.BUTTON, 0.16f, 0.34f, 48f, ActionType.XINPUT_TRIG, 0),
-            TouchControl("rb",      "RB",    ControlKind.BUTTON, 0.85f, 0.34f, 48f, ActionType.XINPUT_BTN, 0x0200),
-            TouchControl("rt",      "RT",    ControlKind.BUTTON, 0.93f, 0.34f, 48f, ActionType.XINPUT_TRIG, 1),
-            TouchControl("back",    "Back",  ControlKind.BUTTON, 0.44f, 0.12f, 44f, ActionType.XINPUT_BTN, 0x0020),
-            TouchControl("start",   "Start", ControlKind.BUTTON, 0.56f, 0.12f, 44f, ActionType.XINPUT_BTN, 0x0010)
-        )
-        TouchPreset.RPG_2D -> mutableListOf(
-            TouchControl("dpad",    "DPad",  ControlKind.DPAD_ARROWS, 0.13f, 0.72f, 140f),
-            TouchControl("btn_z",   "Z",     ControlKind.BUTTON, 0.91f, 0.78f, 56f, ActionType.KEY, 'Z'.code),
-            TouchControl("btn_x",   "X",     ControlKind.BUTTON, 0.82f, 0.82f, 52f, ActionType.KEY, 'X'.code),
-            TouchControl("btn_c",   "C",     ControlKind.BUTTON, 0.92f, 0.56f, 50f, ActionType.KEY, 'C'.code),
-            TouchControl("btn_sh",  "Shift", ControlKind.BUTTON, 0.83f, 0.60f, 48f, ActionType.KEY, 0xA0, true),
-            TouchControl("btn_esc", "Esc",   ControlKind.BUTTON, 0.93f, 0.14f, 44f, ActionType.KEY, 0x1B)
-        )
+    // Computes pixel-symmetrical layouts in dp for the exact screen dimensions (wDp x hDp),
+    // eliminating horizontal stretching across 16:9 / 20:9 / 21:9 devices!
+    fun controlsForPreset(preset: TouchPreset, wDp: Float = 860f, hDp: Float = 400f): MutableList<TouchControl> {
+        val w = wDp.coerceAtLeast(480f)
+        val h = hDp.coerceAtLeast(280f)
+        fun nx(dpFromLeft: Float) = (dpFromLeft / w).coerceIn(0.03f, 0.97f)
+        fun nxR(dpFromRight: Float) = ((w - dpFromRight) / w).coerceIn(0.03f, 0.97f)
+        fun ny(dpFromTop: Float) = (dpFromTop / h).coerceIn(0.05f, 0.95f)
+        fun nyB(dpFromBottom: Float) = ((h - dpFromBottom) / h).coerceIn(0.05f, 0.95f)
+
+        return when (preset) {
+            TouchPreset.DIRECT_VN -> {
+                val cell = 54f
+                val gap = 10f
+                val r1 = 42f
+                val r2 = r1 + cell + gap
+                val b1 = 44f
+                val b2 = b1 + cell + gap
+                mutableListOf(
+                    TouchControl("vn_skip",  "SKIP",  ControlKind.BUTTON, nxR(r2), nyB(b2), cell, ActionType.KEY, 0xA2, true, ButtonShape.ROUND_RECT),
+                    TouchControl("vn_next",  "NEXT",  ControlKind.BUTTON, nxR(r1), nyB(b2), cell, ActionType.KEY, 0x20, false, ButtonShape.ROUND_RECT),
+                    TouchControl("vn_esc",   "ESC",   ControlKind.BUTTON, nxR(r2), nyB(b1), cell, ActionType.KEY, 0x1B, false, ButtonShape.ROUND_RECT),
+                    TouchControl("vn_rmb",   "RMB",   ControlKind.BUTTON, nxR(r1), nyB(b1), cell, ActionType.MOUSE_BTN, 2, false, ButtonShape.ROUND_RECT)
+                )
+            }
+            TouchPreset.RPG_2D -> {
+                val cell = 54f
+                val gap = 12f
+                val r1 = 46f
+                val r2 = r1 + cell + gap
+                val b1 = 48f
+                val b2 = b1 + cell + gap
+                mutableListOf(
+                    TouchControl("dpad",     "DPAD",  ControlKind.DPAD_ARROWS, nx(98f), nyB(98f), 136f),
+                    TouchControl("btn_ent",  "ENTER", ControlKind.BUTTON, nxR(r2), nyB(b2), cell, ActionType.KEY, 0x0D, false, ButtonShape.CIRCLE),
+                    TouchControl("btn_esc",  "ESC",   ControlKind.BUTTON, nxR(r1), nyB(b2), cell, ActionType.KEY, 0x1B, false, ButtonShape.CIRCLE),
+                    TouchControl("btn_z",    "Z",     ControlKind.BUTTON, nxR(r2), nyB(b1), cell, ActionType.KEY, 'Z'.code, false, ButtonShape.CIRCLE),
+                    TouchControl("btn_x",    "X",     ControlKind.BUTTON, nxR(r1), nyB(b1), cell, ActionType.KEY, 'X'.code, false, ButtonShape.CIRCLE)
+                )
+            }
+            TouchPreset.WASD_LOOK -> {
+                val cell = 52f
+                val gap = 12f
+                val r1 = 48f
+                val r2 = r1 + cell + gap
+                val b1 = 48f
+                val b2 = b1 + cell + gap
+                mutableListOf(
+                    TouchControl("wasd",    "WASD",  ControlKind.STICK_WASD, nx(96f), nyB(98f), 118f),
+                    TouchControl("run",     "SHIFT", ControlKind.BUTTON, nx(62f), ny(118f), 58f, ActionType.KEY, 0xA0, true, ButtonShape.PILL),
+                    TouchControl("crouch",  "CTRL",  ControlKind.BUTTON, nx(130f), ny(118f), 58f, ActionType.KEY, 0xA2, true, ButtonShape.PILL),
+                    TouchControl("lmb",     "LMB",   ControlKind.BUTTON, nxR(r2), nyB(b2), cell, ActionType.MOUSE_BTN, 1, false, ButtonShape.CIRCLE),
+                    TouchControl("rmb",     "RMB",   ControlKind.BUTTON, nxR(r1), nyB(b2), cell, ActionType.MOUSE_BTN, 2, false, ButtonShape.CIRCLE),
+                    TouchControl("e_btn",   "E",     ControlKind.BUTTON, nxR(r2), nyB(b1), cell, ActionType.KEY, 'E'.code, false, ButtonShape.CIRCLE),
+                    TouchControl("space",   "JUMP",  ControlKind.BUTTON, nxR(r1), nyB(b1), cell, ActionType.KEY, 0x20, false, ButtonShape.CIRCLE),
+                    TouchControl("tab",     "TAB",   ControlKind.BUTTON, nx(w * 0.5f - 38f), ny(28f), 54f, ActionType.KEY, 0x09, false, ButtonShape.PILL),
+                    TouchControl("esc",     "ESC",   ControlKind.BUTTON, nx(w * 0.5f + 38f), ny(28f), 54f, ActionType.KEY, 0x1B, false, ButtonShape.PILL)
+                )
+            }
+            TouchPreset.XINPUT_GAMEPAD -> {
+                // True equilateral diamond in dp (dx == dy == 46dp), mirrored sticks & slim shoulder pills!
+                val dCenterX = w - 96f
+                val dCenterY = h - 102f
+                val dRad = 46f
+                mutableListOf(
+                    TouchControl("lstick",  "L",     ControlKind.STICK_XINPUT_L, nx(96f), nyB(102f), 116f),
+                    TouchControl("rstick",  "R",     ControlKind.STICK_XINPUT_R, nxR(230f), nyB(86f), 96f),
+                    TouchControl("btn_y",   "Y",     ControlKind.BUTTON, nx(dCenterX), ny(dCenterY - dRad), 44f, ActionType.XINPUT_BTN, 0x8000, false, ButtonShape.CIRCLE),
+                    TouchControl("btn_a",   "A",     ControlKind.BUTTON, nx(dCenterX), ny(dCenterY + dRad), 44f, ActionType.XINPUT_BTN, 0x1000, false, ButtonShape.CIRCLE),
+                    TouchControl("btn_x",   "X",     ControlKind.BUTTON, nx(dCenterX - dRad), ny(dCenterY), 44f, ActionType.XINPUT_BTN, 0x4000, false, ButtonShape.CIRCLE),
+                    TouchControl("btn_b",   "B",     ControlKind.BUTTON, nx(dCenterX + dRad), ny(dCenterY), 44f, ActionType.XINPUT_BTN, 0x2000, false, ButtonShape.CIRCLE),
+                    // Symmetrical slim shoulder pills
+                    TouchControl("lt",      "LT",    ControlKind.BUTTON, nx(60f),  ny(96f),  58f, ActionType.XINPUT_TRIG, 0, false, ButtonShape.PILL),
+                    TouchControl("lb",      "LB",    ControlKind.BUTTON, nx(128f), ny(96f),  58f, ActionType.XINPUT_BTN, 0x0100, false, ButtonShape.PILL),
+                    TouchControl("rb",      "RB",    ControlKind.BUTTON, nxR(128f), ny(96f), 58f, ActionType.XINPUT_BTN, 0x0200, false, ButtonShape.PILL),
+                    TouchControl("rt",      "RT",    ControlKind.BUTTON, nxR(60f),  ny(96f), 58f, ActionType.XINPUT_TRIG, 1, false, ButtonShape.PILL),
+                    // Symmetrical centered top utility pills
+                    TouchControl("back",    "BACK",  ControlKind.BUTTON, nx(w * 0.5f - 40f), ny(28f), 58f, ActionType.XINPUT_BTN, 0x0020, false, ButtonShape.PILL),
+                    TouchControl("start",   "START", ControlKind.BUTTON, nx(w * 0.5f + 40f), ny(28f), 58f, ActionType.XINPUT_BTN, 0x0010, false, ButtonShape.PILL)
+                )
+            }
+        }
     }
 
-    fun loadProfile(file: File, defaultPreset: TouchPreset): TouchProfile {
+    fun loadProfile(file: File, defaultPreset: TouchPreset, wDp: Float, hDp: Float): TouchProfile {
         if (!file.isFile) {
-            return TouchProfile(preset = defaultPreset, controls = controlsForPreset(defaultPreset))
+            return TouchProfile(preset = defaultPreset, controls = controlsForPreset(defaultPreset, wDp, hDp))
         }
         return try {
             val o = JSONObject(file.readText())
             val preset = runCatching { TouchPreset.valueOf(o.optString("preset")) }.getOrDefault(defaultPreset)
             val p = TouchProfile(
                 preset = preset,
-                opacity = o.optDouble("opacity", 0.55).toFloat().coerceIn(0.15f, 0.95f),
+                opacity = o.optDouble("opacity", 0.52).toFloat().coerceIn(0.15f, 0.95f),
                 lookSensitivity = o.optDouble("lookSensitivity", 1.4).toFloat().coerceIn(0.3f, 4.0f),
                 floatingLeftStick = o.optBoolean("floatingLeftStick", true),
                 outerRingSprint = o.optBoolean("outerRingSprint", true),
@@ -155,19 +204,20 @@ object TouchDefaults {
                             kind = runCatching { ControlKind.valueOf(c.optString("kind")) }.getOrDefault(ControlKind.BUTTON),
                             x = c.optDouble("x", 0.5).toFloat().coerceIn(0.03f, 0.97f),
                             y = c.optDouble("y", 0.5).toFloat().coerceIn(0.05f, 0.95f),
-                            sizeDp = c.optDouble("sizeDp", 52.0).toFloat().coerceIn(32f, 180f),
+                            sizeDp = c.optDouble("sizeDp", 50.0).toFloat().coerceIn(32f, 180f),
                             actionType = runCatching { ActionType.valueOf(c.optString("actionType")) }.getOrDefault(ActionType.KEY),
                             actionCode = c.optInt("actionCode", 0),
-                            toggleHold = c.optBoolean("toggleHold", false)
+                            toggleHold = c.optBoolean("toggleHold", false),
+                            shape = runCatching { ButtonShape.valueOf(c.optString("shape")) }.getOrDefault(ButtonShape.CIRCLE)
                         )
                     )
                 }
             } else {
-                p.controls.addAll(controlsForPreset(preset))
+                p.controls.addAll(controlsForPreset(preset, wDp, hDp))
             }
             p
         } catch (_: Throwable) {
-            TouchProfile(preset = defaultPreset, controls = controlsForPreset(defaultPreset))
+            TouchProfile(preset = defaultPreset, controls = controlsForPreset(defaultPreset, wDp, hDp))
         }
     }
 
@@ -186,6 +236,7 @@ object TouchDefaults {
                     put("actionType", c.actionType.name)
                     put("actionCode", c.actionCode)
                     put("toggleHold", c.toggleHold)
+                    put("shape", c.shape.name)
                 })
             }
             val root = JSONObject().apply {

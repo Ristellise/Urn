@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -64,20 +66,24 @@ class TouchOverlayView(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f * dp
+        strokeWidth = 1.25f * dp
     }
     private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
     }
+    private val tmpRect = RectF()
+    private val dpadPath = Path()
 
     fun applyPreset(preset: TouchPreset) {
         releaseAllInputs()
         profile.preset = preset
         profile.controls.clear()
-        profile.controls.addAll(TouchDefaults.controlsForPreset(preset))
+        val wDp = if (width > 0) width / dp else resources.displayMetrics.widthPixels / dp
+        val hDp = if (height > 0) height / dp else resources.displayMetrics.heightPixels / dp
+        profile.controls.addAll(TouchDefaults.controlsForPreset(preset, wDp, hDp))
         syncXInput()
         onProfileChanged()
         invalidate()
@@ -111,8 +117,18 @@ class TouchOverlayView(
         for (c in profile.controls.asReversed()) {
             val cx = c.x * w
             val cy = c.y * h
-            val r = (c.sizeDp * dp * 0.5f) * 1.18f // slightly generous hit radius
-            if (hypot((x - cx).toDouble(), (y - cy).toDouble()) <= r) return c
+            val sz = c.sizeDp * dp
+            if (c.kind == ControlKind.BUTTON && c.shape == ButtonShape.PILL) {
+                val hw = sz * 0.62f
+                val hh = sz * 0.34f
+                if (abs(x - cx) <= hw && abs(y - cy) <= hh) return c
+            } else if (c.kind == ControlKind.BUTTON && c.shape == ButtonShape.ROUND_RECT) {
+                val half = sz * 0.56f
+                if (abs(x - cx) <= half && abs(y - cy) <= half) return c
+            } else {
+                val r = (sz * 0.5f) * 1.15f
+                if (hypot((x - cx).toDouble(), (y - cy).toDouble()) <= r) return c
+            }
         }
         return null
     }
@@ -430,18 +446,80 @@ class TouchOverlayView(
         }
     }
 
+    private fun drawPointedDpad(canvas: Canvas, cx: Float, cy: Float, r: Float, alphaBase: Int) {
+        // 4 clean pointed directional petals around an open center gap (classic handheld/RPG aesthetic)
+        val gap = r * 0.22f
+        val tip = r * 0.96f
+        val neck = r * 0.44f
+        val halfW = r * 0.23f
+
+        fun petal(dir: Int, lit: Boolean) {
+            fillPaint.color = if (lit) Color.argb(min(235, alphaBase + 80), 224, 159, 62)
+                              else Color.argb(min(210, alphaBase + 15), 34, 38, 48)
+            strokePaint.color = if (lit) Color.argb(230, 255, 220, 140)
+                                else Color.argb(min(170, alphaBase + 20), 170, 180, 198)
+            dpadPath.reset()
+            when (dir) {
+                0 -> { // Up
+                    dpadPath.moveTo(cx, cy - gap)
+                    dpadPath.lineTo(cx - halfW, cy - neck)
+                    dpadPath.lineTo(cx - halfW, cy - tip)
+                    dpadPath.lineTo(cx + halfW, cy - tip)
+                    dpadPath.lineTo(cx + halfW, cy - neck)
+                }
+                1 -> { // Down
+                    dpadPath.moveTo(cx, cy + gap)
+                    dpadPath.lineTo(cx - halfW, cy + neck)
+                    dpadPath.lineTo(cx - halfW, cy + tip)
+                    dpadPath.lineTo(cx + halfW, cy + tip)
+                    dpadPath.lineTo(cx + halfW, cy + neck)
+                }
+                2 -> { // Left
+                    dpadPath.moveTo(cx - gap, cy)
+                    dpadPath.lineTo(cx - neck, cy - halfW)
+                    dpadPath.lineTo(cx - tip, cy - halfW)
+                    dpadPath.lineTo(cx - tip, cy + halfW)
+                    dpadPath.lineTo(cx - neck, cy + halfW)
+                }
+                else -> { // Right
+                    dpadPath.moveTo(cx + gap, cy)
+                    dpadPath.lineTo(cx + neck, cy - halfW)
+                    dpadPath.lineTo(cx + tip, cy - halfW)
+                    dpadPath.lineTo(cx + tip, cy + halfW)
+                    dpadPath.lineTo(cx + neck, cy + halfW)
+                }
+            }
+            dpadPath.close()
+            canvas.drawPath(dpadPath, fillPaint)
+            canvas.drawPath(dpadPath, strokePaint)
+
+            // Crisp small directional triangle glyph inside each petal
+            textPaint.color = Color.argb(min(240, alphaBase + 80), 235, 240, 248)
+            textPaint.textSize = r * 0.19f
+            val glyph = when (dir) { 0 -> "▲"; 1 -> "▼"; 2 -> "◀"; else -> "▶" }
+            val gx = when (dir) { 2 -> cx - (neck + tip) * 0.5f; 3 -> cx + (neck + tip) * 0.5f; else -> cx }
+            val gy = when (dir) { 0 -> cy - (neck + tip) * 0.5f; 1 -> cy + (neck + tip) * 0.5f; else -> cy }
+            canvas.drawText(glyph, gx, gy - (textPaint.descent() + textPaint.ascent()) * 0.5f, textPaint)
+        }
+
+        petal(0, (dpadMask and 1) != 0)
+        petal(1, (dpadMask and 2) != 0)
+        petal(2, (dpadMask and 4) != 0)
+        petal(3, (dpadMask and 8) != 0)
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (!profile.overlayVisible && !editMode) return
         val w = width.toFloat()
         val h = height.toFloat()
-        val alphaBase = (profile.opacity * 255f).toInt().coerceIn(30, 245)
+        val alphaBase = (profile.opacity * 255f).toInt().coerceIn(30, 240)
 
         if (editMode) {
-            fillPaint.color = Color.argb(65, 10, 14, 22)
+            fillPaint.color = Color.argb(60, 10, 14, 22)
             canvas.drawRect(0f, 0f, w, h, fillPaint)
-            textPaint.textSize = 14f * dp
+            textPaint.textSize = 13f * dp
             textPaint.color = Color.rgb(246, 198, 103)
-            canvas.drawText("EDIT MODE · Drag controls to move · Tap a control to resize/rebind", w * 0.5f, 34f * dp, textPaint)
+            canvas.drawText("EDIT MODE · Drag controls to move · Tap a control to resize/rebind", w * 0.5f, 28f * dp, textPaint)
         }
 
         for (c in profile.controls) {
@@ -449,48 +527,68 @@ class TouchOverlayView(
             val latched = latchedButtons.contains(c.id)
             val cx = if (active != null && (c.kind == ControlKind.STICK_WASD || c.kind == ControlKind.STICK_XINPUT_L)) active.originX else c.x * w
             val cy = if (active != null && (c.kind == ControlKind.STICK_WASD || c.kind == ControlKind.STICK_XINPUT_L)) active.originY else c.y * h
-            val r = c.sizeDp * dp * 0.5f
-
+            val sz = c.sizeDp * dp
+            val r = sz * 0.5f
             val isPressed = active != null || latched
+
+            if (c.kind == ControlKind.DPAD_ARROWS) {
+                drawPointedDpad(canvas, cx, cy, r, alphaBase)
+                continue
+            }
+
             fillPaint.color = when {
-                latched   -> Color.argb(min(230, alphaBase + 60), 46, 160, 108)
-                isPressed -> Color.argb(min(230, alphaBase + 60), 224, 159, 62)
-                else      -> Color.argb(alphaBase, 20, 24, 34)
+                latched   -> Color.argb(min(225, alphaBase + 65), 46, 160, 108)
+                isPressed -> Color.argb(min(225, alphaBase + 65), 224, 159, 62)
+                else      -> Color.argb(alphaBase, 30, 34, 44)
             }
             strokePaint.color = when {
                 editMode  -> Color.argb(230, 246, 198, 103)
-                latched   -> Color.argb(240, 88, 224, 158)
-                isPressed -> Color.argb(240, 255, 220, 140)
-                else      -> Color.argb(min(230, alphaBase + 50), 210, 220, 238)
+                latched   -> Color.argb(220, 88, 224, 158)
+                isPressed -> Color.argb(230, 255, 220, 140)
+                else      -> Color.argb(min(150, alphaBase + 15), 180, 190, 206)
             }
 
-            canvas.drawCircle(cx, cy, r, fillPaint)
-            canvas.drawCircle(cx, cy, r, strokePaint)
-
             if (c.kind == ControlKind.STICK_WASD || c.kind == ControlKind.STICK_XINPUT_L || c.kind == ControlKind.STICK_XINPUT_R) {
+                canvas.drawCircle(cx, cy, r, fillPaint)
+                canvas.drawCircle(cx, cy, r, strokePaint)
                 var kx = cx
                 var ky = cy
                 if (active != null) {
                     val dx = active.curX - cx
                     val dy = active.curY - cy
                     val d = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                    val maxR = r * 0.55f
+                    val maxR = r * 0.52f
                     val sc = if (d > maxR) maxR / d else 1f
                     kx = cx + dx * sc
                     ky = cy + dy * sc
                 }
-                knobPaint.color = Color.argb(min(245, alphaBase + 70), 235, 240, 250)
-                canvas.drawCircle(kx, ky, r * 0.36f, knobPaint)
-            } else if (c.kind == ControlKind.DPAD_ARROWS) {
-                // Draw clean + cross inside the circular D-Pad
-                val arm = r * 0.62f
-                val thk = r * 0.24f
-                knobPaint.color = Color.argb(min(220, alphaBase + 40), 220, 228, 242)
-                canvas.drawRoundRect(cx - thk, cy - arm, cx + thk, cy + arm, 6f * dp, 6f * dp, knobPaint)
-                canvas.drawRoundRect(cx - arm, cy - thk, cx + arm, cy + thk, 6f * dp, 6f * dp, knobPaint)
+                knobPaint.color = Color.argb(min(230, alphaBase + 55), 225, 232, 242)
+                canvas.drawCircle(kx, ky, r * 0.34f, knobPaint)
             } else {
-                textPaint.color = Color.argb(min(255, alphaBase + 90), 255, 255, 255)
-                textPaint.textSize = (r * 0.48f).coerceIn(10f * dp, 16f * dp)
+                when (c.shape) {
+                    ButtonShape.ROUND_RECT -> {
+                        val half = sz * 0.5f
+                        tmpRect.set(cx - half, cy - half, cx + half, cy + half)
+                        canvas.drawRoundRect(tmpRect, 10f * dp, 10f * dp, fillPaint)
+                        canvas.drawRoundRect(tmpRect, 10f * dp, 10f * dp, strokePaint)
+                    }
+                    ButtonShape.PILL -> {
+                        val hw = sz * 0.52f
+                        val hh = sz * 0.25f
+                        tmpRect.set(cx - hw, cy - hh, cx + hw, cy + hh)
+                        canvas.drawRoundRect(tmpRect, hh, hh, fillPaint)
+                        canvas.drawRoundRect(tmpRect, hh, hh, strokePaint)
+                    }
+                    ButtonShape.CIRCLE -> {
+                        canvas.drawCircle(cx, cy, r, fillPaint)
+                        canvas.drawCircle(cx, cy, r, strokePaint)
+                    }
+                }
+                textPaint.color = Color.argb(min(245, alphaBase + 95), 240, 244, 250)
+                textPaint.textSize = when (c.shape) {
+                    ButtonShape.PILL -> 11f * dp
+                    else -> (r * 0.44f).coerceIn(10f * dp, 14f * dp)
+                }
                 val ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
                 canvas.drawText(c.label, cx, ty, textPaint)
             }
