@@ -1,4 +1,5 @@
 #include "cpu/win64_ctx.hpp"
+#include "cpu/win32_ctx.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 #include "win32/runtime.hpp"
@@ -26,6 +27,17 @@ bool g_peb_ready = false;
 thread_local Win64TEB* t_teb = nullptr;
 
 void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
+#if defined(__linux__) && defined(URN_HOST_X86_64)
+  // If we faulted while executing 32-bit guest code (FS = LDT selector -> TEB32),
+  // restore glibc's 64-bit FS_BASE immediately via %gs:0x16A0 before using any C++/libc!
+  {
+    uint64_t host_fs = 0;
+    __asm__ volatile("movq %%gs:0x16a0, %0" : "=r"(host_fs));
+    if (host_fs != 0) {
+      syscall(SYS_arch_prctl, ARCH_SET_FS, host_fs);
+    }
+  }
+#endif
   static std::atomic<bool> s_in_crash{false};
   if (s_in_crash.exchange(true)) {
     std::_Exit(128 + sig);
@@ -155,11 +167,19 @@ Win64TEB* try_current_teb() {
 }
 
 uint32_t get_last_error() {
-  return current_teb()->LastErrorValue;
+  auto* t = current_teb();
+  if (t->Wow32Teb32Ptr) {
+    return reinterpret_cast<Win32TEB*>(t->Wow32Teb32Ptr)->LastErrorValue;
+  }
+  return t->LastErrorValue;
 }
 
 void set_last_error(uint32_t err) {
-  current_teb()->LastErrorValue = err;
+  auto* t = current_teb();
+  t->LastErrorValue = err;
+  if (t->Wow32Teb32Ptr) {
+    reinterpret_cast<Win32TEB*>(t->Wow32Teb32Ptr)->LastErrorValue = err;
+  }
 }
 
 void install_exception_handlers() {

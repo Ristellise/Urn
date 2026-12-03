@@ -60,7 +60,16 @@ struct alignas(16) Win64TEB {
   uint32_t CountOfOwnedCriticalSections; // 0x006C
   uint8_t  ReservedPad[0x1480 - 0x0070];
   void*    TlsSlots[64];               // 0x1480 .. 0x1680
-  uint8_t  ReservedTail[0x200];
+  // Urn WoW32 bridge scratch fields (accessed via %gs: in 64-bit mode, untouched by 32-bit FS:):
+  uint64_t Wow32SavedRsp64;            // 0x1680
+  uint32_t Wow32SavedEsp32;            // 0x1688
+  uint32_t Wow32FsSel;                 // 0x168C (LDT selector for 32-bit FS: -> Win32TEB)
+  uint64_t Wow32FarJump;               // 0x1690 (6-byte m16:32 far pointer { uint32_t eip; uint16_t cs=0x23; })
+  uint64_t Wow32Teb32Ptr;              // 0x1698 (Win32TEB* in low-4GB)
+  uint64_t Wow32HostFsBase;            // 0x16A0 (glibc 64-bit FS_BASE saved via ARCH_GET_FS)
+  uint32_t Wow32HasFsgsbase;           // 0x16A8 (1 if wrfsbase instruction is usable)
+  uint32_t Wow32Reserved;              // 0x16AC
+  uint8_t  ReservedTail[0x1D0];
 };
 static_assert(offsetof(Win64TEB, StackBase) == 0x08);
 static_assert(offsetof(Win64TEB, StackLimit) == 0x10);
@@ -71,6 +80,13 @@ static_assert(offsetof(Win64TEB, ThreadLocalStoragePointer) == 0x58);
 static_assert(offsetof(Win64TEB, ProcessEnvironmentBlock) == 0x60);
 static_assert(offsetof(Win64TEB, LastErrorValue) == 0x68);
 static_assert(offsetof(Win64TEB, TlsSlots) == 0x1480);
+static_assert(offsetof(Win64TEB, Wow32SavedRsp64) == 0x1680);
+static_assert(offsetof(Win64TEB, Wow32SavedEsp32) == 0x1688);
+static_assert(offsetof(Win64TEB, Wow32FsSel) == 0x168C);
+static_assert(offsetof(Win64TEB, Wow32FarJump) == 0x1690);
+static_assert(offsetof(Win64TEB, Wow32Teb32Ptr) == 0x1698);
+static_assert(offsetof(Win64TEB, Wow32HostFsBase) == 0x16A0);
+static_assert(offsetof(Win64TEB, Wow32HasFsgsbase) == 0x16A8);
 
 // Initializes the singleton guest Win64PEB.
 Win64PEB* init_process_peb(uint64_t main_image_base);

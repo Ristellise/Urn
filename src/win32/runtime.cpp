@@ -1,4 +1,7 @@
 #include "win32/runtime.hpp"
+#include "win32/lowmem32.hpp"
+#include "win32/wow32_bridge.hpp"
+#include "cpu/win32_ctx.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -102,8 +105,10 @@ void Runtime::init(const std::filesystem::path& game_dir,
                    const std::filesystem::path& save_dir,
                    const std::string& company,
                    const std::string& product,
-                   const std::filesystem::path& main_exe_path) {
+                   const std::filesystem::path& main_exe_path,
+                   bool is_32bit) {
   std::lock_guard<std::recursive_mutex> lock(mtx_);
+  is_32bit_process_ = is_32bit;
   vfs.init(game_dir, save_dir, company, product);
 
   std::string exe_win = vfs.to_win_path(main_exe_path);
@@ -132,6 +137,9 @@ void Runtime::init(const std::filesystem::path& game_dir,
                                "user32.dll", "gdi32.dll", "advapi32.dll",
                                "ole32.dll", "shell32.dll", "ws2_32.dll"}) {
     ensure_synthetic_dll(normalize_dll_key(core_dll));
+  }
+  if (is_32bit_process_) {
+    init_wow32_bridge(*this);
   }
 }
 
@@ -216,7 +224,9 @@ pe::LoadedModule* Runtime::ensure_synthetic_dll(const std::string& dll_lower) {
   mod->name_lower = dll_lower;
   mod->win_path = "C:\\Windows\\System32\\" + dll_lower;
   // Give each synthetic DLL a distinct non-null fake HMODULE page so GetModuleHandleW != NULL
-  void* fake_base = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* fake_base = is_32bit_process_
+      ? alloc_low32_pages(4096, 0, PROT_READ | PROT_WRITE)
+      : mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   mod->base = static_cast<uint8_t*>(fake_base);
   mod->mapped_size = 4096;
   // Write MZ signature at base just in case guest checks *(uint16_t*)hModule == 'MZ'
@@ -531,6 +541,11 @@ bool Runtime::initialize_module_tls_and_entry(pe::LoadedModule* mod) {
   auto* teb = cpu::current_teb();
   init_thread_static_tls(teb);
 
+  if (!mod->is_64bit) {
+    return run_pe32_module_entry(mod->base, mod->is_dll, mod->entry_rva,
+                                 mod->tls.present ? static_cast<uint32_t>(mod->tls.callbacks_va) : 0u);
+  }
+
   // Run static TLS callbacks if present
   if (mod->tls.present && mod->tls.callbacks_va != 0) {
     auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
@@ -590,6 +605,8 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     }
     if (fs::is_regular_file(p1, ec)) {
       candidate_host = p1;
+    } else if (fs::path pp = vfs.to_host_path("C:\\Game\\plugin\\" + key); fs::is_regular_file(pp, ec)) {
+      candidate_host = pp;
     } else if (!vfs.product_name.empty()) {
       fs::path p2 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\x86_64\\" + key);
       if (fs::is_regular_file(p2, ec)) {
@@ -639,6 +656,9 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
   if (!raw->is_dll && !main_module_) {
     main_module_ = raw;
     cpu::init_process_peb(reinterpret_cast<uint64_t>(raw->base));
+    if (!raw->is_64bit) {
+      cpu::init_process_peb32(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(raw->base)));
+    }
   }
 
   // Register in module table BEFORE resolving imports to break any circular DLL dependencies cleanly!
@@ -667,6 +687,9 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     std::string dep_key = normalize_dll_key(dll_lower);
     pe::LoadedModule* dep = find_loaded_module(dep_key);
     if (!dep) dep = ensure_synthetic_dll(dep_key);
+    if (!raw->is_64bit && dep->is_synthetic) {
+      return resolve_wow32_import(dep_key, func_name, ordinal, by_ordinal, /*allow_stub=*/true);
+    }
     return get_proc_address(dep, func_name, ordinal, by_ordinal, /*allow_stub=*/true);
   };
 

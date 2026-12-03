@@ -1,4 +1,5 @@
 #include "pe/pe_loader.hpp"
+#include "win32/lowmem32.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -43,10 +44,11 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
                                              std::string* err_out) {
   auto meta_opt = parse_metadata(host_path, err_out);
   if (!meta_opt) return nullptr;
-  if (!meta_opt->is_64bit || meta_opt->arch != Arch::X86_64) {
-    if (err_out) *err_out = "only x86_64 PE32+ images are supported in map_pe64_image";
+  if (meta_opt->arch != Arch::X86_64 && meta_opt->arch != Arch::X86) {
+    if (err_out) *err_out = "only x86_64 PE32+ and x86 PE32 images are supported";
     return nullptr;
   }
+  const bool is_64 = meta_opt->is_64bit;
 
   std::ifstream f(host_path, std::ios::binary | std::ios::ate);
   if (!f) {
@@ -64,22 +66,28 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
   const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   const size_t map_sz = page_align_up(meta_opt->size_of_image, page_sz);
 
-  // Try mapping at preferred ImageBase first (without MAP_FIXED_NOREPLACE overwriting anything);
-  // if already occupied (e.g. multiple DLLs sharing 0x180000000), let kernel pick a clean 64-bit address.
-  void* hint = reinterpret_cast<void*>(meta_opt->image_base);
   void* mem = nullptr;
-#ifdef MAP_FIXED_NOREPLACE
-  mem = mmap(hint, map_sz, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-  if (mem == MAP_FAILED) {
-    mem = nullptr;
-  }
-#endif
-  if (!mem) {
-    mem = mmap(hint, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (mem == MAP_FAILED) {
-      if (err_out) *err_out = "mmap failed for PE image";
+  if (!is_64) {
+    // 32-bit PE32 MUST be mapped strictly below 2 GB (< 0x7E000000)
+    mem = win32::alloc_low32_pages(map_sz, static_cast<uintptr_t>(meta_opt->image_base),
+                                   PROT_READ | PROT_WRITE);
+    if (!mem) {
+      if (err_out) *err_out = "low32 mmap failed for PE32 image";
       return nullptr;
+    }
+  } else {
+    void* hint = reinterpret_cast<void*>(meta_opt->image_base);
+#ifdef MAP_FIXED_NOREPLACE
+    mem = mmap(hint, map_sz, PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (mem == MAP_FAILED) mem = nullptr;
+#endif
+    if (!mem) {
+      mem = mmap(hint, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (mem == MAP_FAILED) {
+        if (err_out) *err_out = "mmap failed for PE image";
+        return nullptr;
+      }
     }
   }
 
@@ -90,6 +98,7 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
   mod->name = host_path.filename().string();
   mod->name_lower = utf::ascii_lower(mod->name);
   mod->is_dll = mod->meta.is_dll;
+  mod->is_64bit = is_64;
   mod->base = static_cast<uint8_t*>(mem);
   mod->mapped_size = map_sz;
   mod->preferred_base = mod->meta.image_base;
@@ -114,8 +123,8 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
     std::memcpy(mod->base + sec.virtual_address, raw.data() + sec.raw_offset, copy_len);
   }
 
-  // Read Data Directories from mapped optional header
-  size_t dd_off = pe_off + 24 + 112;
+  // Read Data Directories from mapped optional header (PE32+ offset 112, PE32 offset 96)
+  size_t dd_off = pe_off + 24 + (is_64 ? 112u : 96u);
   uint32_t num_dd = 0;
   read_mem(mod->base, map_sz, dd_off - 4, num_dd);
   auto get_dd = [&](uint32_t idx) -> std::pair<uint32_t, uint32_t> {
@@ -168,19 +177,36 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
                mod->name.c_str(), static_cast<long long>(delta));
     }
     // Update OptionalHeader.ImageBase in memory so guest code inspecting its own PE header sees real base
-    uint64_t actual_base = reinterpret_cast<uint64_t>(mod->base);
-    std::memcpy(mod->base + pe_off + 24 + 24, &actual_base, 8);
+    if (is_64) {
+      uint64_t actual_base = reinterpret_cast<uint64_t>(mod->base);
+      std::memcpy(mod->base + pe_off + 24 + 24, &actual_base, 8);
+    } else {
+      uint32_t actual_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mod->base));
+      std::memcpy(mod->base + pe_off + 24 + 28, &actual_base, 4);
+    }
   }
 
-  // 4. Parse Static TLS Directory (Directory 9) — addresses inside IMAGE_TLS_DIRECTORY64 are VAs (already relocated!)
+  // 4. Parse Static TLS Directory (Directory 9) — VAs inside IMAGE_TLS_DIRECTORY are already relocated
   auto [tls_rva, tls_sz] = get_dd(9);
-  if (tls_rva != 0 && tls_sz >= 40 && tls_rva + 40 <= map_sz) {
+  if (is_64 && tls_rva != 0 && tls_sz >= 40 && tls_rva + 40 <= map_sz) {
     mod->tls.present = true;
     read_mem(mod->base, map_sz, tls_rva + 0,  mod->tls.raw_data_start_va);
     read_mem(mod->base, map_sz, tls_rva + 8,  mod->tls.raw_data_end_va);
     read_mem(mod->base, map_sz, tls_rva + 16, mod->tls.index_va);
     read_mem(mod->base, map_sz, tls_rva + 24, mod->tls.callbacks_va);
     read_mem(mod->base, map_sz, tls_rva + 32, mod->tls.zero_fill_size);
+  } else if (!is_64 && tls_rva != 0 && tls_sz >= 24 && tls_rva + 24 <= map_sz) {
+    mod->tls.present = true;
+    uint32_t s = 0, e = 0, idx = 0, cb = 0;
+    read_mem(mod->base, map_sz, tls_rva + 0,  s);
+    read_mem(mod->base, map_sz, tls_rva + 4,  e);
+    read_mem(mod->base, map_sz, tls_rva + 8,  idx);
+    read_mem(mod->base, map_sz, tls_rva + 12, cb);
+    read_mem(mod->base, map_sz, tls_rva + 16, mod->tls.zero_fill_size);
+    mod->tls.raw_data_start_va = s;
+    mod->tls.raw_data_end_va   = e;
+    mod->tls.index_va          = idx;
+    mod->tls.callbacks_va      = cb;
   }
 
   // 5. Parse Exception / Unwind Table .pdata (Directory 3)
@@ -227,10 +253,11 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
 bool bind_and_protect_pe64(LoadedModule& mod,
                            const ImportResolverFn& resolver,
                            std::string* err_out) {
-  // 1. Patch every IAT slot
+  // 1. Patch every IAT slot (8 bytes for PE32+, 4 bytes for PE32)
+  const size_t ptr_sz = mod.is_64bit ? 8u : 4u;
   for (const auto& imp_mod : mod.meta.imports) {
     for (const auto& sym : imp_mod.symbols) {
-      if (sym.iat_rva + 8 > mod.mapped_size) {
+      if (sym.iat_rva + ptr_sz > mod.mapped_size) {
         if (err_out) *err_out = "IAT RVA out of bounds in " + mod.name;
         return false;
       }
@@ -239,7 +266,12 @@ bool bind_and_protect_pe64(LoadedModule& mod,
         if (err_out) *err_out = "unresolved import " + imp_mod.dll_name + "!" + sym.name;
         return false;
       }
-      std::memcpy(mod.base + sym.iat_rva, &target, 8);
+      if (mod.is_64bit) {
+        std::memcpy(mod.base + sym.iat_rva, &target, 8);
+      } else {
+        uint32_t t32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(target));
+        std::memcpy(mod.base + sym.iat_rva, &t32, 4);
+      }
     }
   }
 

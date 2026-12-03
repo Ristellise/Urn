@@ -1,5 +1,7 @@
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "cpu/win32_ctx.hpp"
+#include "cpu/win32_thunk.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "gpu/dxvk_capture.hpp"
 #include "scanner/game_scanner.hpp"
@@ -42,10 +44,11 @@ int main(int argc, char** argv) {
   }
   const auto& p = *prof_opt;
 
-  if (p.arch != urn::pe::Arch::X86_64) {
-    URN_ERROR("run", "Only x86_64 PE32+ games are supported by the native x86_64 runner right now.");
+  if (p.arch != urn::pe::Arch::X86_64 && p.arch != urn::pe::Arch::X86) {
+    URN_ERROR("run", "Only x86 (PE32) and x86_64 (PE32+) games are supported right now.");
     return 1;
   }
+  const bool is_32bit = (p.arch == urn::pe::Arch::X86);
 
   URN_INFO("run", "Launching %s [%s %s] (%s)",
            p.product_name.c_str(),
@@ -66,11 +69,15 @@ int main(int argc, char** argv) {
 
   urn::cpu::install_exception_handlers();
   auto& rt = urn::win32::Runtime::instance();
-  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe);
+  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
 
-  // Initialize main thread TEB + gs: segment BEFORE running any DLL entry points!
+  // Initialize main thread TEB + gs: segment (and TEB32 + LDT fs: for PE32) BEFORE running any entry points!
   urn::cpu::init_process_peb(0);
   urn::cpu::init_current_thread_teb();
+  if (is_32bit) {
+    urn::cpu::init_process_peb32(0);
+    urn::cpu::init_current_thread_teb32();
+  }
 
   std::string exe_win_path = rt.vfs.to_win_path(p.main_exe);
   auto* main_mod = rt.load_module(exe_win_path, /*run_dll_main=*/true);
@@ -82,6 +89,15 @@ int main(int argc, char** argv) {
   if (main_mod->entry_rva == 0) {
     URN_ERROR("run", "Main module has no entry point RVA!");
     return 1;
+  }
+
+  if (is_32bit) {
+    uint32_t entry32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(main_mod->base)) + main_mod->entry_rva;
+    URN_INFO("run", "Entering 32-bit compat mode (CS=0x23) for %s @ 0x%08x (RVA 0x%x)...",
+             main_mod->name.c_str(), entry32, main_mod->entry_rva);
+    uint32_t rc = urn::cpu::call_guest32(entry32);
+    URN_INFO("run", "%s 32-bit entry returned %u", main_mod->name.c_str(), rc);
+    return static_cast<int32_t>(rc);
   }
 
   auto entry = reinterpret_cast<Win64ExeEntryFn>(main_mod->base + main_mod->entry_rva);

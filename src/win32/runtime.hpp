@@ -44,7 +44,10 @@ public:
             const std::filesystem::path& save_dir,
             const std::string& company,
             const std::string& product,
-            const std::filesystem::path& main_exe_path);
+            const std::filesystem::path& main_exe_path,
+            bool is_32bit = false);
+
+  bool is_32bit_process() const { return is_32bit_process_; }
 
   // Registers all built-in Win32/DXVK/WASAPI/MF shims without touching VFS/SDL (for urn-inspect).
   void init_for_audit();
@@ -130,6 +133,7 @@ private:
 
   uint32_t next_tls_slot_ = 0;
   pe::LoadedModule* main_module_ = nullptr;
+  bool is_32bit_process_ = false;
 
   std::string cmdline_utf8_;
   std::u16string cmdline_utf16_;

@@ -201,6 +201,8 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
   };
 
   collect_dlls_in(prof.root_dir, false);
+  collect_dlls_in(prof.root_dir / "plugin", true);
+  collect_dlls_in(prof.root_dir / "plugins", true);
   if (!prof.data_dir.empty()) {
     collect_dlls_in(prof.data_dir / "Plugins", true);
     collect_dlls_in(prof.root_dir / "MonoBleedingEdge" / "EmbedRuntime", false);

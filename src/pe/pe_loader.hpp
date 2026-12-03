@@ -37,6 +37,7 @@ struct LoadedModule {
 
   bool is_synthetic = false; // true for shimmed OS DLLs (kernel32.dll, user32.dll, etc.)
   bool is_dll = true;
+  bool is_64bit = true;
   bool dll_main_called = false;
   bool disable_thread_calls = false;
 
