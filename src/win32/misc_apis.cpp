@@ -98,6 +98,7 @@ void register_misc_apis(Runtime& rt) {
   register_user32_input_apis(rt);
   register_xinput_apis(rt);
   gpu::register_dxvk_apis(rt);
+  register_dxvk_d3d9_apis(rt);
   video::register_mf_apis(rt);
   rt.register_api("bcrypt.dll",   "BCryptGenRandom",      reinterpret_cast<void*>(&bcrypt_GenRandom));
   rt.register_api("advapi32.dll", "CryptAcquireContextW", reinterpret_cast<void*>(&adv_CryptAcquireContextW));

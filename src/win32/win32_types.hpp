@@ -106,6 +106,7 @@ void register_k32_fs_extra(Runtime& rt);
 void register_ntdll_fs_apis(Runtime& rt);
 void register_crypt32_apis(Runtime& rt);
 void register_iphlpapi_apis(Runtime& rt);
+void register_dxvk_d3d9_apis(Runtime& rt);
 void register_k32_gc_ctx(Runtime& rt);
 DWORD gc_suspend_thread_handle(HANDLE h);
 bool  gc_resume_thread_handle(HANDLE h, DWORD* out_prev);

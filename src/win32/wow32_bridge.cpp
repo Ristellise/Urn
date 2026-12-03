@@ -739,6 +739,7 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   register_wow32_dinput();
   register_wow32_dsound();
   register_wow32_d2d1();
+  register_wow32_d3d9();
   register_wow32_seh();
 }
 

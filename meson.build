@@ -104,6 +104,7 @@ urn_core_sources = files(
   'src/gpu/dxvk_capture.cpp',
   'src/gpu/dxvk_vtables_gen.cpp',
   'src/gpu/wow32_d2d1.cpp',
+  'src/gpu/dxvk_d3d9_bridge.cpp',
   'src/tools/tas_driver.cpp',
 )
 

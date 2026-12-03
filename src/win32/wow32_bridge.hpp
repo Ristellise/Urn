@@ -36,6 +36,7 @@ void register_wow32_gdiplus();
 void register_wow32_dinput();
 void register_wow32_dsound();
 void register_wow32_d2d1();
+void register_wow32_d3d9();
 void register_wow32_seh();
 
 // Shared PE .rsrc lookup helper (used by FindResourceW and LoadStringW)
