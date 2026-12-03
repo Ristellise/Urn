@@ -413,7 +413,49 @@ uint32_t get_vtbl_dsg_graph() {
   return s_v;
 }
 
+uint32_t qz_AMGetErrorTextA(const uint32_t* a, cpu::Guest32Regs*) {
+  // DWORD AMGetErrorTextA(HRESULT hr, char* pbuffer, DWORD MaxLen)
+  uint32_t hr = a[0], max_len = a[2];
+  if (!a[1] || max_len == 0) return 0;
+  char tmp[128];
+  const char* msg = nullptr;
+  switch (hr) {
+    case 0x00000000u: msg = "S_OK"; break;
+    case 0x80040154u: msg = "Class not registered"; break;
+    case 0x80040218u: msg = "No combination of filters could be found to render the stream"; break;
+    case 0x8007007eu: msg = "The specified module could not be found"; break;
+    default:
+      std::snprintf(tmp, sizeof(tmp), "DirectShow error 0x%08X", hr);
+      msg = tmp;
+      break;
+  }
+  size_t len = std::min<size_t>(std::strlen(msg), max_len - 1);
+  auto* dst = static_cast<char*>(p32(a[1]));
+  std::memcpy(dst, msg, len);
+  dst[len] = '\0';
+  return static_cast<uint32_t>(len);
+}
+
+uint32_t qz_AMGetErrorTextW(const uint32_t* a, cpu::Guest32Regs*) {
+  // DWORD AMGetErrorTextW(HRESULT hr, WCHAR* pbuffer, DWORD MaxLen)
+  uint32_t hr = a[0], max_len = a[2];
+  if (!a[1] || max_len == 0) return 0;
+  char tmp[128];
+  std::snprintf(tmp, sizeof(tmp), "DirectShow error 0x%08X", hr);
+  std::u16string w = utf::utf8_to_utf16(tmp);
+  size_t len = std::min<size_t>(w.size(), max_len - 1);
+  auto* dst = static_cast<char16_t*>(p32(a[1]));
+  std::memcpy(dst, w.data(), len * sizeof(char16_t));
+  dst[len] = 0;
+  return static_cast<uint32_t>(len);
+}
+
 } // namespace
+
+void register_wow32_dshow() {
+  reg32_custom("quartz.dll", "AMGetErrorTextA", 3, qz_AMGetErrorTextA);
+  reg32_custom("quartz.dll", "AMGetErrorTextW", 3, qz_AMGetErrorTextW);
+}
 
 uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32) {
   auto* g = new (low32_calloc(1, sizeof(DShowGraph32))) DShowGraph32();
