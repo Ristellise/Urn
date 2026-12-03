@@ -1,5 +1,6 @@
-# Local test games & scratch files
+# Local test games, toolchains & scratch files
 .tmp/
+.android-ndk/
 *.tmp
 *.log
 
