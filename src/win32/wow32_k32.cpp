@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <mutex>
 #include <pthread.h>
+#include <thread>
 #include <sys/mman.h>
 #include <sys/sysinfo.h>
 #include <unistd.h>

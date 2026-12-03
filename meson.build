@@ -25,16 +25,33 @@ endif
 
 cpu_backend_opt = get_option('cpu_backend')
 use_fex_backend = (cpu_backend_opt == 'fex') or (cpu_backend_opt == 'auto' and host_cpu == 'aarch64')
+is_android = host_machine.system() == 'android'
 fex_deps = []
 fex_inc = []
+android_deps = []
 if use_fex_backend
   add_project_arguments('-DURN_WITH_FEX=1', '-DURN_FORCE_FEX_BACKEND=1', '-DFEX_DISABLE_TELEMETRY=1', language : ['c', 'cpp'])
-  fex_inc = include_directories('third_party/FEX/FEXCore/include', 'third_party/FEX/External/fmt/include')
+  fex_inc = include_directories(
+    get_option('fex_prefix') + '/include',
+    'third_party/FEX/FEXCore/include',
+    'third_party/FEX/External/fmt/include',
+    'third_party/FEX/External/unordered_dense/include',
+  )
   fex_lib_dir = join_paths(meson.project_source_root(), get_option('fex_prefix'), 'lib')
   fex_deps += [
-    cpp.find_library('FEXCore', dirs : [fex_lib_dir], required : true),
-    cpp.find_library('Common',  dirs : [fex_lib_dir], required : false),
-    cpp.find_library('fmt',     dirs : [fex_lib_dir], required : false),
+    cpp.find_library('FEXCore',       dirs : [fex_lib_dir], required : true),
+    cpp.find_library('FEXCore_Base',  dirs : [fex_lib_dir], required : true),
+    cpp.find_library('fmt',           dirs : [fex_lib_dir], required : true),
+    cpp.find_library('xxhash',        dirs : [fex_lib_dir], required : true),
+    cpp.find_library('softfloat_3e',  dirs : [fex_lib_dir], required : true),
+    cpp.find_library('cephes_128bit', dirs : [fex_lib_dir], required : true),
+  ]
+endif
+if is_android
+  android_deps += [
+    cpp.find_library('log', required : true),
+    cpp.find_library('z',   required : true),
+    cpp.find_library('m',   required : true),
   ]
 endif
 
@@ -67,7 +84,11 @@ if not sdl3_dep.found()
   sdl3_dep = sdl_sub.dependency('SDL3-shared')
 endif
 
-urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk')
+if is_android
+  urn_inc = include_directories('src', 'out/android-arm64/include/dxvk')
+else
+  urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk')
+endif
 
 urn_core_sources = files(
   'src/common/crash_report.cpp',
@@ -144,14 +165,23 @@ urn_core_sources = files(
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : [urn_inc, fex_inc],
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : [urn_inc, fex_inc],
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps,
 )
+
+if is_android
+  shared_library('urn_android',
+    'src/android/urn_android_jni.cpp',
+    dependencies : [urn_core_dep],
+    link_args : ['-Wl,-Bsymbolic'],
+    install : false,
+  )
+endif
 
 if get_option('build_tools')
   executable('urn-inspect',

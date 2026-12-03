@@ -60,6 +60,14 @@ bool ensure_dxvk_d3d9_loaded() {
       return g_d3d9.Direct3DCreate9 != nullptr;
     }
   }
+  // Android APK / system linker fallback (searches app lib/arm64-v8a/ & LD_LIBRARY_PATH)
+  g_d3d9.lib_d3d9 = dlopen("libdxvk_d3d9.so", RTLD_NOW | RTLD_GLOBAL);
+  if (g_d3d9.lib_d3d9) {
+    g_d3d9.Direct3DCreate9   = reinterpret_cast<FnDirect3DCreate9>(dlsym(g_d3d9.lib_d3d9, "Direct3DCreate9"));
+    g_d3d9.Direct3DCreate9Ex = reinterpret_cast<FnDirect3DCreate9Ex>(dlsym(g_d3d9.lib_d3d9, "Direct3DCreate9Ex"));
+    URN_INFO("d3d9", "Loaded DXVK-Native D3D9 via linker search (WSI=SDL3)");
+    return g_d3d9.Direct3DCreate9 != nullptr;
+  }
   URN_WARN("d3d9", "libdxvk_d3d9.so not found!");
   return false;
 }

@@ -226,9 +226,9 @@ static const void* const* get_kVtblMediaType() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&mf_qi_self<MfAttributes>),
-    reinterpret_cast<const void*>(&mf_addref<MfAttributes>),
-    reinterpret_cast<const void*>(&mf_release<MfAttributes>),
+    ::urn::cpu::wrap_com64_slot(&mf_qi_self<MfAttributes>),
+    ::urn::cpu::wrap_com64_slot(&mf_addref<MfAttributes>),
+    ::urn::cpu::wrap_com64_slot(&mf_release<MfAttributes>),
     ::urn::cpu::wrap_com64_slot(&attr_GetItem),
     ::urn::cpu::wrap_com64_slot(&attr_GetItemType),
     ::urn::cpu::wrap_com64_slot(&attr_CompareItem),
@@ -296,9 +296,9 @@ static const void* const* get_kVtblMediaBuffer() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&mf_qi_self<MfMediaBuffer>),
-    reinterpret_cast<const void*>(&mf_addref<MfMediaBuffer>),
-    reinterpret_cast<const void*>(&mf_release<MfMediaBuffer>),
+    ::urn::cpu::wrap_com64_slot(&mf_qi_self<MfMediaBuffer>),
+    ::urn::cpu::wrap_com64_slot(&mf_addref<MfMediaBuffer>),
+    ::urn::cpu::wrap_com64_slot(&mf_release<MfMediaBuffer>),
     ::urn::cpu::wrap_com64_slot(&buf_Lock),
     ::urn::cpu::wrap_com64_slot(&buf_Unlock),
     ::urn::cpu::wrap_com64_slot(&buf_GetCurrentLength),
@@ -419,8 +419,8 @@ static const void* const* get_kVtblSample() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&mf_qi_self<MfSample>),
-    reinterpret_cast<const void*>(&mf_addref<MfSample>),
+    ::urn::cpu::wrap_com64_slot(&mf_qi_self<MfSample>),
+    ::urn::cpu::wrap_com64_slot(&mf_addref<MfSample>),
     ::urn::cpu::wrap_com64_slot(&smp_Release),
     ::urn::cpu::wrap_com64_slot(&attr_GetItem),
     ::urn::cpu::wrap_com64_slot(&attr_GetItemType),

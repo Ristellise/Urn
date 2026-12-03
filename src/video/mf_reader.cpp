@@ -429,9 +429,9 @@ static const void* const* get_kVtblSourceReader() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&mfr_qi<MfSourceReader>),
-    reinterpret_cast<const void*>(&mfr_addref<MfSourceReader>),
-    reinterpret_cast<const void*>(&mfr_release<MfSourceReader>),
+    ::urn::cpu::wrap_com64_slot(&mfr_qi<MfSourceReader>),
+    ::urn::cpu::wrap_com64_slot(&mfr_addref<MfSourceReader>),
+    ::urn::cpu::wrap_com64_slot(&mfr_release<MfSourceReader>),
     ::urn::cpu::wrap_com64_slot(&sr_GetStreamSelection),
     ::urn::cpu::wrap_com64_slot(&sr_SetStreamSelection),
     ::urn::cpu::wrap_com64_slot(&sr_GetNativeMediaType),
@@ -546,9 +546,9 @@ static const void* const* get_kVtblMediaSource() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&mfr_qi<MfMediaSource>),
-    reinterpret_cast<const void*>(&mfr_addref<MfMediaSource>),
-    reinterpret_cast<const void*>(&mfr_release<MfMediaSource>),
+    ::urn::cpu::wrap_com64_slot(&mfr_qi<MfMediaSource>),
+    ::urn::cpu::wrap_com64_slot(&mfr_addref<MfMediaSource>),
+    ::urn::cpu::wrap_com64_slot(&mfr_release<MfMediaSource>),
     ::urn::cpu::wrap_com64_slot(&ms_StubOk),
     ::urn::cpu::wrap_com64_slot(&ms_StubOk),
     ::urn::cpu::wrap_com64_slot(&ms_StubOk),
@@ -599,9 +599,9 @@ static const void* const* get_kVtblSourceResolver() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&mfr_qi<MfSourceResolver>),
-    reinterpret_cast<const void*>(&mfr_addref<MfSourceResolver>),
-    reinterpret_cast<const void*>(&mfr_release<MfSourceResolver>),
+    ::urn::cpu::wrap_com64_slot(&mfr_qi<MfSourceResolver>),
+    ::urn::cpu::wrap_com64_slot(&mfr_addref<MfSourceResolver>),
+    ::urn::cpu::wrap_com64_slot(&mfr_release<MfSourceResolver>),
     ::urn::cpu::wrap_com64_slot(&res_CreateFromURL),
     ::urn::cpu::wrap_com64_slot(&res_CreateFromByteStream),
     ::urn::cpu::wrap_com64_slot(&res_NotImpl),

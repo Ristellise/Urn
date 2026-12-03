@@ -145,9 +145,9 @@ static const void* const* get_kVtblRenderClient() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&com_qi_self<WasapiRenderClient>),
-    reinterpret_cast<const void*>(&com_addref<WasapiRenderClient>),
-    reinterpret_cast<const void*>(&com_release<WasapiRenderClient>),
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiRenderClient>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiRenderClient>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiRenderClient>),
     ::urn::cpu::wrap_com64_slot(&rc_GetBuffer),
     ::urn::cpu::wrap_com64_slot(&rc_ReleaseBuffer),
   };
@@ -356,9 +356,9 @@ static const void* const* get_kVtblAudioClient() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&com_qi_self<WasapiAudioClient>),
-    reinterpret_cast<const void*>(&com_addref<WasapiAudioClient>),
-    reinterpret_cast<const void*>(&com_release<WasapiAudioClient>),
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiAudioClient>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiAudioClient>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiAudioClient>),
     ::urn::cpu::wrap_com64_slot(&ac_Initialize),
     ::urn::cpu::wrap_com64_slot(&ac_GetBufferSize),
     ::urn::cpu::wrap_com64_slot(&ac_GetStreamLatency),
@@ -407,9 +407,9 @@ static const void* const* get_kVtblPropStore() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&com_qi_self<WasapiPropStore>),
-    reinterpret_cast<const void*>(&com_addref<WasapiPropStore>),
-    reinterpret_cast<const void*>(&com_release<WasapiPropStore>),
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiPropStore>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiPropStore>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiPropStore>),
     ::urn::cpu::wrap_com64_slot(&ps_GetCount),
     ::urn::cpu::wrap_com64_slot(&ps_GetAt),
     ::urn::cpu::wrap_com64_slot(&ps_GetValue),
@@ -466,9 +466,9 @@ static const void* const* get_kVtblDevice() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&com_qi_self<WasapiDevice>),
-    reinterpret_cast<const void*>(&com_addref<WasapiDevice>),
-    reinterpret_cast<const void*>(&com_release<WasapiDevice>),
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiDevice>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiDevice>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiDevice>),
     ::urn::cpu::wrap_com64_slot(&dev_Activate),
     ::urn::cpu::wrap_com64_slot(&dev_OpenPropertyStore),
     ::urn::cpu::wrap_com64_slot(&dev_GetId),
@@ -498,9 +498,9 @@ static const void* const* get_kVtblCollection() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&com_qi_self<WasapiCollection>),
-    reinterpret_cast<const void*>(&com_addref<WasapiCollection>),
-    reinterpret_cast<const void*>(&com_release<WasapiCollection>),
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiCollection>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiCollection>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiCollection>),
     ::urn::cpu::wrap_com64_slot(&col_GetCount),
     ::urn::cpu::wrap_com64_slot(&col_Item),
   };
@@ -551,9 +551,9 @@ static const void* const* get_kVtblEnumerator() {
   return k;
 #else
   static void* const k[] = {
-    reinterpret_cast<const void*>(&com_qi_self<WasapiEnumerator>),
-    reinterpret_cast<const void*>(&com_addref<WasapiEnumerator>),
-    reinterpret_cast<const void*>(&com_release<WasapiEnumerator>),
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiEnumerator>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiEnumerator>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiEnumerator>),
     ::urn::cpu::wrap_com64_slot(&enum_EnumAudioEndpoints),
     ::urn::cpu::wrap_com64_slot(&enum_GetDefaultAudioEndpoint),
     ::urn::cpu::wrap_com64_slot(&enum_GetDevice),

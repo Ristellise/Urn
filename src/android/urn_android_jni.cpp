@@ -1,0 +1,168 @@
+#ifdef __ANDROID__
+#include "common/crash_report.hpp"
+#include "common/log.hpp"
+#include "cpu/exec_backend.hpp"
+#include "cpu/win64_ctx.hpp"
+#include "pe/pe_image.hpp"
+#include "scanner/game_scanner.hpp"
+#include "win32/runtime.hpp"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <android/log.h>
+#include <jni.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+
+namespace {
+std::mutex g_launch_mtx;
+std::string g_pending_game_dir;
+std::string g_pending_save_root;
+
+std::string json_escape(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (char c : s) {
+    if (c == '\\') out += "\\\\";
+    else if (c == '"') out += "\\\"";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else out.push_back(c);
+  }
+  return out;
+}
+} // namespace
+
+extern "C" {
+
+// Scans a game folder and returns compact JSON metadata (and optionally extracts .ico to iconOutPath).
+JNIEXPORT jstring JNICALL
+Java_dev_urn_UrnNative_nativeScanGame(JNIEnv* env, jclass, jstring jGameDir, jstring jIconOut) {
+  const char* c_dir = jGameDir ? env->GetStringUTFChars(jGameDir, nullptr) : nullptr;
+  const char* c_ico = jIconOut ? env->GetStringUTFChars(jIconOut, nullptr) : nullptr;
+  std::string dir_s = c_dir ? c_dir : "";
+  std::string ico_s = c_ico ? c_ico : "";
+  if (c_dir) env->ReleaseStringUTFChars(jGameDir, c_dir);
+  if (c_ico) env->ReleaseStringUTFChars(jIconOut, c_ico);
+
+  std::string err;
+  auto prof = urn::scanner::scan_game_folder(dir_s, &err);
+  if (!prof) {
+    std::string res = "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}";
+    return env->NewStringUTF(res.c_str());
+  }
+
+  bool has_icon = false;
+  if (!ico_s.empty()) {
+    if (auto ico = urn::pe::extract_best_icon(prof->main_exe); ico && !ico->bytes.empty()) {
+      std::ofstream out(ico_s, std::ios::binary);
+      if (out) {
+        out.write(reinterpret_cast<const char*>(ico->bytes.data()), static_cast<std::streamsize>(ico->bytes.size()));
+        has_icon = static_cast<bool>(out);
+      }
+    }
+  }
+
+  std::string arch = (prof->arch == urn::pe::Arch::X86_64) ? "x86_64"
+                   : (prof->arch == urn::pe::Arch::X86)    ? "x86"
+                                                           : "unknown";
+  std::string res =
+      "{\"ok\":true"
+      ",\"product\":\"" + json_escape(prof->product_name) + "\""
+      ",\"company\":\"" + json_escape(prof->company_name) + "\""
+      ",\"engine\":\"" + json_escape(urn::scanner::engine_kind_name(prof->engine)) + "\""
+      ",\"version\":\"" + json_escape(prof->engine_version) + "\""
+      ",\"arch\":\"" + arch + "\""
+      ",\"exe\":\"" + json_escape(prof->main_exe.filename().string()) + "\""
+      ",\"hasIcon\":" + std::string(has_icon ? "true" : "false") +
+      "}";
+  return env->NewStringUTF(res.c_str());
+}
+
+// Configures the target game & writable save root before SDLActivity starts SDL_main().
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass, jstring jGameDir, jstring jSaveRoot) {
+  const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
+  const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_launch_mtx);
+    g_pending_game_dir  = c_dir  ? c_dir  : "";
+    g_pending_save_root = c_save ? c_save : "";
+  }
+  if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
+  if (c_save) env->ReleaseStringUTFChars(jSaveRoot, c_save);
+}
+
+// Entry point invoked by SDLActivity on the dedicated native SDL thread!
+int SDL_main(int argc, char* argv[]) {
+  std::string game_dir, save_root;
+  {
+    std::lock_guard<std::mutex> lk(g_launch_mtx);
+    game_dir = g_pending_game_dir;
+    save_root = g_pending_save_root;
+  }
+  if (game_dir.empty() && argc >= 2 && argv[1]) {
+    game_dir = argv[1];
+  }
+  if (game_dir.empty()) {
+    __android_log_print(ANDROID_LOG_ERROR, "Urn", "SDL_main called without a game directory!");
+    return 1;
+  }
+
+  if (!save_root.empty()) {
+    setenv("URN_SAVE_DIR", save_root.c_str(), 1);
+  }
+
+  std::string err;
+  auto prof_opt = urn::scanner::scan_game_folder(game_dir, &err);
+  if (!prof_opt) {
+    __android_log_print(ANDROID_LOG_ERROR, "Urn", "scan_game_folder failed: %s", err.c_str());
+    return 1;
+  }
+  const auto& p = *prof_opt;
+  const bool is_32bit = (p.arch == urn::pe::Arch::X86);
+
+  namespace fs = std::filesystem;
+  fs::path save_dir = save_root.empty()
+      ? (fs::path("/data/local/tmp/urn_saves") / p.product_name)
+      : (fs::path(save_root) / p.product_name);
+  urn::log::open_log_file(save_dir / "urn_latest.log");
+  __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
+                      p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());
+
+  urn::crash::configure(
+      save_dir / "crashes",
+      p.product_name,
+      std::string(urn::scanner::engine_kind_name(p.engine)) + " " + p.engine_version,
+      p.main_exe.filename().string());
+
+  urn::cpu::install_exception_handlers();
+  auto& rt = urn::win32::Runtime::instance();
+  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
+
+  auto& be = urn::cpu::backend();
+  be.init_process(is_32bit, 0);
+  be.init_thread_teb64();
+  if (is_32bit) be.init_thread_teb32();
+
+  auto* main_mod = rt.load_module(rt.vfs.to_win_path(p.main_exe), /*run_dll_main=*/true);
+  if (!main_mod || main_mod->entry_rva == 0) {
+    __android_log_print(ANDROID_LOG_ERROR, "Urn", "Failed to load main PE executable");
+    return 1;
+  }
+
+  if (is_32bit) {
+    uint32_t entry32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(main_mod->base)) + main_mod->entry_rva;
+    return static_cast<int>(be.call_guest32(entry32, nullptr, 0));
+  }
+  uint64_t entry64 = reinterpret_cast<uint64_t>(main_mod->base + main_mod->entry_rva);
+  return static_cast<int>(be.call_guest64(entry64));
+}
+
+} // extern "C"
+#endif // __ANDROID__

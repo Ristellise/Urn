@@ -165,6 +165,10 @@ std::string find_host_font_file(const std::string& requested_lower) {
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
     "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/NotoSerifCJK-Regular.ttc",
+    "/system/fonts/Roboto-Regular.ttf",
+    "/system/fonts/DroidSans.ttf",
+    "/system/fonts/NotoSansCJK-Regular.ttc",
     "/system/fonts/Roboto-Regular.ttf",
   };
   // Also check Urn's aliased virtual C:\Windows\Fonts directory first!

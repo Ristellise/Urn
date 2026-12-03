@@ -26,8 +26,6 @@ Thunk32HandlerFn g_handler = nullptr;
 
 } // namespace
 
-#if defined(URN_HOST_X86_64)
-
 extern "C" void urn_win32_thunk_dispatch_c(Guest32Regs* regs) {
   uint32_t esp = regs->esp;
   uint32_t thunk_id = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp));
@@ -41,6 +39,8 @@ extern "C" void urn_win32_thunk_dispatch_c(Guest32Regs* regs) {
     regs->eax = 0;
   }
 }
+
+#if defined(URN_HOST_X86_64)
 
 extern "C" uint32_t urn_enter_guest32_asm(uint32_t fn32, uint32_t esp32, uint32_t* out_edx, uint32_t expected_esp32);
 extern "C" void urn_guest32_return_epilog();
