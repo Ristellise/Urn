@@ -114,6 +114,11 @@ void register_misc_apis(Runtime& rt) {
 
   rt.register_api("kernel32.dll", "OutputDebugStringA", reinterpret_cast<void*>(&k32_OutputDebugStringA));
   rt.register_api("kernel32.dll", "OutputDebugStringW", reinterpret_cast<void*>(&k32_OutputDebugStringW));
+  // Register synthetic OS DLL markers so LoadLibraryW resolves WoW32-only DLLs cleanly
+  rt.register_api("dinput8.dll",  "DirectInput8Create", reinterpret_cast<void*>(&k32_OutputDebugStringA));
+  rt.register_api("dsound.dll",   "DirectSoundCreate",  reinterpret_cast<void*>(&k32_OutputDebugStringA));
+  rt.register_api("d2d1.dll",     "D2D1CreateFactory",  reinterpret_cast<void*>(&k32_OutputDebugStringA));
+  rt.register_api("gdiplus.dll",  "GdiplusStartup",     reinterpret_cast<void*>(&k32_OutputDebugStringA));
 
   // Ensure key system DLL names are recognized as synthetic OS DLLs for LoadLibrary probing
   rt.register_soft_stub("user32.dll",   "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);

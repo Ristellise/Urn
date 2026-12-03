@@ -32,6 +32,10 @@ void init_wow32_bridge(Runtime& rt);
 void register_wow32_k32_extra();
 void register_wow32_user32();
 void register_wow32_gdi32();
+void register_wow32_gdiplus();
+void register_wow32_dinput();
+void register_wow32_dsound();
+void register_wow32_d2d1();
 void register_wow32_seh();
 
 // Shared PE .rsrc lookup helper (used by FindResourceW and LoadStringW)
@@ -40,6 +44,9 @@ bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
 
 // Waits on a 32-bit thread handle if `raw_handle` belongs to a 32-bit CreateThread; returns true if handled.
 bool wait_thread32_handle(void* raw_handle, uint32_t timeout_ms, uint32_t* out_result);
+
+// Returns the primary 32-bit guest SDL_Window* (for GDI32 BitBlt / D3D9 presentation).
+void* get_primary_sdl_window32();
 
 // Resolves a 32-bit import `(dll_lower, func_name)` into a `< 2 GB` 32-bit trampoline address.
 // If `allow_stub` is true and the API is not yet implemented, returns a 32-bit diagnostic trap stub.

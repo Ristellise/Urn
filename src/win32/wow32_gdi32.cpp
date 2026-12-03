@@ -10,6 +10,7 @@
 #include FT_FREETYPE_H
 #include FT_TRUETYPE_TABLES_H
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -597,7 +598,123 @@ uint32_t gdi32_EnumFontsW(const uint32_t* a, cpu::Guest32Regs*) {
   return gdi32_EnumFontFamiliesExW(ex_args, nullptr);
 }
 
-uint32_t gdi32_BitBlt(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, int32_t stride,
+                                  int32_t src_x, int32_t src_y, int32_t dst_x, int32_t dst_y,
+                                  int32_t w, int32_t h, bool bottom_up) {
+  auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32());
+  if (!win || !bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
+
+  static SDL_Renderer* s_ren = nullptr;
+  static SDL_Texture*  s_tex = nullptr;
+  static int32_t s_tex_w = 0, s_tex_h = 0;
+  static uint64_t s_presents = 0;
+
+  if (!s_ren) {
+    s_ren = SDL_CreateRenderer(win, nullptr);
+    if (!s_ren) {
+      URN_WARN("gdi32", "SDL_CreateRenderer failed: %s", SDL_GetError());
+      return;
+    }
+  }
+  if (!s_tex || s_tex_w != bw || s_tex_h != bh) {
+    if (s_tex) SDL_DestroyTexture(s_tex);
+    s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, bw, bh);
+    s_tex_w = bw; s_tex_h = bh;
+  }
+  if (!s_tex) return;
+
+  if (!bottom_up) {
+    SDL_UpdateTexture(s_tex, nullptr, bits, stride);
+  } else {
+    void* pixels = nullptr;
+    int pitch = 0;
+    if (SDL_LockTexture(s_tex, nullptr, &pixels, &pitch)) {
+      for (int32_t y = 0; y < bh; ++y) {
+        std::memcpy(static_cast<uint8_t*>(pixels) + y * pitch,
+                    bits + (bh - 1 - y) * stride,
+                    static_cast<size_t>(std::min(pitch, stride)));
+      }
+      SDL_UnlockTexture(s_tex);
+    }
+  }
+
+  SDL_FRect sr{static_cast<float>(src_x), static_cast<float>(src_y), static_cast<float>(w), static_cast<float>(h)};
+  SDL_FRect dr{static_cast<float>(dst_x), static_cast<float>(dst_y), static_cast<float>(w), static_cast<float>(h)};
+  SDL_RenderTexture(s_ren, s_tex, &sr, &dr);
+  SDL_RenderPresent(s_ren);
+  ++s_presents;
+  if (s_presents <= 5 || (s_presents % 60) == 0) {
+    URN_INFO("gdi32", "Presented GDI frame #%llu (%dx%d)",
+             static_cast<unsigned long long>(s_presents), bw, bh);
+  }
+}
+
+uint32_t gdi32_BitBlt(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t hdc_dst = a[0], hdc_src = a[5];
+  int32_t dx = static_cast<int32_t>(a[1]), dy = static_cast<int32_t>(a[2]);
+  int32_t w  = static_cast<int32_t>(a[3]), h  = static_cast<int32_t>(a[4]);
+  int32_t sx = static_cast<int32_t>(a[6]), sy = static_cast<int32_t>(a[7]);
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  auto sit = g_dcs.find(hdc_src);
+  if (sit == g_dcs.end() || !sit->second->selected_bmp) return 1;
+  auto so = g_objs.find(sit->second->selected_bmp);
+  if (so == g_objs.end() || so->second->kind != GdiObjKind::Bitmap || !so->second->bmp.bits) return 1;
+  const auto& sb = so->second->bmp;
+
+  if (hdc_dst == 0x00DC0001u) {
+    present_bgra32_to_sdl_window(sb.bits, sb.width, sb.height, sb.stride, sx, sy, dx, dy, w, h, false);
+    return 1;
+  }
+  auto dit = g_dcs.find(hdc_dst);
+  if (dit != g_dcs.end() && dit->second->selected_bmp) {
+    auto dob = g_objs.find(dit->second->selected_bmp);
+    if (dob != g_objs.end() && dob->second->kind == GdiObjKind::Bitmap && dob->second->bmp.bits) {
+      auto& db = dob->second->bmp;
+      int32_t cw = std::min({w, sb.width - sx, db.width - dx});
+      int32_t ch = std::min({h, sb.height - sy, db.height - dy});
+      if (cw > 0 && ch > 0 && sb.bpp == 32 && db.bpp == 32) {
+        for (int32_t y = 0; y < ch; ++y) {
+          std::memcpy(db.bits + (dy + y) * db.stride + dx * 4,
+                      sb.bits + (sy + y) * sb.stride + sx * 4,
+                      static_cast<size_t>(cw) * 4);
+        }
+      }
+    }
+  }
+  return 1;
+}
+
+uint32_t gdi32_SetDIBitsToDevice(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0] == 0x00DC0001u && a[9] && a[10]) {
+    const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
+    int32_t bw = static_cast<int32_t>(bmi[1]);
+    int32_t raw_h = static_cast<int32_t>(bmi[2]);
+    int32_t bh = std::abs(raw_h);
+    present_bgra32_to_sdl_window(static_cast<const uint8_t*>(p32(a[9])),
+                                 bw, bh, bw * 4,
+                                 static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]),
+                                 static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
+                                 static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]),
+                                 raw_h > 0);
+  }
+  return a[8];
+}
+
+uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0] == 0x00DC0001u && a[9] && a[10]) {
+    const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
+    int32_t bw = static_cast<int32_t>(bmi[1]);
+    int32_t raw_h = static_cast<int32_t>(bmi[2]);
+    int32_t bh = std::abs(raw_h);
+    present_bgra32_to_sdl_window(static_cast<const uint8_t*>(p32(a[9])),
+                                 bw, bh, bw * 4,
+                                 static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]),
+                                 static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
+                                 static_cast<int32_t>(a[7]), static_cast<int32_t>(a[8]),
+                                 raw_h > 0);
+  }
+  return a[8];
+}
 
 } // namespace
 
@@ -635,6 +752,8 @@ void register_wow32_gdi32() {
   reg32_custom("gdi32.dll", "EnumFontFamiliesExW",     5, gdi32_EnumFontFamiliesExW);
   reg32_custom("gdi32.dll", "EnumFontsW",              4, gdi32_EnumFontsW);
   reg32_custom("gdi32.dll", "BitBlt",                  9, gdi32_BitBlt);
+  reg32_custom("gdi32.dll", "SetDIBitsToDevice",      12, gdi32_SetDIBitsToDevice);
+  reg32_custom("gdi32.dll", "StretchDIBits",          13, gdi32_StretchDIBits);
 }
 
 } // namespace urn::win32

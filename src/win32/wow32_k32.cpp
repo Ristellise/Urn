@@ -134,8 +134,9 @@ thread_local Thread32Launch* t_cur_thread32 = nullptr;
 void* thread32_trampoline(void* raw) {
   auto* t = static_cast<Thread32Launch*>(raw);
   t_cur_thread32 = t;
-  cpu::init_current_thread_teb();
+  auto* teb64 = cpu::init_current_thread_teb();
   auto* teb32 = cpu::init_current_thread_teb32();
+  Runtime::instance().init_thread_static_tls(teb64);
   {
     std::lock_guard<std::mutex> lock(t->mtx);
     t->tid = teb32->ClientIdUniqueThread;
@@ -302,7 +303,9 @@ uint32_t w32_FindClose(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_CreateMutexW(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = HANDLE (URN_MS_ABI *)(void*, BOOL, LPCWSTR);
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateMutexW"));
-  return wrap_h32(fn ? fn(p32(a[0]), static_cast<BOOL>(a[1]), static_cast<LPCWSTR>(p32(a[2]))) : nullptr);
+  HANDLE h = fn ? fn(p32(a[0]), static_cast<BOOL>(a[1]), static_cast<LPCWSTR>(p32(a[2]))) : nullptr;
+  cpu::set_last_error(0); // fresh mutex, not ERROR_ALREADY_EXISTS
+  return wrap_h32(h);
 }
 uint32_t w32_ReleaseMutex(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = BOOL (URN_MS_ABI *)(HANDLE);
@@ -422,6 +425,17 @@ uint32_t w32_GetTempPathA(const uint32_t* a, cpu::Guest32Regs*) {
   const char tmp[] = "C:\\Temp\\";
   if (a[1] && a[0] > 8) { std::memcpy(p32(a[1]), tmp, 9); return 8; }
   return 9;
+}
+
+uint32_t w32_MulDiv(const uint32_t* a, cpu::Guest32Regs*) {
+  int32_t num = static_cast<int32_t>(a[0]);
+  int32_t mul = static_cast<int32_t>(a[1]);
+  int32_t den = static_cast<int32_t>(a[2]);
+  if (den == 0) return 0xFFFFFFFFu;
+  int64_t prod = static_cast<int64_t>(num) * static_cast<int64_t>(mul);
+  int64_t res = (prod >= 0) ? ((prod + (std::abs(static_cast<int64_t>(den)) / 2)) / den)
+                            : ((prod - (std::abs(static_cast<int64_t>(den)) / 2)) / den);
+  return static_cast<uint32_t>(static_cast<int32_t>(res));
 }
 
 uint32_t w32_SetHandleCount(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
@@ -591,6 +605,12 @@ uint32_t w32_GetProcessHeaps(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t w32_MoveFileW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, LPCWSTR, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MoveFileExW"));
+  return fn ? static_cast<uint32_t>(fn(static_cast<LPCWSTR>(p32(a[0])), static_cast<LPCWSTR>(p32(a[1])), 1)) : 0;
+}
+
 uint32_t w32_DeleteFileA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
@@ -670,6 +690,17 @@ uint32_t w32_HeapQueryInformation(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[2] && a[3] >= 4) *static_cast<uint32_t*>(p32(a[2])) = 0;
   if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 4;
   return 1;
+}
+
+uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
+  // HRESULT CoCreateInstance(REFCLSID rclsid, LPUNKNOWN, DWORD dwClsContext, REFIID riid, LPVOID* ppv)
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
+  if (a[0]) {
+    const auto* g = static_cast<const uint32_t*>(p32(a[0]));
+    URN_INFO("ole32", "CoCreateInstance(32) CLSID={%08x-%04x-%04x-...} -> REGDB_E_CLASSNOTREG",
+             g[0], g[1] & 0xFFFFu, g[1] >> 16);
+  }
+  return 0x80040154u; // REGDB_E_CLASSNOTREG
 }
 
 uint32_t w32_CoTaskMemAlloc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -769,6 +800,8 @@ uint32_t w32_timeGetDevCaps(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_WNetGetUniversalNameW(const uint32_t*, cpu::Guest32Regs*) {
   return 2250u; // ERROR_NOT_CONNECTED (local drive, not a Windows SMB network share)
 }
+
+uint32_t w32_DragAcceptFiles(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
 uint32_t w32_PathFileExistsW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
@@ -934,6 +967,7 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "SetFileTime",           4, w32_SetFileTime);
   reg32_custom("kernel32.dll", "SetHandleInformation",  3, w32_SetHandleInformation);
   reg32_custom("kernel32.dll", "SetHandleCount",        1, w32_SetHandleCount);
+  reg32_custom("kernel32.dll", "MulDiv",                3, w32_MulDiv);
   reg32_custom("kernel32.dll", "GetStringTypeA",        5, w32_GetStringTypeA);
   reg32_custom("kernel32.dll", "LCMapStringA",          6, w32_LCMapStringA);
   reg32_custom("kernel32.dll", "GetTempPathA",          2, w32_GetTempPathA);
@@ -964,6 +998,7 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "GlobalDeleteAtom",          1, w32_GlobalDeleteAtom);
   reg32_custom("kernel32.dll", "GetProcessHeaps",           2, w32_GetProcessHeaps);
   reg32_custom("kernel32.dll", "DeleteFileA",               1, w32_DeleteFileA);
+  reg32_custom("kernel32.dll", "MoveFileW",                 2, w32_MoveFileW);
   reg32_custom("kernel32.dll", "GetVolumeInformationW",     8, w32_GetVolumeInformationW);
   reg32_custom("kernel32.dll", "GetDateFormatW",            6, w32_GetDateFormatW);
   reg32_custom("kernel32.dll", "GetTimeFormatW",            6, w32_GetTimeFormatW);
@@ -1029,11 +1064,14 @@ void register_wow32_k32_extra() {
   reg32_custom("shell32.dll",  "SHGetSpecialFolderPathW", 4, w32_SHGetSpecialFolderPathW);
   reg32_custom("shell32.dll",  "SHGetSpecialFolderLocation", 3, w32_SHGetSpecialFolderLocation);
   reg32_custom("shell32.dll",  "SHGetPathFromIDListW",  2, w32_SHGetPathFromIDListW);
+  reg32_custom("shell32.dll",  "DragAcceptFiles",       2, w32_DragAcceptFiles);
   reg32_custom("ole32.dll",    "CoTaskMemAlloc",        1, w32_CoTaskMemAlloc);
   reg32_custom("ole32.dll",    "CoTaskMemFree",         1, w32_CoTaskMemFree);
+  reg32_custom("ole32.dll",    "CoCreateInstance",      5, w32_CoCreateInstance);
   reg32_fwd("ole32.dll",       "CoGetApartmentType",    2);
   reg32_fwd("ole32.dll",       "CoGetContextToken",     1);
   reg32_fwd("ole32.dll",       "CoCreateGuid",          1);
+  reg32_fwd("ntdll.dll",       "RtlGetVersion",         1);
   reg32_fwd("kernel32.dll",    "SwitchToThread",        0);
   reg32_custom("combase.dll",  "CoTaskMemAlloc",        1, w32_CoTaskMemAlloc);
   reg32_custom("combase.dll",  "CoTaskMemFree",         1, w32_CoTaskMemFree);
@@ -1053,6 +1091,13 @@ void register_wow32_k32_extra() {
   reg32_custom("version.dll",  "GetFileVersionInfoW",   4, w32_GetFileVersionInfoW);
   reg32_custom("version.dll",  "VerQueryValueW",        4, w32_VerQueryValueW);
   reg32_custom("winmm.dll",    "timeGetDevCaps",        2, w32_timeGetDevCaps);
+  for (const char* xi : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
+    reg32_fwd(xi, "XInputGetState",              2);
+    reg32_fwd(xi, "XInputSetState",              2);
+    reg32_fwd(xi, "XInputGetCapabilities",       3);
+    reg32_fwd(xi, "XInputEnable",                1);
+    reg32_fwd(xi, "XInputGetBatteryInformation", 3);
+  }
 }
 
 } // namespace urn::win32

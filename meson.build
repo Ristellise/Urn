@@ -28,6 +28,7 @@ dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
 crypto_dep = dependency('libcrypto', required : true)
 freetype_dep = dependency('freetype2', required : true)
+cairo_dep = dependency('cairo', required : true)
 avformat_dep   = dependency('libavformat',   required : true)
 avcodec_dep    = dependency('libavcodec',    required : true)
 swscale_dep    = dependency('libswscale',    required : true)
@@ -72,6 +73,8 @@ urn_core_sources = files(
   'src/win32/wow32_k32.cpp',
   'src/win32/wow32_user32.cpp',
   'src/win32/wow32_gdi32.cpp',
+  'src/win32/wow32_gdiplus.cpp',
+  'src/win32/wow32_dinput.cpp',
   'src/win32/runtime.cpp',
   'src/win32/k32_mem.cpp',
   'src/win32/k32_tls.cpp',
@@ -92,24 +95,26 @@ urn_core_sources = files(
   'src/win32/xinput_sdl.cpp',
   'src/win32/misc_apis.cpp',
   'src/audio/wasapi_sdl.cpp',
+  'src/audio/dsound_sdl.cpp',
   'src/video/mf_attrs.cpp',
   'src/video/mf_reader.cpp',
   'src/gpu/dxvk_bridge.cpp',
   'src/gpu/dxvk_capture.cpp',
   'src/gpu/dxvk_vtables_gen.cpp',
+  'src/gpu/wow32_d2d1.cpp',
   'src/tools/tas_driver.cpp',
 )
 
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, sdl3_dep] + ffmpeg_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, sdl3_dep] + ffmpeg_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 if get_option('build_tools')

@@ -41,42 +41,34 @@ extern "C" void urn_win32_thunk_dispatch_c(Guest32Regs* regs) {
   }
 }
 
-extern "C" uint32_t urn_enter_guest32_asm(uint32_t fn32, uint32_t esp32, uint32_t* out_edx);
+extern "C" uint32_t urn_enter_guest32_asm(uint32_t fn32, uint32_t esp32, uint32_t* out_edx, uint32_t expected_esp32);
 extern "C" void urn_guest32_return_epilog();
 extern "C" void urn_thunk32_common_64();
-
-// Restores glibc 64-bit FS_BASE (from %gs:0x16A0) and clears FS selector to 0 so Linux
-// preserves 64-bit FS_BASE across context switches. Clobbers RAX, RDI, RSI, RCX, R11.
-#define URN_RESTORE_HOST_FS_ASM \
-  "xorl %%eax, %%eax\n" \
-  "movw %%ax, %%fs\n" \
-  "cmpl $0, %%gs:0x16a8\n" \
-  "je 1f\n" \
-  "movq %%gs:0x16a0, %%rax\n" \
-  "wrfsbase %%rax\n" \
-  "jmp 2f\n" \
-  "1:\n" \
-  "movl $158, %%eax\n" \
-  "movl $0x1002, %%edi\n" \
-  "movq %%gs:0x16a0, %%rsi\n" \
-  "syscall\n" \
-  "2:\n"
 
 __asm__(
   ".text\n"
   ".global urn_enter_guest32_asm\n"
   ".type urn_enter_guest32_asm, @function\n"
   "urn_enter_guest32_asm:\n"
-  // SysV args: edi = fn32, esi = esp32, rdx = out_edx
+  // SysV args: edi = fn32, esi = esp32, rdx = out_edx, ecx = expected_esp32
   "  pushq %rbx\n"
   "  pushq %rbp\n"
   "  pushq %r12\n"
   "  pushq %r13\n"
   "  pushq %r14\n"
   "  pushq %r15\n"
-  "  pushq %rdx\n"                  // [rsp+8] = out_edx
-  "  pushq %gs:0x1680\n"            // [rsp+0] = previous Wow32SavedRsp64 (even pushes -> 16B aligned!)
-  "  movq %rsp, %gs:0x1680\n"       // save host 64-bit RSP for return/thunk landing
+  // Push 32-byte Call32Node (total 10 pushes = even -> keeps 16n+8 alignment):
+  //   [rsp+0x18] = out_edx
+  //   [rsp+0x10] = prev Wow32SavedRsp64
+  //   [rsp+0x08] = expected_esp32 (32-bit ESP right after guest ret pops return stub)
+  //   [rsp+0x00] = prev Wow32CallChain
+  "  pushq %rdx\n"
+  "  pushq %gs:0x1680\n"
+  "  movl  %ecx, %ecx\n"
+  "  pushq %rcx\n"
+  "  pushq %gs:0x16b0\n"
+  "  movq  %rsp, %gs:0x16b0\n"
+  "  movq  %rsp, %gs:0x1680\n"
   // Build 6-byte m16:32 far pointer { fn32, 0x0023 } in Win64TEB::Wow32FarJump (%gs:0x1690)
   "  movl %edi, %gs:0x1690\n"
   "  movw $0x0023, %gs:0x1694\n"
@@ -96,9 +88,22 @@ __asm__(
   ".global urn_guest32_return_epilog\n"
   ".type urn_guest32_return_epilog, @function\n"
   "urn_guest32_return_epilog:\n"
-  // Entered in 64-bit mode with RSP = saved host RSP, EAX/EDX = guest32 return value!
+  // Entered in 64-bit mode with EAX/EDX = guest32 return value, %gs:0x1688 = actual guest32 ESP!
+  // Match actual_esp32 against Wow32CallChain to automatically skip any inner call_guest32
+  // frames that were non-locally unwound by 32-bit SEH RtlUnwind / longjmp!
   "  movl %eax, %r8d\n"
   "  movl %edx, %r9d\n"
+  "  movq %gs:0x16b0, %rcx\n"
+  "  movl %gs:0x1688, %r10d\n"
+  ".Lret_match_node:\n"
+  "  cmpq $0, 0x00(%rcx)\n"
+  "  je   .Lret_found_node\n"
+  "  cmpl 0x08(%rcx), %r10d\n"
+  "  jbe  .Lret_found_node\n"
+  "  movq 0x00(%rcx), %rcx\n"
+  "  jmp  .Lret_match_node\n"
+  ".Lret_found_node:\n"
+  "  movq %rcx, %rsp\n"
   "  xorl %eax, %eax\n"
   "  movw %ax, %fs\n"
   "  cmpl $0, %gs:0x16a8\n"
@@ -112,7 +117,10 @@ __asm__(
   "  movq %gs:0x16a0, %rsi\n"
   "  syscall\n"
   ".Lret_fs_done:\n"
-  "  popq %rax\n"                   // previous Wow32SavedRsp64
+  "  popq %rax\n"                   // prev Wow32CallChain
+  "  movq %rax, %gs:0x16b0\n"
+  "  addq $8, %rsp\n"               // discard expected_esp32
+  "  popq %rax\n"                   // prev Wow32SavedRsp64
   "  movq %rax, %gs:0x1680\n"
   "  popq %rdx\n"                   // out_edx
   "  testq %rdx, %rdx\n"
@@ -314,8 +322,10 @@ uint32_t call_guest32(uint32_t fn32,
   esp -= 4;
   *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp)) = g_ret_stub32;
 
+  // Expected ESP right after guest executes `ret` (cdecl) or `ret N` (stdcall)
+  uint32_t expected_esp = esp + 4u + (is_cdecl ? 0u : static_cast<uint32_t>(nargs * 4));
   teb64->Wow32SavedEsp32 = esp;
-  uint32_t ret = urn_enter_guest32_asm(fn32, esp, out_edx);
+  uint32_t ret = urn_enter_guest32_asm(fn32, esp, out_edx, expected_esp);
 
   if (is_cdecl && nargs > 0) {
     teb64->Wow32SavedEsp32 += static_cast<uint32_t>(nargs * 4);

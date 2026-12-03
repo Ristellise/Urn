@@ -69,7 +69,8 @@ struct alignas(16) Win64TEB {
   uint64_t Wow32HostFsBase;            // 0x16A0 (glibc 64-bit FS_BASE saved via ARCH_GET_FS)
   uint32_t Wow32HasFsgsbase;           // 0x16A8 (1 if wrfsbase instruction is usable)
   uint32_t Wow32Reserved;              // 0x16AC
-  uint8_t  ReservedTail[0x1D0];
+  uint64_t Wow32CallChain;             // 0x16B0 (linked list of active call_guest32 frames for SEH unwind matching)
+  uint8_t  ReservedTail[0x1C8];
 };
 static_assert(offsetof(Win64TEB, StackBase) == 0x08);
 static_assert(offsetof(Win64TEB, StackLimit) == 0x10);
@@ -87,6 +88,7 @@ static_assert(offsetof(Win64TEB, Wow32FarJump) == 0x1690);
 static_assert(offsetof(Win64TEB, Wow32Teb32Ptr) == 0x1698);
 static_assert(offsetof(Win64TEB, Wow32HostFsBase) == 0x16A0);
 static_assert(offsetof(Win64TEB, Wow32HasFsgsbase) == 0x16A8);
+static_assert(offsetof(Win64TEB, Wow32CallChain) == 0x16B0);
 
 // Initializes the singleton guest Win64PEB.
 Win64PEB* init_process_peb(uint64_t main_image_base);

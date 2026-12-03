@@ -87,6 +87,7 @@ struct Win32WndObj {
   int32_t x = 0, y = 0;
   int32_t width = 1280, height = 720;
   bool visible = false;
+  bool needs_paint = false;
   SDL_Window* sdl_win = nullptr;
   std::unordered_map<int32_t, uint32_t> longs;
   std::unordered_map<std::string, uint32_t> props;
@@ -237,11 +238,14 @@ uint32_t u32_32_CreateWindowExW(const uint32_t* a, cpu::Guest32Regs*) {
       obj->wndproc32 = it->second;
     }
     g_wnds32[obj->hwnd] = obj;
-    if (!g_primary32 && parent == 0 && w >= 160 && h >= 120 &&
-        obj->class_name.find("application") == std::string::npos &&
-        obj->class_name.find("queuewindow") == std::string::npos &&
-        obj->class_name.find("timerwindow") == std::string::npos) {
-      obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    if (!g_primary32 && parent == 0 &&
+        (obj->class_name == "tvpmainwindow" ||
+         (w >= 160 && h >= 120 &&
+          obj->class_name.find("application") == std::string::npos &&
+          obj->class_name.find("queuewindow") == std::string::npos &&
+          obj->class_name.find("timerwindow") == std::string::npos))) {
+      int init_w = std::max(w, 1280), init_h = std::max(h, 720);
+      obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
       g_primary32 = obj;
       URN_INFO("user32", "CreateWindowExW(32) class='%s' title='%s' %dx%d hwnd=0x%x (SDL=%p)",
                obj->class_name.c_str(), obj->title.c_str(), w, h, obj->hwnd, static_cast<void*>(obj->sdl_win));
@@ -311,6 +315,11 @@ uint32_t u32_32_PostQuitMessage(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_32_PeekMessageW(const uint32_t* a, cpu::Guest32Regs*) {
   pump_sdl32_events();
   std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  if (g_msgq32.empty() && g_primary32 && g_primary32->visible && g_primary32->needs_paint) {
+    g_primary32->needs_paint = false;
+    g_msgq32.push_back(MSG32{g_primary32->hwnd, 0x000F /*WM_PAINT*/, 0, 0,
+                             static_cast<uint32_t>(SDL_GetTicks()), g_mouse_x32, g_mouse_y32});
+  }
   if (g_msgq32.empty()) return 0;
   if (a[0]) std::memcpy(p32(a[0]), &g_msgq32.front(), sizeof(MSG32));
   if (a[4] & 1u) g_msgq32.pop_front();
@@ -336,13 +345,27 @@ uint32_t u32_32_DispatchMessageW(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 uint32_t u32_32_ShowWindow(const uint32_t* a, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
-  if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end()) {
-    it->second->visible = (a[1] != 0);
-    if (it->second->sdl_win) {
-      if (a[1] != 0) SDL_ShowWindow(it->second->sdl_win);
-      else SDL_HideWindow(it->second->sdl_win);
+  bool becoming_visible = false;
+  int32_t w = 1280, h = 720;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+    if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end()) {
+      bool was = it->second->visible;
+      it->second->visible = (a[1] != 0);
+      becoming_visible = (!was && it->second->visible);
+      w = it->second->width;
+      h = it->second->height;
+      if (it->second->visible) it->second->needs_paint = true;
+      if (it->second->sdl_win) {
+        if (a[1] != 0) SDL_ShowWindow(it->second->sdl_win);
+        else SDL_HideWindow(it->second->sdl_win);
+      }
     }
+  }
+  if (becoming_visible) {
+    dispatch_wndproc32(a[0], 0x0018 /*WM_SHOWWINDOW*/, 1, 0);
+    dispatch_wndproc32(a[0], 0x0005 /*WM_SIZE*/, 0,
+                       (static_cast<uint32_t>(w) & 0xFFFFu) | ((static_cast<uint32_t>(h) & 0xFFFFu) << 16));
   }
   return 1;
 }
@@ -439,6 +462,15 @@ uint32_t u32_32_GetCursorPos(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 1;
 }
+uint32_t u32_32_SetCursorPos(const uint32_t* a, cpu::Guest32Regs*) {
+  g_mouse_x32 = static_cast<int32_t>(a[0]);
+  g_mouse_y32 = static_cast<int32_t>(a[1]);
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  if (g_primary32 && g_primary32->sdl_win) {
+    SDL_WarpMouseInWindow(g_primary32->sdl_win, static_cast<float>(g_mouse_x32), static_cast<float>(g_mouse_y32));
+  }
+  return 1;
+}
 uint32_t u32_32_ScreenToClient(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_ClientToScreen(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_GetDC(const uint32_t*, cpu::Guest32Regs*) { return 0x00DC0001u; }
@@ -460,9 +492,100 @@ uint32_t u32_32_GetDesktopWindow(const uint32_t*, cpu::Guest32Regs*) { return 0x
 uint32_t u32_32_GetActiveWindow(const uint32_t*, cpu::Guest32Regs*) { return g_primary32 ? g_primary32->hwnd : 0; }
 uint32_t u32_32_GetFocus(const uint32_t*, cpu::Guest32Regs*) { return g_primary32 ? g_primary32->hwnd : 0; }
 uint32_t u32_32_SetFocus(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
-uint32_t u32_32_UpdateWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t u32_32_InvalidateRect(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_SetRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* r = static_cast<RECT32*>(p32(a[0]));
+  if (!r) return 0;
+  r->left = static_cast<int32_t>(a[1]); r->top = static_cast<int32_t>(a[2]);
+  r->right = static_cast<int32_t>(a[3]); r->bottom = static_cast<int32_t>(a[4]);
+  return 1;
+}
+uint32_t u32_32_OffsetRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* r = static_cast<RECT32*>(p32(a[0]));
+  if (!r) return 0;
+  int32_t dx = static_cast<int32_t>(a[1]), dy = static_cast<int32_t>(a[2]);
+  r->left += dx; r->right += dx; r->top += dy; r->bottom += dy;
+  return 1;
+}
+uint32_t u32_32_InflateRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* r = static_cast<RECT32*>(p32(a[0]));
+  if (!r) return 0;
+  int32_t dx = static_cast<int32_t>(a[1]), dy = static_cast<int32_t>(a[2]);
+  r->left -= dx; r->right += dx; r->top -= dy; r->bottom += dy;
+  return 1;
+}
+uint32_t u32_32_IntersectRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* dst = static_cast<RECT32*>(p32(a[0]));
+  const auto* s1 = static_cast<const RECT32*>(p32(a[1]));
+  const auto* s2 = static_cast<const RECT32*>(p32(a[2]));
+  if (!dst || !s1 || !s2) return 0;
+  dst->left   = std::max(s1->left, s2->left);
+  dst->top    = std::max(s1->top, s2->top);
+  dst->right  = std::min(s1->right, s2->right);
+  dst->bottom = std::min(s1->bottom, s2->bottom);
+  if (dst->left >= dst->right || dst->top >= dst->bottom) {
+    *dst = RECT32{0, 0, 0, 0};
+    return 0;
+  }
+  return 1;
+}
+uint32_t u32_32_UnionRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* dst = static_cast<RECT32*>(p32(a[0]));
+  const auto* s1 = static_cast<const RECT32*>(p32(a[1]));
+  const auto* s2 = static_cast<const RECT32*>(p32(a[2]));
+  if (!dst || !s1 || !s2) return 0;
+  dst->left   = std::min(s1->left, s2->left);
+  dst->top    = std::min(s1->top, s2->top);
+  dst->right  = std::max(s1->right, s2->right);
+  dst->bottom = std::max(s1->bottom, s2->bottom);
+  return (dst->left < dst->right && dst->top < dst->bottom) ? 1u : 0u;
+}
+uint32_t u32_32_IsRectEmpty(const uint32_t* a, cpu::Guest32Regs*) {
+  const auto* r = static_cast<const RECT32*>(p32(a[0]));
+  return (!r || r->left >= r->right || r->top >= r->bottom) ? 1u : 0u;
+}
+uint32_t u32_32_EqualRect(const uint32_t* a, cpu::Guest32Regs*) {
+  const auto* r1 = static_cast<const RECT32*>(p32(a[0]));
+  const auto* r2 = static_cast<const RECT32*>(p32(a[1]));
+  if (!r1 || !r2) return 0;
+  return (r1->left == r2->left && r1->top == r2->top &&
+          r1->right == r2->right && r1->bottom == r2->bottom) ? 1u : 0u;
+}
+uint32_t u32_32_CopyRect(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  std::memcpy(p32(a[0]), p32(a[1]), sizeof(RECT32));
+  return 1;
+}
+uint32_t u32_32_PtInRect(const uint32_t* a, cpu::Guest32Regs*) {
+  const auto* r = static_cast<const RECT32*>(p32(a[0]));
+  if (!r) return 0;
+  int32_t x = static_cast<int32_t>(a[1]), y = static_cast<int32_t>(a[2]);
+  return (x >= r->left && x < r->right && y >= r->top && y < r->bottom) ? 1u : 0u;
+}
+
+uint32_t u32_32_UpdateWindow(const uint32_t* a, cpu::Guest32Regs*) {
+  bool do_paint = false;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+    if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end() && it->second->needs_paint) {
+      it->second->needs_paint = false;
+      do_paint = true;
+    }
+  }
+  if (do_paint) dispatch_wndproc32(a[0], 0x000F /*WM_PAINT*/, 0, 0);
+  return 1;
+}
+uint32_t u32_32_InvalidateRect(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end()) {
+    it->second->needs_paint = true;
+  }
+  return 1;
+}
+uint32_t u32_32_RedrawWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_AdjustWindowRect(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_AdjustWindowRectEx(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_GetClassLongW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t u32_32_SetClassLongW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_GetDoubleClickTime(const uint32_t*, cpu::Guest32Regs*) { return 500; }
 uint32_t u32_32_SetTimer(const uint32_t* a, cpu::Guest32Regs*) { return a[1] ? a[1] : 1; }
 uint32_t u32_32_KillTimer(const uint32_t*, cpu::Guest32Regs*) { return 1; }
@@ -503,6 +626,8 @@ uint32_t u32_32_LoadStringW(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 uint32_t u32_32_LoadAcceleratorsW(const uint32_t*, cpu::Guest32Regs*) { return 0x00003010u; }
+uint32_t u32_32_CreateAcceleratorTableW(const uint32_t*, cpu::Guest32Regs*) { return 0x00003011u; }
+uint32_t u32_32_DestroyAcceleratorTable(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_TranslateAcceleratorW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_LoadImageW(const uint32_t*, cpu::Guest32Regs*) { return 0x00003003u; }
 uint32_t u32_32_MonitorFromWindow(const uint32_t*, cpu::Guest32Regs*) { return 0x00010001u; }
@@ -606,6 +731,12 @@ uint32_t u32_32_GetMenu(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_SetMenu(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_DestroyMenu(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_EnableWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_IsWindowEnabled(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_GetCapture(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t u32_32_BringWindowToTop(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_SetActiveWindow(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
+uint32_t u32_32_WindowFromPoint(const uint32_t*, cpu::Guest32Regs*) { return g_primary32 ? g_primary32->hwnd : 0; }
+uint32_t u32_32_MapWindowPoints(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_SetForegroundWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_GetClassInfoExW(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_u32_32_mtx);
@@ -757,6 +888,19 @@ uint32_t u32_32_GetParent(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_GetWindow(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_GetLastActivePopup(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
 
+uint32_t u32_32_ImmRet0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t u32_32_ImmRet1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+
+uint32_t u32_32_WaitMessage(const uint32_t*, cpu::Guest32Regs*) {
+  pump_sdl32_events();
+  {
+    std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+    if (!g_msgq32.empty()) return 1;
+  }
+  SDL_WaitEventTimeout(nullptr, 16);
+  return 1;
+}
+
 uint32_t u32_32_MsgWaitForMultipleObjects(const uint32_t* a, cpu::Guest32Regs*) {
   pump_sdl32_events();
   if (!g_msgq32.empty()) return a[0];
@@ -765,6 +909,11 @@ uint32_t u32_32_MsgWaitForMultipleObjects(const uint32_t* a, cpu::Guest32Regs*) 
 }
 
 } // namespace
+
+void* get_primary_sdl_window32() {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  return g_primary32 ? g_primary32->sdl_win : nullptr;
+}
 
 void register_wow32_user32() {
   reg32_custom("user32.dll", "RegisterClassExW",    1, u32_32_RegisterClassExW);
@@ -821,6 +970,7 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "GetAsyncKeyState",    1, u32_32_GetKeyState);
   reg32_custom("user32.dll", "GetKeyboardState",    1, u32_32_GetKeyboardState);
   reg32_custom("user32.dll", "GetCursorPos",        1, u32_32_GetCursorPos);
+  reg32_custom("user32.dll", "SetCursorPos",        2, u32_32_SetCursorPos);
   reg32_custom("user32.dll", "ScreenToClient",      2, u32_32_ScreenToClient);
   reg32_custom("user32.dll", "ClientToScreen",      2, u32_32_ClientToScreen);
   reg32_custom("user32.dll", "GetDC",               1, u32_32_GetDC);
@@ -837,17 +987,38 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "GetFocus",            0, u32_32_GetFocus);
   reg32_custom("user32.dll", "SetFocus",            1, u32_32_SetFocus);
   reg32_custom("user32.dll", "UpdateWindow",        1, u32_32_UpdateWindow);
+  reg32_custom("user32.dll", "SetRect",             5, u32_32_SetRect);
+  reg32_custom("user32.dll", "OffsetRect",          3, u32_32_OffsetRect);
+  reg32_custom("user32.dll", "InflateRect",         3, u32_32_InflateRect);
+  reg32_custom("user32.dll", "IntersectRect",       3, u32_32_IntersectRect);
+  reg32_custom("user32.dll", "UnionRect",           3, u32_32_UnionRect);
+  reg32_custom("user32.dll", "IsRectEmpty",         1, u32_32_IsRectEmpty);
+  reg32_custom("user32.dll", "EqualRect",           2, u32_32_EqualRect);
+  reg32_custom("user32.dll", "CopyRect",            2, u32_32_CopyRect);
+  reg32_custom("user32.dll", "PtInRect",            3, u32_32_PtInRect);
   reg32_custom("user32.dll", "InvalidateRect",      3, u32_32_InvalidateRect);
+  reg32_custom("user32.dll", "RedrawWindow",        4, u32_32_RedrawWindow);
+  reg32_custom("user32.dll", "AdjustWindowRect",    3, u32_32_AdjustWindowRect);
   reg32_custom("user32.dll", "AdjustWindowRectEx",  4, u32_32_AdjustWindowRectEx);
+  reg32_custom("user32.dll", "GetClassLongW",       2, u32_32_GetClassLongW);
+  reg32_custom("user32.dll", "SetClassLongW",       3, u32_32_SetClassLongW);
   reg32_custom("user32.dll", "GetDoubleClickTime",  0, u32_32_GetDoubleClickTime);
   reg32_custom("user32.dll", "SetTimer",            4, u32_32_SetTimer);
   reg32_custom("user32.dll", "KillTimer",           2, u32_32_KillTimer);
   reg32_custom("user32.dll", "LoadStringW",         4, u32_32_LoadStringW);
   reg32_custom("user32.dll", "LoadAcceleratorsW",   2, u32_32_LoadAcceleratorsW);
+  reg32_custom("user32.dll", "CreateAcceleratorTableW", 2, u32_32_CreateAcceleratorTableW);
+  reg32_custom("user32.dll", "DestroyAcceleratorTable", 1, u32_32_DestroyAcceleratorTable);
   reg32_custom("user32.dll", "TranslateAcceleratorW",3, u32_32_TranslateAcceleratorW);
   reg32_custom("user32.dll", "LoadImageW",          6, u32_32_LoadImageW);
   reg32_custom("user32.dll", "MonitorFromWindow",   2, u32_32_MonitorFromWindow);
+  reg32_custom("user32.dll", "MonitorFromRect",     2, u32_32_MonitorFromWindow);
+  reg32_custom("user32.dll", "MonitorFromPoint",    3, u32_32_MonitorFromWindow);
   reg32_custom("user32.dll", "GetMonitorInfoW",     2, u32_32_GetMonitorInfoW);
+  reg32_fwd("dwmapi.dll",    "DwmIsCompositionEnabled", 1);
+  reg32_fwd("dwmapi.dll",    "DwmFlush",            0);
+  reg32_fwd("dwmapi.dll",    "DwmGetWindowAttribute", 4);
+  reg32_fwd("dwmapi.dll",    "DwmSetWindowAttribute", 4);
   reg32_custom("user32.dll", "EnumDisplayMonitors", 4, u32_32_EnumDisplayMonitors);
   reg32_custom("user32.dll", "SystemParametersInfoW",4, u32_32_SystemParametersInfoW);
   reg32_custom("user32.dll", "MoveWindow",          6, u32_32_MoveWindow);
@@ -869,15 +1040,35 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "SetMenu",             2, u32_32_SetMenu);
   reg32_custom("user32.dll", "DestroyMenu",         1, u32_32_DestroyMenu);
   reg32_custom("user32.dll", "EnableWindow",        2, u32_32_EnableWindow);
+  reg32_custom("user32.dll", "IsWindowEnabled",     1, u32_32_IsWindowEnabled);
+  reg32_custom("user32.dll", "GetCapture",          0, u32_32_GetCapture);
+  reg32_custom("user32.dll", "BringWindowToTop",    1, u32_32_BringWindowToTop);
+  reg32_custom("user32.dll", "SetActiveWindow",     1, u32_32_SetActiveWindow);
+  reg32_custom("user32.dll", "WindowFromPoint",     2, u32_32_WindowFromPoint);
+  reg32_custom("user32.dll", "MapWindowPoints",     4, u32_32_MapWindowPoints);
+  reg32_custom("user32.dll", "GetWindowDC",         1, u32_32_GetDC);
   reg32_custom("user32.dll", "SetForegroundWindow", 1, u32_32_SetForegroundWindow);
+  reg32_fwd("user32.dll",    "TrackMouseEvent",     1);
   reg32_custom("user32.dll", "MsgWaitForMultipleObjects", 5, u32_32_MsgWaitForMultipleObjects);
+  reg32_custom("user32.dll", "WaitMessage",         0, u32_32_WaitMessage);
   reg32_fwd("user32.dll",    "MapVirtualKeyW",      2);
+  reg32_fwd("user32.dll",    "MapVirtualKeyExW",    3);
+  reg32_fwd("user32.dll",    "GetKeyboardLayout",   1);
+  reg32_fwd("user32.dll",    "ToUnicodeEx",         7);
+  reg32_fwd("user32.dll",    "ToUnicode",           6);
+  reg32_fwd("user32.dll",    "ToAscii",             5);
   reg32_fwd("imm32.dll",     "ImmGetContext",       1);
   reg32_fwd("imm32.dll",     "ImmReleaseContext",   2);
   reg32_fwd("imm32.dll",     "ImmAssociateContext", 2);
   reg32_fwd("imm32.dll",     "ImmSetOpenStatus",    2);
   reg32_fwd("imm32.dll",     "ImmGetOpenStatus",    1);
   reg32_fwd("imm32.dll",     "ImmSetCompositionWindow", 2);
+  reg32_custom("imm32.dll",  "ImmAssociateContextEx",   3, u32_32_ImmRet1);
+  reg32_custom("imm32.dll",  "ImmGetConversionStatus",  3, u32_32_ImmRet0);
+  reg32_custom("imm32.dll",  "ImmSetConversionStatus",  3, u32_32_ImmRet1);
+  reg32_custom("imm32.dll",  "ImmSetCompositionFontW",  2, u32_32_ImmRet1);
+  reg32_custom("imm32.dll",  "ImmGetCompositionStringW",4, u32_32_ImmRet0);
+  reg32_custom("imm32.dll",  "ImmIsIME",                1, u32_32_ImmRet0);
 }
 
 } // namespace urn::win32

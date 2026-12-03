@@ -2,6 +2,7 @@
 #include "win32/lowmem32.hpp"
 #include "win32/wow32_bridge.hpp"
 #include "cpu/win32_ctx.hpp"
+#include "cpu/win32_thunk.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -464,10 +465,17 @@ void Runtime::init_thread_static_tls(cpu::Win64TEB* teb) {
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   if (!teb || !teb->ThreadLocalStoragePointer) return;
 
+  auto* teb32 = is_32bit_process_ ? cpu::current_teb32() : nullptr;
+  uint32_t* tls32_arr = (teb32 && teb32->ThreadLocalStoragePointer)
+      ? reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(teb32->ThreadLocalStoragePointer))
+      : nullptr;
+
   for (const auto& m : modules_) {
     if (!m->tls.present) continue;
     uint32_t slot = m->tls.slot_index;
-    if (slot >= 256 || teb->ThreadLocalStoragePointer[slot] != nullptr) continue;
+    if (slot >= 256) continue;
+    if (!is_32bit_process_ && teb->ThreadLocalStoragePointer[slot] != nullptr) continue;
+    if (is_32bit_process_ && tls32_arr && tls32_arr[slot] != 0) continue;
 
     size_t raw_sz = 0;
     if (m->tls.raw_data_end_va > m->tls.raw_data_start_va) {
@@ -476,11 +484,16 @@ void Runtime::init_thread_static_tls(cpu::Win64TEB* teb) {
     size_t total_sz = raw_sz + m->tls.zero_fill_size;
     if (total_sz == 0) total_sz = 16;
 
-    uint8_t* block = new uint8_t[total_sz]();
+    uint8_t* block = is_32bit_process_
+        ? static_cast<uint8_t*>(low32_calloc(1, total_sz))
+        : new uint8_t[total_sz]();
     if (raw_sz > 0 && m->tls.raw_data_start_va != 0) {
       std::memcpy(block, reinterpret_cast<const void*>(m->tls.raw_data_start_va), raw_sz);
     }
     teb->ThreadLocalStoragePointer[slot] = block;
+    if (tls32_arr) {
+      tls32_arr[slot] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(block));
+    }
   }
 }
 
@@ -494,6 +507,22 @@ void Runtime::notify_thread_attach() {
     }
   }
   for (pe::LoadedModule* mod : mods) {
+    if (!mod->is_64bit) {
+      if (!cpu::current_teb32()) continue;
+      uint32_t b32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mod->base));
+      if (mod->tls.present && mod->tls.callbacks_va != 0) {
+        auto* cbs = reinterpret_cast<uint32_t*>(mod->tls.callbacks_va);
+        for (size_t i = 0; cbs[i] != 0 && i < 64; ++i) {
+          uint32_t args[3] = {b32, kDllThreadAttach, 0};
+          cpu::call_guest32(cbs[i], args, 3);
+        }
+      }
+      if (mod->is_dll && !mod->disable_thread_calls && mod->entry_rva != 0) {
+        uint32_t args[3] = {b32, kDllThreadAttach, 0};
+        cpu::call_guest32(b32 + mod->entry_rva, args, 3);
+      }
+      continue;
+    }
     if (mod->tls.present && mod->tls.callbacks_va != 0) {
       auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
       for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
@@ -518,6 +547,22 @@ void Runtime::notify_thread_detach() {
   }
   for (auto it = mods.rbegin(); it != mods.rend(); ++it) {
     pe::LoadedModule* mod = *it;
+    if (!mod->is_64bit) {
+      if (!cpu::current_teb32()) continue;
+      uint32_t b32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mod->base));
+      if (mod->tls.present && mod->tls.callbacks_va != 0) {
+        auto* cbs = reinterpret_cast<uint32_t*>(mod->tls.callbacks_va);
+        for (size_t i = 0; cbs[i] != 0 && i < 64; ++i) {
+          uint32_t args[3] = {b32, kDllThreadDetach, 0};
+          cpu::call_guest32(cbs[i], args, 3);
+        }
+      }
+      if (mod->is_dll && !mod->disable_thread_calls && mod->entry_rva != 0) {
+        uint32_t args[3] = {b32, kDllThreadDetach, 0};
+        cpu::call_guest32(b32 + mod->entry_rva, args, 3);
+      }
+      continue;
+    }
     if (mod->tls.present && mod->tls.callbacks_va != 0) {
       auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
       for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
