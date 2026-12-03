@@ -1,3 +1,4 @@
+#include "cpu/exec_backend.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
@@ -446,8 +447,7 @@ URN_MS_ABI void seh_RtlRestoreContext(FullWin64Context* ctx, EXCEPTION_RECORD*) 
 #if defined(URN_HOST_X86_64)
   urn_seh_restore_context_asm(ctx);
 #else
-  (void)ctx;
-  std::abort();
+  backend().restore_guest64_seh_context(ctx);
 #endif
 }
 
@@ -512,8 +512,12 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
       dc.HandlerData      = handler_data;
       dc.HistoryTable     = history_table;
 
-      DWORD disp = reinterpret_cast<LanguageHandlerFn>(handler)(
-          exc_rec, reinterpret_cast<void*>(est_frame), &cur_ctx, &dc);
+      DWORD disp = static_cast<DWORD>(backend().call_guest64(
+          reinterpret_cast<uint64_t>(handler),
+          reinterpret_cast<uint64_t>(exc_rec),
+          est_frame,
+          reinterpret_cast<uint64_t>(&cur_ctx),
+          reinterpret_cast<uint64_t>(&dc)));
       if (disp == 3 /*ExceptionCollidedUnwind*/) {
         cur_ctx = *dc.ContextRecord;
         continue;
@@ -523,14 +527,11 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
 
     if (at_target) {
       if (exc_rec && exc_rec->ExceptionCode == 0x80000029u && exc_rec->NumberParameters >= 1) {
-        // STATUS_UNWIND_CONSOLIDATE: MSVC __CxxFrameHandler4 catch-block consolidation callback!
-        // Push the target guest frame onto the bridge chain so any re-throw (`throw;`) inside the
-        // catch block can unwind cleanly across this host frame back into the outer guest frames.
-        using ConsolidateFn = uint64_t (URN_MS_ABI *)(EXCEPTION_RECORD*);
-        auto cb = reinterpret_cast<ConsolidateFn>(exc_rec->ExceptionInformation[0]);
         SehBridgeFrame cons_frame{cur_ctx, bridge_cursor};
         t_bridge_head = &cons_frame;
-        uint64_t cont_ip = cb(exc_rec);
+        uint64_t cont_ip = backend().call_guest64(
+            static_cast<uint64_t>(exc_rec->ExceptionInformation[0]),
+            reinterpret_cast<uint64_t>(exc_rec));
         t_bridge_head = bridge_cursor;
         cur_ctx.Rip = cont_ip;
         URN_TRACE("seh", "STATUS_UNWIND_CONSOLIDATE -> cont_ip=%s",
@@ -613,8 +614,12 @@ extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD 
       dc.LanguageHandler  = handler;
       dc.HandlerData      = handler_data;
 
-      DWORD disp = reinterpret_cast<LanguageHandlerFn>(handler)(
-          &rec, reinterpret_cast<void*>(est_frame), &walk, &dc);
+      DWORD disp = static_cast<DWORD>(backend().call_guest64(
+          reinterpret_cast<uint64_t>(handler),
+          reinterpret_cast<uint64_t>(&rec),
+          est_frame,
+          reinterpret_cast<uint64_t>(&walk),
+          reinterpret_cast<uint64_t>(&dc)));
       if (disp == 0 /*ExceptionContinueExecution*/) {
         URN_INFO("seh", "Handler returned ExceptionContinueExecution at %s!",
                  win32::Runtime::instance().format_guest_address(walk.Rip).c_str());
@@ -702,11 +707,33 @@ void dump_guest_stack_trace(const char* label, uint64_t start_rip, uint64_t star
   }
 }
 
+#if !defined(URN_HOST_X86_64)
+namespace {
+URN_MS_ABI void seh_arm64_RaiseException(DWORD code, DWORD flags, DWORD argc, const ULONG_PTR* args) {
+  FullWin64Context ctx{};
+  backend().capture_guest64_seh_context(&ctx);
+  urn_seh_raise_exception_dispatch(code, flags, argc, args, &ctx);
+}
+
+URN_MS_ABI void seh_arm64_RtlUnwindEx(void* target_frame, void* target_ip,
+                                      EXCEPTION_RECORD* exc_rec, void* return_value,
+                                      FullWin64Context* out_ctx, void* history_table) {
+  FullWin64Context start_ctx{};
+  backend().capture_guest64_seh_context(&start_ctx);
+  urn_seh_unwind_ex_dispatch(target_frame, target_ip, exc_rec, return_value, out_ctx, history_table, &start_ctx);
+}
+} // namespace
+#endif
+
 void register_seh_apis(win32::Runtime& rt) {
 #if defined(URN_HOST_X86_64)
   rt.register_api("kernel32.dll", "RaiseException",    reinterpret_cast<void*>(&urn_seh_raise_exception_asm));
   rt.register_api("kernel32.dll", "RtlUnwindEx",       reinterpret_cast<void*>(&urn_seh_unwind_ex_asm));
   rt.register_api("ntdll.dll",    "RtlUnwindEx",       reinterpret_cast<void*>(&urn_seh_unwind_ex_asm));
+#else
+  rt.register_api("kernel32.dll", "RaiseException",    &seh_arm64_RaiseException);
+  rt.register_api("kernel32.dll", "RtlUnwindEx",       &seh_arm64_RtlUnwindEx);
+  rt.register_api("ntdll.dll",    "RtlUnwindEx",       &seh_arm64_RtlUnwindEx);
 #endif
   rt.register_api("kernel32.dll", "RtlVirtualUnwind",  &seh_RtlVirtualUnwind);
   rt.register_api("kernel32.dll", "RtlRestoreContext", &seh_RtlRestoreContext);

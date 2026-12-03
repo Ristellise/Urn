@@ -16,6 +16,7 @@
 #include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/ArchHelpers/Arm64.h>
 
+#include <csetjmp>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -332,6 +333,74 @@ public:
     return host_pc;
   }
 
+  bool capture_guest64_seh_context(void* ctx_bytes) override {
+    if (!t_fex_thread_ || !ctx_bytes) return false;
+    auto& st = t_fex_thread_->CurrentFrame->State;
+    auto* c = static_cast<uint8_t*>(ctx_bytes);
+    std::memset(c, 0, 1232);
+    uint32_t flags = 0x0010000Fu; // CONTEXT_AMD64 | CONTROL | INTEGER | FLOATING_POINT
+    std::memcpy(c + 0x30, &flags, 4);
+    // Win64 CONTEXT offsets: Rax@0x78, Rcx@0x80, Rdx@0x88, Rbx@0x90, Rsp@0x98, Rbp@0xA0,
+    // Rsi@0xA8, Rdi@0xB0, R8@0xB8..R15@0xF0, Rip@0xF8, Xmm0@0x1A0..Xmm15@0x290
+    // When guest called RaiseException/RtlUnwindEx, the return RIP is at [RSP] and caller RSP is RSP+8!
+    uint64_t guest_rsp = st.gregs[FEXCore::X86State::REG_RSP];
+    uint64_t caller_rip = *reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(guest_rsp));
+    uint64_t caller_rsp = guest_rsp + 8;
+    auto wr64 = [&](size_t off, uint64_t v) { std::memcpy(c + off, &v, 8); };
+    wr64(0x78, st.gregs[FEXCore::X86State::REG_RAX]);
+    wr64(0x80, st.gregs[FEXCore::X86State::REG_R10]); // original RCX saved in R10 by 11-byte thunk
+    wr64(0x88, st.gregs[FEXCore::X86State::REG_RDX]);
+    wr64(0x90, st.gregs[FEXCore::X86State::REG_RBX]);
+    wr64(0x98, caller_rsp);
+    wr64(0xA0, st.gregs[FEXCore::X86State::REG_RBP]);
+    wr64(0xA8, st.gregs[FEXCore::X86State::REG_RSI]);
+    wr64(0xB0, st.gregs[FEXCore::X86State::REG_RDI]);
+    wr64(0xB8, st.gregs[FEXCore::X86State::REG_R8]);
+    wr64(0xC0, st.gregs[FEXCore::X86State::REG_R9]);
+    wr64(0xC8, st.gregs[FEXCore::X86State::REG_R10]);
+    wr64(0xD0, st.gregs[FEXCore::X86State::REG_R11]);
+    wr64(0xD8, st.gregs[FEXCore::X86State::REG_R12]);
+    wr64(0xE0, st.gregs[FEXCore::X86State::REG_R13]);
+    wr64(0xE8, st.gregs[FEXCore::X86State::REG_R14]);
+    wr64(0xF0, st.gregs[FEXCore::X86State::REG_R15]);
+    wr64(0xF8, caller_rip);
+    for (int i = 0; i < 16; ++i) {
+      std::memcpy(c + 0x1A0 + i * 16, st.xmm.sse.data[i], 16);
+    }
+    return true;
+  }
+
+  [[noreturn]] void restore_guest64_seh_context(const void* ctx_bytes) override {
+    if (!t_fex_thread_ || !t_seh_jmp_active_ || !ctx_bytes) std::abort();
+    auto& st = t_fex_thread_->CurrentFrame->State;
+    const auto* c = static_cast<const uint8_t*>(ctx_bytes);
+    auto rd64 = [&](size_t off) -> uint64_t { uint64_t v = 0; std::memcpy(&v, c + off, 8); return v; };
+    st.gregs[FEXCore::X86State::REG_RAX] = rd64(0x78);
+    st.gregs[FEXCore::X86State::REG_RCX] = rd64(0x80);
+    st.gregs[FEXCore::X86State::REG_RDX] = rd64(0x88);
+    st.gregs[FEXCore::X86State::REG_RBX] = rd64(0x90);
+    st.gregs[FEXCore::X86State::REG_RSP] = rd64(0x98);
+    st.gregs[FEXCore::X86State::REG_RBP] = rd64(0xA0);
+    st.gregs[FEXCore::X86State::REG_RSI] = rd64(0xA8);
+    st.gregs[FEXCore::X86State::REG_RDI] = rd64(0xB0);
+    st.gregs[FEXCore::X86State::REG_R8]  = rd64(0xB8);
+    st.gregs[FEXCore::X86State::REG_R9]  = rd64(0xC0);
+    st.gregs[FEXCore::X86State::REG_R10] = rd64(0xC8);
+    st.gregs[FEXCore::X86State::REG_R11] = rd64(0xD0);
+    st.gregs[FEXCore::X86State::REG_R12] = rd64(0xD8);
+    st.gregs[FEXCore::X86State::REG_R13] = rd64(0xE0);
+    st.gregs[FEXCore::X86State::REG_R14] = rd64(0xE8);
+    st.gregs[FEXCore::X86State::REG_R15] = rd64(0xF0);
+    st.rip = rd64(0xF8);
+    for (int i = 0; i < 16; ++i) {
+      std::memcpy(st.xmm.sse.data[i], c + 0x1A0 + i * 16, 16);
+    }
+    // Restore FEX frame refcount & callret_sp to the outer SEH entry point and longjmp back!
+    t_fex_thread_->CurrentFrame->SignalHandlerRefCounter = t_seh_saved_refcount_;
+    st.callret_sp = t_seh_saved_callret_sp_;
+    std::longjmp(t_seh_jmp_, 1);
+  }
+
   void dispatch_syscall(FEXCore::Core::CpuStateFrame* Frame) {
     auto& st = Frame->State;
     uint32_t id = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
@@ -361,7 +430,21 @@ public:
         in.stack = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(st.gregs[FEXCore::X86State::REG_RSP] + 40ULL));
 
         Win64CallRet out{};
+        // Arm outer SEH longjmp target (only outermost thunk call arms it so nested handlers unwind cleanly!)
+        bool armed_here = false;
+        if (!t_seh_jmp_active_) {
+          t_seh_saved_refcount_   = Frame->SignalHandlerRefCounter;
+          t_seh_saved_callret_sp_ = st.callret_sp;
+          t_seh_jmp_active_       = true;
+          armed_here              = true;
+          if (setjmp(t_seh_jmp_) != 0) {
+            // Returned via restore_guest64_seh_context() -> Frame->State already holds target catch RIP/regs!
+            t_seh_jmp_active_ = false;
+            return;
+          }
+        }
         ent.marshaler(ent.host_fn, in, out);
+        if (armed_here) t_seh_jmp_active_ = false;
         st.gregs[FEXCore::X86State::REG_RAX] = out.rax;
         if (out.returns_float) st.xmm.sse.data[0][0] = out.xmm0;
       }
@@ -488,12 +571,20 @@ private:
   static thread_local FEXCore::Core::InternalThreadState* t_fex_thread_;
   static thread_local uint64_t t_guest_stack_base_;
   static thread_local size_t   t_guest_stack_size_;
+  static thread_local jmp_buf  t_seh_jmp_;
+  static thread_local bool     t_seh_jmp_active_;
+  static thread_local uint32_t t_seh_saved_refcount_;
+  static thread_local uint64_t t_seh_saved_callret_sp_;
 };
 
 FexArm64Backend* FexArm64Backend::g_active_backend_ = nullptr;
 thread_local FEXCore::Core::InternalThreadState* FexArm64Backend::t_fex_thread_ = nullptr;
 thread_local uint64_t FexArm64Backend::t_guest_stack_base_ = 0;
 thread_local size_t   FexArm64Backend::t_guest_stack_size_ = 0;
+thread_local jmp_buf  FexArm64Backend::t_seh_jmp_{};
+thread_local bool     FexArm64Backend::t_seh_jmp_active_ = false;
+thread_local uint32_t FexArm64Backend::t_seh_saved_refcount_ = 0;
+thread_local uint64_t FexArm64Backend::t_seh_saved_callret_sp_ = 0;
 
 void UrnFexSyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
   owner_->dispatch_syscall(Frame);

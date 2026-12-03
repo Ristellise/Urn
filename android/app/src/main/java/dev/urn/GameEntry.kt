@@ -1,6 +1,8 @@
 package dev.urn
 
 import android.content.Context
+import android.os.Build
+import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -53,9 +55,38 @@ object SettingsStore {
 object GameLibraryStore {
     private fun libraryFile(context: Context): File = File(context.filesDir, "library.json")
 
-    fun saveRoot(context: Context): File = File(context.filesDir, "saves").apply { mkdirs() }
+    fun gamesRoot(): File = File(Environment.getExternalStorageDirectory(), "UrnGames")
+
+    fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    // Store saves & crash logs inside /sdcard/UrnGames/_saves when storage access is granted
+    // so crash logs & saves are trivially accessible via any file manager or `adb pull`.
+    fun saveRoot(context: Context): File {
+        if (hasAllFilesAccess()) {
+            val ext = File(gamesRoot(), "_saves")
+            if (ext.isDirectory || ext.mkdirs()) return ext
+        }
+        return File(context.filesDir, "saves").apply { mkdirs() }
+    }
 
     fun iconsDir(context: Context): File = File(context.filesDir, "icons").apply { mkdirs() }
+
+    fun readLatestCrashAcrossAll(context: Context): String {
+        val roots = listOf(saveRoot(context), File(context.filesDir, "saves")).distinctBy { it.absolutePath }
+        val crashes = mutableListOf<File>()
+        for (root in roots) {
+            if (!root.isDirectory) continue
+            root.listFiles()?.forEach { gameDir ->
+                File(gameDir, "crashes").listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".txt")) crashes.add(f)
+                }
+            }
+        }
+        val latest = crashes.maxByOrNull { it.lastModified() }
+            ?: return "No crash logs recorded yet.\n\nLogs directory:\n${saveRoot(context).absolutePath}"
+        return "File: ${latest.absolutePath}\n\n" + latest.readText().takeLast(10000)
+    }
 
     fun load(context: Context): List<GameEntry> {
         val f = libraryFile(context)

@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <type_traits>
 #include <utility>
@@ -148,6 +149,11 @@ public:
 
   // Translates a faulting host PC back to the corresponding guest x86/x86_64 RIP (when emulated).
   virtual uint64_t restore_guest_rip(uint64_t host_pc) { return host_pc; }
+
+  // Captures / restores full Win64 guest CPU register context for SEH RaiseException / RtlUnwindEx / RtlRestoreContext.
+  // `ctx_bytes` points to a 1232-byte FullWin64Context (Windows CONTEXT struct).
+  virtual bool capture_guest64_seh_context(void* /*ctx_bytes*/) { return false; }
+  [[noreturn]] virtual void restore_guest64_seh_context(const void* /*ctx_bytes*/) { std::abort(); }
 };
 
 // Returns the active CPU execution backend singleton (NativeX86_64Backend on x86_64, FexArm64Backend on arm64).

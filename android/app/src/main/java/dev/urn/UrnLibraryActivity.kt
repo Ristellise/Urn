@@ -23,9 +23,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VideogameAsset
@@ -97,35 +99,27 @@ private fun treeUriToFilesystemPath(uri: Uri): String? {
 private fun UrnLibraryScreen() {
     val context = LocalContext.current
     var games by remember { mutableStateOf(GameLibraryStore.load(context)) }
-    var hasAllFiles by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
-        )
-    }
+    var hasAllFiles by remember { mutableStateOf(GameLibraryStore.hasAllFilesAccess()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showPathDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(SettingsStore.load(context)) }
-    var manualPath by remember { mutableStateOf("/sdcard/Games/") }
+    var manualPath by remember { mutableStateOf("${GameLibraryStore.gamesRoot().absolutePath}/") }
     var logDialogTitle by remember { mutableStateOf<String?>(null) }
     var logDialogText by remember { mutableStateOf("") }
 
-    fun addGameByPath(folderPath: String) {
+    fun scanFolderToEntry(folderPath: String): GameEntry? {
         val clean = folderPath.trimEnd('/')
-        if (!File(clean).isDirectory) {
-            statusMessage = "Folder not accessible: $clean"
-            return
-        }
-        val id = UUID.randomUUID().toString()
+        if (!File(clean).isDirectory) return null
+        val id = UUID.nameUUIDFromBytes(clean.toByteArray()).toString()
         val iconFile = File(GameLibraryStore.iconsDir(context), "$id.png")
         val raw = UrnNative.nativeScanGame(clean, iconFile.absolutePath)
-        val json = try { JSONObject(raw) } catch (_: Throwable) { null }
-        if (json == null || !json.optBoolean("ok", false)) {
+        val json = try { JSONObject(raw) } catch (_: Throwable) { null } ?: return null
+        if (!json.optBoolean("ok", false)) {
             iconFile.delete()
-            statusMessage = "Scan failed: ${json?.optString("error") ?: raw}"
-            return
+            return null
         }
-        val entry = GameEntry(
+        return GameEntry(
             id = id,
             folderPath = clean,
             productName = json.optString("product").ifBlank { File(clean).name },
@@ -136,6 +130,45 @@ private fun UrnLibraryScreen() {
             exeName = json.optString("exe"),
             iconPath = if (json.optBoolean("hasIcon", false) && iconFile.isFile) iconFile.absolutePath else null
         )
+    }
+
+    fun refreshUrnGamesFolder(showStatus: Boolean = true) {
+        if (!GameLibraryStore.hasAllFilesAccess()) return
+        val root = GameLibraryStore.gamesRoot()
+        if (!root.exists()) root.mkdirs()
+        val discovered = mutableListOf<GameEntry>()
+        root.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { sub ->
+            if (sub.isDirectory && !sub.name.startsWith("_") && !sub.name.startsWith(".")) {
+                scanFolderToEntry(sub.absolutePath)?.let { discovered.add(it) }
+            }
+        }
+        // Keep still-existing manual entries outside UrnGames, deduplicating by folderPath
+        val existingManual = games.filter { e ->
+            File(e.folderPath).isDirectory && discovered.none { it.folderPath == e.folderPath }
+        }
+        val merged = discovered + existingManual
+        games = merged
+        GameLibraryStore.save(context, merged)
+        if (showStatus) {
+            statusMessage = "Scanned ${root.absolutePath} · found ${discovered.size} game(s)"
+        }
+    }
+
+    LaunchedEffect(hasAllFiles) {
+        if (hasAllFiles) refreshUrnGamesFolder(showStatus = false)
+    }
+
+    fun addGameByPath(folderPath: String) {
+        val clean = folderPath.trimEnd('/')
+        if (!File(clean).isDirectory) {
+            statusMessage = "Folder not accessible: $clean"
+            return
+        }
+        val entry = scanFolderToEntry(clean)
+        if (entry == null) {
+            statusMessage = "No Windows game executable found in: $clean"
+            return
+        }
         val updated = listOf(entry) + games.filterNot { it.folderPath == entry.folderPath }
         games = updated
         GameLibraryStore.save(context, updated)
@@ -175,6 +208,15 @@ private fun UrnLibraryScreen() {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { refreshUrnGamesFolder(showStatus = true) }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh UrnGames")
+                    }
+                    IconButton(onClick = {
+                        logDialogTitle = "Latest Crash Log"
+                        logDialogText = GameLibraryStore.readLatestCrashAcrossAll(context)
+                    }) {
+                        Icon(Icons.Default.BugReport, contentDescription = "Crash Logs")
+                    }
                     IconButton(onClick = { showPathDialog = true }) {
                         Icon(Icons.Default.FolderOpen, contentDescription = "Add by path")
                     }
@@ -255,7 +297,7 @@ private fun UrnLibraryScreen() {
                         Text("No games added yet", fontSize = 18.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Tap \"Add Game\" and pick any Windows Unity or Visual Novel folder.",
+                            "Drop Windows game folders into /sdcard/UrnGames and tap Refresh, or tap \"Add Game\".",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
