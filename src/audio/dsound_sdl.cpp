@@ -6,10 +6,10 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace urn::win32 {
 
@@ -48,8 +48,7 @@ struct DSoundBufObj {
   int32_t volume_mb = 0; // hundredths of dB (0 = 100%, -10000 = silent)
   int32_t pan = 0;
   uint32_t freq = 44100;
-  uint32_t play_base_pos = 0;
-  std::chrono::steady_clock::time_point play_start{};
+  uint32_t play_cursor = 0;
 };
 
 struct DSoundObj {
@@ -64,24 +63,43 @@ SDL_AudioFormat wfx_to_sdl_fmt(const WAVEFORMATEX32& wfx) {
   return SDL_AUDIO_S16LE;
 }
 
-uint32_t compute_play_cursor_locked(DSoundBufObj* b) {
-  if (!b->playing || b->buf_bytes == 0) return b->play_base_pos % std::max<uint32_t>(1, b->buf_bytes);
-  auto now = std::chrono::steady_clock::now();
-  double sec = std::chrono::duration<double>(now - b->play_start).count();
-  uint32_t bps = b->wfx.nAvgBytesPerSec ? b->wfx.nAvgBytesPerSec : (b->freq * std::max<uint16_t>(1, b->wfx.nChannels) * 2u);
-  uint64_t adv = static_cast<uint64_t>(sec * static_cast<double>(bps));
-  uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
-  adv = (adv / align) * align;
-  if (b->looping) {
-    return static_cast<uint32_t>((b->play_base_pos + adv) % b->buf_bytes);
+// Real hardware-driven DirectSound DMA ring-buffer pull callback!
+// Pulls exact bytes from `b->ring` at `b->play_cursor`, advancing `play_cursor`
+// in lockstep with the real SDL3 playback device (zero gaps, zero pre-fill drops).
+void SDLCALL dsound_stream_callback(void* userdata, SDL_AudioStream* stream,
+                                    int additional_amount, int /*total_amount*/) {
+  auto* b = static_cast<DSoundBufObj*>(userdata);
+  if (!b || additional_amount <= 0) return;
+
+  std::vector<uint8_t> tmp(static_cast<size_t>(additional_amount), 0);
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    if (!b->playing || !b->ring || b->buf_bytes == 0) {
+      SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
+      return;
+    }
+
+    uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
+    uint32_t want = (static_cast<uint32_t>(additional_amount) / align) * align;
+    uint32_t copied = 0;
+    while (copied < want) {
+      uint32_t avail = b->buf_bytes - b->play_cursor;
+      uint32_t chunk = std::min(want - copied, avail);
+      std::memcpy(tmp.data() + copied, b->ring + b->play_cursor, chunk);
+      copied += chunk;
+      b->play_cursor += chunk;
+      if (b->play_cursor >= b->buf_bytes) {
+        if (b->looping) {
+          b->play_cursor = 0;
+        } else {
+          b->play_cursor = 0;
+          b->playing = false;
+          break;
+        }
+      }
+    }
   }
-  uint64_t pos = b->play_base_pos + adv;
-  if (pos >= b->buf_bytes) {
-    b->playing = false;
-    b->play_base_pos = 0;
-    return 0;
-  }
-  return static_cast<uint32_t>(pos);
+  SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
 }
 
 void ensure_buf_stream_locked(DSoundBufObj* b) {
@@ -93,11 +111,11 @@ void ensure_buf_stream_locked(DSoundBufObj* b) {
   spec.format   = wfx_to_sdl_fmt(b->wfx);
   spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
   spec.freq     = static_cast<int>(b->freq ? b->freq : 44100);
-  b->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+  b->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
+                                        dsound_stream_callback, b);
   if (b->stream) {
     float gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
     SDL_SetAudioStreamGain(b->stream, gain);
-    SDL_ResumeAudioStreamDevice(b->stream);
   }
 }
 
@@ -119,7 +137,14 @@ uint32_t dsb_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   uint32_t r = b->refs.fetch_sub(1) - 1;
   if (r == 0) {
-    if (b->stream) SDL_DestroyAudioStream(b->stream);
+    SDL_AudioStream* st = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(b->mtx);
+      b->playing = false;
+      st = b->stream;
+      b->stream = nullptr;
+    }
+    if (st) SDL_DestroyAudioStream(st);
     if (b->ring) low32_free(b->ring);
     b->~DSoundBufObj();
     low32_free(b);
@@ -140,8 +165,10 @@ uint32_t dsb_GetCaps(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t dsb_GetCurrentPosition(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   std::lock_guard<std::mutex> lock(b->mtx);
-  uint32_t pc = compute_play_cursor_locked(b);
-  uint32_t wc = b->buf_bytes ? ((pc + std::min<uint32_t>(b->buf_bytes / 8u, 4096u)) % b->buf_bytes) : 0;
+  uint32_t pc = b->buf_bytes ? (b->play_cursor % b->buf_bytes) : 0;
+  uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
+  uint32_t lead = ((std::min<uint32_t>(b->buf_bytes / 16u, 2048u)) / align) * align;
+  uint32_t wc = b->buf_bytes ? ((pc + lead) % b->buf_bytes) : 0;
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = pc;
   if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = wc;
   return 0;
@@ -172,7 +199,6 @@ uint32_t dsb_GetFrequency(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t dsb_GetStatus(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   std::lock_guard<std::mutex> lock(b->mtx);
-  compute_play_cursor_locked(b);
   uint32_t st = b->playing ? (1u | (b->looping ? 4u : 0u)) : 0u;
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = st;
   return 0;
@@ -185,7 +211,7 @@ uint32_t dsb_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(b->mtx);
   if (!b->ring || b->buf_bytes == 0) return 0x80070057u;
   uint32_t flags = a[7];
-  uint32_t off = (flags & 1u /*DSBLOCK_FROMWRITECURSOR*/) ? compute_play_cursor_locked(b) : (a[1] % b->buf_bytes);
+  uint32_t off = (flags & 1u /*DSBLOCK_FROMWRITECURSOR*/) ? (b->play_cursor % b->buf_bytes) : (a[1] % b->buf_bytes);
   uint32_t len = (flags & 2u /*DSBLOCK_ENTIREBUFFER*/) ? b->buf_bytes : std::min<uint32_t>(a[2], b->buf_bytes);
   uint32_t len1 = std::min<uint32_t>(len, b->buf_bytes - off);
   uint32_t len2 = len - len1;
@@ -196,17 +222,8 @@ uint32_t dsb_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t dsb_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
-  // Unlock(this, ptr1, len1, ptr2, len2)
-  auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  std::lock_guard<std::mutex> lock(b->mtx);
-  if (!b->is_primary) {
-    ensure_buf_stream_locked(b);
-    if (b->stream && b->playing) {
-      if (a[1] && a[2] > 0) SDL_PutAudioStreamData(b->stream, p32(a[1]), static_cast<int>(a[2]));
-      if (a[3] && a[4] > 0) SDL_PutAudioStreamData(b->stream, p32(a[3]), static_cast<int>(a[4]));
-    }
-  }
+uint32_t dsb_Unlock(const uint32_t*, cpu::Guest32Regs*) {
+  // Data is already written directly into `b->ring`; the real-time SDL audio callback pulls it!
   return 0;
 }
 
@@ -214,11 +231,10 @@ uint32_t dsb_Play(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   std::lock_guard<std::mutex> lock(b->mtx);
   b->looping = (a[3] & 1u) != 0;
-  if (!b->playing) {
-    b->playing = true;
-    b->play_start = std::chrono::steady_clock::now();
-    ensure_buf_stream_locked(b);
-    if (b->stream) SDL_ResumeAudioStreamDevice(b->stream);
+  b->playing = true;
+  ensure_buf_stream_locked(b);
+  if (b->stream) {
+    SDL_ResumeAudioStreamDevice(b->stream);
   }
   return 0;
 }
@@ -226,17 +242,19 @@ uint32_t dsb_Play(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t dsb_Stop(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   std::lock_guard<std::mutex> lock(b->mtx);
-  b->play_base_pos = compute_play_cursor_locked(b);
   b->playing = false;
-  if (b->stream) SDL_ClearAudioStream(b->stream);
+  if (b->stream) {
+    SDL_PauseAudioStreamDevice(b->stream);
+    SDL_ClearAudioStream(b->stream);
+  }
   return 0;
 }
 
 uint32_t dsb_SetCurrentPosition(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   std::lock_guard<std::mutex> lock(b->mtx);
-  b->play_base_pos = b->buf_bytes ? (a[1] % b->buf_bytes) : 0;
-  b->play_start = std::chrono::steady_clock::now();
+  b->play_cursor = b->buf_bytes ? (a[1] % b->buf_bytes) : 0;
+  if (b->stream) SDL_ClearAudioStream(b->stream);
   return 0;
 }
 
@@ -266,7 +284,17 @@ uint32_t dsb_SetPan(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t dsb_SetFrequency(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  if (a[1] > 0) b->freq = a[1];
+  std::lock_guard<std::mutex> lock(b->mtx);
+  if (a[1] > 0) {
+    b->freq = a[1];
+    if (b->stream) {
+      SDL_AudioSpec spec{};
+      spec.format = wfx_to_sdl_fmt(b->wfx);
+      spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
+      spec.freq = static_cast<int>(b->freq);
+      SDL_SetAudioStreamFormat(b->stream, &spec, nullptr);
+    }
+  }
   return 0;
 }
 uint32_t dsb_Restore(const uint32_t*, cpu::Guest32Regs*) { return 0; }
@@ -341,7 +369,7 @@ uint32_t ds_GetCaps(const uint32_t* a, cpu::Guest32Regs*) {
     uint32_t sz = c[0];
     std::memset(c, 0, sz);
     c[0] = sz;
-    c[1] = 0x00000FFF; // all primary/secondary PCM formats supported
+    c[1] = 0x00000FFF;
     c[2] = 8000; c[3] = 192000;
     c[4] = 1; c[5] = 64;
   }
@@ -385,7 +413,7 @@ uint32_t w32_DirectSoundCreate(const uint32_t* a, cpu::Guest32Regs*) {
   auto* obj = new (mem) DSoundObj();
   obj->vtbl32 = get_ds_vtable32();
   *static_cast<uint32_t*>(p32(a[1])) = to32(obj);
-  URN_INFO("dsound", "DirectSoundCreate -> SDL3 AudioStream backend (0x%08x)", to32(obj));
+  URN_INFO("dsound", "DirectSoundCreate -> SDL3 AudioStream DMA backend (0x%08x)", to32(obj));
   return 0; // DS_OK
 }
 

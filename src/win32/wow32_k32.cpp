@@ -204,6 +204,20 @@ uint32_t w32_ResumeThread(const uint32_t* a, cpu::Guest32Regs*) {
   return prev;
 }
 
+uint32_t w32_SuspendThread(const uint32_t* a, cpu::Guest32Regs*) {
+  Thread32Launch* t = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_threads32_mtx);
+    auto it = g_threads32.find(unwrap_h32(a[0]));
+    if (it != g_threads32.end()) t = it->second;
+  }
+  if (!t) return 0;
+  std::lock_guard<std::mutex> lock(t->mtx);
+  uint32_t prev = t->suspended ? 1u : 0u;
+  t->suspended = true;
+  return prev;
+}
+
 uint32_t w32_ExitThread(const uint32_t* a, cpu::Guest32Regs*) {
   on_current_thread_exit(a[0]);
   cpu::cleanup_current_thread_teb32();
@@ -934,6 +948,7 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "LockResource",          1, w32_LockResource);
   reg32_custom("kernel32.dll", "CreateThread",          6, w32_CreateThread);
   reg32_custom("kernel32.dll", "ResumeThread",          1, w32_ResumeThread);
+  reg32_custom("kernel32.dll", "SuspendThread",         1, w32_SuspendThread);
   reg32_custom("kernel32.dll", "ExitThread",            1, w32_ExitThread);
   reg32_custom("kernel32.dll", "OpenProcess",           3, w32_OpenProcess);
   reg32_custom("kernel32.dll", "GetProcessAffinityMask",3, w32_GetProcessAffinityMask);

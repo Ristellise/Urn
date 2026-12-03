@@ -147,13 +147,23 @@ void pump_sdl32_events() {
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         g_msgq32.push_back(MSG32{hwnd, 0x0010 /*WM_CLOSE*/, 0, 0, ts, g_mouse_x32, g_mouse_y32});
         break;
-      case SDL_EVENT_MOUSE_MOTION:
-        g_mouse_x32 = static_cast<int32_t>(ev.motion.x);
-        g_mouse_y32 = static_cast<int32_t>(ev.motion.y);
+      case SDL_EVENT_MOUSE_MOTION: {
+        float mx = ev.motion.x, my = ev.motion.y;
+        if (g_primary32 && g_primary32->sdl_win) {
+          int ww = 0, wh = 0;
+          SDL_GetWindowSize(g_primary32->sdl_win, &ww, &wh);
+          if (ww > 0 && wh > 0 && (ww != g_primary32->width || wh != g_primary32->height)) {
+            mx = mx * static_cast<float>(g_primary32->width) / static_cast<float>(ww);
+            my = my * static_cast<float>(g_primary32->height) / static_cast<float>(wh);
+          }
+        }
+        g_mouse_x32 = static_cast<int32_t>(mx);
+        g_mouse_y32 = static_cast<int32_t>(my);
         g_msgq32.push_back(MSG32{hwnd, 0x0200 /*WM_MOUSEMOVE*/, 0,
                                  (g_mouse_x32 & 0xFFFF) | ((g_mouse_y32 & 0xFFFF) << 16),
                                  ts, g_mouse_x32, g_mouse_y32});
         break;
+      }
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
       case SDL_EVENT_MOUSE_BUTTON_UP: {
         bool down = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
@@ -161,13 +171,30 @@ void pump_sdl32_events() {
         if (ev.button.button == SDL_BUTTON_LEFT)   m = down ? 0x0201u : 0x0202u;
         if (ev.button.button == SDL_BUTTON_RIGHT)  m = down ? 0x0204u : 0x0205u;
         if (ev.button.button == SDL_BUTTON_MIDDLE) m = down ? 0x0207u : 0x0208u;
-        g_mouse_x32 = static_cast<int32_t>(ev.button.x);
-        g_mouse_y32 = static_cast<int32_t>(ev.button.y);
+        float mx = ev.button.x, my = ev.button.y;
+        if (g_primary32 && g_primary32->sdl_win) {
+          int ww = 0, wh = 0;
+          SDL_GetWindowSize(g_primary32->sdl_win, &ww, &wh);
+          if (ww > 0 && wh > 0 && (ww != g_primary32->width || wh != g_primary32->height)) {
+            mx = mx * static_cast<float>(g_primary32->width) / static_cast<float>(ww);
+            my = my * static_cast<float>(g_primary32->height) / static_cast<float>(wh);
+          }
+        }
+        g_mouse_x32 = static_cast<int32_t>(mx);
+        g_mouse_y32 = static_cast<int32_t>(my);
         if (m) {
           g_msgq32.push_back(MSG32{hwnd, m, 0,
                                    (g_mouse_x32 & 0xFFFF) | ((g_mouse_y32 & 0xFFFF) << 16),
                                    ts, g_mouse_x32, g_mouse_y32});
         }
+        break;
+      }
+      case SDL_EVENT_MOUSE_WHEEL: {
+        int16_t delta = static_cast<int16_t>(ev.wheel.y * 120.0f);
+        g_msgq32.push_back(MSG32{hwnd, 0x020A /*WM_MOUSEWHEEL*/,
+                                 static_cast<uint32_t>(static_cast<uint16_t>(delta)) << 16,
+                                 (g_mouse_x32 & 0xFFFF) | ((g_mouse_y32 & 0xFFFF) << 16),
+                                 ts, g_mouse_x32, g_mouse_y32});
         break;
       }
       case SDL_EVENT_KEY_DOWN:
