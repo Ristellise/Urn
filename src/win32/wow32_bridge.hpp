@@ -38,7 +38,12 @@ void register_wow32_dsound();
 void register_wow32_d2d1();
 void register_wow32_d3d9();
 void register_wow32_dshow();
+void register_wow32_ole();
 void register_wow32_seh();
+
+// Initializes WoW32 API tables without booting a guest (for urn-inspect --check-missing on PE32).
+void init_wow32_for_audit();
+bool has_wow32_api(std::string_view dll, std::string_view fn);
 
 // Shared PE .rsrc lookup helper (used by FindResourceW and LoadStringW)
 bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,

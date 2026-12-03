@@ -3,6 +3,7 @@
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
 #include "win32/runtime.hpp"
+#include "win32/wow32_bridge.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -188,6 +189,12 @@ int main(int argc, char** argv) {
   } else {
     auto& rt = urn::win32::Runtime::instance();
     rt.init_for_audit();
+    bool is_pe32_game = false;
+    if (auto main_pe = urn::pe::parse_metadata(p.main_exe); main_pe && !main_pe->is_64bit) {
+      is_pe32_game = true;
+      urn::win32::init_wow32_for_audit();
+      std::printf("  (Auditing 32-bit WoW32 API registry for PE32 binary)\n");
+    }
 
     // Also map each (dll, func) -> which game PE modules import it
     std::map<std::pair<std::string, std::string>, std::set<std::string>> importers;
@@ -210,6 +217,15 @@ int main(int argc, char** argv) {
     for (const auto& [dll, syms] : p.external_os_imports) {
       size_t n_impl = 0, n_soft = 0, n_miss = 0;
       for (const auto& s : syms) {
+        if (is_pe32_game) {
+          if (urn::win32::has_wow32_api(dll, s)) {
+            ++n_impl;
+          } else {
+            ++n_miss;
+            missing_by_dll[dll].push_back(s);
+          }
+          continue;
+        }
         auto st = rt.query_api_status(dll, s);
         if (st == urn::win32::ApiStatus::Implemented) {
           ++n_impl;

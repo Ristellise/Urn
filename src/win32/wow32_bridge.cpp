@@ -740,6 +740,7 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   register_wow32_d2d1();
   register_wow32_d3d9();
   register_wow32_dshow();
+  register_wow32_ole();
   register_wow32_seh();
 }
 
@@ -808,6 +809,16 @@ bool run_pe32_module_entry(uint8_t* base, bool is_dll, uint32_t entry_rva, uint3
     return cpu::call_guest32(base32 + entry_rva, args, 3) != 0;
   }
   return true;
+}
+
+void init_wow32_for_audit() {
+  init_wow32_bridge(Runtime::instance());
+}
+
+bool has_wow32_api(std::string_view dll, std::string_view fn) {
+  std::string key = make_key(normalize_w32_dll(utf::ascii_lower(dll)), fn);
+  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  return g_specs.find(key) != g_specs.end();
 }
 
 } // namespace urn::win32

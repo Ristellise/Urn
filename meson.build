@@ -75,6 +75,7 @@ urn_core_sources = files(
   'src/win32/wow32_gdi32.cpp',
   'src/win32/wow32_gdiplus.cpp',
   'src/win32/wow32_dinput.cpp',
+  'src/win32/wow32_ole.cpp',
   'src/win32/runtime.cpp',
   'src/win32/k32_mem.cpp',
   'src/win32/k32_tls.cpp',
