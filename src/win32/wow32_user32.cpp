@@ -460,6 +460,48 @@ uint32_t u32_32_SetWindowTextW(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t u32_32_GetSysColor(const uint32_t* a, cpu::Guest32Regs*) {
+  // Standard Windows 10 system colors (COLORREF = 0x00BBGGRR)
+  static constexpr uint32_t kSysColors[31] = {
+    0x00C8C8C8, // 0  COLOR_SCROLLBAR
+    0x00000000, // 1  COLOR_BACKGROUND / DESKTOP
+    0x00D1B499, // 2  COLOR_ACTIVECAPTION
+    0x00DBCDDF, // 3  COLOR_INACTIVECAPTION
+    0x00F0F0F0, // 4  COLOR_MENU
+    0x00FFFFFF, // 5  COLOR_WINDOW
+    0x00646464, // 6  COLOR_WINDOWFRAME
+    0x00000000, // 7  COLOR_MENUTEXT
+    0x00000000, // 8  COLOR_WINDOWTEXT
+    0x00000000, // 9  COLOR_CAPTIONTEXT
+    0x00B4B4B4, // 10 COLOR_ACTIVEBORDER
+    0x00FCF7F4, // 11 COLOR_INACTIVEBORDER
+    0x00ABABAB, // 12 COLOR_APPWORKSPACE
+    0x00D77800, // 13 COLOR_HIGHLIGHT
+    0x00FFFFFF, // 14 COLOR_HIGHLIGHTTEXT
+    0x00F0F0F0, // 15 COLOR_BTNFACE
+    0x00A0A0A0, // 16 COLOR_BTNSHADOW
+    0x006D6D6D, // 17 COLOR_GRAYTEXT
+    0x00000000, // 18 COLOR_BTNTEXT
+    0x00000000, // 19 COLOR_INACTIVECAPTIONTEXT
+    0x00FFFFFF, // 20 COLOR_BTNHIGHLIGHT
+    0x00696969, // 21 COLOR_3DDKSHADOW
+    0x00E3E3E3, // 22 COLOR_3DLIGHT
+    0x00000000, // 23 COLOR_INFOTEXT
+    0x00E1FFFF, // 24 COLOR_INFOBK
+    0x00000000, // 25 unused
+    0x00CC6600, // 26 COLOR_HOTLIGHT
+    0x00EAD1B9, // 27 COLOR_GRADIENTACTIVECAPTION
+    0x00F2E4D7, // 28 COLOR_GRADIENTINACTIVECAPTION
+    0x00FF9933, // 29 COLOR_MENUHILIGHT
+    0x00F0F0F0, // 30 COLOR_MENUBAR
+  };
+  return (a[0] < 31) ? kSysColors[a[0]] : 0x00FFFFFFu;
+}
+
+uint32_t u32_32_GetSysColorBrush(const uint32_t* a, cpu::Guest32Regs*) {
+  return 0x006D0080u + (a[0] & 0x3Fu);
+}
+
 uint32_t u32_32_GetSystemMetrics(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = int32_t (URN_MS_ABI *)(int32_t);
   auto fn = reinterpret_cast<Fn>(dll_host64("user32.dll", "GetSystemMetrics"));
@@ -996,6 +1038,8 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "SetWindowPos",        7, u32_32_SetWindowPos);
   reg32_custom("user32.dll", "SetWindowTextW",      2, u32_32_SetWindowTextW);
   reg32_custom("user32.dll", "GetSystemMetrics",    1, u32_32_GetSystemMetrics);
+  reg32_custom("user32.dll", "GetSysColor",         1, u32_32_GetSysColor);
+  reg32_custom("user32.dll", "GetSysColorBrush",    1, u32_32_GetSysColorBrush);
   reg32_custom("user32.dll", "MessageBoxW",         4, u32_32_MessageBoxW);
   reg32_custom("user32.dll", "GetKeyState",         1, u32_32_GetKeyState);
   reg32_custom("user32.dll", "GetAsyncKeyState",    1, u32_32_GetKeyState);
