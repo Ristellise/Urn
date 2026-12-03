@@ -23,7 +23,7 @@ Instead of emulating a full Windows NT operating system (`wineserver`, registry 
 
 ### Prerequisites
 - `clang` / `clang++` (C++20), `meson`, `ninja`, `python3`, `pkg-config`
-- `sdl3`, `vulkan` development headers & loader
+- `sdl3`, `vulkan`, `ffmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`), and OpenSSL (`libcrypto`) development headers & libraries
 
 ### 1. Initialize Submodules & Build DXVK-Native
 ```bash
@@ -44,7 +44,7 @@ meson compile -C build
 ### Inspect a Windows Game Folder
 Detects the engine (Unity IL2CPP/Mono, Kirikiri, Artemis, CatSystem2, or generic PE), Unity version, save-folder mapping, executable icon, and external Win32 import surface:
 ```bash
-./build/urn-inspect /path/to/game_folder [--extract-icon out.ico] [--list-imports]
+./build/urn-inspect /path/to/game_folder [--extract-icon out.ico] [--list-imports] [--check-missing] [--scan-dynamic]
 ```
 
 ### Run a Game
@@ -66,3 +66,8 @@ Detects the engine (Unity IL2CPP/Mono, Kirikiri, Artemis, CatSystem2, or generic
 ## Documentation
 - **`ARCHITECTURE.md`** — Full technical architecture, ABI boundaries, and Android ARM64 / VN roadmap.
 - **`AGENTS.md`** — Development conventions and test-driven iteration workflow.
+
+---
+
+## License
+Urn is licensed under the **MIT License** — see [`LICENSE`](LICENSE) for details. Third-party submodules under `third_party/` retain their respective upstream licenses.
