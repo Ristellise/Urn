@@ -21,6 +21,12 @@ enum class StubBehavior : uint8_t {
   ReturnOne   = 2, // Logs [STUB->1] once and returns 1
 };
 
+enum class ApiStatus : uint8_t {
+  Missing     = 0,
+  SoftStub    = 1,
+  Implemented = 2,
+};
+
 struct StubRecord {
   std::string dll_name;
   std::string func_name;
@@ -39,6 +45,12 @@ public:
             const std::string& company,
             const std::string& product,
             const std::filesystem::path& main_exe_path);
+
+  // Registers all built-in Win32/DXVK/WASAPI/MF shims without touching VFS/SDL (for urn-inspect).
+  void init_for_audit();
+
+  // Queries whether `dll_name!func_name` is Implemented, SoftStub, or Missing.
+  ApiStatus query_api_status(std::string_view dll_name, std::string_view func_name) const;
 
   // Registers a host C++ `ms_abi` Win32 API implementation for `<dll_lower>!<func_name>`.
   void register_api(std::string_view dll_name, std::string_view func_name, void* fn_ptr);

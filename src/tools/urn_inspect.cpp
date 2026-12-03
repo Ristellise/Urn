@@ -1,11 +1,15 @@
 #include "common/log.hpp"
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
+#include "win32/runtime.hpp"
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <string_view>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -24,13 +28,15 @@ const char* arch_str(urn::pe::Arch a) {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--extract-icon <out_path>] [--list-imports]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s <game_folder> [--extract-icon <out_path>] [--list-imports] [--check-missing] [--show-soft]\n", argv[0]);
     return 1;
   }
 
   fs::path game_dir = argv[1];
   fs::path icon_out;
   bool list_imports = false;
+  bool check_missing = false;
+  bool show_soft = false;
 
   for (int i = 2; i < argc; ++i) {
     std::string_view arg = argv[i];
@@ -38,6 +44,11 @@ int main(int argc, char** argv) {
       icon_out = argv[++i];
     } else if (arg == "--list-imports") {
       list_imports = true;
+    } else if (arg == "--check-missing") {
+      check_missing = true;
+    } else if (arg == "--show-soft") {
+      check_missing = true;
+      show_soft = true;
     }
   }
 
@@ -101,11 +112,92 @@ int main(int argc, char** argv) {
   }
   std::printf("\nExternal Win32 OS DLL Surface (%zu DLLs, %zu unique functions):\n",
               p.external_os_imports.size(), total_unique_syms);
-  for (const auto& [dll, syms] : p.external_os_imports) {
-    std::printf("  - %-24s : %3zu functions\n", dll.c_str(), syms.size());
-    if (list_imports) {
+  if (!check_missing) {
+    for (const auto& [dll, syms] : p.external_os_imports) {
+      std::printf("  - %-24s : %3zu functions\n", dll.c_str(), syms.size());
+      if (list_imports) {
+        for (const auto& s : syms) {
+          std::printf("      %s\n", s.c_str());
+        }
+      }
+    }
+  } else {
+    auto& rt = urn::win32::Runtime::instance();
+    rt.init_for_audit();
+
+    // Also map each (dll, func) -> which game PE modules import it
+    std::map<std::pair<std::string, std::string>, std::set<std::string>> importers;
+    for (const auto& mod : p.native_modules) {
+      auto pm = urn::pe::parse_metadata(mod);
+      if (!pm) continue;
+      std::string mod_name = mod.filename().string();
+      for (const auto& imp : pm->imports) {
+        for (const auto& fn : imp.symbols) {
+          std::string sym = fn.by_ordinal ? ("ord_" + std::to_string(fn.ordinal)) : fn.name;
+          importers[{imp.dll_name_lower, sym}].insert(mod_name);
+        }
+      }
+    }
+
+    size_t total_impl = 0, total_soft = 0, total_miss = 0;
+    std::map<std::string, std::vector<std::string>> missing_by_dll;
+    std::map<std::string, std::vector<std::string>> soft_by_dll;
+
+    for (const auto& [dll, syms] : p.external_os_imports) {
+      size_t n_impl = 0, n_soft = 0, n_miss = 0;
       for (const auto& s : syms) {
-        std::printf("      %s\n", s.c_str());
+        auto st = rt.query_api_status(dll, s);
+        if (st == urn::win32::ApiStatus::Implemented) {
+          ++n_impl;
+        } else if (st == urn::win32::ApiStatus::SoftStub) {
+          ++n_soft;
+          soft_by_dll[dll].push_back(s);
+        } else {
+          ++n_miss;
+          missing_by_dll[dll].push_back(s);
+        }
+      }
+      total_impl += n_impl;
+      total_soft += n_soft;
+      total_miss += n_miss;
+      std::printf("  - %-24s : %3zu total  (%3zu impl, %3zu soft, %3zu MISSING)\n",
+                  dll.c_str(), syms.size(), n_impl, n_soft, n_miss);
+    }
+
+    double pct = total_unique_syms
+        ? (100.0 * static_cast<double>(total_impl + total_soft) / static_cast<double>(total_unique_syms))
+        : 100.0;
+    std::printf("\nSummary: %zu/%zu covered (%.1f%%) — %zu implemented, %zu soft-stubbed, %zu MISSING\n",
+                total_impl + total_soft, total_unique_syms, pct, total_impl, total_soft, total_miss);
+
+    if (!missing_by_dll.empty()) {
+      std::printf("\nMissing (AbortOnCall) Imports:\n");
+      for (const auto& [dll, funcs] : missing_by_dll) {
+        std::printf("  [%s] (%zu)\n", dll.c_str(), funcs.size());
+        for (const auto& fn : funcs) {
+          std::printf("    - %-42s", fn.c_str());
+          if (auto it = importers.find({dll, fn}); it != importers.end()) {
+            std::printf("  (");
+            bool first = true;
+            for (const auto& m : it->second) {
+              if (!first) std::printf(", ");
+              std::printf("%s", m.c_str());
+              first = false;
+            }
+            std::printf(")");
+          }
+          std::printf("\n");
+        }
+      }
+    }
+
+    if (show_soft && !soft_by_dll.empty()) {
+      std::printf("\nSoft-Stubbed Imports:\n");
+      for (const auto& [dll, funcs] : soft_by_dll) {
+        std::printf("  [%s] (%zu)\n", dll.c_str(), funcs.size());
+        for (const auto& fn : funcs) {
+          std::printf("    - %s\n", fn.c_str());
+        }
       }
     }
   }

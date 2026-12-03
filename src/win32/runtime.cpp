@@ -135,6 +135,30 @@ void Runtime::init(const std::filesystem::path& game_dir,
   }
 }
 
+void Runtime::init_for_audit() {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  if (api_table_.empty()) {
+    register_kernel32_apis(*this);
+    register_misc_apis(*this);
+  }
+}
+
+ApiStatus Runtime::query_api_status(std::string_view dll_name, std::string_view func_name) const {
+  std::string key = normalize_dll_key(dll_name);
+  std::string sym(func_name);
+  if (auto dit = api_table_.find(key); dit != api_table_.end()) {
+    if (dit->second.find(sym) != dit->second.end()) {
+      return ApiStatus::Implemented;
+    }
+  }
+  if (auto sit = soft_stubs_.find(key); sit != soft_stubs_.end()) {
+    if (sit->second.find(sym) != sit->second.end()) {
+      return ApiStatus::SoftStub;
+    }
+  }
+  return ApiStatus::Missing;
+}
+
 std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   std::string s(raw_name);
   for (char& c : s) {
