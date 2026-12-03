@@ -383,6 +383,86 @@ uint32_t w32_FindClose(const uint32_t* a, cpu::Guest32Regs*) {
   return fn ? static_cast<uint32_t>(fn(h)) : 1;
 }
 
+uint32_t w32_CreateEventA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(void*, BOOL, BOOL, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateEventW"));
+  std::u16string wname = a[3] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[3]))) : std::u16string{};
+  HANDLE h = fn ? fn(p32(a[0]), static_cast<BOOL>(a[1]), static_cast<BOOL>(a[2]),
+                     a[3] ? wname.c_str() : nullptr) : nullptr;
+  return wrap_h32(h);
+}
+uint32_t w32_CreateEventExW(const uint32_t* a, cpu::Guest32Regs*) {
+  // HANDLE CreateEventExW(LPSECURITY_ATTRIBUTES, LPCWSTR lpName, DWORD dwFlags, DWORD dwDesiredAccess)
+  using Fn = HANDLE (URN_MS_ABI *)(void*, BOOL, BOOL, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateEventW"));
+  BOOL manual_reset = (a[2] & 1u) ? 1 : 0;
+  BOOL initial_state = (a[2] & 2u) ? 1 : 0;
+  HANDLE h = fn ? fn(p32(a[0]), manual_reset, initial_state, static_cast<LPCWSTR>(p32(a[1]))) : nullptr;
+  return wrap_h32(h);
+}
+uint32_t w32_CreateEventExA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(void*, BOOL, BOOL, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateEventW"));
+  std::u16string wname = a[1] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[1]))) : std::u16string{};
+  BOOL manual_reset = (a[2] & 1u) ? 1 : 0;
+  BOOL initial_state = (a[2] & 2u) ? 1 : 0;
+  HANDLE h = fn ? fn(p32(a[0]), manual_reset, initial_state, a[1] ? wname.c_str() : nullptr) : nullptr;
+  return wrap_h32(h);
+}
+uint32_t w32_CreateMutexA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(void*, BOOL, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateMutexW"));
+  std::u16string wname = a[2] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[2]))) : std::u16string{};
+  HANDLE h = fn ? fn(p32(a[0]), static_cast<BOOL>(a[1]), a[2] ? wname.c_str() : nullptr) : nullptr;
+  cpu::set_last_error(0);
+  return wrap_h32(h);
+}
+uint32_t w32_CreateSemaphoreA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(void*, LONG, LONG, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateSemaphoreW"));
+  std::u16string wname = a[3] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[3]))) : std::u16string{};
+  HANDLE h = fn ? fn(p32(a[0]), static_cast<LONG>(a[1]), static_cast<LONG>(a[2]),
+                     a[3] ? wname.c_str() : nullptr) : nullptr;
+  return wrap_h32(h);
+}
+uint32_t w32_CreateFileMappingA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(HANDLE, void*, DWORD, DWORD, DWORD, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateFileMappingW"));
+  std::u16string wname = a[5] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[5]))) : std::u16string{};
+  HANDLE h = fn ? fn(unwrap_h32(a[0]), p32(a[1]), a[2], a[3], a[4], a[5] ? wname.c_str() : nullptr) : nullptr;
+  return wrap_h32(h);
+}
+uint32_t w32_CreateDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateDirectoryW"));
+  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  return fn ? static_cast<uint32_t>(fn(w.c_str(), p32(a[1]))) : 0;
+}
+uint32_t w32_RemoveDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "RemoveDirectoryW"));
+  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  return fn ? static_cast<uint32_t>(fn(w.c_str())) : 0;
+}
+uint32_t w32_MoveFileA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, LPCWSTR, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MoveFileExW"));
+  std::u16string s = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  std::u16string d = utf::utf8_to_utf16(static_cast<const char*>(p32(a[1])));
+  return fn ? static_cast<uint32_t>(fn(s.c_str(), d.c_str(), 1)) : 0;
+}
+uint32_t w32_CopyFileA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, LPCWSTR, BOOL);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CopyFileW"));
+  std::u16string s = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  std::u16string d = utf::utf8_to_utf16(static_cast<const char*>(p32(a[1])));
+  return fn ? static_cast<uint32_t>(fn(s.c_str(), d.c_str(), static_cast<BOOL>(a[2]))) : 0;
+}
+
 uint32_t w32_CreateMutexW(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = HANDLE (URN_MS_ABI *)(void*, BOOL, LPCWSTR);
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateMutexW"));
@@ -1088,10 +1168,20 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "FindFirstFileW",        2, w32_FindFirstFileW);
   reg32_custom("kernel32.dll", "FindNextFileW",         2, w32_FindNextFileW);
   reg32_custom("kernel32.dll", "FindClose",             1, w32_FindClose);
+  reg32_custom("kernel32.dll", "CreateEventA",          4, w32_CreateEventA);
+  reg32_custom("kernel32.dll", "CreateEventExW",        4, w32_CreateEventExW);
+  reg32_custom("kernel32.dll", "CreateEventExA",        4, w32_CreateEventExA);
   reg32_custom("kernel32.dll", "CreateMutexW",          3, w32_CreateMutexW);
+  reg32_custom("kernel32.dll", "CreateMutexA",          3, w32_CreateMutexA);
   reg32_custom("kernel32.dll", "ReleaseMutex",          1, w32_ReleaseMutex);
   reg32_custom("kernel32.dll", "CreateSemaphoreW",      4, w32_CreateSemaphoreW);
+  reg32_custom("kernel32.dll", "CreateSemaphoreA",      4, w32_CreateSemaphoreA);
   reg32_custom("kernel32.dll", "CreateSemaphoreExW",    6, w32_CreateSemaphoreExW);
+  reg32_custom("kernel32.dll", "CreateFileMappingA",    6, w32_CreateFileMappingA);
+  reg32_custom("kernel32.dll", "CreateDirectoryA",      2, w32_CreateDirectoryA);
+  reg32_custom("kernel32.dll", "RemoveDirectoryA",      1, w32_RemoveDirectoryA);
+  reg32_custom("kernel32.dll", "MoveFileA",             2, w32_MoveFileA);
+  reg32_custom("kernel32.dll", "CopyFileA",             3, w32_CopyFileA);
   reg32_fwd("kernel32.dll",    "FlsGetValue2",          1);
   reg32_fwd("kernel32.dll",    "CreateSymbolicLinkW",   3);
   reg32_fwd("kernel32.dll",    "GetDateFormatEx",       7);
