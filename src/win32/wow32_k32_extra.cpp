@@ -29,8 +29,7 @@ namespace {
 namespace fs = std::filesystem;
 
 void* host64_fn(const char* dll, const char* fn) {
-  auto* m = Runtime::instance().find_loaded_module(dll);
-  return m ? Runtime::instance().get_proc_address(m, fn, 0, false, false) : nullptr;
+  return Runtime::instance().get_host_proc_address(dll, fn);
 }
 
 // ---------------------------------------------------------------------------

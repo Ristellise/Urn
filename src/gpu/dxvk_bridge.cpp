@@ -270,9 +270,8 @@ void* get_frame_latency_waitable_event() {
   if (!s_event) {
     // Call our own kernel32 CreateEventW(nullptr, manual_reset=TRUE, initial_state=TRUE, nullptr)
     using FnCreateEventW = void* (URN_MS_ABI *)(void*, int32_t, int32_t, const char16_t*);
-    auto* k32 = win32::Runtime::instance().find_loaded_module("kernel32.dll");
     auto fn = reinterpret_cast<FnCreateEventW>(
-        win32::Runtime::instance().get_proc_address(k32, "CreateEventW"));
+        win32::Runtime::instance().get_host_proc_address("kernel32.dll", "CreateEventW"));
     if (fn) {
       s_event = fn(nullptr, 1, 1, nullptr);
     }

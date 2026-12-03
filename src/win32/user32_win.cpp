@@ -150,6 +150,14 @@ DisplayMetrics query_display_metrics(SDL_Window* win = nullptr) {
 
 void apply_window_style_and_fullscreen(WinObj* obj, int32_t cx, int32_t cy, bool has_size) {
   if (!obj || !obj->sdl_win) return;
+#ifdef __ANDROID__
+  SDL_SetWindowFullscreen(obj->sdl_win, true);
+  if (has_size && cx > 0 && cy > 0) {
+    obj->width = cx;
+    obj->height = cy;
+  }
+  return;
+#endif
   auto dm = query_display_metrics(obj->sdl_win);
   bool has_caption    = (obj->style & 0x00C00000u /*WS_CAPTION*/) != 0;
   bool has_thickframe = (obj->style & 0x00040000u /*WS_THICKFRAME*/) != 0;
@@ -257,10 +265,16 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
              cname.c_str(), tstr.c_str(), win_w, win_h, style);
     if (!g_primary_win && (cname.find("unity") != std::string::npos || win_w >= 320)) {
       SDL_WindowFlags wf = SDL_WINDOW_VULKAN;
+#ifdef __ANDROID__
+      wf |= SDL_WINDOW_FULLSCREEN;
+#else
       if (style & 0x00040000u /*WS_THICKFRAME*/) wf |= SDL_WINDOW_RESIZABLE;
+#endif
       obj->sdl_win = SDL_CreateWindow(tstr.c_str(), win_w, win_h, wf);
       if (obj->sdl_win) {
+#ifndef __ANDROID__
         SDL_StartTextInput(obj->sdl_win);
+#endif
         apply_main_exe_window_icon(obj->sdl_win);
         apply_window_style_and_fullscreen(obj, win_w, win_h, true);
         URN_INFO("user32", "Created SDL3 Vulkan window '%s' (%dx%d) hwnd=%p",
@@ -753,7 +767,12 @@ URN_MS_ABI int64_t u32_SendMessageW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t
     std::lock_guard<std::mutex> lock(g_u32_mtx);
     if (auto it = g_windows.find(hwnd); it != g_windows.end()) wproc = it->second->wndproc;
   }
-  return wproc ? wproc(hwnd, msg, wp, lp) : 0;
+  return wproc ? static_cast<int64_t>(cpu::backend().call_guest64(
+                     reinterpret_cast<uint64_t>(wproc),
+                     reinterpret_cast<uint64_t>(hwnd),
+                     static_cast<uint64_t>(msg),
+                     wp,
+                     static_cast<uint64_t>(lp))) : 0;
 }
 URN_MS_ABI BOOL u32_PostMessageW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
   {
@@ -982,100 +1001,100 @@ void inject_key(uint8_t vk, bool down) {
 }
 
 void register_user32_apis(Runtime& rt) {
-  auto reg = [&](const char* name, void* fn) { rt.register_api("user32.dll", name, fn); };
-  reg("GetSystemMetrics",        reinterpret_cast<void*>(&u32_GetSystemMetrics));
-  reg("RegisterClassExW",        reinterpret_cast<void*>(&u32_RegisterClassExW));
-  reg("UnregisterClassW",        reinterpret_cast<void*>(&u32_UnregisterClassW));
-  reg("DefWindowProcW",          reinterpret_cast<void*>(&u32_DefWindowProcW));
-  reg("CreateWindowExW",         reinterpret_cast<void*>(&u32_CreateWindowExW));
-  reg("DestroyWindow",           reinterpret_cast<void*>(&u32_DestroyWindow));
-  reg("ShowWindow",              reinterpret_cast<void*>(&u32_ShowWindow));
-  reg("UpdateWindow",            reinterpret_cast<void*>(&u32_UpdateWindow));
-  reg("IsWindow",                reinterpret_cast<void*>(&u32_IsWindow));
-  reg("IsWindowVisible",         reinterpret_cast<void*>(&u32_IsWindowVisible));
-  reg("IsIconic",                reinterpret_cast<void*>(&u32_IsIconic));
-  reg("SetForegroundWindow",     reinterpret_cast<void*>(&u32_SetForegroundWindow));
-  reg("GetForegroundWindow",     reinterpret_cast<void*>(&u32_GetForegroundWindow));
-  reg("GetActiveWindow",         reinterpret_cast<void*>(&u32_GetActiveWindow));
-  reg("GetFocus",                reinterpret_cast<void*>(&u32_GetFocus));
-  reg("SetFocus",                reinterpret_cast<void*>(&u32_SetFocus));
-  reg("GetClientRect",           reinterpret_cast<void*>(&u32_GetClientRect));
-  reg("GetWindowRect",           reinterpret_cast<void*>(&u32_GetWindowRect));
-  reg("AdjustWindowRectEx",      reinterpret_cast<void*>(&u32_AdjustWindowRectEx));
-  reg("SetWindowPos",            reinterpret_cast<void*>(&u32_SetWindowPos));
-  reg("GetWindowLongPtrW",       reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
-  reg("SetWindowLongPtrW",       reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
-  reg("GetWindowLongPtrA",       reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
-  reg("SetWindowLongPtrA",       reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
-  reg("GetWindowLongW",          reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
-  reg("SetWindowLongW",          reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
-  reg("GetWindowLongA",          reinterpret_cast<void*>(&u32_GetWindowLongPtrW));
-  reg("SetWindowLongA",          reinterpret_cast<void*>(&u32_SetWindowLongPtrW));
-  reg("EnumDisplayMonitors",     reinterpret_cast<void*>(&u32_EnumDisplayMonitors));
-  reg("MonitorFromWindow",       reinterpret_cast<void*>(&u32_MonitorFromWindow));
-  reg("MonitorFromPoint",        reinterpret_cast<void*>(&u32_MonitorFromPoint));
-  reg("MonitorFromRect",         reinterpret_cast<void*>(&u32_MonitorFromRect));
-  reg("GetMonitorInfoW",         reinterpret_cast<void*>(&u32_GetMonitorInfoW));
-  reg("GetMonitorInfoA",         reinterpret_cast<void*>(&u32_GetMonitorInfoA));
-  reg("EnumDisplaySettingsW",    reinterpret_cast<void*>(&u32_EnumDisplaySettingsW));
-  reg("EnumDisplaySettingsExW",  reinterpret_cast<void*>(&u32_EnumDisplaySettingsExW));
-  reg("EnumDisplaySettingsA",    reinterpret_cast<void*>(&u32_EnumDisplaySettingsA));
-  reg("PeekMessageW",            reinterpret_cast<void*>(&u32_PeekMessageW));
-  reg("PeekMessageA",            reinterpret_cast<void*>(&u32_PeekMessageW));
-  reg("GetMessageW",             reinterpret_cast<void*>(&u32_GetMessageW));
-  reg("GetMessageA",             reinterpret_cast<void*>(&u32_GetMessageW));
-  reg("TranslateMessage",        reinterpret_cast<void*>(&u32_TranslateMessage));
-  reg("DispatchMessageW",        reinterpret_cast<void*>(&u32_DispatchMessageW));
-  reg("DispatchMessageA",        reinterpret_cast<void*>(&u32_DispatchMessageW));
-  reg("SendMessageA",            reinterpret_cast<void*>(&u32_SendMessageW));
-  reg("PostMessageA",            reinterpret_cast<void*>(&u32_PostMessageW));
-  reg("LoadCursorW",             reinterpret_cast<void*>(&u32_LoadCursorW));
-  reg("LoadCursorA",             reinterpret_cast<void*>(&u32_LoadCursorA));
-  reg("LoadIconW",               reinterpret_cast<void*>(&u32_LoadIconW));
-  reg("LoadIconA",               reinterpret_cast<void*>(&u32_LoadIconA));
-  reg("LoadImageW",              reinterpret_cast<void*>(&u32_LoadImageW));
-  reg("SetCursor",               reinterpret_cast<void*>(&u32_SetCursor));
-  reg("ShowCursor",              reinterpret_cast<void*>(&u32_ShowCursor));
-  reg("GetDC",                   reinterpret_cast<void*>(&u32_GetDC));
-  reg("ReleaseDC",               reinterpret_cast<void*>(&u32_ReleaseDC));
-  reg("GetDesktopWindow",        reinterpret_cast<void*>(&u32_GetDesktopWindow));
-  reg("SetWindowTextW",          reinterpret_cast<void*>(&u32_SetWindowTextW));
-  reg("GetWindowThreadProcessId",reinterpret_cast<void*>(&u32_GetWindowThreadProcessId));
-  reg("SendMessageW",            reinterpret_cast<void*>(&u32_SendMessageW));
-  reg("PostMessageW",            reinterpret_cast<void*>(&u32_PostMessageW));
-  reg("PostQuitMessage",         reinterpret_cast<void*>(&u32_PostQuitMessage));
-  reg("SetTimer",                reinterpret_cast<void*>(&u32_SetTimer));
-  reg("KillTimer",               reinterpret_cast<void*>(&u32_KillTimer));
-  reg("ClipCursor",              reinterpret_cast<void*>(&u32_ClipCursor));
-  reg("SetCapture",              reinterpret_cast<void*>(&u32_SetCapture));
-  reg("ReleaseCapture",          reinterpret_cast<void*>(&u32_ReleaseCapture));
-  reg("SetWindowDisplayAffinity",reinterpret_cast<void*>(&u32_SetWindowDisplayAffinity));
-  reg("GetParent",               reinterpret_cast<void*>(&u32_GetParent));
-  reg("GetAncestor",             reinterpret_cast<void*>(&u32_GetAncestor));
-  reg("IsChild",                 reinterpret_cast<void*>(&u32_IsChild));
-  reg("EnableWindow",            reinterpret_cast<void*>(&u32_EnableWindow));
-  reg("InvalidateRect",          reinterpret_cast<void*>(&u32_InvalidateRect));
-  reg("RedrawWindow",            reinterpret_cast<void*>(&u32_RedrawWindow));
-  reg("MoveWindow",              reinterpret_cast<void*>(&u32_MoveWindow));
-  reg("GetWindowPlacement",      reinterpret_cast<void*>(&u32_GetWindowPlacement));
-  reg("SetWindowPlacement",      reinterpret_cast<void*>(&u32_SetWindowPlacement));
-  reg("RegisterTouchWindow",     reinterpret_cast<void*>(&u32_RegisterTouchWindow));
-  reg("UnregisterTouchWindow",   reinterpret_cast<void*>(&u32_UnregisterTouchWindow));
-  reg("GetMessagePos",           reinterpret_cast<void*>(&u32_GetMessagePos));
-  reg("GetMessageTime",          reinterpret_cast<void*>(&u32_GetMessageTime));
-  reg("GetMessageExtraInfo",     reinterpret_cast<void*>(&u32_GetMessageExtraInfo));
-  reg("WaitMessage",             reinterpret_cast<void*>(&u32_WaitMessage));
-  reg("GetDpiForWindow",         reinterpret_cast<void*>(&u32_GetDpiForWindow));
-  reg("GetSystemMetricsForDpi",  reinterpret_cast<void*>(&u32_GetSystemMetricsForDpi));
-  reg("AdjustWindowRectExForDpi",reinterpret_cast<void*>(&u32_AdjustWindowRectExForDpi));
-  reg("EnableNonClientDpiScaling",reinterpret_cast<void*>(&u32_EnableNonClientDpiScaling));
-  reg("SystemParametersInfoForDpi",reinterpret_cast<void*>(&u32_SystemParametersInfoForDpi));
-  reg("GetCursorPos",            reinterpret_cast<void*>(&u32_GetCursorPos));
-  reg("SetCursorPos",            reinterpret_cast<void*>(&u32_SetCursorPos));
-  reg("ScreenToClient",          reinterpret_cast<void*>(&u32_ScreenToClient));
-  reg("ClientToScreen",          reinterpret_cast<void*>(&u32_ClientToScreen));
-  reg("SystemParametersInfoW",   reinterpret_cast<void*>(&u32_SystemParametersInfoW));
-  reg("MessageBoxW",             reinterpret_cast<void*>(&u32_MessageBoxW));
+  auto reg = [&](const char* name, auto fn) { rt.register_api("user32.dll", name, fn); };
+  reg("GetSystemMetrics",        &u32_GetSystemMetrics);
+  reg("RegisterClassExW",        &u32_RegisterClassExW);
+  reg("UnregisterClassW",        &u32_UnregisterClassW);
+  reg("DefWindowProcW",          &u32_DefWindowProcW);
+  reg("CreateWindowExW",         &u32_CreateWindowExW);
+  reg("DestroyWindow",           &u32_DestroyWindow);
+  reg("ShowWindow",              &u32_ShowWindow);
+  reg("UpdateWindow",            &u32_UpdateWindow);
+  reg("IsWindow",                &u32_IsWindow);
+  reg("IsWindowVisible",         &u32_IsWindowVisible);
+  reg("IsIconic",                &u32_IsIconic);
+  reg("SetForegroundWindow",     &u32_SetForegroundWindow);
+  reg("GetForegroundWindow",     &u32_GetForegroundWindow);
+  reg("GetActiveWindow",         &u32_GetActiveWindow);
+  reg("GetFocus",                &u32_GetFocus);
+  reg("SetFocus",                &u32_SetFocus);
+  reg("GetClientRect",           &u32_GetClientRect);
+  reg("GetWindowRect",           &u32_GetWindowRect);
+  reg("AdjustWindowRectEx",      &u32_AdjustWindowRectEx);
+  reg("SetWindowPos",            &u32_SetWindowPos);
+  reg("GetWindowLongPtrW",       &u32_GetWindowLongPtrW);
+  reg("SetWindowLongPtrW",       &u32_SetWindowLongPtrW);
+  reg("GetWindowLongPtrA",       &u32_GetWindowLongPtrW);
+  reg("SetWindowLongPtrA",       &u32_SetWindowLongPtrW);
+  reg("GetWindowLongW",          &u32_GetWindowLongPtrW);
+  reg("SetWindowLongW",          &u32_SetWindowLongPtrW);
+  reg("GetWindowLongA",          &u32_GetWindowLongPtrW);
+  reg("SetWindowLongA",          &u32_SetWindowLongPtrW);
+  reg("EnumDisplayMonitors",     &u32_EnumDisplayMonitors);
+  reg("MonitorFromWindow",       &u32_MonitorFromWindow);
+  reg("MonitorFromPoint",        &u32_MonitorFromPoint);
+  reg("MonitorFromRect",         &u32_MonitorFromRect);
+  reg("GetMonitorInfoW",         &u32_GetMonitorInfoW);
+  reg("GetMonitorInfoA",         &u32_GetMonitorInfoA);
+  reg("EnumDisplaySettingsW",    &u32_EnumDisplaySettingsW);
+  reg("EnumDisplaySettingsExW",  &u32_EnumDisplaySettingsExW);
+  reg("EnumDisplaySettingsA",    &u32_EnumDisplaySettingsA);
+  reg("PeekMessageW",            &u32_PeekMessageW);
+  reg("PeekMessageA",            &u32_PeekMessageW);
+  reg("GetMessageW",             &u32_GetMessageW);
+  reg("GetMessageA",             &u32_GetMessageW);
+  reg("TranslateMessage",        &u32_TranslateMessage);
+  reg("DispatchMessageW",        &u32_DispatchMessageW);
+  reg("DispatchMessageA",        &u32_DispatchMessageW);
+  reg("SendMessageA",            &u32_SendMessageW);
+  reg("PostMessageA",            &u32_PostMessageW);
+  reg("LoadCursorW",             &u32_LoadCursorW);
+  reg("LoadCursorA",             &u32_LoadCursorA);
+  reg("LoadIconW",               &u32_LoadIconW);
+  reg("LoadIconA",               &u32_LoadIconA);
+  reg("LoadImageW",              &u32_LoadImageW);
+  reg("SetCursor",               &u32_SetCursor);
+  reg("ShowCursor",              &u32_ShowCursor);
+  reg("GetDC",                   &u32_GetDC);
+  reg("ReleaseDC",               &u32_ReleaseDC);
+  reg("GetDesktopWindow",        &u32_GetDesktopWindow);
+  reg("SetWindowTextW",          &u32_SetWindowTextW);
+  reg("GetWindowThreadProcessId",&u32_GetWindowThreadProcessId);
+  reg("SendMessageW",            &u32_SendMessageW);
+  reg("PostMessageW",            &u32_PostMessageW);
+  reg("PostQuitMessage",         &u32_PostQuitMessage);
+  reg("SetTimer",                &u32_SetTimer);
+  reg("KillTimer",               &u32_KillTimer);
+  reg("ClipCursor",              &u32_ClipCursor);
+  reg("SetCapture",              &u32_SetCapture);
+  reg("ReleaseCapture",          &u32_ReleaseCapture);
+  reg("SetWindowDisplayAffinity",&u32_SetWindowDisplayAffinity);
+  reg("GetParent",               &u32_GetParent);
+  reg("GetAncestor",             &u32_GetAncestor);
+  reg("IsChild",                 &u32_IsChild);
+  reg("EnableWindow",            &u32_EnableWindow);
+  reg("InvalidateRect",          &u32_InvalidateRect);
+  reg("RedrawWindow",            &u32_RedrawWindow);
+  reg("MoveWindow",              &u32_MoveWindow);
+  reg("GetWindowPlacement",      &u32_GetWindowPlacement);
+  reg("SetWindowPlacement",      &u32_SetWindowPlacement);
+  reg("RegisterTouchWindow",     &u32_RegisterTouchWindow);
+  reg("UnregisterTouchWindow",   &u32_UnregisterTouchWindow);
+  reg("GetMessagePos",           &u32_GetMessagePos);
+  reg("GetMessageTime",          &u32_GetMessageTime);
+  reg("GetMessageExtraInfo",     &u32_GetMessageExtraInfo);
+  reg("WaitMessage",             &u32_WaitMessage);
+  reg("GetDpiForWindow",         &u32_GetDpiForWindow);
+  reg("GetSystemMetricsForDpi",  &u32_GetSystemMetricsForDpi);
+  reg("AdjustWindowRectExForDpi",&u32_AdjustWindowRectExForDpi);
+  reg("EnableNonClientDpiScaling",&u32_EnableNonClientDpiScaling);
+  reg("SystemParametersInfoForDpi",&u32_SystemParametersInfoForDpi);
+  reg("GetCursorPos",            &u32_GetCursorPos);
+  reg("SetCursorPos",            &u32_SetCursorPos);
+  reg("ScreenToClient",          &u32_ScreenToClient);
+  reg("ClientToScreen",          &u32_ClientToScreen);
+  reg("SystemParametersInfoW",   &u32_SystemParametersInfoW);
+  reg("MessageBoxW",             &u32_MessageBoxW);
   rt.register_api("gdi32.dll", "GetDeviceCaps",  &gdi_GetDeviceCaps);
   rt.register_api("gdi32.dll", "GetStockObject", &gdi_GetStockObject);
 }

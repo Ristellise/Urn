@@ -10,6 +10,11 @@ build-*/
 out/
 .cache/
 compile_commands.json
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/java/org/libsdl/
 
 # Editor / OS
 .vscode/

@@ -20,6 +20,13 @@
 
 namespace {
 std::mutex g_launch_mtx;
+struct LaunchSettings {
+  int target_fps = 60;
+  bool trace_logs = false;
+  bool dxvk_hud = false;
+  bool mute_audio = false;
+};
+LaunchSettings g_settings;
 std::string g_pending_game_dir;
 std::string g_pending_save_root;
 
@@ -84,27 +91,41 @@ Java_dev_urn_UrnNative_nativeScanGame(JNIEnv* env, jclass, jstring jGameDir, jst
   return env->NewStringUTF(res.c_str());
 }
 
-// Configures the target game & writable save root before SDLActivity starts SDL_main().
+// Configures the target game, writable save root, and runtime settings before SDL_main().
 JNIEXPORT void JNICALL
-Java_dev_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass, jstring jGameDir, jstring jSaveRoot) {
+Java_dev_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
+                                             jstring jGameDir, jstring jSaveRoot,
+                                             jint targetFps, jboolean traceLogs,
+                                             jboolean dxvkHud, jboolean muteAudio) {
   const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
   const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
   {
     std::lock_guard<std::mutex> lk(g_launch_mtx);
     g_pending_game_dir  = c_dir  ? c_dir  : "";
     g_pending_save_root = c_save ? c_save : "";
+    g_settings.target_fps = targetFps;
+    g_settings.trace_logs = (traceLogs == JNI_TRUE);
+    g_settings.dxvk_hud   = (dxvkHud == JNI_TRUE);
+    g_settings.mute_audio = (muteAudio == JNI_TRUE);
   }
   if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
   if (c_save) env->ReleaseStringUTFChars(jSaveRoot, c_save);
 }
 
+JNIEXPORT void JNICALL
+Java_dev_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
+  Java_dev_urn_UrnNative_nativeSetLaunchConfig(env, cls, jGameDir, jSaveRoot, 60, JNI_FALSE, JNI_FALSE, JNI_FALSE);
+}
+
 // Entry point invoked by SDLActivity on the dedicated native SDL thread!
 int SDL_main(int argc, char* argv[]) {
   std::string game_dir, save_root;
+  LaunchSettings cfg;
   {
     std::lock_guard<std::mutex> lk(g_launch_mtx);
     game_dir = g_pending_game_dir;
     save_root = g_pending_save_root;
+    cfg = g_settings;
   }
   if (game_dir.empty() && argc >= 2 && argv[1]) {
     game_dir = argv[1];
@@ -114,9 +135,15 @@ int SDL_main(int argc, char* argv[]) {
     return 1;
   }
 
-  if (!save_root.empty()) {
-    setenv("URN_SAVE_DIR", save_root.c_str(), 1);
-  }
+  if (cfg.trace_logs) urn::log::set_level(urn::log::Level::Trace);
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+  SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+  std::string fps_str = std::to_string(cfg.target_fps);
+  setenv("URN_FPS", fps_str.c_str(), 1);
+  if (cfg.dxvk_hud) setenv("DXVK_HUD", "fps,devinfo,api", 1);
+  if (cfg.mute_audio) setenv("SDL_AUDIODRIVER", "dummy", 1);
+  if (!save_root.empty()) setenv("URN_SAVE_DIR", save_root.c_str(), 1);
 
   std::string err;
   auto prof_opt = urn::scanner::scan_game_folder(game_dir, &err);
@@ -142,13 +169,13 @@ int SDL_main(int argc, char* argv[]) {
       p.main_exe.filename().string());
 
   urn::cpu::install_exception_handlers();
-  auto& rt = urn::win32::Runtime::instance();
-  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
-
   auto& be = urn::cpu::backend();
   be.init_process(is_32bit, 0);
   be.init_thread_teb64();
   if (is_32bit) be.init_thread_teb32();
+
+  auto& rt = urn::win32::Runtime::instance();
+  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
 
   auto* main_mod = rt.load_module(rt.vfs.to_win_path(p.main_exe), /*run_dll_main=*/true);
   if (!main_mod || main_mod->entry_rva == 0) {

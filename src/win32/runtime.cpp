@@ -5,6 +5,7 @@
 #include "cpu/win32_thunk.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "redist/redist_manager.hpp"
 #include "common/utf.hpp"
 
 #include <cstdlib>
@@ -203,6 +204,7 @@ void Runtime::register_api(std::string_view dll_name, std::string_view func_name
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   std::string key = normalize_dll_key(dll_name);
   api_table_[key][std::string(func_name)] = fn_ptr;
+  host_api_table_[key][std::string(func_name)] = fn_ptr;
 }
 
 void Runtime::register_api_marshaled(std::string_view dll_name,
@@ -213,6 +215,18 @@ void Runtime::register_api_marshaled(std::string_view dll_name,
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   std::string key = normalize_dll_key(dll_name);
   api_table_[key][std::string(func_name)] = guest_callable ? guest_callable : fn_ptr;
+  host_api_table_[key][std::string(func_name)] = fn_ptr;
+}
+
+void* Runtime::get_host_proc_address(std::string_view dll_name, std::string_view func_name) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  if (auto dit = host_api_table_.find(key); dit != host_api_table_.end()) {
+    if (auto fit = dit->second.find(std::string(func_name)); fit != dit->second.end()) {
+      return fit->second;
+    }
+  }
+  return nullptr;
 }
 
 void Runtime::register_soft_stub(std::string_view dll_name,
@@ -695,6 +709,13 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
         (is_32bit_process_ && has_wow32_dll(key))) {
       return ensure_synthetic_dll(key);
     }
+    // Fall back to bootstrapped sys32 redistributables (msvcp140.dll, vcruntime140.dll, etc.)
+    if (fs::path sys32_dll = urn::redist::resolve_sys32_dll(key, is_32bit_process_); !sys32_dll.empty()) {
+      candidate_host = sys32_dll;
+    }
+  }
+
+  if (candidate_host.empty()) {
     static std::unordered_map<std::string, bool> s_logged_missing_dlls;
     if (!s_logged_missing_dlls[key]) {
       s_logged_missing_dlls[key] = true;

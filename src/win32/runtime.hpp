@@ -90,12 +90,15 @@ public:
   pe::LoadedModule* find_module_by_handle(void* hmodule);
   pe::LoadedModule* find_module_containing_address(uint64_t addr);
 
-  // Resolves an export from a module (or synthesizes a diagnostic stub if `allow_stub` is true).
+  // Resolves an export from a module for GUEST execution (returns x86_64 FEX thunk on ARM64).
   void* get_proc_address(pe::LoadedModule* mod,
                          std::string_view func_name,
                          uint16_t ordinal = 0,
                          bool by_ordinal = false,
                          bool allow_stub = false);
+
+  // Resolves the raw native host C++ function pointer (safe to call directly from host C++ on ARM64!).
+  void* get_host_proc_address(std::string_view dll_name, std::string_view func_name);
 
   // Allocates & initializes per-thread static `.tls` blocks for all loaded PE modules
   // into `teb->ThreadLocalStoragePointer`.
@@ -136,8 +139,10 @@ private:
   std::unordered_map<std::string, pe::LoadedModule*> modules_by_name_;
   std::unordered_map<void*, pe::LoadedModule*> modules_by_base_;
 
-  // Registered host Win32 APIs: dll_lower -> (func_name -> fn_ptr)
+  // Registered host Win32 APIs: dll_lower -> (func_name -> guest-callable fn_ptr)
   std::unordered_map<std::string, std::unordered_map<std::string, void*>> api_table_;
+  // Raw native host C++ pointers: dll_lower -> (func_name -> host fn_ptr)
+  std::unordered_map<std::string, std::unordered_map<std::string, void*>> host_api_table_;
   std::unordered_map<std::string, std::unordered_map<std::string, StubBehavior>> soft_stubs_;
 
   // Executable trampoline arena for synthesized stubs

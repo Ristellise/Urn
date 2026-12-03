@@ -133,9 +133,13 @@ URN_MS_ABI LPVOID k32_VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllo
     }
   }
 
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+  if (!(flAllocationType & kMemCommit)) flags |= MAP_NORESERVE;
   void* hint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(lpAddress) & ~(page_sz - 1));
-  void* mem = mmap(hint, aligned_sz, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* mem = mmap(hint, aligned_sz, prot, flags, -1, 0);
   if (mem == MAP_FAILED) {
+    URN_WARN("mem", "VirtualAlloc(addr=%p, size=0x%zx, type=0x%x, prot=0x%x) mmap FAILED (errno=%d)",
+             lpAddress, aligned_sz, flAllocationType, flProtect, errno);
     cpu::set_last_error(kErrorNotEnoughMemory);
     return nullptr;
   }

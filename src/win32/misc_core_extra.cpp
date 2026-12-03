@@ -67,7 +67,7 @@ URN_MS_ABI BOOL shlw_PathCanonicalizeW(LPWSTR dst, LPCWSTR src) {
 URN_MS_ABI LONG shlw_SHDeleteKeyW(HANDLE hkey, LPCWSTR subkey) {
   using Fn = LONG (URN_MS_ABI*)(HANDLE, LPCWSTR);
   auto* m = Runtime::instance().find_loaded_module("advapi32.dll");
-  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "RegDeleteKeyW", 0, false, false)) : nullptr;
+  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("advapi32.dll", "RegDeleteKeyW")) : nullptr;
   return fn ? fn(hkey, subkey) : 0;
 }
 

@@ -38,6 +38,7 @@ void VirtualFilesystem::init(const fs::path& game_dir,
                         "/usr/share/fonts/koruri/Koruri-Light.ttf",
                         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
                         "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                        "/system/fonts/NotoSansCJK-Regular.ttc",
                         "/system/fonts/Roboto-Regular.ttf"}) {
     if (fs::is_regular_file(c, ec)) { cjk_ttf = c; break; }
   }

@@ -687,52 +687,52 @@ URN_MS_ABI const char* ws2_inet_ntop(int32_t af, const void* src, char* dst, siz
 } // namespace
 
 void register_ws2_apis(Runtime& rt) {
-  auto reg = [&](const char* name, const char* ord, void* fn) {
+  auto reg = [&](const char* name, const char* ord, auto fn) {
     if (name) rt.register_api("ws2_32.dll", name, fn);
     if (ord)  rt.register_api("ws2_32.dll", ord,  fn);
   };
-  reg("accept",          "ord_1",   reinterpret_cast<void*>(&ws2_accept));
-  reg("bind",            "ord_2",   reinterpret_cast<void*>(&ws2_bind));
-  reg("closesocket",     "ord_3",   reinterpret_cast<void*>(&ws2_closesocket));
-  reg("connect",         "ord_4",   reinterpret_cast<void*>(&ws2_connect));
-  reg("getpeername",     "ord_5",   reinterpret_cast<void*>(&ws2_getpeername));
-  reg("getsockname",     "ord_6",   reinterpret_cast<void*>(&ws2_getsockname));
-  reg("getsockopt",      "ord_7",   reinterpret_cast<void*>(&ws2_getsockopt));
-  reg("htonl",           "ord_8",   reinterpret_cast<void*>(&ws2_htonl));
-  reg("htons",           "ord_9",   reinterpret_cast<void*>(&ws2_htons));
-  reg("ioctlsocket",     "ord_10",  reinterpret_cast<void*>(&ws2_ioctlsocket));
-  reg("inet_addr",       "ord_11",  reinterpret_cast<void*>(&ws2_inet_addr));
-  reg("inet_ntoa",       "ord_12",  reinterpret_cast<void*>(&ws2_inet_ntoa));
-  reg("listen",          "ord_13",  reinterpret_cast<void*>(&ws2_listen));
-  reg("ntohl",           "ord_14",  reinterpret_cast<void*>(&ws2_ntohl));
-  reg("ntohs",           "ord_15",  reinterpret_cast<void*>(&ws2_ntohs));
-  reg("recv",            "ord_16",  reinterpret_cast<void*>(&ws2_recv));
-  reg("recvfrom",        "ord_17",  reinterpret_cast<void*>(&ws2_recvfrom));
-  reg("select",          "ord_18",  reinterpret_cast<void*>(&ws2_select));
-  reg("send",            "ord_19",  reinterpret_cast<void*>(&ws2_send));
-  reg("sendto",          "ord_20",  reinterpret_cast<void*>(&ws2_sendto));
-  reg("setsockopt",      "ord_21",  reinterpret_cast<void*>(&ws2_setsockopt));
-  reg("shutdown",        "ord_22",  reinterpret_cast<void*>(&ws2_shutdown));
-  reg("socket",          "ord_23",  reinterpret_cast<void*>(&ws2_socket));
-  reg("gethostname",     "ord_57",  reinterpret_cast<void*>(&ws2_gethostname));
-  reg("WSAGetLastError", "ord_111", reinterpret_cast<void*>(&ws2_WSAGetLastError));
-  reg("WSASetLastError", "ord_112", reinterpret_cast<void*>(&ws2_WSASetLastError));
-  reg("WSAStartup",      "ord_115", reinterpret_cast<void*>(&ws2_WSAStartup));
-  reg("WSACleanup",      "ord_116", reinterpret_cast<void*>(&ws2_WSACleanup));
-  reg("__WSAFDIsSet",    "ord_151", reinterpret_cast<void*>(&ws2_WSAFDIsSet));
-  reg("WSASocketW",      nullptr,   reinterpret_cast<void*>(&ws2_WSASocketW));
-  reg("WSASocketA",      nullptr,   reinterpret_cast<void*>(&ws2_WSASocketW));
-  reg("WSASend",         nullptr,   reinterpret_cast<void*>(&ws2_WSASend));
-  reg("WSARecv",         nullptr,   reinterpret_cast<void*>(&ws2_WSARecv));
-  reg("WSAIoctl",        nullptr,   reinterpret_cast<void*>(&ws2_WSAIoctl));
-  reg("WSAPoll",         nullptr,   reinterpret_cast<void*>(&ws2_WSAPoll));
-  reg("getaddrinfo",     nullptr,   reinterpret_cast<void*>(&ws2_getaddrinfo));
-  reg("freeaddrinfo",    nullptr,   reinterpret_cast<void*>(&ws2_freeaddrinfo));
-  reg("GetAddrInfoW",    nullptr,   reinterpret_cast<void*>(&ws2_GetAddrInfoW));
-  reg("FreeAddrInfoW",   nullptr,   reinterpret_cast<void*>(&ws2_FreeAddrInfoW));
-  reg("getnameinfo",     nullptr,   reinterpret_cast<void*>(&ws2_getnameinfo));
-  reg("inet_pton",       nullptr,   reinterpret_cast<void*>(&ws2_inet_pton));
-  reg("inet_ntop",       nullptr,   reinterpret_cast<void*>(&ws2_inet_ntop));
+  reg("accept",          "ord_1",   &ws2_accept);
+  reg("bind",            "ord_2",   &ws2_bind);
+  reg("closesocket",     "ord_3",   &ws2_closesocket);
+  reg("connect",         "ord_4",   &ws2_connect);
+  reg("getpeername",     "ord_5",   &ws2_getpeername);
+  reg("getsockname",     "ord_6",   &ws2_getsockname);
+  reg("getsockopt",      "ord_7",   &ws2_getsockopt);
+  reg("htonl",           "ord_8",   &ws2_htonl);
+  reg("htons",           "ord_9",   &ws2_htons);
+  reg("ioctlsocket",     "ord_10",  &ws2_ioctlsocket);
+  reg("inet_addr",       "ord_11",  &ws2_inet_addr);
+  reg("inet_ntoa",       "ord_12",  &ws2_inet_ntoa);
+  reg("listen",          "ord_13",  &ws2_listen);
+  reg("ntohl",           "ord_14",  &ws2_ntohl);
+  reg("ntohs",           "ord_15",  &ws2_ntohs);
+  reg("recv",            "ord_16",  &ws2_recv);
+  reg("recvfrom",        "ord_17",  &ws2_recvfrom);
+  reg("select",          "ord_18",  &ws2_select);
+  reg("send",            "ord_19",  &ws2_send);
+  reg("sendto",          "ord_20",  &ws2_sendto);
+  reg("setsockopt",      "ord_21",  &ws2_setsockopt);
+  reg("shutdown",        "ord_22",  &ws2_shutdown);
+  reg("socket",          "ord_23",  &ws2_socket);
+  reg("gethostname",     "ord_57",  &ws2_gethostname);
+  reg("WSAGetLastError", "ord_111", &ws2_WSAGetLastError);
+  reg("WSASetLastError", "ord_112", &ws2_WSASetLastError);
+  reg("WSAStartup",      "ord_115", &ws2_WSAStartup);
+  reg("WSACleanup",      "ord_116", &ws2_WSACleanup);
+  reg("__WSAFDIsSet",    "ord_151", &ws2_WSAFDIsSet);
+  reg("WSASocketW",      nullptr,   &ws2_WSASocketW);
+  reg("WSASocketA",      nullptr,   &ws2_WSASocketW);
+  reg("WSASend",         nullptr,   &ws2_WSASend);
+  reg("WSARecv",         nullptr,   &ws2_WSARecv);
+  reg("WSAIoctl",        nullptr,   &ws2_WSAIoctl);
+  reg("WSAPoll",         nullptr,   &ws2_WSAPoll);
+  reg("getaddrinfo",     nullptr,   &ws2_getaddrinfo);
+  reg("freeaddrinfo",    nullptr,   &ws2_freeaddrinfo);
+  reg("GetAddrInfoW",    nullptr,   &ws2_GetAddrInfoW);
+  reg("FreeAddrInfoW",   nullptr,   &ws2_FreeAddrInfoW);
+  reg("getnameinfo",     nullptr,   &ws2_getnameinfo);
+  reg("inet_pton",       nullptr,   &ws2_inet_pton);
+  reg("inet_ntop",       nullptr,   &ws2_inet_ntop);
 }
 
 } // namespace urn::win32

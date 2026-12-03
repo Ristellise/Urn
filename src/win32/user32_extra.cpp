@@ -124,10 +124,12 @@ URN_MS_ABI uint32_t u32_GetCaretBlinkTime() { return 530; }
 
 URN_MS_ABI BOOL u32_EnumWindows(void* cb_ptr, int64_t lparam) {
   if (!cb_ptr) return 0;
-  using Cb = BOOL (URN_MS_ABI*)(HWND, int64_t);
-  auto cb = reinterpret_cast<Cb>(cb_ptr);
   HWND hw = get_primary_hwnd();
-  if (hw) cb(hw, lparam);
+  if (hw) {
+    cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb_ptr),
+                                reinterpret_cast<uint64_t>(hw),
+                                static_cast<uint64_t>(lparam));
+  }
   return 1;
 }
 
@@ -187,7 +189,7 @@ URN_MS_ABI DWORD u32_MsgWaitForMultipleObjects(DWORD count, const HANDLE* handle
   if (count > 0 && handles) {
     using WaitFn = DWORD (URN_MS_ABI*)(DWORD, const HANDLE*, BOOL, DWORD);
     if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      if (auto fn = reinterpret_cast<WaitFn>(Runtime::instance().get_proc_address(m, "WaitForMultipleObjects", 0, false, false))) {
+      if (auto fn = reinterpret_cast<WaitFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "WaitForMultipleObjects"))) {
         return fn(count, handles, wait_all, std::min<DWORD>(ms, 16u));
       }
     }
@@ -214,7 +216,7 @@ URN_MS_ABI int64_t u32_SendMessageTimeoutA(HWND hwnd, uint32_t msg, uint64_t wp,
   using Fn = int64_t (URN_MS_ABI*)(HWND, uint32_t, uint64_t, int64_t);
   int64_t r = 0;
   if (auto* m = Runtime::instance().find_loaded_module("user32.dll")) {
-    if (auto fn = reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "SendMessageW", 0, false, false))) {
+    if (auto fn = reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("user32.dll", "SendMessageW"))) {
       r = fn(hwnd, msg, wp, lp);
     }
   }

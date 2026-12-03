@@ -145,6 +145,9 @@ public:
 
   // Notifies JIT code cache (FEX-Core) whenever executable guest memory is written or re-protected.
   virtual void flush_code_range(uintptr_t addr, size_t len) = 0;
+
+  // Translates a faulting host PC back to the corresponding guest x86/x86_64 RIP (when emulated).
+  virtual uint64_t restore_guest_rip(uint64_t host_pc) { return host_pc; }
 };
 
 // Returns the active CPU execution backend singleton (NativeX86_64Backend on x86_64, FexArm64Backend on arm64).

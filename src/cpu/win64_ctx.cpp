@@ -1,3 +1,4 @@
+#include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "common/crash_report.hpp"
@@ -84,6 +85,28 @@ void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
   char sbuf[256];
   std::snprintf(sbuf, sizeof(sbuf), "%s at %s (FaultAddr=0x%llx)",
                 sig_name, loc.c_str(), static_cast<unsigned long long>(cctx.regs.fault_addr));
+  cctx.summary = sbuf;
+#elif defined(URN_HOST_ARM64)
+  auto* uc = static_cast<ucontext_t*>(uctx_raw);
+  cctx.regs.valid = true;
+  uint64_t host_pc = static_cast<uint64_t>(uc->uc_mcontext.pc);
+  uint64_t guest_rip = backend().restore_guest_rip(host_pc);
+  cctx.regs.rip = guest_rip;
+  cctx.regs.rsp = static_cast<uint64_t>(uc->uc_mcontext.sp);
+  cctx.regs.rbp = static_cast<uint64_t>(uc->uc_mcontext.regs[29]);
+  cctx.regs.rax = static_cast<uint64_t>(uc->uc_mcontext.regs[0]);
+  cctx.regs.rcx = static_cast<uint64_t>(uc->uc_mcontext.regs[1]);
+  cctx.regs.rdx = static_cast<uint64_t>(uc->uc_mcontext.regs[2]);
+  cctx.regs.r8  = static_cast<uint64_t>(uc->uc_mcontext.regs[30]); // LR
+  cctx.regs.fault_addr = info ? reinterpret_cast<uint64_t>(info->si_addr) : 0;
+  cctx.regs.si_code = info ? info->si_code : 0;
+  std::string loc = win32::Runtime::instance().format_guest_address(guest_rip);
+  char sbuf[256];
+  std::snprintf(sbuf, sizeof(sbuf), "%s at %s (host_pc=0x%llx FaultAddr=0x%llx si_code=%d)",
+                sig_name, loc.c_str(),
+                static_cast<unsigned long long>(host_pc),
+                static_cast<unsigned long long>(cctx.regs.fault_addr),
+                cctx.regs.si_code);
   cctx.summary = sbuf;
 #else
   (void)info;

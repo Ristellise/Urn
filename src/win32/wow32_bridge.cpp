@@ -807,10 +807,7 @@ void* resolve_wow32_import(std::string_view dll_lower,
   // Resolve host64 symbol OUTSIDE g_w32_mtx to preserve strict lock order (Runtime::mtx_ -> g_w32_mtx).
   void* host64 = nullptr;
   if (has_spec && !spec.custom_fn) {
-    auto* smod = Runtime::instance().find_loaded_module(ndll);
-    if (smod) {
-      host64 = Runtime::instance().get_proc_address(smod, sym, ordinal, by_ordinal, false);
-    }
+    host64 = Runtime::instance().get_host_proc_address(ndll, sym);
   }
 
   std::lock_guard<std::mutex> lock(g_w32_mtx);

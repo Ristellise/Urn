@@ -217,6 +217,15 @@ build_dxvk() {
     return
   fi
   echo "==> Building DXVK-Native (SDL3 WSI for Android arm64-v8a)..."
+  # Android ships unversioned libSDL3.so rather than libSDL3.so.0
+  python3 - "${ROOT_DIR}/third_party/dxvk/src/wsi/sdl3/wsi_platform_sdl3.cpp" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, 'r', encoding='utf-8').read()
+if '__ANDROID__' not in s and '"libSDL3.so.0"' in s:
+    s = s.replace('#else\n        "libSDL3.so.0"', '#elif defined(__ANDROID__)\n        "libSDL3.so"\n#else\n        "libSDL3.so.0"')
+    open(p, 'w', encoding='utf-8').write(s)
+PY
   local bdir="${WORK}/dxvk-android"
   rm -rf "${bdir}"
   meson setup "${bdir}" "${ROOT_DIR}/third_party/dxvk" \

@@ -111,7 +111,7 @@ URN_MS_ABI BOOL k32_DeleteTimerQueueTimer(HANDLE /*queue*/, HANDLE hTimer, HANDL
   if (completion_event && completion_event != kInvalidHandle) {
     using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
     if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_proc_address(m, "SetEvent", 0, false, false))) {
+      if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
         fn(completion_event);
       }
     }
@@ -131,7 +131,7 @@ URN_MS_ABI BOOL k32_RegisterWaitForSingleObject(HANDLE* phNewWait, HANDLE hObj, 
     using WaitFn = DWORD (URN_MS_ABI*)(HANDLE, DWORD);
     WaitFn wait_fn = nullptr;
     if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      wait_fn = reinterpret_cast<WaitFn>(Runtime::instance().get_proc_address(m, "WaitForSingleObject", 0, false, false));
+      wait_fn = reinterpret_cast<WaitFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "WaitForSingleObject"));
     }
     while (!w->cancelled.load()) {
       DWORD step = (timeout_ms == 0xFFFFFFFFu) ? 50u : std::min<DWORD>(timeout_ms, 50u);
@@ -171,10 +171,10 @@ URN_MS_ABI DWORD k32_SignalObjectAndWait(HANDLE hToSignal, HANDLE hToWaitOn, DWO
   if (!m) return 0xFFFFFFFFu;
   using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
   using WaitExFn = DWORD (URN_MS_ABI*)(HANDLE, DWORD, BOOL);
-  if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_proc_address(m, "SetEvent", 0, false, false))) {
+  if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
     fn(hToSignal);
   }
-  if (auto wfn = reinterpret_cast<WaitExFn>(Runtime::instance().get_proc_address(m, "WaitForSingleObjectEx", 0, false, false))) {
+  if (auto wfn = reinterpret_cast<WaitExFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "WaitForSingleObjectEx"))) {
     return wfn(hToWaitOn, ms, alertable);
   }
   return 0;
@@ -183,7 +183,7 @@ URN_MS_ABI DWORD k32_SignalObjectAndWait(HANDLE hToSignal, HANDLE hToWaitOn, DWO
 URN_MS_ABI HANDLE k32_CreateWaitableTimerA(void* sa, BOOL manual, LPCSTR name) {
   using Fn = HANDLE (URN_MS_ABI*)(void*, BOOL, LPCWSTR);
   auto* m = Runtime::instance().find_loaded_module("kernel32.dll");
-  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "CreateWaitableTimerW", 0, false, false)) : nullptr;
+  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("kernel32.dll", "CreateWaitableTimerW")) : nullptr;
   std::u16string w = name ? utf::utf8_to_utf16(name) : std::u16string{};
   return fn ? fn(sa, manual, name ? w.c_str() : nullptr) : nullptr;
 }
@@ -191,7 +191,7 @@ URN_MS_ABI HANDLE k32_CreateWaitableTimerA(void* sa, BOOL manual, LPCSTR name) {
 URN_MS_ABI HANDLE k32_OpenEventA(DWORD access, BOOL inherit, LPCSTR name) {
   using Fn = HANDLE (URN_MS_ABI*)(DWORD, BOOL, LPCWSTR);
   auto* m = Runtime::instance().find_loaded_module("kernel32.dll");
-  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "OpenEventW", 0, false, false)) : nullptr;
+  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("kernel32.dll", "OpenEventW")) : nullptr;
   std::u16string w = name ? utf::utf8_to_utf16(name) : std::u16string{};
   return fn ? fn(access, inherit, name ? w.c_str() : nullptr) : nullptr;
 }
@@ -448,7 +448,7 @@ URN_MS_ABI DWORD k32_GetEnvironmentVariableA(LPCSTR name, LPSTR buf, DWORD sz) {
   char16_t tmp[1024]{};
   using Fn = DWORD (URN_MS_ABI*)(LPCWSTR, LPWSTR, DWORD);
   auto* m = Runtime::instance().find_loaded_module("kernel32.dll");
-  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "GetEnvironmentVariableW", 0, false, false)) : nullptr;
+  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("kernel32.dll", "GetEnvironmentVariableW")) : nullptr;
   DWORD r = fn ? fn(wn.c_str(), tmp, 1024) : 0;
   if (r == 0) return 0;
   std::string u8 = utf::utf16_to_utf8(std::u16string_view(tmp, std::min<DWORD>(r, 1023)));
@@ -483,7 +483,7 @@ URN_MS_ABI DWORD k32_GetFileAttributesA(LPCSTR path) {
   std::u16string w = utf::utf8_to_utf16(path);
   using Fn = DWORD (URN_MS_ABI*)(LPCWSTR);
   auto* m = Runtime::instance().find_loaded_module("kernel32.dll");
-  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "GetFileAttributesW", 0, false, false)) : nullptr;
+  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("kernel32.dll", "GetFileAttributesW")) : nullptr;
   return fn ? fn(w.c_str()) : 0xFFFFFFFFu;
 }
 
@@ -609,7 +609,7 @@ URN_MS_ABI void k32_RtlUnwind(void* target_frame, void* target_ip, void* rec, vo
   using Fn = void (URN_MS_ABI*)(void*, void*, void*, void*, void*, void*);
   auto* m = Runtime::instance().find_loaded_module("ntdll.dll");
   if (m) {
-    if (auto fn = reinterpret_cast<Fn>(Runtime::instance().get_proc_address(m, "RtlUnwindEx", 0, false, false))) {
+    if (auto fn = reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("kernel32.dll", "RtlUnwindEx"))) {
       fn(target_frame, target_ip, rec, ret_val, nullptr, nullptr);
     }
   }

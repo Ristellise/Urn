@@ -250,7 +250,7 @@ uint32_t w32_timeSetEvent(const uint32_t* a, cpu::Guest32Regs*) {
       if (is_event) {
         using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
         if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-          if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_proc_address(m, "SetEvent", 0, false, false))) {
+          if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
             fn(unwrap_h32(cb));
           }
         }

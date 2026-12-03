@@ -55,6 +55,16 @@ if is_android
   ]
 endif
 
+redist_deps = []
+if not is_android
+  curl_dep = dependency('libcurl', required : false)
+  zip_dep  = dependency('libzip',  required : false)
+  if curl_dep.found() and zip_dep.found()
+    add_project_arguments('-DURN_WITH_REDIST_DOWNLOAD=1', language : ['c', 'cpp'])
+    redist_deps += [curl_dep, zip_dep]
+  endif
+endif
+
 threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
@@ -159,19 +169,20 @@ urn_core_sources = files(
   'src/gpu/wow32_d2d1.cpp',
   'src/gpu/dxvk_d3d9_bridge.cpp',
   'src/gpu/d3dx9_math.cpp',
+  'src/redist/redist_manager.cpp',
   'src/tools/tas_driver.cpp',
 )
 
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : [urn_inc, fex_inc],
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : [urn_inc, fex_inc],
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
 )
 
 if is_android

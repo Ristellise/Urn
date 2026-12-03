@@ -5,6 +5,7 @@
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "gpu/dxvk_capture.hpp"
+#include "redist/redist_manager.hpp"
 #include "scanner/game_scanner.hpp"
 #include "tools/tas_driver.hpp"
 #include "win32/runtime.hpp"
@@ -18,12 +19,14 @@ namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--record <out.mp4>] [--tas <script_or_inline>]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
     return 1;
   }
 
-  fs::path game_dir = argv[1];
-  for (int i = 2; i < argc; ++i) {
+  fs::path game_dir;
+  bool force_bootstrap = false;
+  bool no_bootstrap = false;
+  for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
       urn::log::set_level(urn::log::Level::Trace);
@@ -31,7 +34,30 @@ int main(int argc, char** argv) {
       urn::gpu::start_video_recording(argv[++i], 60);
     } else if (arg == "--tas" && i + 1 < argc) {
       urn::tas::load_script(argv[++i]);
+    } else if (arg == "--bootstrap") {
+      force_bootstrap = true;
+    } else if (arg == "--no-bootstrap") {
+      no_bootstrap = true;
+    } else if (game_dir.empty() && !arg.starts_with("--")) {
+      game_dir = argv[i];
     }
+  }
+
+  if (force_bootstrap && game_dir.empty()) {
+    std::string berr;
+    bool ok64 = urn::redist::ensure_bootstrapped(false, &berr);
+    bool ok32 = urn::redist::ensure_bootstrapped(true, &berr);
+    if (!ok64 || !ok32) {
+      URN_ERROR("run", "Redist bootstrap failed: %s", berr.c_str());
+      return 1;
+    }
+    URN_INFO("run", "Redistributables ready in %s", urn::redist::default_sys32_dir().string().c_str());
+    return 0;
+  }
+
+  if (game_dir.empty()) {
+    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
+    return 1;
   }
 
   std::string err;
@@ -47,6 +73,13 @@ int main(int argc, char** argv) {
     return 1;
   }
   const bool is_32bit = (p.arch == urn::pe::Arch::X86);
+
+  if (!no_bootstrap && (force_bootstrap || urn::redist::needs_bootstrap(is_32bit))) {
+    std::string berr;
+    if (!urn::redist::ensure_bootstrapped(is_32bit, &berr)) {
+      URN_WARN("run", "Auto-bootstrap of Windows redistributables failed (%s); continuing anyway.", berr.c_str());
+    }
+  }
 
   URN_INFO("run", "Launching %s [%s %s] (%s)",
            p.product_name.c_str(),
