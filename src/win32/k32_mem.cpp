@@ -1,8 +1,10 @@
 #include "win32/win32_types.hpp"
 #include "common/log.hpp"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -169,11 +171,33 @@ URN_MS_ABI BOOL k32_VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeTyp
   return 1;
 }
 
+DWORD query_page_win_protect(uintptr_t addr) {
+  std::ifstream f("/proc/self/maps");
+  std::string line;
+  while (std::getline(f, line)) {
+    uintptr_t lo = 0, hi = 0;
+    char perms[8] = {};
+    if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) == 3) {
+      if (addr >= lo && addr < hi) {
+        bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
+        if (x && w) return 0x40; // PAGE_EXECUTE_READWRITE
+        if (x && r) return 0x20; // PAGE_EXECUTE_READ
+        if (x)      return 0x10; // PAGE_EXECUTE
+        if (w)      return 0x04; // PAGE_READWRITE
+        if (r)      return 0x02; // PAGE_READONLY
+        return 0x01;             // PAGE_NOACCESS
+      }
+    }
+  }
+  return kPageReadWrite;
+}
+
 URN_MS_ABI BOOL k32_VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, DWORD* lpflOldProtect) {
   const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   uintptr_t start = reinterpret_cast<uintptr_t>(lpAddress) & ~(page_sz - 1);
   size_t len = ((reinterpret_cast<uintptr_t>(lpAddress) - start) + dwSize + page_sz - 1) & ~(page_sz - 1);
-  if (lpflOldProtect) *lpflOldProtect = kPageReadWrite;
+  if (len == 0) len = page_sz;
+  if (lpflOldProtect) *lpflOldProtect = query_page_win_protect(start);
   return mprotect(reinterpret_cast<void*>(start), len, win_prot_to_posix(flNewProtect)) == 0 ? 1 : 0;
 }
 

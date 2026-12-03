@@ -9,7 +9,9 @@
 #include "common/utf.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <sys/mman.h>
 #include <thread>
@@ -215,15 +217,40 @@ uint32_t w32_VirtualFree(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t query_page_win_protect32(uintptr_t addr) {
+  std::ifstream f("/proc/self/maps");
+  std::string line;
+  while (std::getline(f, line)) {
+    uintptr_t lo = 0, hi = 0;
+    char perms[8] = {};
+    if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) == 3) {
+      if (addr >= lo && addr < hi) {
+        bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
+        if (x && w) return 0x40; // PAGE_EXECUTE_READWRITE
+        if (x && r) return 0x20; // PAGE_EXECUTE_READ
+        if (x)      return 0x10; // PAGE_EXECUTE
+        if (w)      return 0x04; // PAGE_READWRITE
+        if (r)      return 0x02; // PAGE_READONLY
+        return 0x01;             // PAGE_NOACCESS
+      }
+    }
+  }
+  return 0x40;
+}
+
 uint32_t w32_VirtualProtect(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t addr = a[0], size = a[1], new_prot = a[2];
   auto* old_out = static_cast<uint32_t*>(p32(a[3]));
-  if (old_out) *old_out = 0x04; // PAGE_READWRITE
   const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   uintptr_t lo = static_cast<uintptr_t>(addr) & ~(ps - 1);
   size_t len = ((static_cast<uintptr_t>(addr) + size - lo) + ps - 1) & ~(ps - 1);
-  mprotect(reinterpret_cast<void*>(lo), len, win_prot_to_posix32(new_prot));
-  return 1;
+  if (len == 0) len = ps;
+  if (old_out) *old_out = query_page_win_protect32(lo);
+  int p = win_prot_to_posix32(new_prot);
+  // Honor 32-bit Windows x86 OptIn DEP: keep readable pages executable so code-patching
+  // DLLs that round-trip PAGE_READWRITE / PAGE_READONLY never lose PROT_EXEC.
+  if (p & PROT_READ) p |= PROT_EXEC;
+  return mprotect(reinterpret_cast<void*>(lo), len, p) == 0 ? 1u : 0u;
 }
 
 uint32_t w32_GetCommandLineA(const uint32_t*, cpu::Guest32Regs*) {
