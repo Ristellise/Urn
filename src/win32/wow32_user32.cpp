@@ -460,16 +460,65 @@ uint32_t u32_32_GetClientRect(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_32_GetWindowRect(const uint32_t* a, cpu::Guest32Regs*) {
   return u32_32_GetClientRect(a, nullptr);
 }
+void query_display32_bounds(int32_t* mx, int32_t* my, int32_t* mw, int32_t* mh,
+                            int32_t* wx, int32_t* wy, int32_t* ww, int32_t* wh, int32_t* hz) {
+  ensure_sdl32_video();
+  *mx = 0; *my = 0; *mw = 1920; *mh = 1080;
+  *wx = 0; *wy = 0; *ww = 1920; *wh = 1080;
+  *hz = 60;
+  SDL_DisplayID did = (g_primary32 && g_primary32->sdl_win) ? SDL_GetDisplayForWindow(g_primary32->sdl_win) : 0;
+  if (!did) did = SDL_GetPrimaryDisplay();
+  if (did) {
+    if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(did)) {
+      if (m->w > 0 && m->h > 0) { *mw = m->w; *mh = m->h; }
+      if (m->refresh_rate > 1.0f) *hz = static_cast<int32_t>(m->refresh_rate + 0.5f);
+    }
+    SDL_Rect b{}, u{};
+    if (SDL_GetDisplayBounds(did, &b) && b.w > 0 && b.h > 0) { *mx = b.x; *my = b.y; *mw = b.w; *mh = b.h; }
+    if (SDL_GetDisplayUsableBounds(did, &u) && u.w > 0 && u.h > 0) { *wx = u.x; *wy = u.y; *ww = u.w; *wh = u.h; }
+    else { *wx = *mx; *wy = *my; *ww = *mw; *wh = *mh; }
+  }
+}
+
+void apply_style_and_fs32(Win32WndObj* w, int32_t cx, int32_t cy, bool has_size) {
+  if (!w || !w->sdl_win) return;
+  int32_t mx, my, mw, mh, wx, wy, ww, wh, hz;
+  query_display32_bounds(&mx, &my, &mw, &mh, &wx, &wy, &ww, &wh, &hz);
+  bool has_caption = (w->style & 0x00C00000u) != 0;
+  bool has_thick   = (w->style & 0x00040000u) != 0;
+  int32_t tw = has_size ? cx : w->width;
+  int32_t th = has_size ? cy : w->height;
+  bool want_fs = (!has_caption) && (tw >= mw - 8 && th >= mh - 8);
+  bool cur_fs  = (SDL_GetWindowFlags(w->sdl_win) & SDL_WINDOW_FULLSCREEN) != 0;
+  if (want_fs) {
+    SDL_SetWindowMinimumSize(w->sdl_win, 0, 0);
+    SDL_SetWindowMaximumSize(w->sdl_win, 0, 0);
+    if (!cur_fs) SDL_SetWindowFullscreen(w->sdl_win, true);
+    w->width = mw; w->height = mh;
+    return;
+  }
+  if (cur_fs) SDL_SetWindowFullscreen(w->sdl_win, false);
+  SDL_SetWindowBordered(w->sdl_win, has_caption);
+  SDL_SetWindowResizable(w->sdl_win, has_thick);
+  if (has_size && tw > 0 && th > 0) {
+    SDL_SetWindowMinimumSize(w->sdl_win, 0, 0);
+    SDL_SetWindowMaximumSize(w->sdl_win, 0, 0);
+    SDL_SetWindowSize(w->sdl_win, tw, th);
+    if (!has_thick) {
+      SDL_SetWindowMinimumSize(w->sdl_win, tw, th);
+      SDL_SetWindowMaximumSize(w->sdl_win, tw, th);
+    }
+  }
+}
+
 uint32_t u32_32_SetWindowPos(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_u32_32_mtx);
   auto it = g_wnds32.find(a[0]);
-  if (it != g_wnds32.end() && !(a[6] & 0x0001u /*SWP_NOSIZE*/)) {
+  if (it != g_wnds32.end()) {
     int32_t cx = static_cast<int32_t>(a[4]), cy = static_cast<int32_t>(a[5]);
-    if (cx > 0 && cy > 0) {
-      it->second->width = cx;
-      it->second->height = cy;
-      if (it->second->sdl_win) SDL_SetWindowSize(it->second->sdl_win, cx, cy);
-    }
+    bool has_size = !(a[6] & 0x0001u /*SWP_NOSIZE*/) && cx > 0 && cy > 0;
+    if (has_size) { it->second->width = cx; it->second->height = cy; }
+    apply_style_and_fs32(it->second, cx, cy, has_size);
   }
   return 1;
 }
@@ -782,18 +831,24 @@ uint32_t u32_32_MonitorFromWindow(const uint32_t*, cpu::Guest32Regs*) { return 0
 uint32_t u32_32_GetMonitorInfoW(const uint32_t* a, cpu::Guest32Regs*) {
   auto* mi = static_cast<uint32_t*>(p32(a[1]));
   if (!mi) return 0;
+  int32_t mx, my, mw, mh, wx, wy, ww, wh, hz;
+  query_display32_bounds(&mx, &my, &mw, &mh, &wx, &wy, &ww, &wh, &hz);
   uint32_t sz = mi[0];
   std::memset(mi, 0, sz);
   mi[0] = sz;
-  mi[1] = 0; mi[2] = 0; mi[3] = 1920; mi[4] = 1080; // rcMonitor
-  mi[5] = 0; mi[6] = 0; mi[7] = 1920; mi[8] = 1080; // rcWork
+  mi[1] = static_cast<uint32_t>(mx); mi[2] = static_cast<uint32_t>(my);
+  mi[3] = static_cast<uint32_t>(mx + mw); mi[4] = static_cast<uint32_t>(my + mh);
+  mi[5] = static_cast<uint32_t>(wx); mi[6] = static_cast<uint32_t>(wy);
+  mi[7] = static_cast<uint32_t>(wx + ww); mi[8] = static_cast<uint32_t>(wy + wh);
   mi[9] = 1; // MONITORINFOF_PRIMARY
   return 1;
 }
 uint32_t u32_32_EnumDisplayMonitors(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[2]) return 1;
+  int32_t mx, my, mw, mh, wx, wy, ww, wh, hz;
+  query_display32_bounds(&mx, &my, &mw, &mh, &wx, &wy, &ww, &wh, &hz);
   auto* rc = static_cast<RECT32*>(low32_calloc(1, sizeof(RECT32)));
-  *rc = RECT32{0, 0, 1920, 1080};
+  *rc = RECT32{mx, my, mx + mw, my + mh};
   uint32_t cb_args[4] = {0x00010001u, 0, to32(rc), a[3]};
   cpu::call_guest32(a[2], cb_args, 4);
   low32_free(rc);
@@ -801,7 +856,9 @@ uint32_t u32_32_EnumDisplayMonitors(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t u32_32_SystemParametersInfoW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] == 0x0030 /*SPI_GETWORKAREA*/ && a[2]) {
-    *static_cast<RECT32*>(p32(a[2])) = RECT32{0, 0, 1920, 1080};
+    int32_t mx, my, mw, mh, wx, wy, ww, wh, hz;
+    query_display32_bounds(&mx, &my, &mw, &mh, &wx, &wy, &ww, &wh, &hz);
+    *static_cast<RECT32*>(p32(a[2])) = RECT32{wx, wy, wx + ww, wy + wh};
     return 1;
   }
   return 0;
@@ -958,21 +1015,22 @@ uint32_t u32_32_GetClassNameW(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 uint32_t u32_32_EnumDisplaySettingsW(const uint32_t* a, cpu::Guest32Regs*) {
-  // DEVMODEW is 220 bytes; dmSize at +68, dmBitsPerPel at +168, dmPelsWidth at +172, dmPelsHeight at +176, dmDisplayFrequency at +184
   if (!a[2]) return 0;
   uint32_t mode = a[1];
   if (mode != 0xFFFFFFFFu && mode != 0xFFFFFFFEu && mode > 0) return 0;
+  int32_t mx, my, mw, mh, wx, wy, ww, wh, hz;
+  query_display32_bounds(&mx, &my, &mw, &mh, &wx, &wy, &ww, &wh, &hz);
   auto* dm = static_cast<uint8_t*>(p32(a[2]));
   uint16_t sz = 220;
   std::memset(dm, 0, sz);
   std::memcpy(dm + 68, &sz, 2);
-  uint32_t fields = 0x001C0000u | 0x00400000u; // BITSPERPEL|PELSWIDTH|PELSHEIGHT|DISPLAYFREQUENCY
-  uint32_t bpp = 32, w = 1920, h = 1080, hz = 60;
+  uint32_t fields = 0x001C0000u | 0x00400000u;
+  uint32_t bpp = 32, w = static_cast<uint32_t>(mw), h = static_cast<uint32_t>(mh), rhz = static_cast<uint32_t>(hz);
   std::memcpy(dm + 72,  &fields, 4);
   std::memcpy(dm + 168, &bpp, 4);
   std::memcpy(dm + 172, &w, 4);
   std::memcpy(dm + 176, &h, 4);
-  std::memcpy(dm + 184, &hz, 4);
+  std::memcpy(dm + 184, &rhz, 4);
   return 1;
 }
 
