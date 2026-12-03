@@ -63,6 +63,7 @@ struct SwapChain32 {
   uint32_t hwnd32 = 0;
   int32_t width = 1280;
   int32_t height = 720;
+  bool fullscreen = false;
   Tex2D32* backbuffer = nullptr;
   SDL_Renderer* ren = nullptr;
   uint64_t frame_count = 0;
@@ -100,6 +101,7 @@ struct D2DContext32 {
   std::atomic<uint32_t> refs{1};
   D2DBitmap32* target = nullptr;
   Matrix3x2F transform{1, 0, 0, 1, 0, 0};
+  std::vector<SDL_Rect> clip_stack;
   bool in_draw = false;
 };
 
@@ -496,9 +498,17 @@ uint32_t dxgi_sc_GetDesc1(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 0;
 }
-uint32_t dxgi_sc_SetFullscreen(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t dxgi_sc_SetFullscreen(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* sc = static_cast<SwapChain32*>(p32(a[0]));
+  sc->fullscreen = (a[1] != 0);
+  if (auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
+    SDL_SetWindowFullscreen(win, sc->fullscreen);
+  }
+  return 0;
+}
 uint32_t dxgi_sc_GetFullscreen(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  auto* sc = static_cast<SwapChain32*>(p32(a[0]));
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = sc->fullscreen ? 1u : 0u;
   if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
   return 0;
 }
@@ -859,8 +869,32 @@ uint32_t d2dctx_GetTarget(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 0;
 }
-uint32_t d2dctx_PushClip(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t d2dctx_PopClip(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t d2dctx_PushClip(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* ctx = static_cast<D2DContext32*>(p32(a[0]));
+  if (!a[1]) return 0;
+  const auto* r = static_cast<const RectF32*>(p32(a[1]));
+  SDL_Rect cr{
+    static_cast<int>(r->left * ctx->transform.m11 + ctx->transform.dx),
+    static_cast<int>(r->top  * ctx->transform.m22 + ctx->transform.dy),
+    std::max(0, static_cast<int>((r->right - r->left) * ctx->transform.m11)),
+    std::max(0, static_cast<int>((r->bottom - r->top) * ctx->transform.m22))
+  };
+  ctx->clip_stack.push_back(cr);
+  std::lock_guard<std::mutex> lock(g_d2d_mtx);
+  if (SDL_Renderer* ren = ensure_sdl_renderer32()) {
+    SDL_SetRenderClipRect(ren, &ctx->clip_stack.back());
+  }
+  return 0;
+}
+uint32_t d2dctx_PopClip(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* ctx = static_cast<D2DContext32*>(p32(a[0]));
+  if (!ctx->clip_stack.empty()) ctx->clip_stack.pop_back();
+  std::lock_guard<std::mutex> lock(g_d2d_mtx);
+  if (SDL_Renderer* ren = ensure_sdl_renderer32()) {
+    SDL_SetRenderClipRect(ren, ctx->clip_stack.empty() ? nullptr : &ctx->clip_stack.back());
+  }
+  return 0;
+}
 uint32_t d2dctx_SetUnitMode(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
 uint32_t get_vtbl_d2d_ctx32() {

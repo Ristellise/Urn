@@ -88,10 +88,19 @@ struct Win32WndObj {
   int32_t x = 0, y = 0;
   int32_t width = 1280, height = 720;
   bool visible = false;
+  bool enabled = true;
   bool needs_paint = false;
   SDL_Window* sdl_win = nullptr;
   std::unordered_map<int32_t, uint32_t> longs;
   std::unordered_map<std::string, uint32_t> props;
+};
+
+struct Timer32Entry {
+  uint32_t hwnd = 0;
+  uint32_t id = 0;
+  uint32_t interval_ms = 16;
+  uint32_t callback32 = 0;
+  uint64_t next_fire_ms = 0;
 };
 
 std::mutex g_u32_32_mtx;
@@ -101,7 +110,11 @@ uint16_t g_next_atom32 = 0xC100u;
 std::unordered_map<std::string, uint32_t> g_class_procs32;
 std::unordered_map<uint16_t, std::string> g_atom_to_class32;
 std::unordered_map<uint32_t, Win32WndObj*> g_wnds32;
+std::vector<Timer32Entry> g_timers32;
 Win32WndObj* g_primary32 = nullptr;
+uint32_t g_capture_hwnd32 = 0;
+uint32_t g_focus_hwnd32 = 0;
+int32_t g_cursor_count32 = 0;
 std::deque<MSG32> g_msgq32;
 int32_t g_mouse_x32 = 0, g_mouse_y32 = 0;
 uint8_t g_keys32[256]{};
@@ -202,6 +215,15 @@ void pump_sdl32_events() {
         break;
     }
   }
+  // Fire any due Win32 SetTimer timers into the message queue!
+  uint64_t now_ms = SDL_GetTicks();
+  for (auto& tm : g_timers32) {
+    if (now_ms >= tm.next_fire_ms) {
+      tm.next_fire_ms = now_ms + std::max<uint32_t>(1, tm.interval_ms);
+      g_msgq32.push_back(MSG32{tm.hwnd, 0x0113 /*WM_TIMER*/, tm.id, static_cast<int32_t>(tm.callback32),
+                               static_cast<uint32_t>(now_ms), g_mouse_x32, g_mouse_y32});
+    }
+  }
 }
 
 uint32_t u32_32_RegisterClassExW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -226,7 +248,11 @@ uint32_t u32_32_RegisterClassW(const uint32_t* a, cpu::Guest32Regs*) {
   return atom;
 }
 
-uint32_t u32_32_UnregisterClassW(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_UnregisterClassW(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  std::string name = resolve_class_name32(a[0]);
+  return g_class_procs32.erase(name) > 0 ? 1u : 0u;
+}
 
 uint32_t u32_32_CreateWindowExW(const uint32_t* a, cpu::Guest32Regs*) {
   ensure_sdl32_video();
@@ -551,7 +577,14 @@ uint32_t u32_32_LoadIconW(const uint32_t*, cpu::Guest32Regs*) { return 0x0000300
 uint32_t u32_32_SetCursor(const uint32_t* a, cpu::Guest32Regs*) {
   return apply_cursor_handle(a[0]);
 }
-uint32_t u32_32_ShowCursor(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t u32_32_ShowCursor(const uint32_t* a, cpu::Guest32Regs*) {
+  g_cursor_count32 += (a[0] != 0) ? 1 : -1;
+  if (SDL_GetMouseFocus()) {
+    if (g_cursor_count32 >= 0) SDL_ShowCursor();
+    else SDL_HideCursor();
+  }
+  return static_cast<uint32_t>(g_cursor_count32);
+}
 uint32_t u32_32_IsWindow(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_u32_32_mtx);
   return g_wnds32.contains(a[0]) ? 1u : 0u;
@@ -562,9 +595,21 @@ uint32_t u32_32_IsWindowVisible(const uint32_t* a, cpu::Guest32Regs*) {
   return (it != g_wnds32.end() && it->second->visible) ? 1u : 0u;
 }
 uint32_t u32_32_GetDesktopWindow(const uint32_t*, cpu::Guest32Regs*) { return 0x0000DE50u; }
-uint32_t u32_32_GetActiveWindow(const uint32_t*, cpu::Guest32Regs*) { return g_primary32 ? g_primary32->hwnd : 0; }
-uint32_t u32_32_GetFocus(const uint32_t*, cpu::Guest32Regs*) { return g_primary32 ? g_primary32->hwnd : 0; }
-uint32_t u32_32_SetFocus(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
+uint32_t u32_32_GetActiveWindow(const uint32_t*, cpu::Guest32Regs*) {
+  return g_focus_hwnd32 ? g_focus_hwnd32 : (g_primary32 ? g_primary32->hwnd : 0);
+}
+uint32_t u32_32_GetFocus(const uint32_t*, cpu::Guest32Regs*) {
+  return g_focus_hwnd32 ? g_focus_hwnd32 : (g_primary32 ? g_primary32->hwnd : 0);
+}
+uint32_t u32_32_SetFocus(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t prev = g_focus_hwnd32;
+  g_focus_hwnd32 = a[0];
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end() && it->second->sdl_win) {
+    SDL_RaiseWindow(it->second->sdl_win);
+  }
+  return prev;
+}
 uint32_t u32_32_SetRect(const uint32_t* a, cpu::Guest32Regs*) {
   auto* r = static_cast<RECT32*>(p32(a[0]));
   if (!r) return 0;
@@ -654,14 +699,44 @@ uint32_t u32_32_InvalidateRect(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 1;
 }
-uint32_t u32_32_RedrawWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_RedrawWindow(const uint32_t* a, cpu::Guest32Regs*) {
+  bool now = (a[3] & 0x0100u /*RDW_UPDATENOW*/) != 0;
+  {
+    std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+    if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end()) {
+      it->second->needs_paint = !now;
+    }
+  }
+  if (now && a[0]) dispatch_wndproc32(a[0], 0x000F /*WM_PAINT*/, 0, 0);
+  return 1;
+}
 uint32_t u32_32_AdjustWindowRect(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_AdjustWindowRectEx(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_GetClassLongW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_SetClassLongW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_GetDoubleClickTime(const uint32_t*, cpu::Guest32Regs*) { return 500; }
-uint32_t u32_32_SetTimer(const uint32_t* a, cpu::Guest32Regs*) { return a[1] ? a[1] : 1; }
-uint32_t u32_32_KillTimer(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_SetTimer(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t hwnd = a[0], id = a[1] ? a[1] : 1u, elapse = std::max<uint32_t>(1, a[2]), cb = a[3];
+  uint64_t now = SDL_GetTicks();
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  for (auto& tm : g_timers32) {
+    if (tm.hwnd == hwnd && tm.id == id) {
+      tm.interval_ms = elapse;
+      tm.callback32 = cb;
+      tm.next_fire_ms = now + elapse;
+      return id;
+    }
+  }
+  g_timers32.push_back(Timer32Entry{hwnd, id, elapse, cb, now + elapse});
+  return id;
+}
+uint32_t u32_32_KillTimer(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  size_t n = std::erase_if(g_timers32, [&](const Timer32Entry& tm) {
+    return tm.hwnd == a[0] && tm.id == a[1];
+  });
+  return n > 0 ? 1u : 0u;
+}
 
 uint32_t u32_32_LoadStringW(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t hinst = a[0], uid = a[1], buf32 = a[2];
@@ -744,10 +819,33 @@ uint32_t u32_32_CallWindowProcW(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t args[4] = {a[1], a[2], a[3], a[4]};
   return cpu::call_guest32(a[0], args, 4);
 }
-uint32_t u32_32_IsIconic(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t u32_32_IsZoomed(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t u32_32_SetCapture(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
-uint32_t u32_32_ReleaseCapture(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_IsIconic(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  auto it = g_wnds32.find(a[0]);
+  if (it != g_wnds32.end() && it->second->sdl_win) {
+    return (SDL_GetWindowFlags(it->second->sdl_win) & SDL_WINDOW_MINIMIZED) ? 1u : 0u;
+  }
+  return 0;
+}
+uint32_t u32_32_IsZoomed(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  auto it = g_wnds32.find(a[0]);
+  if (it != g_wnds32.end() && it->second->sdl_win) {
+    return (SDL_GetWindowFlags(it->second->sdl_win) & SDL_WINDOW_MAXIMIZED) ? 1u : 0u;
+  }
+  return 0;
+}
+uint32_t u32_32_SetCapture(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t prev = g_capture_hwnd32;
+  g_capture_hwnd32 = a[0];
+  SDL_CaptureMouse(a[0] != 0);
+  return prev;
+}
+uint32_t u32_32_ReleaseCapture(const uint32_t*, cpu::Guest32Regs*) {
+  g_capture_hwnd32 = 0;
+  SDL_CaptureMouse(false);
+  return 1;
+}
 uint32_t u32_32_GetMessageTime(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(SDL_GetTicks()); }
 uint32_t u32_32_GetMessagePos(const uint32_t*, cpu::Guest32Regs*) {
   return (static_cast<uint32_t>(g_mouse_x32) & 0xFFFFu) | ((static_cast<uint32_t>(g_mouse_y32) & 0xFFFFu) << 16);
@@ -803,14 +901,35 @@ uint32_t u32_32_EndPaint(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_GetMenu(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_SetMenu(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_DestroyMenu(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t u32_32_EnableWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t u32_32_IsWindowEnabled(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t u32_32_GetCapture(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t u32_32_BringWindowToTop(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t u32_32_SetActiveWindow(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
+uint32_t u32_32_EnableWindow(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  auto it = g_wnds32.find(a[0]);
+  if (it == g_wnds32.end()) return 0;
+  bool was_disabled = !it->second->enabled;
+  it->second->enabled = (a[1] != 0);
+  return was_disabled ? 1u : 0u;
+}
+uint32_t u32_32_IsWindowEnabled(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  auto it = g_wnds32.find(a[0]);
+  return (it != g_wnds32.end() && it->second->enabled) ? 1u : 0u;
+}
+uint32_t u32_32_GetCapture(const uint32_t*, cpu::Guest32Regs*) { return g_capture_hwnd32; }
+uint32_t u32_32_BringWindowToTop(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end() && it->second->sdl_win) {
+    SDL_RaiseWindow(it->second->sdl_win);
+  }
+  return 1;
+}
+uint32_t u32_32_SetActiveWindow(const uint32_t* a, cpu::Guest32Regs*) {
+  return u32_32_SetFocus(a, nullptr);
+}
 uint32_t u32_32_WindowFromPoint(const uint32_t*, cpu::Guest32Regs*) { return g_primary32 ? g_primary32->hwnd : 0; }
 uint32_t u32_32_MapWindowPoints(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t u32_32_SetForegroundWindow(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_SetForegroundWindow(const uint32_t* a, cpu::Guest32Regs*) {
+  return u32_32_BringWindowToTop(a, nullptr);
+}
 uint32_t u32_32_GetClassInfoExW(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_u32_32_mtx);
   std::string name = resolve_class_name32(a[1]);
@@ -865,7 +984,18 @@ uint32_t u32_32_GetWindowPlacement(const uint32_t* a, cpu::Guest32Regs*) {
   wp[7] = 0; wp[8] = 0; wp[9] = 1280; wp[10] = 720;
   return 1;
 }
-uint32_t u32_32_SetWindowPlacement(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_SetWindowPlacement(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  const auto* wp = static_cast<const uint32_t*>(p32(a[1]));
+  uint32_t show_cmd = wp[2];
+  std::lock_guard<std::mutex> lock(g_u32_32_mtx);
+  if (auto it = g_wnds32.find(a[0]); it != g_wnds32.end() && it->second->sdl_win) {
+    if (show_cmd == 3 /*SW_SHOWMAXIMIZED*/) SDL_MaximizeWindow(it->second->sdl_win);
+    else if (show_cmd == 2 || show_cmd == 6 /*SW_SHOWMINIMIZED*/) SDL_MinimizeWindow(it->second->sdl_win);
+    else if (show_cmd == 9 /*SW_RESTORE*/) SDL_RestoreWindow(it->second->sdl_win);
+  }
+  return 1;
+}
 uint32_t u32_32_GetSystemMenu(const uint32_t*, cpu::Guest32Regs*) { return 0x00004001u; }
 uint32_t u32_32_EnableMenuItem(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_CreateMenu(const uint32_t*, cpu::Guest32Regs*) { return 0x00004002u; }

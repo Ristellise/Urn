@@ -599,20 +599,26 @@ uint32_t w32_IsDBCSLeadByte(const uint32_t* a, cpu::Guest32Regs*) {
   return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) ? 1u : 0u;
 }
 
+std::mutex g_atoms32_mtx;
+std::unordered_map<std::string, uint16_t> g_atoms32;
+uint16_t g_next_atom32_k = 0xC001;
+
 uint32_t w32_GlobalAddAtomW(const uint32_t* a, cpu::Guest32Regs*) {
-  static std::mutex s_mtx;
-  static std::unordered_map<std::string, uint16_t> s_atoms;
-  static uint16_t s_next = 0xC001;
   if (!a[0]) return 0;
   std::string s = utf::ascii_lower(utf::utf16_to_utf8(
       std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))));
-  std::lock_guard<std::mutex> lock(s_mtx);
-  if (auto it = s_atoms.find(s); it != s_atoms.end()) return it->second;
-  uint16_t id = s_next++;
-  s_atoms[s] = id;
+  std::lock_guard<std::mutex> lock(g_atoms32_mtx);
+  if (auto it = g_atoms32.find(s); it != g_atoms32.end()) return it->second;
+  uint16_t id = g_next_atom32_k++;
+  g_atoms32[s] = id;
   return id;
 }
-uint32_t w32_GlobalDeleteAtom(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t w32_GlobalDeleteAtom(const uint32_t* a, cpu::Guest32Regs*) {
+  uint16_t id = static_cast<uint16_t>(a[0] & 0xFFFFu);
+  std::lock_guard<std::mutex> lock(g_atoms32_mtx);
+  std::erase_if(g_atoms32, [&](const auto& kv) { return kv.second == id; });
+  return 0;
+}
 
 uint32_t w32_GetProcessHeaps(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] >= 1 && a[1]) *static_cast<uint32_t*>(p32(a[1])) = cpu::get_process_peb32()->ProcessHeap;
@@ -683,20 +689,34 @@ uint32_t w32_CreateFileMappingW(const uint32_t* a, cpu::Guest32Regs*) {
   return wrap_h32(fn ? fn(unwrap_h32(a[0]), p32(a[1]), a[2], a[3], a[4], static_cast<LPCWSTR>(p32(a[5]))) : nullptr);
 }
 
+std::mutex g_views32_mtx;
+std::unordered_map<uint32_t, size_t> g_views32;
+
 uint32_t w32_MapViewOfFile(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = void* (URN_MS_ABI *)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MapViewOfFile"));
   void* view64 = fn ? fn(unwrap_h32(a[0]), a[1], a[2], a[3], a[4]) : nullptr;
   if (!view64) return 0;
   if (is_low32_ptr(view64)) return to32(view64);
-  // Copy into a low-4GB allocation if 64-bit MapViewOfFile mapped above 4GB
   size_t sz = a[4] ? static_cast<size_t>(a[4]) : 65536u;
   void* low = alloc_low32_pages(sz, 0, PROT_READ | PROT_WRITE);
-  if (low) std::memcpy(low, view64, sz);
+  if (low) {
+    std::memcpy(low, view64, sz);
+    std::lock_guard<std::mutex> lock(g_views32_mtx);
+    g_views32[to32(low)] = sz;
+  }
   return to32(low);
 }
 
-uint32_t w32_UnmapViewOfFile(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t w32_UnmapViewOfFile(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_views32_mtx);
+  if (auto it = g_views32.find(a[0]); it != g_views32.end()) {
+    munmap(p32(a[0]), it->second);
+    g_views32.erase(it);
+    return 1;
+  }
+  return 1;
+}
 
 uint32_t w32_GetConsoleCP(const uint32_t*, cpu::Guest32Regs*) { return 65001; }
 uint32_t w32_HeapCompact(const uint32_t*, cpu::Guest32Regs*) { return 65536; }

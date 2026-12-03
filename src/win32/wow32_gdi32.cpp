@@ -100,7 +100,13 @@ uint32_t g_next_dc = 0x00DC0100u;
 uint32_t g_next_obj = 0x006D0100u;
 std::unordered_map<uint32_t, GdiDC*> g_dcs;
 std::unordered_map<uint32_t, GdiObj*> g_objs;
-std::vector<std::vector<uint8_t>> g_mem_fonts;
+struct MemFontEntry {
+  uint32_t handle;
+  std::string family_lower;
+  std::vector<uint8_t> bytes;
+};
+std::vector<MemFontEntry> g_mem_fonts;
+std::vector<std::pair<std::string, std::string>> g_disk_fonts; // (family_lower, host_path)
 
 void ensure_ft_init() {
   if (!g_ft_lib) {
@@ -276,10 +282,37 @@ uint32_t gdi32_CreateFontIndirectW(const uint32_t* a, cpu::Guest32Regs*) {
   obj->font.face_name = utf::utf16_to_utf8(std::u16string_view(lf->lfFaceName, w16len(lf->lfFaceName)));
 
   if (g_ft_lib) {
-    std::string path = find_host_font_file(utf::ascii_lower(obj->font.face_name));
-    if (!path.empty()) {
-      if (FT_New_Face(g_ft_lib, path.c_str(), 0, &obj->font.ft_face) == 0) {
-        FT_Set_Pixel_Sizes(obj->font.ft_face, 0, static_cast<FT_UInt>(obj->font.height));
+    std::string req_low = utf::ascii_lower(obj->font.face_name);
+    // 1. Check custom memory fonts registered via AddFontMemResourceEx first
+    for (const auto& mf : g_mem_fonts) {
+      if (!req_low.empty() && !mf.family_lower.empty() &&
+          (mf.family_lower == req_low || mf.family_lower.find(req_low) != std::string::npos ||
+           req_low.find(mf.family_lower) != std::string::npos)) {
+        if (FT_New_Memory_Face(g_ft_lib, mf.bytes.data(), static_cast<FT_Long>(mf.bytes.size()), 0, &obj->font.ft_face) == 0) {
+          FT_Set_Pixel_Sizes(obj->font.ft_face, 0, static_cast<FT_UInt>(obj->font.height));
+          break;
+        }
+      }
+    }
+    // 2. Check custom disk fonts registered via AddFontResourceExW
+    if (!obj->font.ft_face) {
+      for (const auto& [fam, fpath] : g_disk_fonts) {
+        if (!req_low.empty() && !fam.empty() &&
+            (fam == req_low || fam.find(req_low) != std::string::npos || req_low.find(fam) != std::string::npos)) {
+          if (FT_New_Face(g_ft_lib, fpath.c_str(), 0, &obj->font.ft_face) == 0) {
+            FT_Set_Pixel_Sizes(obj->font.ft_face, 0, static_cast<FT_UInt>(obj->font.height));
+            break;
+          }
+        }
+      }
+    }
+    // 3. Fall back to virtual C:\Windows\Fonts and host system CJK/Latin fonts
+    if (!obj->font.ft_face) {
+      std::string path = find_host_font_file(req_low);
+      if (!path.empty()) {
+        if (FT_New_Face(g_ft_lib, path.c_str(), 0, &obj->font.ft_face) == 0) {
+          FT_Set_Pixel_Sizes(obj->font.ft_face, 0, static_cast<FT_UInt>(obj->font.height));
+        }
       }
     }
   }
@@ -385,16 +418,61 @@ uint32_t gdi32_GetGlyphOutlineW(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t gdi32_AddFontMemResourceEx(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || a[1] == 0) return 0;
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  ensure_ft_init();
   std::vector<uint8_t> bytes(a[1]);
   std::memcpy(bytes.data(), p32(a[0]), a[1]);
-  g_mem_fonts.push_back(std::move(bytes));
+  std::string fam;
+  if (g_ft_lib) {
+    FT_Face probe = nullptr;
+    if (FT_New_Memory_Face(g_ft_lib, bytes.data(), static_cast<FT_Long>(bytes.size()), 0, &probe) == 0) {
+      if (probe->family_name) fam = utf::ascii_lower(probe->family_name);
+      FT_Done_Face(probe);
+    }
+  }
+  uint32_t h = static_cast<uint32_t>(0x00F00001u + g_mem_fonts.size());
+  g_mem_fonts.push_back(MemFontEntry{h, fam, std::move(bytes)});
   if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 1;
-  return static_cast<uint32_t>(0x00F00000u + g_mem_fonts.size());
+  URN_INFO("gdi32", "AddFontMemResourceEx registered family='%s' (%u bytes, handle=0x%x)", fam.c_str(), a[1], h);
+  return h;
 }
 
-uint32_t gdi32_AddFontResourceExW(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t gdi32_RemoveFontResourceExW(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t gdi32_RemoveFontMemResourceEx(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t gdi32_AddFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  auto hp = Runtime::instance().vfs.to_host_path(wp);
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(hp, ec)) return 0;
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  ensure_ft_init();
+  std::string fam;
+  if (g_ft_lib) {
+    FT_Face probe = nullptr;
+    if (FT_New_Face(g_ft_lib, hp.c_str(), 0, &probe) == 0) {
+      if (probe->family_name) fam = utf::ascii_lower(probe->family_name);
+      FT_Done_Face(probe);
+    }
+  }
+  g_disk_fonts.emplace_back(fam, hp.string());
+  URN_INFO("gdi32", "AddFontResourceExW registered '%s' (family='%s')", hp.filename().string().c_str(), fam.c_str());
+  return 1;
+}
+
+uint32_t gdi32_RemoveFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  auto hp = Runtime::instance().vfs.to_host_path(wp).string();
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  std::erase_if(g_disk_fonts, [&](const auto& p) { return p.second == hp; });
+  return 1;
+}
+
+uint32_t gdi32_RemoveFontMemResourceEx(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  std::erase_if(g_mem_fonts, [&](const auto& e) { return e.handle == a[0]; });
+  return 1;
+}
 uint32_t gdi32_SetBkMode(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
   auto it = g_dcs.find(a[0]);
