@@ -28,7 +28,7 @@ use_fex_backend = (cpu_backend_opt == 'fex') or (cpu_backend_opt == 'auto' and h
 fex_deps = []
 fex_inc = []
 if use_fex_backend
-  add_project_arguments('-DURN_WITH_FEX=1', '-DURN_FORCE_FEX_BACKEND=1', language : ['c', 'cpp'])
+  add_project_arguments('-DURN_WITH_FEX=1', '-DURN_FORCE_FEX_BACKEND=1', '-DFEX_DISABLE_TELEMETRY=1', language : ['c', 'cpp'])
   fex_inc = include_directories('third_party/FEX/FEXCore/include', 'third_party/FEX/External/fmt/include')
   fex_lib_dir = join_paths(meson.project_source_root(), get_option('fex_prefix'), 'lib')
   fex_deps += [

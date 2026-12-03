@@ -9,16 +9,41 @@
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/Utils/AllocatorHooks.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 #include <mutex>
 #include <sys/mman.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
+
+// FEXCore embedder allocator hooks — forward directly to Android Bionic / host allocator.
+namespace FEXCore::Allocator {
+void* malloc(size_t size) { return std::malloc(size); }
+void* calloc(size_t n, size_t size) { return std::calloc(n, size); }
+void* memalign(size_t align, size_t s) {
+  void* p = nullptr;
+  if (align < sizeof(void*)) align = sizeof(void*);
+  return (::posix_memalign(&p, align, s) == 0) ? p : nullptr;
+}
+void* valloc(size_t size) { return memalign(static_cast<size_t>(sysconf(_SC_PAGESIZE)), size); }
+int posix_memalign(void** r, size_t a, size_t s) { return ::posix_memalign(r, a, s); }
+void* realloc(void* ptr, size_t size) { return std::realloc(ptr, size); }
+void free(void* ptr) { std::free(ptr); }
+size_t malloc_usable_size(void* ptr) { return ::malloc_usable_size(ptr); }
+void* aligned_alloc(size_t a, size_t s) { return memalign(a, s); }
+void aligned_free(void* ptr) { std::free(ptr); }
+void SetupAllocatorHooks(void* (*)(void*, size_t, int, int, int, off_t), int (*)(void*, size_t)) {}
+void InitializeAllocator(size_t) {}
+} // namespace FEXCore::Allocator
 
 extern "C" void urn_win32_thunk_dispatch_c(urn::cpu::Guest32Regs* regs);
 
@@ -62,6 +87,14 @@ private:
   FexArm64Backend* owner_;
 };
 
+class UrnFexSignalDelegator final : public FEXCore::SignalDelegator {
+public:
+  explicit UrnFexSignalDelegator(uintptr_t cb_ret) : cb_ret_(cb_ret) {}
+  uintptr_t GetThunkCallbackRET() const override { return cb_ret_; }
+private:
+  uintptr_t cb_ret_;
+};
+
 class FexArm64Backend final : public ExecutionBackend {
 public:
   const char* name() const override { return "fex-arm64"; }
@@ -81,27 +114,36 @@ public:
                                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     }
 
-    // Reserve sentinel return stubs at offset 0 (64-bit) and offset 16 (32-bit):
-    //   64-bit: B8 FF FF FF FF  0F 05        (mov eax, 0xFFFFFFFF; syscall)
-    //   32-bit: B8 FF FF FF FF  CD 80        (mov eax, 0xFFFFFFFF; int 0x80)
+    // Reserve FEX built-in CallbackReturn stub (`0F 3E`) at offset 0 for both PE64 & PE32!
+    // When guest `ret` pops ThunkCallbackRet, FEXCore::CallbackReturnOp cleanly unwinds HandleCallback().
     ret_stub64_ = reinterpret_cast<uint64_t>(stub_arena_ + 0);
-    stub_arena_[0] = 0xB8;
-    std::memcpy(stub_arena_ + 1, &kFexReturnSentinel, 4);
-    stub_arena_[5] = 0x0F;
-    stub_arena_[6] = 0x05;
+    ret_stub32_ = static_cast<uint32_t>(ret_stub64_);
+    stub_arena_[0] = 0x0F;
+    stub_arena_[1] = 0x3E;
+    stub_used_ = 16;
 
-    ret_stub32_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(stub_arena_ + 16));
-    stub_arena_[16] = 0xB8;
-    std::memcpy(stub_arena_ + 17, &kFexReturnSentinel, 4);
-    stub_arena_[21] = 0xCD;
-    stub_arena_[22] = 0x80;
-    stub_used_ = 32;
+    // Initialize GDT descriptors for 64-bit CS (0x33 -> slot 6, L=1) and 32-bit CS (0x23 -> slot 4, D=1)
+    std::memset(gdt_, 0, sizeof(gdt_));
+    gdt_[6].L = 1; // 64-bit long mode CS (0x33)
+    gdt_[6].P = 1;
+    gdt_[4].D = 1; // 32-bit compat/x86 CS (0x23)
+    gdt_[4].P = 1;
+    gdt_[5].D = 1; // flat data DS/ES/SS (0x2B)
+    gdt_[5].P = 1;
 
+    FEXCore::Allocator::SetupHooks(static_cast<size_t>(sysconf(_SC_PAGESIZE)));
     FEXCore::Config::Initialize();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, is_32bit ? "0" : "1");
     FEXCore::HostFeatures features{};
+    features.DCacheLineLog2 = 4; // 64-byte cache line
+    features.ProcessFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;
+    features.ProcessFeatures.Is64BitMode = is_32bit ? 0 : 1;
+    features.ProcessPID = static_cast<uint32_t>(getpid());
+    features.CPUMIDRs.resize(8, 0);
     ctx_ = FEXCore::Context::Context::CreateNewContext(features);
+    sig_delegator_ = std::make_unique<UrnFexSignalDelegator>(static_cast<uintptr_t>(ret_stub64_));
     syscall_handler_ = std::make_unique<UrnFexSyscallHandler>(this);
+    ctx_->SetSignalDelegator(sig_delegator_.get());
     ctx_->SetSyscallHandler(syscall_handler_.get());
     ctx_->InitCore();
 
@@ -148,10 +190,8 @@ public:
     std::memcpy(saved_gregs, st.gregs, sizeof(saved_gregs));
     uint64_t saved_rip = st.rip;
 
+    // Reserve Win64 32-byte shadow space; FEX ExecuteJITCallback subtracts 16 & writes ThunkCallbackRet at [rsp]
     uint64_t rsp = (st.gregs[FEXCore::X86State::REG_RSP] - 48ULL) & ~0xFULL;
-    rsp -= 8;
-    *reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(rsp)) = ret_stub64_;
-
     st.gregs[FEXCore::X86State::REG_RSP] = rsp;
     st.gregs[FEXCore::X86State::REG_RCX] = a0;
     st.gregs[FEXCore::X86State::REG_RDX] = a1;
@@ -179,22 +219,22 @@ public:
     std::memcpy(saved_gregs, st.gregs, sizeof(saved_gregs));
     uint64_t saved_rip = st.rip;
 
-    uint32_t esp = (static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSP]) - 16u) & ~0xFu;
+    // Note: FEX ExecuteJITCallback subtracts 12 from ESP and writes ThunkCallbackRet at [esp],
+    // so place args right above that 12-byte slot (`esp + 4..`) via a 4-byte gap so [esp+4]=arg0!
+    uint32_t esp = (static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSP]) - 32u) & ~0xFu;
     for (int i = nargs - 1; i >= 0; --i) {
       esp -= 4;
       *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp)) = args[i];
     }
-    esp -= 4;
-    *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp)) = ret_stub32_;
-
-    st.gregs[FEXCore::X86State::REG_RSP] = esp;
+    // ExecuteJITCallback will do `sub esp, 12; mov [esp], ThunkCallbackRet`, so pre-add 8 -> net `sub esp, 4`!
+    st.gregs[FEXCore::X86State::REG_RSP] = esp + 8u;
     st.rip = entry_va;
 
     ctx_->HandleCallback(th, entry_va);
 
     uint32_t eax = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
     if (out_edx) *out_edx = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RDX]);
-    if (is_cdecl) esp += static_cast<uint32_t>(nargs * 4);
+    (void)is_cdecl;
     std::memcpy(st.gregs, saved_gregs, sizeof(saved_gregs));
     st.rip = saved_rip;
     return eax;
@@ -242,12 +282,16 @@ public:
 
   void flush_code_range(uintptr_t addr, size_t len) override {
     if (!ctx_ || len == 0) return;
+    std::unique_lock lk(ctx_->GetCodeInvalidationMutex());
     ctx_->InvalidateCodeBuffersCodeRange(static_cast<uint64_t>(addr), static_cast<uint64_t>(len));
   }
 
   void dispatch_syscall(FEXCore::Core::CpuStateFrame* Frame) {
     auto& st = Frame->State;
     uint32_t id = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
+    URN_TRACE("fex", "dispatch_syscall id=0x%x rip=0x%llx rcx=0x%llx",
+              id, static_cast<unsigned long long>(st.rip),
+              static_cast<unsigned long long>(st.gregs[FEXCore::X86State::REG_RCX]));
     if (id == kFexReturnSentinel) {
       // Unwind back to caller of HandleCallback()
       st.rip = 0;
@@ -314,9 +358,29 @@ private:
       void* stk = is_32bit_
           ? win32::alloc_low32_pages(kStackSz, 0, PROT_READ | PROT_WRITE)
           : mmap(nullptr, kStackSz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      init_state.gregs[FEXCore::X86State::REG_RSP] =
+      t_fex_thread_ = ctx_->CreateThread(nullptr);
+      if (!t_fex_thread_->CallRetStackBase) {
+        t_fex_thread_->CallRetStackBase = mmap(
+            nullptr, FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE,
+            PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      }
+      auto& st = t_fex_thread_->CurrentFrame->State;
+      st.segment_arrays[0] = gdt_;
+      st.segment_arrays[1] = gdt_;
+      st.cs_idx = is_32bit_ ? 0x23u : 0x33u;
+      st.ds_idx = 0x2Bu;
+      st.es_idx = 0x2Bu;
+      st.ss_idx = 0x2Bu;
+      st.callret_sp =
+          reinterpret_cast<uint64_t>(t_fex_thread_->CallRetStackBase) +
+          FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE - 0x100;
+      st.gregs[FEXCore::X86State::REG_RSP] =
           reinterpret_cast<uint64_t>(stk) + kStackSz - 64;
-      t_fex_thread_ = ctx_->CreateThread(&init_state);
+      t_fex_thread_->CurrentFrame->Pointers.ThunkCallbackRet = static_cast<uintptr_t>(ret_stub64_);
+      URN_INFO("fex", "Thread ready: LoopTop=0x%llx SyscallFn=0x%llx ThunkRet=0x%llx",
+               static_cast<unsigned long long>(t_fex_thread_->CurrentFrame->Pointers.DispatcherLoopTop),
+               static_cast<unsigned long long>(t_fex_thread_->CurrentFrame->Pointers.SyscallHandlerFunc),
+               static_cast<unsigned long long>(t_fex_thread_->CurrentFrame->Pointers.ThunkCallbackRet));
     }
     return t_fex_thread_;
   }
@@ -328,7 +392,9 @@ private:
   uint64_t ret_stub64_ = 0;
   uint32_t ret_stub32_ = 0;
   fextl::unique_ptr<FEXCore::Context::Context> ctx_;
+  std::unique_ptr<UrnFexSignalDelegator> sig_delegator_;
   std::unique_ptr<UrnFexSyscallHandler> syscall_handler_;
+  FEXCore::Core::CPUState::gdt_segment gdt_[32]{};
   std::vector<Host64ThunkEntry> thunks64_;
   static thread_local FEXCore::Core::InternalThreadState* t_fex_thread_;
 };

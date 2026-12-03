@@ -29,29 +29,34 @@ using Win64MarshalFn = void (*)(void* host_fn, const Win64CallFrame& in, Win64Ca
 
 namespace detail {
 
+template <size_t Idx, bool IsFloat>
+inline uint64_t load_win64_slot(const Win64CallFrame& f) {
+  if constexpr (Idx < 4) {
+    return IsFloat ? f.xmm[Idx] : f.gpr[Idx];
+  } else {
+    return f.stack[Idx - 4];
+  }
+}
+
 template <typename T, size_t Idx>
 inline T extract_win64_arg(const Win64CallFrame& f) {
   static_assert(sizeof(T) <= 8, "Win64 direct marshaler expects <= 8-byte scalar/pointer/value args");
   if constexpr (std::is_same_v<std::decay_t<T>, float>) {
-    uint64_t bits = (Idx < 4) ? f.xmm[Idx] : f.stack[Idx - 4];
-    uint32_t b32 = static_cast<uint32_t>(bits);
+    uint32_t b32 = static_cast<uint32_t>(load_win64_slot<Idx, true>(f));
     float v = 0.0f;
     std::memcpy(&v, &b32, sizeof(v));
     return v;
   } else if constexpr (std::is_same_v<std::decay_t<T>, double>) {
-    uint64_t bits = (Idx < 4) ? f.xmm[Idx] : f.stack[Idx - 4];
+    uint64_t bits = load_win64_slot<Idx, true>(f);
     double v = 0.0;
     std::memcpy(&v, &bits, sizeof(v));
     return v;
   } else if constexpr (std::is_pointer_v<T>) {
-    uint64_t raw = (Idx < 4) ? f.gpr[Idx] : f.stack[Idx - 4];
-    return reinterpret_cast<T>(static_cast<uintptr_t>(raw));
+    return reinterpret_cast<T>(static_cast<uintptr_t>(load_win64_slot<Idx, false>(f)));
   } else if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) {
-    uint64_t raw = (Idx < 4) ? f.gpr[Idx] : f.stack[Idx - 4];
-    return static_cast<T>(raw);
+    return static_cast<T>(load_win64_slot<Idx, false>(f));
   } else {
-    // Trivially copyable <= 8-byte struct passed by value in a GPR (e.g. POINT, LARGE_INTEGER)
-    uint64_t raw = (Idx < 4) ? f.gpr[Idx] : f.stack[Idx - 4];
+    uint64_t raw = load_win64_slot<Idx, false>(f);
     T v{};
     std::memcpy(&v, &raw, sizeof(T));
     return v;
