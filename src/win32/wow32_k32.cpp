@@ -734,6 +734,10 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
   if (a[0]) {
     const auto* g = static_cast<const uint32_t*>(p32(a[0]));
+    // CLSID_FilterGraph = {e436ebb3-524f-11ce-9f53-0020af0ba770}
+    if (g[0] == 0xe436ebb3u && (g[1] & 0xFFFFu) == 0x524fu) {
+      return create_dshow_filter_graph32(a[3], a[4]);
+    }
     URN_INFO("ole32", "CoCreateInstance(32) CLSID={%08x-%04x-%04x-...} -> REGDB_E_CLASSNOTREG",
              g[0], g[1] & 0xFFFFu, g[1] >> 16);
   }

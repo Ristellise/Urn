@@ -49,6 +49,9 @@ bool wait_thread32_handle(void* raw_handle, uint32_t timeout_ms, uint32_t* out_r
 // Returns the primary 32-bit guest SDL_Window* (for GDI32 BitBlt / D3D9 presentation).
 void* get_primary_sdl_window32();
 
+// Creates a 32-bit DirectShow CLSID_FilterGraph COM object backed by FFmpeg.
+uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32);
+
 // Resolves a 32-bit import `(dll_lower, func_name)` into a `< 2 GB` 32-bit trampoline address.
 // If `allow_stub` is true and the API is not yet implemented, returns a 32-bit diagnostic trap stub.
 void* resolve_wow32_import(std::string_view dll_lower,
