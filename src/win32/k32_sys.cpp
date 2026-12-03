@@ -1,6 +1,8 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <sched.h>
 #include <sys/sysinfo.h>
@@ -10,6 +12,18 @@
 namespace urn::win32 {
 
 namespace {
+
+// Under FEX-Core ARM64 emulation, advertising 8 mobile big.LITTLE/Oryon cores causes Unity
+// to spawn 7 spinning Job Worker threads that contend on RCPC TSO barriers and heat up the SoC.
+// Default emulated logical core count to min(host_cores, 4), overridable via `URN_CPU_CORES`.
+unsigned effective_guest_cores() {
+  if (const char* env = std::getenv("URN_CPU_CORES"); env && *env) {
+    int n = std::atoi(env);
+    if (n > 0) return std::clamp<unsigned>(static_cast<unsigned>(n), 1u, 64u);
+  }
+  unsigned host = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 64u);
+  return cpu::backend().is_emulated() ? std::min<unsigned>(host, 4u) : host;
+}
 
 struct GROUP_AFFINITY {
   ULONG_PTR Mask;
@@ -61,7 +75,7 @@ URN_MS_ABI BOOL k32_GetLogicalProcessorInformationEx(DWORD rel, void* buf, DWORD
     cpu::set_last_error(kErrorInvalidParameter);
     return 0;
   }
-  unsigned cores = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 64u);
+  unsigned cores = effective_guest_cores();
   ULONG_PTR all_mask = (cores >= 64u) ? ~0ULL : ((1ULL << cores) - 1ULL);
 
   // RelationGroup (4)
@@ -139,10 +153,10 @@ URN_MS_ABI BOOL k32_GlobalMemoryStatusEx(MEMORYSTATUSEX* st) {
 
 URN_MS_ABI WORD k32_GetActiveProcessorGroupCount() { return 1; }
 URN_MS_ABI DWORD k32_GetActiveProcessorCount(WORD) {
-  return std::max(1u, std::thread::hardware_concurrency());
+  return effective_guest_cores();
 }
 URN_MS_ABI BOOL k32_GetProcessAffinityMask(HANDLE, ULONG_PTR* proc_mask, ULONG_PTR* sys_mask) {
-  unsigned cores = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 64u);
+  unsigned cores = effective_guest_cores();
   ULONG_PTR m = (cores >= 64u) ? ~0ULL : ((1ULL << cores) - 1ULL);
   if (proc_mask) *proc_mask = m;
   if (sys_mask)  *sys_mask  = m;
@@ -167,7 +181,7 @@ URN_MS_ABI BOOL k32_SetThreadGroupAffinity(HANDLE h, const GROUP_AFFINITY*, GROU
 URN_MS_ABI BOOL k32_GetThreadGroupAffinity(HANDLE, GROUP_AFFINITY* aff) {
   if (!aff) return 0;
   std::memset(aff, 0, sizeof(GROUP_AFFINITY));
-  unsigned cores = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 64u);
+  unsigned cores = effective_guest_cores();
   aff->Mask = (cores >= 64u) ? ~0ULL : ((1ULL << cores) - 1ULL);
   aff->Group = 0;
   return 1;

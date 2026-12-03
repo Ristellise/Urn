@@ -1,10 +1,17 @@
 package moe.shinon71.urn
 
 import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.TypedValue
 import android.view.Gravity
@@ -38,6 +45,25 @@ class UrnGameActivity : SDLActivity() {
     private var pcKeyboard: PcKeyboardOverlayView? = null
     private var chevronBtn: TextView? = null
     private var editDoneBtn: TextView? = null
+    private var perfHudView: TextView? = null
+    private var perfTileBtn: TextView? = null
+    private var perfHudVisible = true
+    private val perfHandler = Handler(Looper.getMainLooper())
+    private val perfPollRunnable = object : Runnable {
+        override fun run() {
+            val hud = perfHudView
+            if (!perfHudVisible || hud == null || isFinishing || isDestroyed) return
+            val tempC = readBatteryTempC()
+            val text = UrnNative.nativeGetPerfStats(tempC)
+            hud.text = text
+            val isWarn = text.contains("SHADER COMPILE") || text.contains("ASSET IO") || text.contains("BOUND")
+            hud.setTextColor(
+                if (isWarn) Color.argb(245, 255, 224, 150)
+                else Color.argb(235, 215, 245, 228)
+            )
+            perfHandler.postDelayed(this, 500L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val gameDir = intent?.getStringExtra(EXTRA_GAME_DIR) ?: ""
@@ -45,6 +71,8 @@ class UrnGameActivity : SDLActivity() {
             ?: GameLibraryStore.saveRoot(this).absolutePath
         val cfg = SettingsStore.load(this)
         keepAspect16by9 = cfg.keepAspectRatio
+        perfHudVisible = getSharedPreferences("urn_hud", Context.MODE_PRIVATE)
+            .getBoolean("perf_hud_visible", true)
 
         val dm = resources.displayMetrics
         val landW = maxOf(dm.widthPixels, dm.heightPixels) / dm.density
@@ -96,6 +124,7 @@ class UrnGameActivity : SDLActivity() {
     }
 
     override fun onDestroy() {
+        perfHandler.removeCallbacks(perfPollRunnable)
         touchOverlay?.releaseAllInputs()
         pcKeyboard?.releaseAll()
         super.onDestroy()
@@ -223,8 +252,13 @@ class UrnGameActivity : SDLActivity() {
             setEditMode(next)
         }
         val kbdTile = makeIconTile("⌨") { togglePcKeyboard() }
+        val perfTile = makeIconTile("⚡") { togglePerfHud() }.apply {
+            alpha = if (perfHudVisible) 0.88f else 0.45f
+        }
+        perfTileBtn = perfTile
 
         rail.addView(menuTile)
+        rail.addView(perfTile)
         rail.addView(hideTile)
         rail.addView(editTile)
         rail.addView(kbdTile)
@@ -257,6 +291,60 @@ class UrnGameActivity : SDLActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ).apply { topMargin = (46 * dp).toInt() })
+
+        // 4. Non-interactive top-left live Performance & Thermal HUD (2 Hz poll, zero touch capture)
+        val hud = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextColor(Color.argb(235, 215, 245, 228))
+            setLineSpacing(2 * dp, 1.0f)
+            setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(172, 12, 16, 22))
+                cornerRadius = 8 * dp
+                setStroke((1 * dp).toInt(), Color.argb(75, 130, 210, 175))
+            }
+            isClickable = false
+            isFocusable = false
+            visibility = if (perfHudVisible) View.VISIBLE else View.GONE
+            text = "Urn Perf HUD initializing..."
+        }
+        perfHudView = hud
+        root.addView(hud, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply {
+            topMargin = (10 * dp).toInt()
+            leftMargin = (12 * dp).toInt()
+        })
+        if (perfHudVisible) {
+            perfHandler.removeCallbacks(perfPollRunnable)
+            perfHandler.postDelayed(perfPollRunnable, 300L)
+        }
+    }
+
+    private fun togglePerfHud() {
+        perfHudVisible = !perfHudVisible
+        getSharedPreferences("urn_hud", Context.MODE_PRIVATE)
+            .edit().putBoolean("perf_hud_visible", perfHudVisible).apply()
+        perfHudView?.visibility = if (perfHudVisible) View.VISIBLE else View.GONE
+        perfTileBtn?.alpha = if (perfHudVisible) 0.88f else 0.45f
+        perfHandler.removeCallbacks(perfPollRunnable)
+        if (perfHudVisible) {
+            perfHandler.post(perfPollRunnable)
+        }
+        applyImmersiveFullscreen()
+    }
+
+    private fun readBatteryTempC(): Float {
+        return try {
+            val bm = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val raw = bm?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+            if (raw > 0) raw / 10.0f else -1.0f
+        } catch (_: Throwable) {
+            -1.0f
+        }
     }
 
     private fun togglePcKeyboard() {

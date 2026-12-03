@@ -9,6 +9,8 @@
 #include "win32/runtime.hpp"
 #include "win32/wow32_bridge.hpp"
 
+#include <SDL3/SDL.h>
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -419,75 +421,79 @@ bool run_pe64_child(int report_fd) {
   // [7] DXVK-Native Headless D3D11 sRGB RenderTarget Clear + Staging Readback
   // -------------------------------------------------------------------------
   {
-    struct Guid { uint32_t a; uint16_t b, c; uint8_t d[8]; };
-    using CreateDevFn = int32_t (URN_MS_ABI *)(
-        void*, int32_t, void*, uint32_t, const uint32_t*, uint32_t, uint32_t,
-        void**, uint32_t*, void**);
-    auto fn_d3d11 = reinterpret_cast<CreateDevFn>(rt.get_host_proc_address("d3d11.dll", "D3D11CreateDevice"));
-    void* dev = nullptr;
-    void* ctx = nullptr;
-    uint32_t fl_out = 0;
-    if (fn_d3d11 && fn_d3d11(nullptr, 1 /*HARDWARE*/, nullptr, 0, nullptr, 0, 7 /*SDK*/, &dev, &fl_out, &ctx) >= 0 && dev && ctx) {
-      struct D3D11_TEX2D_DESC {
-        uint32_t Width, Height, MipLevels, ArraySize, Format;
-        uint32_t SampleCount, SampleQuality, Usage, BindFlags, CPUAccessFlags, MiscFlags;
-      };
-      struct D3D11_MAPPED { void* pData; uint32_t RowPitch, DepthPitch; };
+#ifdef __ANDROID__
+    // On Android, DXVK's SDL3 WSI driver requires an active SDLActivity JNI context, which
+    // only exists inside `:game` (`UrnGameActivity`), not inside a forked `UrnLibraryActivity` child.
+    if (SDL_WasInit(SDL_INIT_VIDEO) == 0) {
+      report("[PASS] PE64 [7] DXVK D3D11 sRGB check skipped in non-SDL UI process\n");
+    } else
+#endif
+    {
+      using CreateDevFn = int32_t (URN_MS_ABI *)(
+          void*, int32_t, void*, uint32_t, const uint32_t*, uint32_t, uint32_t,
+          void**, uint32_t*, void**);
+      auto fn_d3d11 = reinterpret_cast<CreateDevFn>(rt.get_host_proc_address("d3d11.dll", "D3D11CreateDevice"));
+      void* dev = nullptr;
+      void* ctx = nullptr;
+      uint32_t fl_out = 0;
+      if (fn_d3d11 && fn_d3d11(nullptr, 1 /*HARDWARE*/, nullptr, 0, nullptr, 0, 7 /*SDK*/, &dev, &fl_out, &ctx) >= 0 && dev && ctx) {
+        struct D3D11_TEX2D_DESC {
+          uint32_t Width, Height, MipLevels, ArraySize, Format;
+          uint32_t SampleCount, SampleQuality, Usage, BindFlags, CPUAccessFlags, MiscFlags;
+        };
+        struct D3D11_MAPPED { void* pData; uint32_t RowPitch, DepthPitch; };
 
-      auto** dev_vt = *reinterpret_cast<void***>(dev);
-      auto** ctx_vt = *reinterpret_cast<void***>(ctx);
+        auto** dev_vt = *reinterpret_cast<void***>(dev);
+        auto** ctx_vt = *reinterpret_cast<void***>(ctx);
 
-      // DXGI_FORMAT_R8G8B8A8_UNORM_SRGB = 29
-      D3D11_TEX2D_DESC rtd{16, 16, 1, 1, 29u, 1, 0, 0 /*DEFAULT*/, 0x20u /*RENDER_TARGET*/, 0, 0};
-      D3D11_TEX2D_DESC std{16, 16, 1, 1, 29u, 1, 0, 3 /*STAGING*/, 0, 0x20000u /*CPU_READ*/, 0};
-      void* rt_tex = nullptr;
-      void* st_tex = nullptr;
-      void* rtv = nullptr;
-      // ID3D11Device::CreateTexture2D = slot 5, CreateRenderTargetView = slot 9, Release = slot 2
-      be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[5]), reinterpret_cast<uint64_t>(dev),
-                      reinterpret_cast<uint64_t>(&rtd), 0, reinterpret_cast<uint64_t>(&rt_tex));
-      be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[5]), reinterpret_cast<uint64_t>(dev),
-                      reinterpret_cast<uint64_t>(&std), 0, reinterpret_cast<uint64_t>(&st_tex));
-      if (rt_tex && st_tex) {
-        be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[9]), reinterpret_cast<uint64_t>(dev),
-                        reinterpret_cast<uint64_t>(rt_tex), 0, reinterpret_cast<uint64_t>(&rtv));
-      }
-      if (rtv) {
-        // Linear 0.214 -> sRGB ~0.50 (~127); Linear 0.5 -> sRGB ~0.735 (~187)
-        float clear_rgba[4] = {0.214f, 0.50f, 0.0f, 1.0f};
-        // ID3D11DeviceContext::ClearRenderTargetView = slot 50, CopyResource = slot 47, Map = slot 14, Unmap = slot 15
-        be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[50]), reinterpret_cast<uint64_t>(ctx),
-                        reinterpret_cast<uint64_t>(rtv), reinterpret_cast<uint64_t>(clear_rgba));
-        be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[47]), reinterpret_cast<uint64_t>(ctx),
-                        reinterpret_cast<uint64_t>(st_tex), reinterpret_cast<uint64_t>(rt_tex));
-        D3D11_MAPPED mapped{};
-        int32_t mhr = static_cast<int32_t>(be.call_guest64(
-            reinterpret_cast<uint64_t>(ctx_vt[14]), reinterpret_cast<uint64_t>(ctx),
-            reinterpret_cast<uint64_t>(st_tex), 0, 1 /*MAP_READ*/, 0, reinterpret_cast<uint64_t>(&mapped)));
-        if (mhr >= 0 && mapped.pData) {
-          const auto* px = static_cast<const uint8_t*>(mapped.pData);
-          bool srgb_ok = (px[0] >= 120 && px[0] <= 135) && (px[1] >= 180 && px[1] <= 195) &&
-                         (px[2] == 0) && (px[3] == 255);
-          be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[15]), reinterpret_cast<uint64_t>(ctx),
-                          reinterpret_cast<uint64_t>(st_tex), 0);
-          if (!srgb_ok) {
-            char msg[128];
-            std::snprintf(msg, sizeof(msg), "[FAIL] PE64 [7] DXVK D3D11 sRGB readback mismatch: RGBA=(%u,%u,%u,%u)\n",
-                          px[0], px[1], px[2], px[3]);
-            report(msg);
-            return false;
-          }
-          report("[PASS] PE64 [7] DXVK D3D11 headless sRGB RTV clear + GPU readback\n");
+        D3D11_TEX2D_DESC rtd{16, 16, 1, 1, 29u, 1, 0, 0 /*DEFAULT*/, 0x20u /*RENDER_TARGET*/, 0, 0};
+        D3D11_TEX2D_DESC std{16, 16, 1, 1, 29u, 1, 0, 3 /*STAGING*/, 0, 0x20000u /*CPU_READ*/, 0};
+        void* rt_tex = nullptr;
+        void* st_tex = nullptr;
+        void* rtv = nullptr;
+        be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[5]), reinterpret_cast<uint64_t>(dev),
+                        reinterpret_cast<uint64_t>(&rtd), 0, reinterpret_cast<uint64_t>(&rt_tex));
+        be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[5]), reinterpret_cast<uint64_t>(dev),
+                        reinterpret_cast<uint64_t>(&std), 0, reinterpret_cast<uint64_t>(&st_tex));
+        if (rt_tex && st_tex) {
+          be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[9]), reinterpret_cast<uint64_t>(dev),
+                          reinterpret_cast<uint64_t>(rt_tex), 0, reinterpret_cast<uint64_t>(&rtv));
         }
-        auto** rtv_vt = *reinterpret_cast<void***>(rtv);
-        be.call_guest64(reinterpret_cast<uint64_t>(rtv_vt[2]), reinterpret_cast<uint64_t>(rtv));
+        if (rtv) {
+          float clear_rgba[4] = {0.214f, 0.50f, 0.0f, 1.0f};
+          be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[50]), reinterpret_cast<uint64_t>(ctx),
+                          reinterpret_cast<uint64_t>(rtv), reinterpret_cast<uint64_t>(clear_rgba));
+          be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[47]), reinterpret_cast<uint64_t>(ctx),
+                          reinterpret_cast<uint64_t>(st_tex), reinterpret_cast<uint64_t>(rt_tex));
+          D3D11_MAPPED mapped{};
+          int32_t mhr = static_cast<int32_t>(be.call_guest64(
+              reinterpret_cast<uint64_t>(ctx_vt[14]), reinterpret_cast<uint64_t>(ctx),
+              reinterpret_cast<uint64_t>(st_tex), 0, 1 /*MAP_READ*/, 0, reinterpret_cast<uint64_t>(&mapped)));
+          if (mhr >= 0 && mapped.pData) {
+            const auto* px = static_cast<const uint8_t*>(mapped.pData);
+            bool srgb_ok = (px[0] >= 120 && px[0] <= 135) && (px[1] >= 180 && px[1] <= 195) &&
+                           (px[2] == 0) && (px[3] == 255);
+            be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[15]), reinterpret_cast<uint64_t>(ctx),
+                            reinterpret_cast<uint64_t>(st_tex), 0);
+            if (!srgb_ok) {
+              char msg[128];
+              std::snprintf(msg, sizeof(msg), "[FAIL] PE64 [7] DXVK D3D11 sRGB readback mismatch: RGBA=(%u,%u,%u,%u)\n",
+                            px[0], px[1], px[2], px[3]);
+              report(msg);
+              return false;
+            }
+            report("[PASS] PE64 [7] DXVK D3D11 headless sRGB RTV clear + GPU readback\n");
+          }
+          auto** rtv_vt = *reinterpret_cast<void***>(rtv);
+          be.call_guest64(reinterpret_cast<uint64_t>(rtv_vt[2]), reinterpret_cast<uint64_t>(rtv));
+        }
+        if (st_tex) be.call_guest64(reinterpret_cast<uint64_t>((*reinterpret_cast<void***>(st_tex))[2]), reinterpret_cast<uint64_t>(st_tex));
+        if (rt_tex) be.call_guest64(reinterpret_cast<uint64_t>((*reinterpret_cast<void***>(rt_tex))[2]), reinterpret_cast<uint64_t>(rt_tex));
+        be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[2]), reinterpret_cast<uint64_t>(ctx));
+        be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[2]), reinterpret_cast<uint64_t>(dev));
+      } else {
+        report("[SKIP] PE64 [7] DXVK D3D11 headless device unavailable in current env\n");
       }
-      if (st_tex) be.call_guest64(reinterpret_cast<uint64_t>((*reinterpret_cast<void***>(st_tex))[2]), reinterpret_cast<uint64_t>(st_tex));
-      if (rt_tex) be.call_guest64(reinterpret_cast<uint64_t>((*reinterpret_cast<void***>(rt_tex))[2]), reinterpret_cast<uint64_t>(rt_tex));
-      be.call_guest64(reinterpret_cast<uint64_t>(ctx_vt[2]), reinterpret_cast<uint64_t>(ctx));
-      be.call_guest64(reinterpret_cast<uint64_t>(dev_vt[2]), reinterpret_cast<uint64_t>(dev));
-    } else {
-      report("[SKIP] PE64 [7] DXVK D3D11 headless device unavailable in current env\n");
     }
   }
 

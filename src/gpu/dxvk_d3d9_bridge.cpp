@@ -2,7 +2,9 @@
 #include "win32/lowmem32.hpp"
 #include "win32/runtime.hpp"
 #include "win32/user32_win.hpp"
+#include "gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 
 #include <SDL3/SDL.h>
 #include <atomic>
@@ -480,9 +482,15 @@ uint32_t d3d9_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->Present(
+  uint64_t t_p0 = perf::on_present_begin();
+  HRESULT hr = dev->Present(
       static_cast<const RECT*>(p32(a[1])), static_cast<const RECT*>(p32(a[2])),
-      nullptr, static_cast<const RGNDATA*>(p32(a[4]))));
+      nullptr, static_cast<const RGNDATA*>(p32(a[4])));
+  uint64_t t_p1 = perf::on_present_begin();
+  gpu::pace_present_frame(1);
+  uint64_t t_p2 = perf::on_present_begin();
+  perf::on_present_end(t_p0, t_p1, t_p2, 0, 0);
+  return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_GetBackBuffer(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);

@@ -103,6 +103,7 @@ endif
 urn_core_sources = files(
   'src/common/crash_report.cpp',
   'src/common/log.cpp',
+  'src/common/perf_stats.cpp',
   'src/common/utf.cpp',
   'src/vfs/vfs.cpp',
   'src/vfs/font_alias.cpp',

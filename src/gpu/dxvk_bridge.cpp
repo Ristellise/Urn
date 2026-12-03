@@ -292,13 +292,16 @@ void pace_present_frame(uint32_t sync_interval) {
 
   using Clock = std::chrono::steady_clock;
   static auto s_next_frame = Clock::now();
-  auto frame_dur = std::chrono::microseconds(1000000 / target_fps);
+  auto frame_dur = std::chrono::nanoseconds(1000000000LL / target_fps);
+  // Leave a 0.5 ms phase margin when hardware VSync (`sync_interval >= 1`) is active so
+  // software sleep never wakes slightly past SurfaceFlinger's VSync latch and drops 60 -> 30 FPS!
+  auto guard = (sync_interval >= 1) ? std::chrono::microseconds(500) : std::chrono::microseconds(0);
   auto now = Clock::now();
-  if (now < s_next_frame) {
-    std::this_thread::sleep_until(s_next_frame);
+  if (now + guard < s_next_frame) {
+    std::this_thread::sleep_until(s_next_frame - guard);
     s_next_frame += frame_dur;
   } else {
-    s_next_frame = now + frame_dur;
+    s_next_frame = Clock::now() + frame_dur;
   }
 }
 

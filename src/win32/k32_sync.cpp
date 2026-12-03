@@ -347,6 +347,23 @@ std::unordered_map<HANDLE, SyncObj*> g_sync_handles;
 thread_local SyncObj* t_current_thread_sync = nullptr;
 thread_local bool t_thread_exit_notified = false;
 
+// Zero-CPU event-driven notification channel for WaitForMultipleObjectsEx:
+// avoids the old 4,000 Hz (`250 us`) busy-polling loop that kept mobile CPU cores awake!
+std::mutex g_multi_wait_mtx;
+std::condition_variable g_multi_wait_cv;
+std::atomic<uint64_t> g_multi_wait_seq{0};
+std::atomic<uint32_t> g_active_multi_waiters{0};
+
+void notify_multi_waiters() {
+  if (g_active_multi_waiters.load(std::memory_order_acquire) > 0) {
+    {
+      std::lock_guard<std::mutex> lk(g_multi_wait_mtx);
+      g_multi_wait_seq.fetch_add(1, std::memory_order_release);
+    }
+    g_multi_wait_cv.notify_all();
+  }
+}
+
 URN_MS_ABI BOOL k32_SetEvent(HANDLE h);
 
 URN_MS_ABI HANDLE k32_CreateEventW(void* /*sa*/, BOOL manual_reset, BOOL initial_state, LPCWSTR /*name*/) {
@@ -379,16 +396,18 @@ URN_MS_ABI HANDLE k32_CreateEventExW(void* sa, LPCWSTR name, DWORD flags, DWORD 
 }
 
 URN_MS_ABI BOOL k32_SetEvent(HANDLE h) {
-  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
-  auto it = g_sync_handles.find(h);
-  if (it == g_sync_handles.end()) return 0;
-  auto* ev = it->second;
+  SyncObj* ev = nullptr;
   {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it == g_sync_handles.end()) return 0;
+    ev = it->second;
     std::lock_guard<std::mutex> el(ev->mtx);
     ev->signaled = true;
   }
   if (ev->manual_reset) ev->cv.notify_all();
   else ev->cv.notify_one();
+  notify_multi_waiters();
   return 1;
 }
 
@@ -432,6 +451,7 @@ URN_MS_ABI BOOL k32_ReleaseSemaphore(HANDLE h, LONG release_count, LONG* prev_co
   }
   if (release_count == 1) obj->cv.notify_one();
   else obj->cv.notify_all();
+  notify_multi_waiters();
   return 1;
 }
 
@@ -466,6 +486,7 @@ URN_MS_ABI BOOL k32_SetWaitableTimer(HANDLE h, const int64_t* due_time, LONG /*p
     obj->timer_due = std::chrono::steady_clock::now();
   }
   obj->signaled = false;
+  notify_multi_waiters();
   return 1;
 }
 
@@ -720,24 +741,61 @@ URN_MS_ABI DWORD k32_WaitForMultipleObjectsEx(DWORD count, const HANDLE* handles
     }
     return 0;
   }
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms == 0xFFFFFFFFu ? 0 : ms);
-  uint64_t spins = 0;
-  while (true) {
+
+  // Fast non-blocking poll first (`ms == 0` or already signaled)
+  auto poll_handles = [&](std::chrono::steady_clock::time_point* earliest_timer) -> DWORD {
     bool any_valid = false;
     for (DWORD i = 0; i < count; ++i) {
       DWORD r = k32_WaitForSingleObjectEx(handles[i], 0, 0);
       if (r == 0) return i;
-      if (r != 0xFFFFFFFFu) any_valid = true;
+      if (r != 0xFFFFFFFFu) {
+        any_valid = true;
+        if (earliest_timer) {
+          std::lock_guard<std::mutex> hl(g_sync_handles_mtx);
+          auto it = g_sync_handles.find(handles[i]);
+          if (it != g_sync_handles.end() && it->second->is_timer) {
+            std::lock_guard<std::mutex> tl(it->second->mtx);
+            if (it->second->timer_due < *earliest_timer) *earliest_timer = it->second->timer_due;
+          }
+        }
+      }
     }
-    if (!any_valid) return 0xFFFFFFFFu;
-    if (++spins == 4000) {
-      URN_WARN("sync", "WaitForMultipleObjectsEx(count=%u, h0=%p, h1=%p, ms=%u, alert=%d) still waiting after 1s",
-               count, handles[0], count > 1 ? handles[1] : nullptr, ms, alertable);
+    return any_valid ? 0x00000102u /*WAIT_TIMEOUT*/ : 0xFFFFFFFFu;
+  };
+
+  DWORD fast = poll_handles(nullptr);
+  if (fast != 0x00000102u || ms == 0) return fast;
+
+  const auto far_future = std::chrono::steady_clock::now() + std::chrono::hours(24 * 365);
+  const auto deadline = (ms == 0xFFFFFFFFu)
+      ? far_future
+      : (std::chrono::steady_clock::now() + std::chrono::milliseconds(ms));
+
+  g_active_multi_waiters.fetch_add(1, std::memory_order_acq_rel);
+  struct WaiterGuard {
+    ~WaiterGuard() { g_active_multi_waiters.fetch_sub(1, std::memory_order_acq_rel); }
+  } guard;
+
+  while (true) {
+    uint64_t seq = g_multi_wait_seq.load(std::memory_order_acquire);
+    auto wake_at = deadline;
+    DWORD res = poll_handles(&wake_at);
+    if (res != 0x00000102u) return res;
+
+    auto now = std::chrono::steady_clock::now();
+    if (ms != 0xFFFFFFFFu && now >= deadline) return 0x00000102u;
+
+    std::unique_lock<std::mutex> lk(g_multi_wait_mtx);
+    if (g_multi_wait_seq.load(std::memory_order_relaxed) != seq) continue;
+    if (wake_at < far_future) {
+      g_multi_wait_cv.wait_until(lk, wake_at, [&] {
+        return g_multi_wait_seq.load(std::memory_order_relaxed) != seq;
+      });
+    } else {
+      g_multi_wait_cv.wait(lk, [&] {
+        return g_multi_wait_seq.load(std::memory_order_relaxed) != seq;
+      });
     }
-    if (ms != 0xFFFFFFFFu && std::chrono::steady_clock::now() >= deadline) {
-      return 0x00000102u; // WAIT_TIMEOUT
-    }
-    std::this_thread::sleep_for(std::chrono::microseconds(250));
   }
 }
 
@@ -816,6 +874,7 @@ void on_current_thread_exit(DWORD exit_code) {
       s->signaled = true;
     }
     s->cv.notify_all();
+    notify_multi_waiters();
   }
 }
 

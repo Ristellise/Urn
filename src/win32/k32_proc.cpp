@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -217,6 +218,12 @@ URN_MS_ABI void k32_GetSystemInfo(SYSTEM_INFO* si) {
   si->lpMinimumApplicationAddress = reinterpret_cast<void*>(0x10000);
   si->lpMaximumApplicationAddress = reinterpret_cast<void*>(0x00007FFFFFFEFFFFULL);
   unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+  if (const char* env = std::getenv("URN_CPU_CORES"); env && *env) {
+    int n = std::atoi(env);
+    if (n > 0) cores = std::clamp<unsigned>(static_cast<unsigned>(n), 1u, 64u);
+  } else if (cpu::backend().is_emulated()) {
+    cores = std::min<unsigned>(cores, 4u);
+  }
   si->dwNumberOfProcessors = cores;
   si->dwActiveProcessorMask = (cores >= 64) ? ~0ULL : ((1ULL << cores) - 1ULL);
   si->dwProcessorType = 8664;

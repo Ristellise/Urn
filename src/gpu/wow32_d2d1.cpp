@@ -2,7 +2,9 @@
 #include "win32/lowmem32.hpp"
 #include "win32/runtime.hpp"
 #include "tools/tas_driver.hpp"
+#include "gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 
 #include <SDL3/SDL.h>
 #include <cairo/cairo.h>
@@ -447,7 +449,12 @@ uint32_t dxgi_sc_Present(const uint32_t* a, cpu::Guest32Regs*) {
       };
       tas::on_frame_presented_sdl(sc->frame_count, cb, ren);
     }
+    uint64_t t_p0 = perf::on_present_begin();
     SDL_RenderPresent(ren);
+    uint64_t t_p1 = perf::on_present_begin();
+    if (!tas::is_active()) gpu::pace_present_frame(a[1]);
+    uint64_t t_p2 = perf::on_present_begin();
+    perf::on_present_end(t_p0, t_p1, t_p2, sc->frame_count, 0);
     if (sc->frame_count <= 5 || (sc->frame_count % 60) == 0) {
       URN_INFO("d2d1", "SwapChain::Present frame #%llu (%dx%d)",
                static_cast<unsigned long long>(sc->frame_count), sc->width, sc->height);

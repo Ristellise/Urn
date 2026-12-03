@@ -1,16 +1,22 @@
 #include "win32/win32_types.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 #include "common/utf.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <fcntl.h>
 #include <filesystem>
 #include <mutex>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace urn::win32 {
@@ -153,7 +159,94 @@ URN_MS_ABI BOOL k32_WriteConsoleW(HANDLE /*h*/, LPCWSTR buf, DWORD chars, DWORD*
 
 // Transparent f2fs direct read-through cache for large read-only game assets stored on slow
 // Android FUSE (/sdcard/). Converts thousands of random-access FUSE reads into native UFS f2fs reads!
+struct F2fsStageJob {
+  fs::path src;
+  fs::path dst;
+  std::string cache_root;
+  off_t size = 0;
+};
+
 std::mutex g_f2fs_mtx;
+std::condition_variable g_f2fs_cv;
+std::deque<F2fsStageJob> g_f2fs_queue;
+std::unordered_set<std::string> g_f2fs_queued;
+bool g_f2fs_worker_started = false;
+
+bool copy_fuse_to_f2fs(const fs::path& src_path, const fs::path& dst, const char* cache_root_c,
+                       off_t expected_size, bool pace_background) {
+  struct statfs dst_fs{};
+  if (::statfs(cache_root_c, &dst_fs) != 0) return false;
+  uint64_t avail = static_cast<uint64_t>(dst_fs.f_bavail) * static_cast<uint64_t>(dst_fs.f_bsize);
+  if (avail < static_cast<uint64_t>(expected_size) + (4ULL << 30)) return false;
+
+  int in_fd = ::open(src_path.c_str(), O_RDONLY);
+  if (in_fd < 0) return false;
+  ::posix_fadvise(in_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+
+  fs::path tmp = dst;
+  tmp += ".tmp";
+  int out_fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (out_fd < 0) {
+    ::close(in_fd);
+    return false;
+  }
+
+  std::string label = src_path.filename().string();
+  perf::set_staging_asset(label.c_str());
+
+  std::vector<uint8_t> buf(1024 * 1024); // 1 MB chunks
+  bool ok = true;
+  ssize_t n = 0;
+  while ((n = ::read(in_fd, buf.data(), buf.size())) > 0) {
+    perf::record_io_bytes(static_cast<size_t>(n));
+    ssize_t off = 0;
+    while (off < n) {
+      ssize_t w = ::write(out_fd, buf.data() + off, static_cast<size_t>(n - off));
+      if (w <= 0) { ok = false; break; }
+      off += w;
+    }
+    if (!ok) break;
+    if (pace_background) {
+      // Gentle pacing (~250 MB/s max) so background staging never freezes gameplay or cooks UFS flash!
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+  }
+  ::close(in_fd);
+  ::close(out_fd);
+  perf::set_staging_asset("");
+
+  if (!ok || n < 0 || ::rename(tmp.c_str(), dst.c_str()) != 0) {
+    ::unlink(tmp.c_str());
+    return false;
+  }
+  URN_INFO("vfs", "Cached %.1f MB asset to f2fs: %s",
+           static_cast<double>(expected_size) / (1024.0 * 1024.0), label.c_str());
+  return true;
+}
+
+void enqueue_f2fs_background_stage(const fs::path& src_path, const fs::path& dst,
+                                   const char* cache_root_c, off_t sz) {
+  std::lock_guard<std::mutex> lk(g_f2fs_mtx);
+  std::string key = dst.string();
+  if (!g_f2fs_queued.insert(key).second) return;
+  g_f2fs_queue.push_back(F2fsStageJob{src_path, dst, cache_root_c, sz});
+  if (!g_f2fs_worker_started) {
+    g_f2fs_worker_started = true;
+    std::thread([]() {
+      for (;;) {
+        F2fsStageJob job;
+        {
+          std::unique_lock<std::mutex> ulk(g_f2fs_mtx);
+          g_f2fs_cv.wait(ulk, [] { return !g_f2fs_queue.empty(); });
+          job = std::move(g_f2fs_queue.front());
+          g_f2fs_queue.pop_front();
+        }
+        copy_fuse_to_f2fs(job.src, job.dst, job.cache_root.c_str(), job.size, /*pace_background=*/true);
+      }
+    }).detach();
+  }
+  g_f2fs_cv.notify_one();
+}
 
 int try_open_f2fs_cached(const fs::path& src_path) {
   const char* cache_root_c = std::getenv("URN_F2FS_CACHE_DIR");
@@ -161,15 +254,14 @@ int try_open_f2fs_cached(const fs::path& src_path) {
 
   struct stat st{};
   if (::stat(src_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return -1;
-  // Only cache files >= 1 MB (large .assets, .resS, .xp3, .pak, global-metadata.dat)
-  if (st.st_size < (1LL << 20)) return -1;
+  // Only cache files in [1 MB, 1.5 GB]
+  if (st.st_size < (1LL << 20) || st.st_size > (1536LL << 20)) return -1;
 
   struct statfs sfs{};
   if (::statfs(src_path.c_str(), &sfs) != 0 || sfs.f_type != 0x65735546 /*FUSE_SUPER_MAGIC*/) {
     return -1;
   }
 
-  // Deterministic cache filename: <fnv1a64(path)>_<size>_<mtime>.bin
   std::string ps = src_path.string();
   uint64_t h = 14695981039346656037ULL;
   for (unsigned char c : ps) { h ^= c; h *= 1099511628211ULL; }
@@ -180,7 +272,7 @@ int try_open_f2fs_cached(const fs::path& src_path) {
                 static_cast<long long>(st.st_mtime));
   fs::path dst = fs::path(cache_root_c) / fname;
 
-  // Fast path: already cached on internal f2fs!
+  // Fast path: already staged on internal f2fs!
   int cached_fd = ::open(dst.c_str(), O_RDONLY);
   if (cached_fd >= 0) {
     struct stat cst{};
@@ -191,52 +283,21 @@ int try_open_f2fs_cached(const fs::path& src_path) {
     ::close(cached_fd);
   }
 
-  // Slow path (1st launch only): stream once from FUSE -> internal f2fs if >= 4 GB free!
+  // Files > 48 MB (large archives / sharedassets / .resS): stage asynchronously in background
+  // and return `-1` immediately so `CreateFileW` NEVER freezes the main/render thread!
+  if (st.st_size > (48LL << 20)) {
+    enqueue_f2fs_background_stage(src_path, dst, cache_root_c, st.st_size);
+    return -1;
+  }
+
+  // Hot small/medium assets (1..48 MB, e.g. GameAssembly.dll, global-metadata.dat, plugins):
+  // stage synchronously (< 40 ms) under mutex so first launch gets instant random reads too.
   std::lock_guard<std::mutex> lk(g_f2fs_mtx);
   cached_fd = ::open(dst.c_str(), O_RDONLY);
   if (cached_fd >= 0) return cached_fd;
-
-  struct statfs dst_fs{};
-  if (::statfs(cache_root_c, &dst_fs) != 0) return -1;
-  uint64_t avail = static_cast<uint64_t>(dst_fs.f_bavail) * static_cast<uint64_t>(dst_fs.f_bsize);
-  if (avail < static_cast<uint64_t>(st.st_size) + (4ULL << 30)) return -1;
-
-  int in_fd = ::open(src_path.c_str(), O_RDONLY);
-  if (in_fd < 0) return -1;
-  ::posix_fadvise(in_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-
-  fs::path tmp = dst;
-  tmp += ".tmp";
-  int out_fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (out_fd < 0) {
-    ::close(in_fd);
+  if (!copy_fuse_to_f2fs(src_path, dst, cache_root_c, st.st_size, /*pace_background=*/false)) {
     return -1;
   }
-
-  std::vector<uint8_t> buf(2 * 1024 * 1024); // 2 MB sequential chunks minimize FUSE round-trips
-  bool ok = true;
-  ssize_t n = 0;
-  while ((n = ::read(in_fd, buf.data(), buf.size())) > 0) {
-    ssize_t off = 0;
-    while (off < n) {
-      ssize_t w = ::write(out_fd, buf.data() + off, static_cast<size_t>(n - off));
-      if (w <= 0) { ok = false; break; }
-      off += w;
-    }
-    if (!ok) break;
-  }
-  ::close(in_fd);
-  ::close(out_fd);
-  if (!ok || n < 0) {
-    ::unlink(tmp.c_str());
-    return -1;
-  }
-  if (::rename(tmp.c_str(), dst.c_str()) != 0) {
-    ::unlink(tmp.c_str());
-    return -1;
-  }
-  URN_INFO("vfs", "Cached %.1f MB asset to f2fs: %s",
-           static_cast<double>(st.st_size) / (1024.0 * 1024.0), src_path.filename().string().c_str());
   cached_fd = ::open(dst.c_str(), O_RDONLY);
   if (cached_fd >= 0) ::posix_fadvise(cached_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
   return cached_fd;
@@ -348,6 +409,7 @@ URN_MS_ABI BOOL k32_ReadFile(HANDLE h, LPVOID buf, DWORD to_read, DWORD* read_ou
     n = ::read(fd, buf, to_read);
   }
   if (n < 0) return 0;
+  perf::record_io_bytes(static_cast<size_t>(n));
   if (read_out) *read_out = static_cast<DWORD>(n);
   if (ov) {
     ov->Internal = 0;

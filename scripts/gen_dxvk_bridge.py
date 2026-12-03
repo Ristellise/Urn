@@ -125,6 +125,7 @@ def emit():
     out.append("#include \"tools/tas_driver.hpp\"")
     out.append("#include \"win32/user32_win.hpp\"")
     out.append("#include \"common/log.hpp\"")
+    out.append("#include \"common/perf_stats.hpp\"")
     out.append("#include <atomic>")
     out.append("#include <cstddef>")
     out.append("#include <cstdint>")
@@ -312,8 +313,10 @@ def emit():
                 out.append("  if (pDesc && pDesc->Width && pDesc->Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(pDesc->Width), static_cast<int32_t>(pDesc->Height));")
             elif iface.startswith("IDXGISwapChain") and mname == "ResizeBuffers":
                 out.append("  if (width && height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(width), static_cast<int32_t>(height));")
-            if iface.startswith("IDXGISwapChain") and mname in ("Present", "Present1"):
+            is_present = iface.startswith("IDXGISwapChain") and mname in ("Present", "Present1")
+            if is_present:
                 out.append("  static uint64_t s_frame = 0; uint64_t f = ++s_frame;")
+                out.append("  uint64_t t_p0 = ::urn::perf::on_present_begin();")
                 out.append("  if (f <= 5 || (f % 60) == 0) URN_INFO(\"dxvk\", \"SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)\", "
                            "static_cast<unsigned long long>(f), "
                            "static_cast<unsigned long long>(g_stat_draws.load()), "
@@ -323,7 +326,6 @@ def emit():
                            "static_cast<unsigned long long>(g_stat_rtv.load()));")
                 out.append("  ::urn::tas::on_frame_presented(real, f);")
                 out.append("  if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);")
-                out.append(f"  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame({params[1][1]});")
             if ret == "void":
                 out.append(f"  {call_expr};")
                 for l in post_lines:
@@ -332,6 +334,13 @@ def emit():
                 out.append(f"  {ret} res = {call_expr};")
                 if iface.startswith("ID3D11Device") and mname.startswith("Create"):
                     out.append(f"  if (res < 0) URN_WARN(\"dxvk\", \"{iface}::{mname} FAILED hr=0x%x\", static_cast<unsigned>(res));")
+                if is_present:
+                    out.append("  uint64_t t_p1 = ::urn::perf::on_present_begin();")
+                    out.append(f"  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame({params[1][1]});")
+                    out.append("  uint64_t t_p2 = ::urn::perf::on_present_begin();")
+                    out.append("  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, "
+                               "g_stat_draws.load(std::memory_order_relaxed), "
+                               "g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));")
                 for l in post_lines:
                     out.append(l)
                 out.append("  return res;")

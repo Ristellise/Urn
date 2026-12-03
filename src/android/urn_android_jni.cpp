@@ -1,6 +1,7 @@
 #ifdef __ANDROID__
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "pe/pe_image.hpp"
@@ -260,6 +261,12 @@ Java_moe_shinon71_urn_UrnNative_nativeRunSelfTest(JNIEnv* env, jclass /*clazz*/)
   std::string report;
   urn::tools::run_self_test_suite(&report);
   return env->NewStringUTF(report.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_moe_shinon71_urn_UrnNative_nativeGetPerfStats(JNIEnv* env, jclass /*clazz*/, jfloat battery_temp_c) {
+  std::string hud = urn::perf::sample_hud_text(static_cast<float>(battery_temp_c));
+  return env->NewStringUTF(hud.c_str());
 }
 
 } // extern "C"

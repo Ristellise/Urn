@@ -3,6 +3,7 @@
 #include "cpu/win32_thunk.hpp"
 #include "win32/lowmem32.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 
 #if defined(URN_WITH_FEX)
 
@@ -26,6 +27,7 @@
 #include <sys/auxv.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <unordered_set>
 #include <vector>
 
 // FEXCore embedder allocator hooks — forward directly to Android Bionic / host allocator.
@@ -108,6 +110,10 @@ public:
       FEXCore::Core::InternalThreadState* /*Thread*/, uint64_t /*GuestAddr*/) override {
     return std::nullopt;
   }
+
+  void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* /*Thread*/,
+                                uint64_t Start,
+                                uint64_t Length) override;
 
 private:
   FexArm64Backend* owner_;
@@ -251,6 +257,10 @@ public:
 
   void cleanup_thread() override {
     if (t_fex_thread_ && ctx_) {
+      {
+        std::lock_guard<std::mutex> tlk(threads_mtx_);
+        live_threads_.erase(t_fex_thread_);
+      }
       ctx_->DestroyThread(t_fex_thread_);
       t_fex_thread_ = nullptr;
     }
@@ -442,8 +452,15 @@ public:
 
   void flush_code_range(uintptr_t addr, size_t len) override {
     if (!ctx_ || len == 0) return;
+    uint64_t start = static_cast<uint64_t>(addr) & ~0xFFFULL;
+    uint64_t end   = (static_cast<uint64_t>(addr) + static_cast<uint64_t>(len) + 0xFFFULL) & ~0xFFFULL;
+    uint64_t span  = end - start;
     std::unique_lock lk(ctx_->GetCodeInvalidationMutex());
-    ctx_->InvalidateCodeBuffersCodeRange(static_cast<uint64_t>(addr), static_cast<uint64_t>(len));
+    ctx_->InvalidateCodeBuffersCodeRange(start, span);
+    std::lock_guard<std::mutex> tlk(threads_mtx_);
+    for (auto* th : live_threads_) {
+      ctx_->InvalidateThreadCachedCodeRange(th, start, span);
+    }
   }
 
   bool try_handle_signal(int sig, void* siginfo_raw, void* uctx_raw) override {
@@ -548,6 +565,7 @@ public:
   }
 
   void dispatch_syscall(FEXCore::Core::CpuStateFrame* Frame) {
+    perf::record_syscall();
     auto& st = Frame->State;
     uint32_t id = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
     if (id == kFexReturnSentinel) {
@@ -644,6 +662,10 @@ private:
       t_guest_stack_size_ = kStackSz;
       t_fex_thread_ = ctx_->CreateThread(nullptr);
       t_callret_stack_.init(t_fex_thread_);
+      {
+        std::lock_guard<std::mutex> tlk(threads_mtx_);
+        live_threads_.insert(t_fex_thread_);
+      }
 
       auto& st = t_fex_thread_->CurrentFrame->State;
       st.FCW = 0x027Fu; // Windows 53-bit x87 FPU control word (matches WOW64/MSVC CRT default)
@@ -671,6 +693,8 @@ private:
   }
 
   std::mutex mtx_;
+  std::mutex threads_mtx_;
+  std::unordered_set<FEXCore::Core::InternalThreadState*> live_threads_;
   bool is_32bit_ = false;
   bool mono_loaded_ = false;
   uint8_t* stub_arena_ = nullptr;
@@ -701,6 +725,12 @@ thread_local FexSyscallNode*  FexArm64Backend::t_syscall_head_ = nullptr;
 
 void UrnFexSyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
   owner_->dispatch_syscall(Frame);
+}
+
+void UrnFexSyscallHandler::InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState* /*Thread*/,
+                                                    uint64_t Start,
+                                                    uint64_t Length) {
+  owner_->flush_code_range(static_cast<uintptr_t>(Start), static_cast<size_t>(Length));
 }
 
 } // namespace

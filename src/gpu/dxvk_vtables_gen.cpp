@@ -5,6 +5,7 @@
 #include "tools/tas_driver.hpp"
 #include "win32/user32_win.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -3026,11 +3027,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain_GetDevice_7(GuestComProxy* self, const I
 URN_MS_ABI HRESULT thunk_IDXGISwapChain_Present_8(GuestComProxy* self, UINT sync_interval, UINT flags) {
   auto* real = static_cast<IDXGISwapChain*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
   HRESULT res = real->Present(sync_interval, flags);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3195,11 +3200,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain1_GetDevice_7(GuestComProxy* self, const 
 URN_MS_ABI HRESULT thunk_IDXGISwapChain1_Present_8(GuestComProxy* self, UINT sync_interval, UINT flags) {
   auto* real = static_cast<IDXGISwapChain1*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
   HRESULT res = real->Present(sync_interval, flags);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3294,11 +3303,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain1_GetCoreWindow_21(GuestComProxy* self, c
 URN_MS_ABI HRESULT thunk_IDXGISwapChain1_Present1_22(GuestComProxy* self, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS * pPresentParameters) {
   auto* real = static_cast<IDXGISwapChain1*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3461,11 +3474,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain2_GetDevice_7(GuestComProxy* self, const 
 URN_MS_ABI HRESULT thunk_IDXGISwapChain2_Present_8(GuestComProxy* self, UINT sync_interval, UINT flags) {
   auto* real = static_cast<IDXGISwapChain2*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
   HRESULT res = real->Present(sync_interval, flags);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3560,11 +3577,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain2_GetCoreWindow_21(GuestComProxy* self, c
 URN_MS_ABI HRESULT thunk_IDXGISwapChain2_Present1_22(GuestComProxy* self, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS * pPresentParameters) {
   auto* real = static_cast<IDXGISwapChain2*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3782,11 +3803,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain3_GetDevice_7(GuestComProxy* self, const 
 URN_MS_ABI HRESULT thunk_IDXGISwapChain3_Present_8(GuestComProxy* self, UINT sync_interval, UINT flags) {
   auto* real = static_cast<IDXGISwapChain3*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
   HRESULT res = real->Present(sync_interval, flags);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3881,11 +3906,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain3_GetCoreWindow_21(GuestComProxy* self, c
 URN_MS_ABI HRESULT thunk_IDXGISwapChain3_Present1_22(GuestComProxy* self, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS * pPresentParameters) {
   auto* real = static_cast<IDXGISwapChain3*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -4137,11 +4166,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain4_GetDevice_7(GuestComProxy* self, const 
 URN_MS_ABI HRESULT thunk_IDXGISwapChain4_Present_8(GuestComProxy* self, UINT sync_interval, UINT flags) {
   auto* real = static_cast<IDXGISwapChain4*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
   HRESULT res = real->Present(sync_interval, flags);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -4236,11 +4269,15 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain4_GetCoreWindow_21(GuestComProxy* self, c
 URN_MS_ABI HRESULT thunk_IDXGISwapChain4_Present1_22(GuestComProxy* self, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS * pPresentParameters) {
   auto* real = static_cast<IDXGISwapChain4*>(self->real);
   static uint64_t s_frame = 0; uint64_t f = ++s_frame;
+  uint64_t t_p0 = ::urn::perf::on_present_begin();
   if (f <= 5 || (f % 60) == 0) URN_INFO("dxvk", "SwapChain::Present frame #%llu (draws=%llu clears=%llu vs=%llu ps=%llu rtv=%llu)", static_cast<unsigned long long>(f), static_cast<unsigned long long>(g_stat_draws.load()), static_cast<unsigned long long>(g_stat_clears.load()), static_cast<unsigned long long>(g_stat_vs.load()), static_cast<unsigned long long>(g_stat_ps.load()), static_cast<unsigned long long>(g_stat_rtv.load()));
   ::urn::tas::on_frame_presented(real, f);
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
+  uint64_t t_p1 = ::urn::perf::on_present_begin();
+  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
+  uint64_t t_p2 = ::urn::perf::on_present_begin();
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
