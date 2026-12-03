@@ -101,6 +101,8 @@ bool close_file_handle(HANDLE h);
 int  get_host_fd(HANDLE h);
 HANDLE register_host_fd_handle(int fd, std::string_view tag);
 HANDLE lookup_thread_handle_by_tid(DWORD os_tid);
+bool sleep_cv_on_recursive_mutex(void* cv, std::recursive_mutex* m, DWORD ms);
+void init_srw_or_cv_map_entry(void* ptr, bool is_cv);
 bool close_mapping_handle(HANDLE h);
 bool close_ntdir_handle(HANDLE h);
 void run_thread_fls_destructors();

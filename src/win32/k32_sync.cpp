@@ -729,6 +729,27 @@ HANDLE lookup_thread_handle_by_tid(DWORD os_tid) {
   return nullptr;
 }
 
+bool sleep_cv_on_recursive_mutex(void* cv, std::recursive_mutex* m, DWORD ms) {
+  if (!cv || !m) return false;
+  auto* c = get_or_create_cv(cv);
+  std::unique_lock<std::recursive_mutex> lk(*m, std::adopt_lock);
+  bool ok = true;
+  if (ms == 0xFFFFFFFFu) {
+    c->wait(lk);
+  } else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+    cpu::set_last_error(kErrorTimeout);
+    ok = false;
+  }
+  lk.release();
+  return ok;
+}
+
+void init_srw_or_cv_map_entry(void* ptr, bool is_cv) {
+  if (!ptr) return;
+  if (is_cv) get_or_create_cv(ptr);
+  else get_or_create_srw(ptr);
+}
+
 void on_current_thread_exit(DWORD exit_code) {
   if (t_thread_exit_notified) return;
   t_thread_exit_notified = true;

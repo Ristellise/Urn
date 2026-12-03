@@ -3,6 +3,7 @@
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -64,9 +65,33 @@ URN_MS_ABI int32_t ole_CoSetProxyBlanket(void*, DWORD, DWORD, LPCWSTR, DWORD, DW
   return 0; // S_OK
 }
 
+struct FreeThreadedMarshaler64 {
+  void** vtbl;
+  std::atomic<uint32_t> refs{1};
+};
+URN_MS_ABI int32_t ftm_QI(FreeThreadedMarshaler64* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(0x80004003u);
+  self->refs.fetch_add(1);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI uint32_t ftm_AddRef(FreeThreadedMarshaler64* self) { return self->refs.fetch_add(1) + 1; }
+URN_MS_ABI uint32_t ftm_Release(FreeThreadedMarshaler64* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) delete self;
+  return r;
+}
+URN_MS_ABI int32_t ftm_NotImpl(FreeThreadedMarshaler64*) { return static_cast<int32_t>(0x80004001u); }
+
 URN_MS_ABI int32_t ole_CoCreateFreeThreadedMarshaler(void*, void** ppunk) {
-  if (ppunk) *ppunk = nullptr;
-  return static_cast<int32_t>(0x80004001u); // E_NOTIMPL
+  if (!ppunk) return static_cast<int32_t>(0x80004003u);
+  static void* s_vtbl[9] = {
+    reinterpret_cast<void*>(&ftm_QI), reinterpret_cast<void*>(&ftm_AddRef), reinterpret_cast<void*>(&ftm_Release),
+    reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl),
+    reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl),
+  };
+  *ppunk = new FreeThreadedMarshaler64{s_vtbl};
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +185,13 @@ URN_MS_ABI int32_t oa_VariantClear(VARIANT64* v) {
 URN_MS_ABI int32_t oa_VariantChangeType(VARIANT64* dst, const VARIANT64* src, uint16_t, uint16_t vt) {
   if (!dst || !src) return static_cast<int32_t>(0x80070057u);
   if (src->vt == vt) {
-    if (dst != src) *dst = *src;
+    if (dst != src) {
+      *dst = *src;
+      if (vt == 8 /*VT_BSTR*/ && src->data1) {
+        auto* bs = reinterpret_cast<const char16_t*>(static_cast<uintptr_t>(src->data1));
+        dst->data1 = reinterpret_cast<uintptr_t>(oa_SysAllocStringLen(bs, oa_SysStringLen(bs)));
+      }
+    }
     return 0;
   }
   double num = 0.0;

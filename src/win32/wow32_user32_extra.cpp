@@ -24,10 +24,11 @@ std::mutex g_w32u_mtx;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_clip32;
 std::unordered_map<std::string, uint32_t> g_clip_fmts;
 uint32_t g_next_clip_fmt = 0xC001u;
-std::unordered_map<uint64_t, uint32_t> g_props_a;
 std::unordered_map<uint64_t, std::u16string> g_dlg32_text;
 std::unordered_map<uint64_t, int32_t> g_dlg32_int;
 std::unordered_map<uint64_t, std::vector<uint32_t>> g_scroll32;
+std::unordered_map<uint32_t, uint32_t> g_parents32;
+uint32_t g_comdlg_err = 0;
 
 // ---------------------------------------------------------------------------
 // 32-bit Clipboard (SDL3 + low-4GB HGLOBAL handles)
@@ -117,14 +118,118 @@ uint32_t u32_RegisterClipboardFormatW(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 
-uint32_t u32_RegisterClassExA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  static std::atomic<uint16_t> s_atom{0xC200u};
-  return s_atom.fetch_add(1);
+uint32_t alloc_temp_w16_from_ansi(uint32_t ansi32) {
+  if (ansi32 < 0x10000u) return ansi32; // atom or NULL
+  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(ansi32)));
+  auto* mem = static_cast<char16_t*>(low32_malloc((w.size() + 1) * sizeof(char16_t)));
+  if (mem) std::memcpy(mem, w.data(), (w.size() + 1) * sizeof(char16_t));
+  return to32(mem);
 }
-uint32_t u32_CreateWindowExA(const uint32_t*, cpu::Guest32Regs*) {
-  static std::atomic<uint32_t> s_hw{0x0010A001u};
-  return s_hw.fetch_add(1);
+
+uint32_t u32_RegisterClassExA(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[0]) return 0;
+  // WNDCLASSEXA and WNDCLASSEXW have identical 48-byte 32-bit layout; convert lpszClassName (+40) & lpszMenuName (+36)
+  auto* wca = static_cast<const uint32_t*>(p32(a[0]));
+  auto* wcw = static_cast<uint32_t*>(low32_calloc(12, 4));
+  std::memcpy(wcw, wca, 48);
+  uint32_t menu_w = alloc_temp_w16_from_ansi(wca[9]);
+  uint32_t cls_w  = alloc_temp_w16_from_ansi(wca[10]);
+  wcw[9] = menu_w; wcw[10] = cls_w;
+  uint32_t args[1] = {to32(wcw)};
+  uint32_t atom = invoke_wow32_user32_w("RegisterClassExW", args, r);
+  if (menu_w >= 0x10000u) low32_free(p32(menu_w));
+  if (cls_w >= 0x10000u)  low32_free(p32(cls_w));
+  low32_free(wcw);
+  return atom;
+}
+
+uint32_t u32_UnregisterClassA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t cls_w = alloc_temp_w16_from_ansi(a[0]);
+  uint32_t args[2] = {cls_w, a[1]};
+  uint32_t res = invoke_wow32_user32_w("UnregisterClassW", args, r);
+  if (cls_w >= 0x10000u) low32_free(p32(cls_w));
+  return res;
+}
+
+uint32_t u32_CreateWindowExA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t cls_w   = alloc_temp_w16_from_ansi(a[1]);
+  uint32_t title_w = alloc_temp_w16_from_ansi(a[2]);
+  uint32_t wa[12];
+  std::memcpy(wa, a, sizeof(wa));
+  wa[1] = cls_w; wa[2] = title_w;
+  uint32_t hw = invoke_wow32_user32_w("CreateWindowExW", wa, r);
+  if (cls_w >= 0x10000u)   low32_free(p32(cls_w));
+  if (title_w >= 0x10000u) low32_free(p32(title_w));
+  return hw;
+}
+
+uint32_t u32_DefWindowProcA(const uint32_t* a, cpu::Guest32Regs* r) {
+  return invoke_wow32_user32_w("DefWindowProcW", a, r);
+}
+uint32_t u32_GetWindowLongA(const uint32_t* a, cpu::Guest32Regs* r) {
+  return invoke_wow32_user32_w("GetWindowLongW", a, r);
+}
+uint32_t u32_SetWindowLongA(const uint32_t* a, cpu::Guest32Regs* r) {
+  return invoke_wow32_user32_w("SetWindowLongW", a, r);
+}
+uint32_t u32_SendMessageA(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (a[1] == 0x000C /*WM_SETTEXT*/ && a[3]) {
+    uint32_t tw = alloc_temp_w16_from_ansi(a[3]);
+    uint32_t wa[4] = {a[0], a[1], a[2], tw};
+    uint32_t res = invoke_wow32_user32_w("SendMessageW", wa, r);
+    if (tw >= 0x10000u) low32_free(p32(tw));
+    return res;
+  }
+  return invoke_wow32_user32_w("SendMessageW", a, r);
+}
+uint32_t u32_PeekMessageA(const uint32_t* a, cpu::Guest32Regs* r) {
+  return invoke_wow32_user32_w("PeekMessageW", a, r);
+}
+uint32_t u32_LoadIconA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t nw = alloc_temp_w16_from_ansi(a[1]);
+  uint32_t wa[2] = {a[0], nw};
+  uint32_t ic = invoke_wow32_user32_w("LoadIconW", wa, r);
+  if (nw >= 0x10000u) low32_free(p32(nw));
+  return ic;
+}
+uint32_t u32_PostThreadMessage(const uint32_t* a, cpu::Guest32Regs*) {
+  post_wow32_message(0, a[1], a[2], static_cast<int32_t>(a[3]));
+  return 1;
+}
+uint32_t u32_FindWindowExW(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t fa[2] = {a[2], a[3]};
+  return invoke_wow32_user32_w("FindWindowW", fa, r);
+}
+uint32_t u32_SetParent(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_w32u_mtx);
+  uint32_t prev = g_parents32[a[0]];
+  g_parents32[a[0]] = a[1];
+  return prev;
+}
+uint32_t u32_IsChild(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_w32u_mtx);
+  uint32_t cur = a[1];
+  for (int depth = 0; depth < 16 && cur != 0; ++depth) {
+    auto it = g_parents32.find(cur);
+    if (it == g_parents32.end()) break;
+    if (it->second == a[0]) return 1;
+    cur = it->second;
+  }
+  return 0;
+}
+uint32_t u32_FillRect(const uint32_t* a, cpu::Guest32Regs*) {
+  return fill_wow32_gdi_rect(a[0], static_cast<const int32_t*>(p32(a[1])), a[2]) ? 1u : 0u;
+}
+uint32_t u32_GetQueueStatus(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t flags = a[0] & 0xFFFFu;
+  return has_wow32_queued_messages() ? ((flags << 16) | flags) : 0u;
+}
+uint32_t u32_ChangeDisplaySettingsW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
+    bool fs = (a[0] != 0) && ((a[1] & 4u /*CDS_FULLSCREEN*/) != 0);
+    SDL_SetWindowFullscreen(win, fs);
+  }
+  return 0; // DISP_CHANGE_SUCCESSFUL
 }
 uint32_t u32_MessageBoxA(const uint32_t* a, cpu::Guest32Regs*) {
   const char* text = a[1] ? static_cast<const char*>(p32(a[1])) : "";
@@ -133,21 +238,19 @@ uint32_t u32_MessageBoxA(const uint32_t* a, cpu::Guest32Regs*) {
   SDL_ShowSimpleMessageBox((a[3] & 0x10u) ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, cap, text, nullptr);
   return 1;
 }
-uint32_t u32_GetPropA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 0;
-  uint64_t k = (static_cast<uint64_t>(a[0]) << 32) ^ std::hash<std::string>{}(
-      (a[1] < 0x10000u) ? ("#" + std::to_string(a[1])) : std::string(static_cast<const char*>(p32(a[1]))));
-  std::lock_guard<std::mutex> lock(g_w32u_mtx);
-  auto it = g_props_a.find(k);
-  return (it != g_props_a.end()) ? it->second : 0;
+uint32_t u32_GetPropA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t nw = alloc_temp_w16_from_ansi(a[1]);
+  uint32_t wa[2] = {a[0], nw};
+  uint32_t res = invoke_wow32_user32_w("GetPropW", wa, r);
+  if (nw >= 0x10000u) low32_free(p32(nw));
+  return res;
 }
-uint32_t u32_SetPropA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 0;
-  uint64_t k = (static_cast<uint64_t>(a[0]) << 32) ^ std::hash<std::string>{}(
-      (a[1] < 0x10000u) ? ("#" + std::to_string(a[1])) : std::string(static_cast<const char*>(p32(a[1]))));
-  std::lock_guard<std::mutex> lock(g_w32u_mtx);
-  g_props_a[k] = a[2];
-  return 1;
+uint32_t u32_SetPropA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t nw = alloc_temp_w16_from_ansi(a[1]);
+  uint32_t wa[3] = {a[0], nw, a[2]};
+  uint32_t res = invoke_wow32_user32_w("SetPropW", wa, r);
+  if (nw >= 0x10000u) low32_free(p32(nw));
+  return res;
 }
 uint32_t u32_CharNextW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
@@ -310,6 +413,66 @@ uint32_t sh32_SHGetDesktopFolder(const uint32_t* a, cpu::Guest32Regs*) {
   return 0x80004001u; // E_NOTIMPL
 }
 
+struct SdlDlgSync {
+  std::atomic<bool> done{false};
+  std::string chosen;
+};
+
+void SDLCALL on_sdl_file_dlg(void* userdata, const char* const* filelist, int) {
+  auto* st = static_cast<SdlDlgSync*>(userdata);
+  if (filelist && filelist[0]) st->chosen = filelist[0];
+  st->done.store(true);
+}
+
+struct OPENFILENAMEW32 {
+  uint32_t lStructSize, hwndOwner, hInstance, lpstrFilter, lpstrCustomFilter;
+  uint32_t nMaxCustFilter, nFilterIndex, lpstrFile, nMaxFile;
+};
+
+uint32_t run_sdl_open_save_dlg(const uint32_t* a, bool is_save) {
+  if (!a[0]) return 0;
+  auto* ofn = static_cast<OPENFILENAMEW32*>(p32(a[0]));
+  if (!ofn->lpstrFile || ofn->nMaxFile == 0) return 0;
+  const char* drv = SDL_GetCurrentVideoDriver();
+  if (!drv || std::strcmp(drv, "dummy") == 0 || std::strcmp(drv, "offscreen") == 0) {
+    g_comdlg_err = 0;
+    return 0;
+  }
+  SdlDlgSync sync;
+  auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32());
+  std::string def_dir = Runtime::instance().vfs.save_root.string();
+  if (is_save) SDL_ShowSaveFileDialog(on_sdl_file_dlg, &sync, win, nullptr, 0, def_dir.c_str());
+  else         SDL_ShowOpenFileDialog(on_sdl_file_dlg, &sync, win, nullptr, 0, def_dir.c_str(), false);
+  while (!sync.done.load()) SDL_WaitEventTimeout(nullptr, 16);
+  if (sync.chosen.empty()) { g_comdlg_err = 0; return 0; }
+  std::string winp = Runtime::instance().vfs.to_win_path(sync.chosen);
+  std::u16string w = utf::utf8_to_utf16(winp);
+  uint32_t c = std::min<uint32_t>(static_cast<uint32_t>(w.size()), ofn->nMaxFile - 1);
+  auto* dst = static_cast<char16_t*>(p32(ofn->lpstrFile));
+  std::memcpy(dst, w.data(), c * 2);
+  dst[c] = 0;
+  g_comdlg_err = 0;
+  return 1;
+}
+
+uint32_t cdlg_GetOpenFileNameW(const uint32_t* a, cpu::Guest32Regs*) { return run_sdl_open_save_dlg(a, false); }
+uint32_t cdlg_GetSaveFileNameW(const uint32_t* a, cpu::Guest32Regs*) { return run_sdl_open_save_dlg(a, true); }
+uint32_t cdlg_CommDlgExtendedError(const uint32_t*, cpu::Guest32Regs*) { return g_comdlg_err; }
+
+uint32_t sh32_SHBrowseForFolderW(const uint32_t* a, cpu::Guest32Regs*) {
+  const char* drv = SDL_GetCurrentVideoDriver();
+  if (!a[0] || !drv || std::strcmp(drv, "dummy") == 0 || std::strcmp(drv, "offscreen") == 0) return 0;
+  SdlDlgSync sync;
+  auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32());
+  std::string def_dir = Runtime::instance().vfs.save_root.string();
+  SDL_ShowOpenFolderDialog(on_sdl_file_dlg, &sync, win, def_dir.c_str(), false);
+  while (!sync.done.load()) SDL_WaitEventTimeout(nullptr, 16);
+  if (sync.chosen.empty()) return 0;
+  auto* idl = static_cast<uint32_t*>(low32_calloc(2, 4));
+  *idl = 0x0005u; // CSIDL_PERSONAL
+  return to32(idl);
+}
+
 } // namespace
 
 void register_wow32_user32_extra() {
@@ -323,39 +486,39 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "GetPriorityClipboardFormat", 2, u32_GetPriorityClipboardFormat);
   reg32_custom("user32.dll", "RegisterClipboardFormatW",   1, u32_RegisterClipboardFormatW);
 
-  // ANSI window/class/message APIs (14)
+  // ANSI window/class/message APIs (14) — routed to real 32-bit SDL3/HWND window table!
   reg32_custom("user32.dll", "RegisterClassExA",           1, u32_RegisterClassExA);
-  reg32_custom("user32.dll", "UnregisterClassA",           2, u32_ret1);
+  reg32_custom("user32.dll", "UnregisterClassA",           2, u32_UnregisterClassA);
   reg32_custom("user32.dll", "CreateWindowExA",           12, u32_CreateWindowExA);
-  reg32_custom("user32.dll", "DefWindowProcA",             4, u32_ret0);
-  reg32_custom("user32.dll", "GetWindowLongA",             2, u32_ret0);
-  reg32_custom("user32.dll", "SetWindowLongA",             3, u32_ret0);
-  reg32_custom("user32.dll", "SendMessageA",               4, u32_ret0);
-  reg32_custom("user32.dll", "PeekMessageA",               5, u32_ret0);
+  reg32_custom("user32.dll", "DefWindowProcA",             4, u32_DefWindowProcA);
+  reg32_custom("user32.dll", "GetWindowLongA",             2, u32_GetWindowLongA);
+  reg32_custom("user32.dll", "SetWindowLongA",             3, u32_SetWindowLongA);
+  reg32_custom("user32.dll", "SendMessageA",               4, u32_SendMessageA);
+  reg32_custom("user32.dll", "PeekMessageA",               5, u32_PeekMessageA);
   reg32_custom("user32.dll", "MessageBoxA",                4, u32_MessageBoxA);
-  reg32_custom("user32.dll", "LoadIconA",                  2, u32_ret0);
+  reg32_custom("user32.dll", "LoadIconA",                  2, u32_LoadIconA);
   reg32_fwd("user32.dll",    "MapVirtualKeyA",             2);
   reg32_fwd("user32.dll",    "RegisterWindowMessageA",     1);
-  reg32_custom("user32.dll", "PostThreadMessageA",         4, u32_ret1);
-  reg32_custom("user32.dll", "PostThreadMessageW",         4, u32_ret1);
+  reg32_custom("user32.dll", "PostThreadMessageA",         4, u32_PostThreadMessage);
+  reg32_custom("user32.dll", "PostThreadMessageW",         4, u32_PostThreadMessage);
 
   // Window hierarchy & properties (13)
-  reg32_custom("user32.dll", "FindWindowExW",              4, u32_ret0);
+  reg32_custom("user32.dll", "FindWindowExW",              4, u32_FindWindowExW);
   reg32_custom("user32.dll", "EnumChildWindows",           3, u32_ret1);
   reg32_custom("user32.dll", "EnumThreadWindows",          3, u32_ret1);
-  reg32_custom("user32.dll", "IsChild",                    2, u32_ret0);
-  reg32_custom("user32.dll", "SetParent",                  2, u32_ret0);
+  reg32_custom("user32.dll", "IsChild",                    2, u32_IsChild);
+  reg32_custom("user32.dll", "SetParent",                  2, u32_SetParent);
   reg32_custom("user32.dll", "GetWindowTextLengthW",       1, u32_GetWindowTextLengthW);
   reg32_custom("user32.dll", "GetPropA",                   2, u32_GetPropA);
   reg32_custom("user32.dll", "SetPropA",                   3, u32_SetPropA);
   reg32_custom("user32.dll", "LockWindowUpdate",           1, u32_ret1);
   reg32_custom("user32.dll", "InvalidateRgn",              3, u32_ret1);
-  reg32_custom("user32.dll", "FillRect",                   3, u32_ret1);
-  reg32_custom("user32.dll", "GetQueueStatus",             1, u32_ret0);
+  reg32_custom("user32.dll", "FillRect",                   3, u32_FillRect);
+  reg32_custom("user32.dll", "GetQueueStatus",             1, u32_GetQueueStatus);
   reg32_custom("user32.dll", "GetMessageExtraInfo",        0, u32_ret0);
 
   // Display / Device / Hotkey / Cursor / Icon / Caret / Scroll / Menu (18)
-  reg32_custom("user32.dll", "ChangeDisplaySettingsW",     2, u32_ret0);
+  reg32_custom("user32.dll", "ChangeDisplaySettingsW",     2, u32_ChangeDisplaySettingsW);
   reg32_custom("user32.dll", "EnumDisplaySettingsExW",     4, u32_EnumDisplaySettingsExW);
   reg32_custom("user32.dll", "RegisterDeviceNotificationW",3, u32_RegisterDeviceNotificationW);
   reg32_custom("user32.dll", "UnregisterDeviceNotification",1, u32_ret1);
@@ -400,12 +563,12 @@ void register_wow32_user32_extra() {
   reg32_custom("shell32.dll", "SHGetFileInfoW",            5, sh32_SHGetFileInfoW);
   reg32_custom("shell32.dll", "SHGetMalloc",               1, sh32_SHGetMalloc);
   reg32_custom("shell32.dll", "SHGetDesktopFolder",        1, sh32_SHGetDesktopFolder);
-  reg32_custom("shell32.dll", "SHBrowseForFolderW",        1, u32_ret0);
+  reg32_custom("shell32.dll", "SHBrowseForFolderW",        1, sh32_SHBrowseForFolderW);
 
-  // comdlg32.dll (3)
-  reg32_custom("comdlg32.dll", "GetOpenFileNameW",         1, u32_ret0);
-  reg32_custom("comdlg32.dll", "GetSaveFileNameW",         1, u32_ret0);
-  reg32_custom("comdlg32.dll", "CommDlgExtendedError",     0, u32_ret0);
+  // comdlg32.dll (3) — wired to SDL3 native file dialogs!
+  reg32_custom("comdlg32.dll", "GetOpenFileNameW",         1, cdlg_GetOpenFileNameW);
+  reg32_custom("comdlg32.dll", "GetSaveFileNameW",         1, cdlg_GetSaveFileNameW);
+  reg32_custom("comdlg32.dll", "CommDlgExtendedError",     0, cdlg_CommDlgExtendedError);
 }
 
 } // namespace urn::win32

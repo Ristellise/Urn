@@ -1,6 +1,7 @@
 #include "win32/win32_types.hpp"
 #include "win32/wow32_bridge.hpp"
 #include "win32/runtime.hpp"
+#include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -242,6 +243,7 @@ uint32_t w32_timeSetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   }
   uint32_t id = t->id;
   t->th = std::thread([t, id, delay, cb, user, periodic, is_event]() {
+    struct Teb32Guard { ~Teb32Guard() { cpu::cleanup_current_thread_teb32(); } } guard;
     while (!t->stop.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delay));
       if (t->stop.load()) break;

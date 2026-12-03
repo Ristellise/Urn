@@ -180,13 +180,121 @@ uint32_t get_vtbl_mf_async() {
   return s_v;
 }
 
-// IMFSourceResolver / IMFMediaSession / IMFTopology / IMFTopologyNode / IMFActivate
-uint32_t get_vtbl_mf_generic(const char* tag, int slots) {
-  return mf_build_vtbl(tag, slots, {
-    {0,{3,mf_QI}}, {1,{1,mf_AddRef}}, {2,{1,mf_Release}},
-    {3,{3,mf_notimpl}}, {4,{3,mf_notimpl}}, {5,{3,mf_notimpl}}, {6,{3,mf_notimpl}},
-    {7,{3,mf_ok0}}, {8,{3,mf_ok0}}, {9,{3,mf_ok0}}, {10,{3,mf_ok0}},
-  });
+// Exact SDK-matched vtables for IMFSourceResolver, IMFMediaSession, IMFTopology, IMFTopologyNode
+uint32_t mfsr_CreateOutNull(const uint32_t* a, int out1, int out2) {
+  if (out1 >= 0 && a[out1]) *static_cast<uint32_t*>(p32(a[out1])) = 0;
+  if (out2 >= 0 && a[out2]) *static_cast<uint32_t*>(p32(a[out2])) = 0;
+  return 0xC00D36C4u; // MF_E_UNSUPPORTED_BYTESTREAM_TYPE
+}
+uint32_t mfsr_CreateObjectFromURL(const uint32_t* a, cpu::Guest32Regs*)        { return mfsr_CreateOutNull(a, 4, 5); }
+uint32_t mfsr_CreateObjectFromByteStream(const uint32_t* a, cpu::Guest32Regs*) { return mfsr_CreateOutNull(a, 5, 6); }
+uint32_t mfsr_BeginFromURL(const uint32_t* a, cpu::Guest32Regs*)               { return mfsr_CreateOutNull(a, 5, -1); }
+uint32_t mfsr_EndCreate(const uint32_t* a, cpu::Guest32Regs*)                  { return mfsr_CreateOutNull(a, 2, 3); }
+uint32_t mfsr_BeginFromByteStream(const uint32_t* a, cpu::Guest32Regs*)        { return mfsr_CreateOutNull(a, 6, -1); }
+
+uint32_t get_vtbl_mf_srcres() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = mf_build_vtbl("srcres", 10, {
+      {0,{3,mf_QI}}, {1,{1,mf_AddRef}}, {2,{1,mf_Release}},
+      {3,{6,mfsr_CreateObjectFromURL}},
+      {4,{7,mfsr_CreateObjectFromByteStream}},
+      {5,{7,mfsr_BeginFromURL}},
+      {6,{4,mfsr_EndCreate}},
+      {7,{8,mfsr_BeginFromByteStream}},
+      {8,{4,mfsr_EndCreate}},
+      {9,{2,mf_ok0}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t get_vtbl_mf_sess() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = mf_build_vtbl("sess", 17, {
+      {0,{3,mf_QI}}, {1,{1,mf_AddRef}}, {2,{1,mf_Release}},
+      {3,{3,mf_notimpl}}, // GetEvent
+      {4,{3,mf_notimpl}}, // BeginGetEvent
+      {5,{3,mf_notimpl}}, // EndGetEvent
+      {6,{5,mf_ok0}},     // QueueEvent
+      {7,{3,mf_ok0}},     // SetTopology
+      {8,{1,mf_ok0}},     // ClearTopologies
+      {9,{3,mf_ok0}},     // Start
+      {10,{1,mf_ok0}},    // Pause
+      {11,{1,mf_ok0}},    // Stop
+      {12,{1,mf_ok0}},    // Close
+      {13,{1,mf_ok0}},    // Shutdown
+      {14,{2,mf_notimpl}},// GetClock
+      {15,{2,mf_ok0}},    // GetSessionCapabilities
+      {16,{5,mf_notimpl}},// GetFullTopology
+    });
+  }
+  return s_v;
+}
+
+uint32_t mftopo_AddNode(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<MfObj32*>(p32(a[0]));
+  std::lock_guard<std::mutex> lock(o->mtx);
+  if (a[1]) o->nodes.push_back(a[1]);
+  return 0;
+}
+uint32_t mftopo_GetNodeCount(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<MfObj32*>(p32(a[0]));
+  std::lock_guard<std::mutex> lock(o->mtx);
+  if (a[1]) *static_cast<uint16_t*>(p32(a[1])) = static_cast<uint16_t>(o->nodes.size());
+  return 0;
+}
+uint32_t mftopo_GetNode(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<MfObj32*>(p32(a[0]));
+  std::lock_guard<std::mutex> lock(o->mtx);
+  if (!a[2] || a[1] >= o->nodes.size()) return 0x80070057u;
+  uint32_t n = o->nodes[a[1]];
+  static_cast<MfObj32*>(p32(n))->refs.fetch_add(1);
+  *static_cast<uint32_t*>(p32(a[2])) = n;
+  return 0;
+}
+
+uint32_t get_vtbl_mf_topo() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = mf_build_vtbl("topo", 43, {
+      {0,{3,mf_QI}}, {1,{1,mf_AddRef}}, {2,{1,mf_Release}},
+      {7,{3,mfa_GetUINT32}}, {8,{3,mfa_GetUINT64}}, {10,{3,mfa_GetGUID}},
+      {21,{3,mfa_SetUINT32}}, {22,{4,mfa_SetUINT64}}, {24,{3,mfa_SetGUID}}, {25,{3,mfa_SetString}},
+      {34,{2,mftopo_AddNode}}, {35,{2,mf_ok0}}, {36,{2,mftopo_GetNodeCount}},
+      {37,{3,mftopo_GetNode}}, {38,{1,mf_ok0}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t mftnode_SetObject(const uint32_t* a, cpu::Guest32Regs*) {
+  static_cast<MfObj32*>(p32(a[0]))->obj32 = a[1];
+  return 0;
+}
+uint32_t mftnode_GetObject(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<MfObj32*>(p32(a[0]));
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = o->obj32;
+  return o->obj32 ? 0u : 0x80004005u;
+}
+uint32_t mftnode_GetNodeType(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = static_cast<MfObj32*>(p32(a[0]))->node_type;
+  return 0;
+}
+
+uint32_t get_vtbl_mf_tnode() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = mf_build_vtbl("tnode", 49, {
+      {0,{3,mf_QI}}, {1,{1,mf_AddRef}}, {2,{1,mf_Release}},
+      {7,{3,mfa_GetUINT32}}, {8,{3,mfa_GetUINT64}}, {10,{3,mfa_GetGUID}},
+      {21,{3,mfa_SetUINT32}}, {22,{4,mfa_SetUINT64}}, {24,{3,mfa_SetGUID}}, {25,{3,mfa_SetString}},
+      {33,{2,mftnode_SetObject}}, {34,{2,mftnode_GetObject}}, {35,{2,mftnode_GetNodeType}},
+      {40,{4,mf_ok0}}, {41,{2,mf_ok0}},
+    });
+  }
+  return s_v;
 }
 
 MfObj32* alloc_mf_obj(uint32_t vtbl) {
@@ -218,9 +326,7 @@ uint32_t w32_MFCreateAsyncResult(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_MFCreateSourceResolver(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0x80070057u;
-  static uint32_t s_v = 0;
-  if (!s_v) s_v = get_vtbl_mf_generic("srcres", 10);
-  *static_cast<uint32_t*>(p32(a[0])) = to32(alloc_mf_obj(s_v));
+  *static_cast<uint32_t*>(p32(a[0])) = to32(alloc_mf_obj(get_vtbl_mf_srcres()));
   return 0;
 }
 
@@ -268,25 +374,19 @@ uint32_t w32_MFFrameRateToAverageTimePerFrame(const uint32_t* a, cpu::Guest32Reg
 // ---------------------------------------------------------------------------
 uint32_t w32_MFCreateMediaSession(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0x80070057u;
-  static uint32_t s_v = 0;
-  if (!s_v) s_v = get_vtbl_mf_generic("sess", 16);
-  *static_cast<uint32_t*>(p32(a[1])) = to32(alloc_mf_obj(s_v));
+  *static_cast<uint32_t*>(p32(a[1])) = to32(alloc_mf_obj(get_vtbl_mf_sess()));
   return 0;
 }
 
 uint32_t w32_MFCreateTopology(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0x80070057u;
-  static uint32_t s_v = 0;
-  if (!s_v) s_v = get_vtbl_mf_generic("topo", 42);
-  *static_cast<uint32_t*>(p32(a[0])) = to32(alloc_mf_obj(s_v));
+  *static_cast<uint32_t*>(p32(a[0])) = to32(alloc_mf_obj(get_vtbl_mf_topo()));
   return 0;
 }
 
 uint32_t w32_MFCreateTopologyNode(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0x80070057u;
-  static uint32_t s_v = 0;
-  if (!s_v) s_v = get_vtbl_mf_generic("tnode", 48);
-  auto* o = alloc_mf_obj(s_v);
+  auto* o = alloc_mf_obj(get_vtbl_mf_tnode());
   o->node_type = a[0];
   *static_cast<uint32_t*>(p32(a[1])) = to32(o);
   return 0;

@@ -670,7 +670,8 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     // Only return synthetic OS module if it's a known system DLL or explicitly shimmed;
     // unknown optional DLLs probed via LoadLibrary (like `nvapi64.dll`, `renderdoc.dll`, `steam_api64.dll`)
     // should cleanly return NULL so Unity falls back gracefully!
-    if (api_table_.contains(key) || soft_stubs_.contains(key)) {
+    if (api_table_.contains(key) || soft_stubs_.contains(key) ||
+        (is_32bit_process_ && has_wow32_dll(key))) {
       return ensure_synthetic_dll(key);
     }
     URN_INFO("loader", "LoadLibrary('%.*s') -> not found (returning NULL)",

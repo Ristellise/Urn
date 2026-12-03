@@ -87,21 +87,9 @@ uint32_t w32_DirectInput8Create(const uint32_t* a, cpu::Guest32Regs*) {
   return 0; // DI_OK
 }
 
-uint32_t w32_AMGetErrorTextW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1] || a[2] == 0) return 0;
-  char tmp[64];
-  int n = std::snprintf(tmp, sizeof(tmp), "HRESULT 0x%08x", a[0]);
-  uint32_t copy = std::min<uint32_t>(a[2] - 1, static_cast<uint32_t>(n));
-  auto* dst = static_cast<char16_t*>(p32(a[1]));
-  for (uint32_t i = 0; i < copy; ++i) dst[i] = static_cast<char16_t>(tmp[i]);
-  dst[copy] = 0;
-  return copy;
-}
-
 } // namespace
 
 void register_wow32_dinput() {
-  reg32_custom("quartz.dll",  "AMGetErrorTextW",            3, w32_AMGetErrorTextW);
   reg32_custom("dinput8.dll", "DirectInput8Create",         5, w32_DirectInput8Create);
   reg32_custom("dinput8.dll", "__di8_QueryInterface",       3, di8_QueryInterface);
   reg32_custom("dinput8.dll", "__di8_AddRef",               1, di8_AddRef);

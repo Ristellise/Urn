@@ -6,6 +6,7 @@
 
 #include <SDL3/SDL.h>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -66,6 +67,8 @@ URN_MS_ABI BOOL k32_CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE /*queue*/, 
   t->period_ms = period_ms;
   bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
   t->th = std::thread([t, cb, param, execute_once]() {
+    cpu::init_current_thread_teb();
+    struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
     std::unique_lock<std::mutex> lock(t->mtx);
     DWORD wait_ms = t->due_ms;
     while (!t->cancelled.load()) {
@@ -123,6 +126,8 @@ URN_MS_ABI BOOL k32_RegisterWaitForSingleObject(HANDLE* phNewWait, HANDLE hObj, 
   auto* w = new RegisteredWaitObj{};
   bool once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0;
   w->th = std::thread([w, hObj, cb, ctx, timeout_ms, once]() {
+    cpu::init_current_thread_teb();
+    struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
     using WaitFn = DWORD (URN_MS_ABI*)(HANDLE, DWORD);
     WaitFn wait_fn = nullptr;
     if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
@@ -610,6 +615,77 @@ URN_MS_ABI void k32_RtlUnwind(void* target_frame, void* target_ip, void* rec, vo
   }
 }
 
+URN_MS_ABI int32_t k32_lstrcmpA(LPCSTR s1, LPCSTR s2) {
+  if (!s1 || !s2) return (s1 == s2) ? 0 : (s1 ? 1 : -1);
+  return std::strcmp(s1, s2);
+}
+
+URN_MS_ABI int32_t k32_lstrcmpiA(LPCSTR s1, LPCSTR s2) {
+  if (!s1 || !s2) return (s1 == s2) ? 0 : (s1 ? 1 : -1);
+  while (*s1 && *s2) {
+    int c1 = std::tolower(static_cast<unsigned char>(*s1++));
+    int c2 = std::tolower(static_cast<unsigned char>(*s2++));
+    if (c1 != c2) return c1 - c2;
+  }
+  return std::tolower(static_cast<unsigned char>(*s1)) - std::tolower(static_cast<unsigned char>(*s2));
+}
+
+URN_MS_ABI int32_t k32_lstrcmpiW(LPCWSTR s1, LPCWSTR s2) {
+  if (!s1 || !s2) return (s1 == s2) ? 0 : (s1 ? 1 : -1);
+  auto lo = [](char16_t c) -> char16_t { return (c >= 'A' && c <= 'Z') ? static_cast<char16_t>(c + 32) : c; };
+  while (*s1 && lo(*s1) == lo(*s2)) { ++s1; ++s2; }
+  return static_cast<int32_t>(lo(*s1)) - static_cast<int32_t>(lo(*s2));
+}
+
+URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR def,
+                                              LPWSTR out, DWORD nsize, LPCWSTR file) {
+  if (!out || nsize == 0) return 0;
+  std::string result = def ? utf::utf16_to_utf8(std::u16string_view(def, w16len(def))) : "";
+  if (app && key && file) {
+    std::string sec_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app))));
+    std::string key_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(key, w16len(key))));
+    std::string fpath = utf::utf16_to_utf8(std::u16string_view(file, w16len(file)));
+    fs::path hp = Runtime::instance().vfs.to_host_path(fpath, false);
+    std::ifstream ifs(hp);
+    if (ifs.is_open()) {
+      std::string line, cur_sec;
+      auto trim = [](std::string s) {
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        size_t p = 0;
+        while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
+        return s.substr(p);
+      };
+      while (std::getline(ifs, line)) {
+        if (line.size() >= 3 && static_cast<uint8_t>(line[0]) == 0xEF &&
+            static_cast<uint8_t>(line[1]) == 0xBB && static_cast<uint8_t>(line[2]) == 0xBF) {
+          line.erase(0, 3);
+        }
+        line = trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+          cur_sec = utf::ascii_lower(trim(line.substr(1, line.size() - 2)));
+          continue;
+        }
+        if (cur_sec == sec_want) {
+          size_t eq = line.find('=');
+          if (eq != std::string::npos) {
+            std::string k = utf::ascii_lower(trim(line.substr(0, eq)));
+            if (k == key_want) {
+              result = trim(line.substr(eq + 1));
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  std::u16string w = utf::utf8_to_utf16(result);
+  DWORD c = static_cast<DWORD>(std::min<size_t>(w.size(), nsize - 1));
+  std::memcpy(out, w.data(), c * sizeof(char16_t));
+  out[c] = 0;
+  return c;
+}
+
 } // namespace
 
 void register_k32_extra(Runtime& rt) {
@@ -663,6 +739,10 @@ void register_k32_extra(Runtime& rt) {
   URN_REG_K32(rt, "SetConsoleCtrlHandler",          k32_SetConsoleCtrlHandler);
   URN_REG_K32(rt, "DebugBreak",                     k32_DebugBreak);
   URN_REG_K32(rt, "RtlUnwind",                      k32_RtlUnwind);
+  URN_REG_K32(rt, "lstrcmpA",                       k32_lstrcmpA);
+  URN_REG_K32(rt, "lstrcmpiA",                      k32_lstrcmpiA);
+  URN_REG_K32(rt, "lstrcmpiW",                      k32_lstrcmpiW);
+  URN_REG_K32(rt, "GetPrivateProfileStringW",       k32_GetPrivateProfileStringW);
 }
 
 } // namespace urn::win32

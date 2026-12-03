@@ -1,8 +1,15 @@
 #include "win32/wow32_gdiplus_internal.hpp"
 #include "win32/runtime.hpp"
+#include "cpu/win32_thunk.hpp"
 
 #include <algorithm>
 #include <atomic>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libswscale/swscale.h>
+}
 
 namespace urn::win32::gp {
 
@@ -344,7 +351,40 @@ uint32_t gp_GetImageRes(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) *static_cast<float*>(p32(a[1])) = 96.0f;
   return kGdipOk;
 }
-uint32_t gp_ImageRotateFlip(const uint32_t*, cpu::Guest32Regs*) { return kGdipOk; }
+uint32_t gp_ImageRotateFlip(const uint32_t* a, cpu::Guest32Regs*) {
+  // RotateFlipType: bit0..1 = 90deg steps (0=0,1=90,2=180,3=270), bit2 = flipX after rotate
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  auto it = st.images.find(a[0]);
+  if (it == st.images.end() || !it->second->scan0) return 2;
+  GpImageObj* img = it->second;
+  uint32_t rf = a[1] & 7u;
+  if (rf == 0) return kGdipOk;
+  cairo_surface_flush(img->surf);
+  int32_t sw = img->width, sh = img->height;
+  int32_t rot = rf & 3u;
+  bool flip_x = (rf & 4u) != 0;
+  int32_t dw = (rot & 1) ? sh : sw;
+  int32_t dh = (rot & 1) ? sw : sh;
+  int32_t dstride = dw * 4;
+  auto* dst = static_cast<uint8_t*>(low32_calloc(1, static_cast<size_t>(dstride) * static_cast<size_t>(dh)));
+  if (!dst) return 3;
+  for (int32_t sy = 0; sy < sh; ++sy) {
+    for (int32_t sx = 0; sx < sw; ++sx) {
+      int32_t tx = sx, ty = sy;
+      if (rot == 1)      { tx = sh - 1 - sy; ty = sx; }
+      else if (rot == 2) { tx = sw - 1 - sx; ty = sh - 1 - sy; }
+      else if (rot == 3) { tx = sy;          ty = sw - 1 - sx; }
+      if (flip_x) tx = dw - 1 - tx;
+      std::memcpy(dst + ty * dstride + tx * 4, img->scan0 + sy * img->stride + sx * 4, 4);
+    }
+  }
+  if (img->surf) cairo_surface_destroy(img->surf);
+  if (img->owns_scan0 && img->scan0) low32_free(img->scan0);
+  img->scan0 = dst; img->owns_scan0 = true;
+  img->width = dw; img->height = dh; img->stride = dstride;
+  img->surf = cairo_image_surface_create_for_data(img->scan0, CAIRO_FORMAT_ARGB32, dw, dh, dstride);
+  return kGdipOk;
+}
 
 uint32_t gp_DrawImageRect(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
@@ -384,9 +424,120 @@ uint32_t gp_DrawImagePointsRect(const uint32_t* a, cpu::Guest32Regs*) {
   return kGdipOk;
 }
 
+struct MemAvioCtx { const uint8_t* data; size_t size; size_t pos; };
+
+int mem_avio_read(void* opaque, uint8_t* buf, int buf_size) {
+  auto* c = static_cast<MemAvioCtx*>(opaque);
+  if (c->pos >= c->size) return AVERROR_EOF;
+  size_t n = std::min<size_t>(static_cast<size_t>(buf_size), c->size - c->pos);
+  std::memcpy(buf, c->data + c->pos, n);
+  c->pos += n;
+  return static_cast<int>(n);
+}
+
+int64_t mem_avio_seek(void* opaque, int64_t off, int whence) {
+  auto* c = static_cast<MemAvioCtx*>(opaque);
+  if (whence == 0x10000 /*AVSEEK_SIZE*/) return static_cast<int64_t>(c->size);
+  int64_t np = (whence == SEEK_SET) ? off : (whence == SEEK_CUR) ? (static_cast<int64_t>(c->pos) + off)
+                                    : (static_cast<int64_t>(c->size) + off);
+  if (np < 0 || static_cast<size_t>(np) > c->size) return -1;
+  c->pos = static_cast<size_t>(np);
+  return np;
+}
+
 uint32_t gp_LoadImageFromStream(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
-  return 1; // GenericError (no PNG/JPEG stream decoder triggered yet)
+  // GpStatus GdipLoadImageFromStream(IStream* stream, GpImage** image)
+  if (!a[0] || !a[1]) return 2;
+  *static_cast<uint32_t*>(p32(a[1])) = 0;
+
+  // Read all bytes from guest 32-bit COM IStream (slot 5 = Seek, slot 3 = Read)
+  uint32_t stm = a[0];
+  uint32_t vtbl = *static_cast<uint32_t*>(p32(stm));
+  uint32_t read_fn = static_cast<uint32_t*>(p32(vtbl))[3];
+  uint32_t seek_fn = static_cast<uint32_t*>(p32(vtbl))[5];
+  uint32_t seek_args[5] = {stm, 0, 0, 0 /*STREAM_SEEK_SET*/, 0};
+  cpu::call_guest32(seek_fn, seek_args, 5);
+
+  std::vector<uint8_t> raw;
+  void* chunk = low32_malloc(16384);
+  auto* got32 = static_cast<uint32_t*>(low32_calloc(1, 4));
+  while (chunk && got32) {
+    *got32 = 0;
+    uint32_t rargs[4] = {stm, to32(chunk), 16384u, to32(got32)};
+    cpu::call_guest32(read_fn, rargs, 4);
+    if (*got32 == 0) break;
+    const auto* p = static_cast<const uint8_t*>(chunk);
+    raw.insert(raw.end(), p, p + *got32);
+    if (*got32 < 16384u || raw.size() > 128 * 1024 * 1024) break;
+  }
+  low32_free(got32);
+  low32_free(chunk);
+  if (raw.empty()) return 1;
+
+  // Decode PNG/JPEG/BMP/GIF/WebP via FFmpeg into premultiplied ARGB32 (BGRA byte order)
+  MemAvioCtx mctx{raw.data(), raw.size(), 0};
+  auto* avio_buf = static_cast<uint8_t*>(av_malloc(16384));
+  AVIOContext* avio = avio_alloc_context(avio_buf, 16384, 0, &mctx, &mem_avio_read, nullptr, &mem_avio_seek);
+  AVFormatContext* fmt = avformat_alloc_context();
+  fmt->pb = avio;
+  if (avformat_open_input(&fmt, nullptr, nullptr, nullptr) < 0) {
+    avio_context_free(&avio);
+    return 1;
+  }
+  avformat_find_stream_info(fmt, nullptr);
+  int vidx = -1;
+  for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+    if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { vidx = static_cast<int>(i); break; }
+  }
+  if (vidx < 0) { avformat_close_input(&fmt); avio_context_free(&avio); return 1; }
+  auto* par = fmt->streams[vidx]->codecpar;
+  const AVCodec* dec = avcodec_find_decoder(par->codec_id);
+  AVCodecContext* cc = dec ? avcodec_alloc_context3(dec) : nullptr;
+  if (!cc || avcodec_parameters_to_context(cc, par) < 0 || avcodec_open2(cc, dec, nullptr) < 0) {
+    if (cc) avcodec_free_context(&cc);
+    avformat_close_input(&fmt); avio_context_free(&avio);
+    return 1;
+  }
+  AVPacket* pkt = av_packet_alloc();
+  AVFrame* frm = av_frame_alloc();
+  bool decoded = false;
+  while (av_read_frame(fmt, pkt) >= 0) {
+    if (pkt->stream_index == vidx && avcodec_send_packet(cc, pkt) >= 0 && avcodec_receive_frame(cc, frm) >= 0) {
+      decoded = true; av_packet_unref(pkt); break;
+    }
+    av_packet_unref(pkt);
+  }
+  if (!decoded) {
+    avcodec_send_packet(cc, nullptr);
+    decoded = (avcodec_receive_frame(cc, frm) >= 0);
+  }
+  uint32_t out_id = 0;
+  if (decoded && frm->width > 0 && frm->height > 0) {
+    int w = frm->width, h = frm->height, stride = w * 4;
+    auto* scan0 = static_cast<uint8_t*>(low32_calloc(1, static_cast<size_t>(stride) * static_cast<size_t>(h)));
+    SwsContext* sws = sws_getContext(w, h, static_cast<AVPixelFormat>(frm->format),
+                                     w, h, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    uint8_t* dst_s[4] = {scan0, nullptr, nullptr, nullptr};
+    int dst_l[4] = {stride, 0, 0, 0};
+    sws_scale(sws, frm->data, frm->linesize, 0, h, dst_s, dst_l);
+    sws_freeContext(sws);
+    // Premultiply alpha for Cairo CAIRO_FORMAT_ARGB32
+    for (int i = 0; i < w * h; ++i) {
+      uint8_t* p = scan0 + i * 4;
+      uint32_t al = p[3];
+      if (al < 255) { p[0] = (p[0] * al + 127) / 255; p[1] = (p[1] * al + 127) / 255; p[2] = (p[2] * al + 127) / 255; }
+    }
+    auto* img = new GpImageObj{cairo_image_surface_create_for_data(scan0, CAIRO_FORMAT_ARGB32, w, h, stride),
+                               w, h, stride, scan0, true, 0x0026200Au};
+    auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+    out_id = st.next_id++;
+    st.images[out_id] = img;
+  }
+  av_frame_free(&frm); av_packet_free(&pkt);
+  avcodec_free_context(&cc); avformat_close_input(&fmt); avio_context_free(&avio);
+  if (!out_id) return 1;
+  *static_cast<uint32_t*>(p32(a[1])) = out_id;
+  return kGdipOk;
 }
 
 uint32_t gp_SaveImageToFile(const uint32_t* a, cpu::Guest32Regs*) {
@@ -459,7 +610,7 @@ void register_gdiplus_text_img() {
   reg32_custom("gdiplus.dll", "GdipGetImageVerticalResolution",               2, gp_GetImageRes);
   reg32_custom("gdiplus.dll", "GdipImageRotateFlip",                          2, gp_ImageRotateFlip);
   reg32_custom("gdiplus.dll", "GdipDrawImageRect",                            6, gp_DrawImageRect);
-  reg32_custom("gdiplus.dll", "GdipDrawImagePointsRect",                     13, gp_DrawImagePointsRect);
+  reg32_custom("gdiplus.dll", "GdipDrawImagePointsRect",                     12, gp_DrawImagePointsRect);
   reg32_custom("gdiplus.dll", "GdipLoadImageFromStream",                      2, gp_LoadImageFromStream);
   reg32_custom("gdiplus.dll", "GdipLoadImageFromStreamICM",                   2, gp_LoadImageFromStream);
   reg32_custom("gdiplus.dll", "GdipSaveImageToFile",                          4, gp_SaveImageToFile);

@@ -446,8 +446,40 @@ uint32_t w32_VariantClear(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 uint32_t w32_VarCmp(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || !a[1]) return 3; // VARCMP_NULL
-  return (std::memcmp(p32(a[0]), p32(a[1]), 16) == 0) ? 1u /*VARCMP_EQ*/ : 2u /*VARCMP_GT*/;
+  // HRESULT VarCmp(LPVARIANT pvarLeft, LPVARIANT pvarRight, LCID lcid, ULONG dwFlags)
+  // Returns VARCMP_LT=0, VARCMP_EQ=1, VARCMP_GT=2, VARCMP_NULL=3
+  if (!a[0] || !a[1]) return 3;
+  const auto* L = static_cast<const uint8_t*>(p32(a[0]));
+  const auto* R = static_cast<const uint8_t*>(p32(a[1]));
+  uint16_t vtL = 0, vtR = 0;
+  std::memcpy(&vtL, L, 2); std::memcpy(&vtR, R, 2);
+  if (vtL == 1 /*VT_NULL*/ || vtR == 1) return 3;
+  if (vtL == 0 /*VT_EMPTY*/ && vtR == 0) return 1;
+  if (vtL == 8 /*VT_BSTR*/ && vtR == 8) {
+    uint32_t pL = 0, pR = 0;
+    std::memcpy(&pL, L + 8, 4); std::memcpy(&pR, R + 8, 4);
+    std::u16string_view sL = pL ? std::u16string_view(static_cast<LPCWSTR>(p32(pL)), w16len(static_cast<LPCWSTR>(p32(pL)))) : std::u16string_view{};
+    std::u16string_view sR = pR ? std::u16string_view(static_cast<LPCWSTR>(p32(pR)), w16len(static_cast<LPCWSTR>(p32(pR)))) : std::u16string_view{};
+    int cmp = sL.compare(sR);
+    return (cmp < 0) ? 0u : (cmp > 0) ? 2u : 1u;
+  }
+  auto to_num = [](const uint8_t* v, uint16_t vt) -> double {
+    switch (vt) {
+      case 2:  { int16_t x = 0; std::memcpy(&x, v + 8, 2); return x; }
+      case 3:  { int32_t x = 0; std::memcpy(&x, v + 8, 4); return x; }
+      case 4:  { float   x = 0; std::memcpy(&x, v + 8, 4); return x; }
+      case 5:  { double  x = 0; std::memcpy(&x, v + 8, 8); return x; }
+      case 11: { int16_t x = 0; std::memcpy(&x, v + 8, 2); return x ? 1.0 : 0.0; }
+      case 17: return v[8];
+      case 18: { uint16_t x = 0; std::memcpy(&x, v + 8, 2); return x; }
+      case 19: { uint32_t x = 0; std::memcpy(&x, v + 8, 4); return x; }
+      case 20: { int64_t  x = 0; std::memcpy(&x, v + 8, 8); return static_cast<double>(x); }
+      case 21: { uint64_t x = 0; std::memcpy(&x, v + 8, 8); return static_cast<double>(x); }
+      default: return 0.0;
+    }
+  };
+  double dL = to_num(L, vtL), dR = to_num(R, vtR);
+  return (dL < dR) ? 0u : (dL > dR) ? 2u : 1u;
 }
 
 uint32_t w32_OleLoadPicture(const uint32_t* a, cpu::Guest32Regs*) {

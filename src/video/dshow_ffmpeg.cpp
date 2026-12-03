@@ -58,6 +58,8 @@ struct DShowGraph32 {
   uint32_t owner_hwnd = 0;
   std::atomic<bool> stop_thread{false};
   std::atomic<bool> completed{false};
+  uint32_t event_h32 = 0;
+  SDL_AudioStream* audio_stream = nullptr;
   std::thread decode_thread;
 
   DShowSubObj32 media_ctrl{};
@@ -144,6 +146,7 @@ uint32_t dsg_qi_common(DShowGraph32* g, const uint32_t* a) {
 void destroy_dshow_graph(DShowGraph32* g) {
   g->stop_thread.store(true);
   if (g->decode_thread.joinable()) g->decode_thread.join();
+  if (g->audio_stream) SDL_DestroyAudioStream(g->audio_stream);
   if (g->sws) sws_freeContext(g->sws);
   if (g->swr) swr_free(&g->swr);
   if (g->vdec) avcodec_free_context(&g->vdec);
@@ -238,20 +241,81 @@ uint32_t dsg_RenderFile(const uint32_t* a, cpu::Guest32Regs*) {
   return 0; // S_OK
 }
 
-// IMediaControl (slots 7..16: Run=7, Pause=8, Stop=9, GetState=10)
+void notify_dshow_complete(DShowGraph32* g) {
+  g->completed.store(true);
+  if (g->event_h32) {
+    using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
+    if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
+      if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_proc_address(m, "SetEvent", 0, false, false))) {
+        fn(unwrap_h32(g->event_h32));
+      }
+    }
+  }
+  if (g->notify_hwnd && g->notify_msg) {
+    post_wow32_message(g->notify_hwnd, g->notify_msg, 0, static_cast<int32_t>(g->notify_lparam));
+  }
+}
+
+uint32_t dsg_AddSourceFilter(const uint32_t* a, cpu::Guest32Regs* regs) {
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+  uint32_t rf_args[3] = {a[0], a[1], 0};
+  return dsg_RenderFile(rf_args, regs);
+}
+
+// IMediaControl (slots 7..15: Run=7, Pause=8, Stop=9, GetState=10)
 uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
   auto* g = graph_from_any(a[0]);
   if (!g) return 0x80004005u;
   g->state = 2;
   if (!g->fmt) {
-    // No external file rendered (e.g. custom filter graph without Media Foundation/DirectShow demuxer):
-    // immediately signal EC_COMPLETE so gameplay proceeds cleanly without hanging.
-    g->completed.store(true);
-    if (g->notify_hwnd && g->notify_msg) {
-      // Post notification message via user32 PostMessageW
-      using PostFn = uint32_t (*)(const uint32_t*, cpu::Guest32Regs*);
-      (void)sizeof(PostFn);
-    }
+    notify_dshow_complete(g);
+    return 0;
+  }
+  if (!g->decode_thread.joinable()) {
+    g->stop_thread.store(false);
+    g->decode_thread = std::thread([g]() {
+      if (g->adec) {
+        SDL_InitSubSystem(SDL_INIT_AUDIO);
+        SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
+        g->audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (g->audio_stream) SDL_ResumeAudioStreamDevice(g->audio_stream);
+        AVChannelLayout out_ch = AV_CHANNEL_LAYOUT_STEREO;
+        swr_alloc_set_opts2(&g->swr, &out_ch, AV_SAMPLE_FMT_S16, 48000,
+                            &g->adec->ch_layout, g->adec->sample_fmt, g->adec->sample_rate, 0, nullptr);
+        if (g->swr) swr_init(g->swr);
+      }
+      AVPacket* pkt = av_packet_alloc();
+      AVFrame* frm = av_frame_alloc();
+      auto t0 = std::chrono::steady_clock::now();
+      while (!g->stop_thread.load()) {
+        if (g->state == 1) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(16));
+          t0 += std::chrono::milliseconds(16);
+          continue;
+        }
+        if (av_read_frame(g->fmt, pkt) < 0) break;
+        if (pkt->stream_index == g->astream && g->adec && g->swr && g->audio_stream) {
+          if (avcodec_send_packet(g->adec, pkt) >= 0) {
+            while (avcodec_receive_frame(g->adec, frm) >= 0) {
+              uint8_t s16[16384];
+              uint8_t* out_p[1] = {s16};
+              int n = swr_convert(g->swr, out_p, 4096, const_cast<const uint8_t**>(frm->extended_data), frm->nb_samples);
+              if (n > 0) SDL_PutAudioStreamData(g->audio_stream, s16, n * 4);
+            }
+          }
+        }
+        av_packet_unref(pkt);
+        auto now = std::chrono::steady_clock::now();
+        g->pos_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - t0).count() / 100;
+        if (g->duration_100ns > 0 && g->pos_100ns >= g->duration_100ns) break;
+      }
+      av_frame_free(&frm);
+      av_packet_free(&pkt);
+      if (!g->stop_thread.load()) {
+        g->pos_100ns = g->duration_100ns;
+        notify_dshow_complete(g);
+      }
+    });
   }
   return 0;
 }
@@ -290,7 +354,21 @@ uint32_t dsg_seek_SetPositions(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t dsg_seek_IsFormatSupported(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
-// IMediaEventEx
+// IMediaEventEx (slots 0..15)
+uint32_t dsg_ev_GetEventHandle(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* g = graph_from_any(a[0]);
+  if (!g || !a[1]) return 0x80004003u;
+  if (!g->event_h32) {
+    using EvFn = HANDLE (URN_MS_ABI*)(void*, BOOL, BOOL, LPCWSTR);
+    if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
+      if (auto fn = reinterpret_cast<EvFn>(Runtime::instance().get_proc_address(m, "CreateEventW", 0, false, false))) {
+        g->event_h32 = wrap_h32(fn(nullptr, 1, g->completed.load() ? 1 : 0, nullptr));
+      }
+    }
+  }
+  *static_cast<uint32_t*>(p32(a[1])) = g->event_h32;
+  return 0;
+}
 uint32_t dsg_ev_GetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   auto* g = graph_from_any(a[0]);
   if (g && g->completed.exchange(false)) {
@@ -300,6 +378,16 @@ uint32_t dsg_ev_GetEvent(const uint32_t* a, cpu::Guest32Regs*) {
     return 0;
   }
   return 0x80004004u; // E_ABORT (no event)
+}
+uint32_t dsg_ev_WaitForCompletion(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* g = graph_from_any(a[0]);
+  if (!g) return 0x80004005u;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::min<uint32_t>(a[1], 5000u));
+  while (!g->completed.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  if (a[2]) *static_cast<int32_t*>(p32(a[2])) = g->completed.load() ? 1 : 0;
+  return g->completed.load() ? 0u : 0x80004004u;
 }
 uint32_t dsg_ev_FreeEventParams(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t dsg_ev_SetNotifyWindow(const uint32_t* a, cpu::Guest32Regs*) {
@@ -363,10 +451,12 @@ uint32_t get_vtbl_dsg_seek() {
 uint32_t get_vtbl_dsg_event() {
   static uint32_t s_v = 0;
   if (!s_v) {
-    s_v = build_dshow_vtbl("ev", 15, {
+    s_v = build_dshow_vtbl("ev", 16, {
       {0,  {3, dsg_sub_QI}}, {1, {1, dsg_sub_AddRef}}, {2, {1, dsg_sub_Release}},
+      {7,  {2, dsg_ev_GetEventHandle}},
       {8,  {5, dsg_ev_GetEvent}},
-      {10, {4, dsg_ev_FreeEventParams}},
+      {9,  {3, dsg_ev_WaitForCompletion}},
+      {12, {4, dsg_ev_FreeEventParams}},
       {13, {4, dsg_ev_SetNotifyWindow}},
     });
   }
@@ -390,10 +480,11 @@ uint32_t get_vtbl_dsg_vwin() {
   if (!s_v) {
     s_v = build_dshow_vtbl("vwin", 46, {
       {0,  {3, dsg_sub_QI}}, {1, {1, dsg_sub_AddRef}}, {2, {1, dsg_sub_Release}},
+      {9,  {2, dsg_vwin_ok0}}, // put_WindowStyle
+      {19, {2, dsg_vwin_ok0}}, // put_Visible
       {29, {2, dsg_vwin_put_Owner}},
       {31, {2, dsg_vwin_ok0}}, // put_MessageDrain
-      {33, {2, dsg_vwin_ok0}}, // put_Visible
-      {36, {5, dsg_vwin_ok0}}, // SetWindowPosition
+      {39, {5, dsg_vwin_ok0}}, // SetWindowPosition
     });
   }
   return s_v;
@@ -405,9 +496,11 @@ uint32_t get_vtbl_dsg_graph() {
       {0,  {3, dsg_QI}}, {1, {1, dsg_AddRef}}, {2, {1, dsg_Release}},
       {3,  {3, dsg_AddFilter}},
       {4,  {2, dsg_RemoveFilter}},
-      {10, {3, dsg_Connect}},
-      {11, {2, dsg_Render}},
-      {12, {3, dsg_RenderFile}},
+      {7,  {4, dsg_Connect}},  // ConnectDirect
+      {11, {3, dsg_Connect}},  // Connect
+      {12, {2, dsg_Render}},   // Render
+      {13, {3, dsg_RenderFile}},
+      {14, {4, dsg_AddSourceFilter}},
     });
   }
   return s_v;

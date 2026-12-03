@@ -51,6 +51,7 @@ struct GdiObj {
   GdiObjKind kind;
   GdiBitmap bmp;
   GdiFont font;
+  uint32_t brush_color = 0x00FFFFFFu;
 };
 
 struct GdiDC {
@@ -652,10 +653,11 @@ uint32_t gdi32_SetBkColor(const uint32_t* a, cpu::Guest32Regs*) {
   it->second->bk_color = a[1];
   return prev;
 }
-uint32_t gdi32_CreateSolidBrush(const uint32_t*, cpu::Guest32Regs*) {
+uint32_t gdi32_CreateSolidBrush(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
   auto* obj = new GdiObj{};
   obj->kind = GdiObjKind::Brush;
+  obj->brush_color = a ? a[0] : 0x00FFFFFFu;
   uint32_t h = g_next_obj++;
   g_objs[h] = obj;
   return h;
@@ -1045,6 +1047,39 @@ uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 } // namespace
+
+bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
+  if (!rect4) return false;
+  uint32_t color = 0x00FFFFFFu;
+  if (hbrush > 0 && hbrush <= 31) {
+    uint32_t ca[1] = {hbrush - 1};
+    color = invoke_wow32_user32_w("GetSysColor", ca, nullptr);
+  }
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  if (hbrush > 31) {
+    if (auto bit = g_objs.find(hbrush); bit != g_objs.end() && bit->second->kind == GdiObjKind::Brush) {
+      color = bit->second->brush_color;
+    }
+  }
+  auto dit = g_dcs.find(hdc);
+  if (dit == g_dcs.end() || !dit->second->selected_bmp) return true;
+  auto oit = g_objs.find(dit->second->selected_bmp);
+  if (oit == g_objs.end() || oit->second->kind != GdiObjKind::Bitmap || !oit->second->bmp.bits) return true;
+  const auto& b = oit->second->bmp;
+  if (b.bpp != 32) return true;
+  int32_t x0 = std::clamp(rect4[0], 0, b.width),  y0 = std::clamp(rect4[1], 0, b.height);
+  int32_t x1 = std::clamp(rect4[2], 0, b.width),  y1 = std::clamp(rect4[3], 0, b.height);
+  uint8_t cb = static_cast<uint8_t>((color >> 16) & 0xFF);
+  uint8_t cg = static_cast<uint8_t>((color >> 8) & 0xFF);
+  uint8_t cr = static_cast<uint8_t>(color & 0xFF);
+  for (int32_t y = y0; y < y1; ++y) {
+    uint8_t* row = b.bits + y * b.stride + x0 * 4;
+    for (int32_t x = x0; x < x1; ++x, row += 4) {
+      row[0] = cb; row[1] = cg; row[2] = cr; row[3] = 0xFF;
+    }
+  }
+  return true;
+}
 
 void register_wow32_gdi32() {
   reg32_custom("gdi32.dll", "CreateCompatibleDC",      1, gdi32_CreateCompatibleDC);

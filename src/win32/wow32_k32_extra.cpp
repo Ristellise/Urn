@@ -6,6 +6,7 @@
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstring>
 #include <fcntl.h>
@@ -14,6 +15,7 @@
 #include <spawn.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -140,12 +142,59 @@ uint32_t w32_PeekNamedPipe(const uint32_t* a, cpu::Guest32Regs*) {
                                        static_cast<DWORD*>(p32(a[5])))) : 0;
 }
 
+struct PROCESS_INFORMATION32 {
+  uint32_t hProcess;
+  uint32_t hThread;
+  uint32_t dwProcessId;
+  uint32_t dwThreadId;
+};
+static_assert(sizeof(PROCESS_INFORMATION32) == 16);
+
 uint32_t w32_CreateProcessW(const uint32_t* a, cpu::Guest32Regs*) {
   // BOOL CreateProcessW(app, cmd, psa, tsa, inherit, flags, env, cwd, si, pi)
-  std::string cmd;
-  if (a[1]) cmd = utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1])))));
-  else if (a[0]) cmd = utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0])))));
-  URN_INFO("k32_32", "CreateProcessW('%s')", cmd.c_str());
+  std::string app = a[0] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))) : "";
+  std::string cmd = a[1] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1]))))) : app;
+  URN_INFO("k32_32", "CreateProcessW(app='%s', cmd='%s')", app.c_str(), cmd.c_str());
+
+  // Unwrap URL launches (`explorer https://...` or `cmd /c start https://...`) to SDL_OpenURL
+  auto url_pos = cmd.find("http://");
+  if (url_pos == std::string::npos) url_pos = cmd.find("https://");
+  if (url_pos != std::string::npos) {
+    std::string url = cmd.substr(url_pos);
+    while (!url.empty() && (url.back() == '"' || url.back() == ' ')) url.pop_back();
+    SDL_OpenURL(url.c_str());
+    if (a[9]) {
+      using EvFn = HANDLE (URN_MS_ABI*)(void*, BOOL, BOOL, LPCWSTR);
+      auto ev_fn = reinterpret_cast<EvFn>(host64_fn("kernel32.dll", "CreateEventW"));
+      uint32_t sig_h = ev_fn ? wrap_h32(ev_fn(nullptr, 1, 1, nullptr)) : 0x10000u;
+      *static_cast<PROCESS_INFORMATION32*>(p32(a[9])) = PROCESS_INFORMATION32{sig_h, sig_h, 1000, 1001};
+    }
+    return 1;
+  }
+
+  // Real POSIX spawn if target native host executable exists
+  std::string target = !app.empty() ? app : cmd;
+  if (!target.empty() && target.front() == '"') {
+    size_t q = target.find('"', 1);
+    target = (q != std::string::npos) ? target.substr(1, q - 1) : target.substr(1);
+  }
+  fs::path hp = Runtime::instance().vfs.to_host_path(target, false);
+  std::error_code ec;
+  if (fs::is_regular_file(hp, ec) && ::access(hp.c_str(), X_OK) == 0) {
+    pid_t pid = 0;
+    std::string hp_s = hp.string();
+    char* argv[] = {hp_s.data(), nullptr};
+    if (::posix_spawn(&pid, hp_s.c_str(), nullptr, nullptr, argv, environ) == 0) {
+      using EvFn = HANDLE (URN_MS_ABI*)(void*, BOOL, BOOL, LPCWSTR);
+      auto ev_fn = reinterpret_cast<EvFn>(host64_fn("kernel32.dll", "CreateEventW"));
+      uint32_t ph = ev_fn ? wrap_h32(ev_fn(nullptr, 1, 1, nullptr)) : 0x10000u;
+      if (a[9]) {
+        *static_cast<PROCESS_INFORMATION32*>(p32(a[9])) =
+            PROCESS_INFORMATION32{ph, ph, static_cast<uint32_t>(pid), static_cast<uint32_t>(pid)};
+      }
+      return 1;
+    }
+  }
   cpu::set_last_error(kErrorFileNotFound);
   return 0;
 }
@@ -362,10 +411,121 @@ uint32_t w32_WaitForSingleObjectEx(const uint32_t* a, cpu::Guest32Regs*) {
   return fn ? fn(unwrap_h32(a[0]), a[1], static_cast<BOOL>(a[2])) : 0;
 }
 
+uint32_t w32_InitializeSRWLock(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0]) {
+    *static_cast<uint32_t*>(p32(a[0])) = 0; // 4-byte SRWLOCK on x86!
+    init_srw_or_cv_map_entry(p32(a[0]), false);
+  }
+  return 0;
+}
+
+uint32_t w32_InitializeConditionVariable(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0]) {
+    *static_cast<uint32_t*>(p32(a[0])) = 0; // 4-byte CONDITION_VARIABLE on x86!
+    init_srw_or_cv_map_entry(p32(a[0]), true);
+  }
+  return 0;
+}
+
 uint32_t w32_SleepConditionVariableCS(const uint32_t* a, cpu::Guest32Regs*) {
-  using Fn = BOOL (URN_MS_ABI*)(void*, void*, DWORD);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "SleepConditionVariableCS"));
-  return fn ? static_cast<uint32_t>(fn(p32(a[0]), p32(a[1]), a[2])) : 0;
+  if (!a[0] || !a[1]) return 0;
+  auto* m = get_wow32_cs_mutex(p32(a[1]));
+  return sleep_cv_on_recursive_mutex(p32(a[0]), m, a[2]) ? 1u : 0u;
+}
+
+// 32-bit x86 processor / group-affinity structs (4-byte KAFFINITY / ULONG_PTR!)
+struct GROUP_AFFINITY32 {
+  uint32_t Mask;
+  uint16_t Group;
+  uint16_t Reserved[3];
+};
+static_assert(sizeof(GROUP_AFFINITY32) == 12);
+
+struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION32 {
+  uint32_t ProcessorMask;
+  uint32_t Relationship;
+  uint64_t Reserved[2];
+};
+static_assert(sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION32) == 24);
+
+uint32_t w32_SetThreadPriority(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI*)(HANDLE, int32_t);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "SetThreadPriority"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<int32_t>(a[1]))) : 1u;
+}
+
+uint32_t w32_GetThreadPriority(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = int32_t (URN_MS_ABI*)(HANDLE);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "GetThreadPriority"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 0u;
+}
+
+uint32_t w32_GetThreadGroupAffinity(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* ga = static_cast<GROUP_AFFINITY32*>(p32(a[1]));
+  std::memset(ga, 0, sizeof(*ga));
+  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  ga->Mask = (ncpu >= 32) ? 0xFFFFFFFFu : ((1u << ncpu) - 1u);
+  ga->Group = 0;
+  return 1;
+}
+
+uint32_t w32_SetThreadGroupAffinity(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) {
+    uint32_t ga_args[2] = {a[0], a[2]};
+    w32_GetThreadGroupAffinity(ga_args, nullptr);
+  }
+  return 1;
+}
+
+uint32_t w32_GetNumaNodeProcessorMaskEx(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t ga_args[2] = {0, a[1]};
+  return w32_GetThreadGroupAffinity(ga_args, nullptr);
+}
+
+uint32_t w32_GetLogicalProcessorInformation(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* len = static_cast<uint32_t*>(p32(a[1]));
+  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  uint32_t count = static_cast<uint32_t>(std::min(ncpu, 32L));
+  uint32_t need = count * sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION32);
+  if (!a[0] || *len < need) {
+    *len = need;
+    cpu::set_last_error(kErrorInsufficientBuffer);
+    return 0;
+  }
+  auto* out = static_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION32*>(p32(a[0]));
+  std::memset(out, 0, need);
+  for (uint32_t i = 0; i < count; ++i) {
+    out[i].ProcessorMask = (1u << i);
+    out[i].Relationship = 0; // RelationProcessorCore
+  }
+  *len = need;
+  return 1;
+}
+
+uint32_t w32_GetLogicalProcessorInformationEx(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0;
+  auto* len = static_cast<uint32_t*>(p32(a[2]));
+  // Single RelationProcessorPackage/Core record on 32-bit x86: Relationship(4)+Size(4)+Flags(1)+Eff(1)+Res(20)+GroupCount(2)+pad(2)+GROUP_AFFINITY32(12) = 48 bytes
+  constexpr uint32_t kRecSize = 48;
+  if (!a[1] || *len < kRecSize) {
+    *len = kRecSize;
+    cpu::set_last_error(kErrorInsufficientBuffer);
+    return 0;
+  }
+  auto* out = static_cast<uint8_t*>(p32(a[1]));
+  std::memset(out, 0, kRecSize);
+  uint32_t rel = (a[0] == 0xFFFFu) ? 0u : a[0];
+  std::memcpy(out + 0, &rel, 4);
+  std::memcpy(out + 4, &kRecSize, 4);
+  uint16_t gc = 1;
+  std::memcpy(out + 30, &gc, 2);
+  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  uint32_t mask = (ncpu >= 32) ? 0xFFFFFFFFu : ((1u << ncpu) - 1u);
+  std::memcpy(out + 32, &mask, 4);
+  *len = kRecSize;
+  return 1;
 }
 
 uint32_t w32_TryAcquireSRWLockExclusive(const uint32_t* a, cpu::Guest32Regs*) {
@@ -463,8 +623,24 @@ void register_wow32_k32_sweep() {
   reg32_custom("kernel32.dll", "GlobalAddAtomA",                1, w32_GlobalAddAtomA);
   reg32_custom("kernel32.dll", "OpenMutexW",                    3, w32_OpenMutexW);
   reg32_custom("kernel32.dll", "WaitForSingleObjectEx",         3, w32_WaitForSingleObjectEx);
-  reg32_custom("kernel32.dll", "SleepConditionVariableCS",      3, w32_SleepConditionVariableCS);
-  reg32_custom("kernel32.dll", "TryAcquireSRWLockExclusive",    1, w32_TryAcquireSRWLockExclusive);
+  reg32_custom("kernel32.dll", "InitializeSRWLock",              1, w32_InitializeSRWLock);
+  reg32_fwd("kernel32.dll",    "AcquireSRWLockExclusive",        1);
+  reg32_fwd("kernel32.dll",    "ReleaseSRWLockExclusive",        1);
+  reg32_fwd("kernel32.dll",    "AcquireSRWLockShared",           1);
+  reg32_fwd("kernel32.dll",    "ReleaseSRWLockShared",           1);
+  reg32_custom("kernel32.dll", "InitializeConditionVariable",    1, w32_InitializeConditionVariable);
+  reg32_fwd("kernel32.dll",    "WakeConditionVariable",          1);
+  reg32_fwd("kernel32.dll",    "WakeAllConditionVariable",       1);
+  reg32_fwd("kernel32.dll",    "SleepConditionVariableSRW",      4);
+  reg32_custom("kernel32.dll", "SleepConditionVariableCS",       3, w32_SleepConditionVariableCS);
+  reg32_custom("kernel32.dll", "TryAcquireSRWLockExclusive",     1, w32_TryAcquireSRWLockExclusive);
+  reg32_custom("kernel32.dll", "SetThreadPriority",              2, w32_SetThreadPriority);
+  reg32_custom("kernel32.dll", "GetThreadPriority",              1, w32_GetThreadPriority);
+  reg32_custom("kernel32.dll", "SetThreadGroupAffinity",         3, w32_SetThreadGroupAffinity);
+  reg32_custom("kernel32.dll", "GetThreadGroupAffinity",         2, w32_GetThreadGroupAffinity);
+  reg32_custom("kernel32.dll", "GetNumaNodeProcessorMaskEx",     2, w32_GetNumaNodeProcessorMaskEx);
+  reg32_custom("kernel32.dll", "GetLogicalProcessorInformation", 2, w32_GetLogicalProcessorInformation);
+  reg32_custom("kernel32.dll", "GetLogicalProcessorInformationEx", 3, w32_GetLogicalProcessorInformationEx);
   reg32_custom("kernel32.dll", "SetProcessAffinityMask",        2, w32_SetProcessAffinityMask);
   reg32_custom("kernel32.dll", "SetThreadIdealProcessor",       2, w32_SetThreadIdealProcessor);
   reg32_custom("kernel32.dll", "WriteConsoleA",                 5, w32_WriteConsoleA);

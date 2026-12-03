@@ -285,6 +285,11 @@ int main(int argc, char** argv) {
   if (scan_dynamic) {
     auto& rt = urn::win32::Runtime::instance();
     rt.init_for_audit();
+    bool is_pe32_dyn = false;
+    if (auto main_pe = urn::pe::parse_metadata(p.main_exe); main_pe && !main_pe->is_64bit) {
+      is_pe32_dyn = true;
+      urn::win32::init_wow32_for_audit();
+    }
 
     std::set<std::string> bundled_dlls;
     std::map<std::string, std::set<std::string>> delay_by_dll;
@@ -313,6 +318,10 @@ int main(int argc, char** argv) {
       for (const auto& [dll, syms] : delay_by_dll) {
         std::printf("  [%s] (%zu)\n", dll.c_str(), syms.size());
         for (const auto& s : syms) {
+          if (is_pe32_dyn) {
+            std::printf("    [%s] %s\n", urn::win32::has_wow32_api(dll, s) ? "IMPL" : "MISS", s.c_str());
+            continue;
+          }
           auto st = rt.query_api_status(dll, s);
           const char* tag = (st == urn::win32::ApiStatus::Implemented) ? "IMPL"
                           : (st == urn::win32::ApiStatus::SoftStub)    ? "SOFT" : "MISS";
@@ -323,8 +332,10 @@ int main(int argc, char** argv) {
 
     std::printf("\nDynamic LoadLibrary / String DLL References (%zu unique):\n", dyn_refs.size());
     for (const auto& [dll, mods] : dyn_refs) {
+      bool handled = is_pe32_dyn ? (urn::win32::has_wow32_dll(dll) || rt.has_dll_handler(dll))
+                                 : rt.has_dll_handler(dll);
       const char* status = bundled_dlls.contains(dll) ? "BUNDLED  "
-                         : rt.has_dll_handler(dll)    ? "HANDLED  "
+                         : handled                    ? "HANDLED  "
                                                       : "UNHANDLED";
       std::printf("  [%s] %-36s (", status, dll.c_str());
       bool first = true;

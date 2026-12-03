@@ -230,8 +230,12 @@ void* wrap_com_by_iid(const void* riid_guid, void* real_obj) {
   uint32_t id = lookup_iface_id_by_guid(riid_guid);
   if (id == 0) {
     const auto* g = static_cast<const GUID*>(riid_guid);
-    URN_WARN("dxvk", "Unknown COM IID {%08x-%04x-%04x-...} wrapped with generic vtable",
-             g ? g->Data1 : 0, g ? g->Data2 : 0, g ? g->Data3 : 0);
+    bool is_iunknown = g && g->Data1 == 0 && g->Data2 == 0 && g->Data3 == 0 &&
+                       g->Data4[0] == 0xC0 && g->Data4[7] == 0x46;
+    if (!is_iunknown) {
+      URN_WARN("dxvk", "Unknown COM IID {%08x-%04x-%04x-...} wrapped with generic vtable",
+               g ? g->Data1 : 0, g ? g->Data2 : 0, g ? g->Data3 : 0);
+    }
   }
   return wrap_com_ptr(real_obj, id);
 }

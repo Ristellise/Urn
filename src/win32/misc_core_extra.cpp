@@ -80,14 +80,53 @@ struct VerBlockA {
   DWORD file_flags_mask, file_flags, file_os, file_type, file_subtype, file_date_ms, file_date_ls;
 };
 
+bool read_pe_version_rsrc_from_disk(LPCSTR filename, std::vector<uint8_t>& out) {
+  if (!filename) return false;
+  fs::path hp = Runtime::instance().vfs.to_host_path(filename, false);
+  std::error_code ec;
+  if (!fs::is_regular_file(hp, ec)) return false;
+  FILE* f = std::fopen(hp.c_str(), "rb");
+  if (!f) return false;
+  std::fseek(f, 0, SEEK_END);
+  long fsz = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  if (fsz < 256 || fsz > 128 * 1024 * 1024) { std::fclose(f); return false; }
+  std::vector<uint8_t> img(static_cast<size_t>(fsz));
+  if (std::fread(img.data(), 1, img.size(), f) != img.size()) { std::fclose(f); return false; }
+  std::fclose(f);
+  // Scan .rsrc / file for VS_VERSION_INFO signature (0xFEEF04BD at +40 from block start)
+  static const uint8_t kSig[4] = {0xBD, 0x04, 0xEF, 0xFE};
+  for (size_t i = 40; i + 52 <= img.size(); i += 4) {
+    if (std::memcmp(img.data() + i, kSig, 4) == 0) {
+      size_t blk_start = i - 40;
+      uint16_t wlen = 0;
+      std::memcpy(&wlen, img.data() + blk_start, 2);
+      if (wlen >= 92 && blk_start + wlen <= img.size()) {
+        out.assign(img.data() + blk_start, img.data() + blk_start + wlen);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 URN_MS_ABI DWORD ver_GetFileVersionInfoSizeA(LPCSTR filename, DWORD* handle) {
   if (handle) *handle = 0;
   if (!filename) return 0;
+  std::vector<uint8_t> rsrc;
+  if (read_pe_version_rsrc_from_disk(filename, rsrc)) return static_cast<DWORD>(rsrc.size());
   return sizeof(VerBlockA);
 }
 
 URN_MS_ABI BOOL ver_GetFileVersionInfoA(LPCSTR filename, DWORD, DWORD len, LPVOID data) {
-  if (!filename || !data || len < sizeof(VerBlockA)) return 0;
+  if (!filename || !data) return 0;
+  std::vector<uint8_t> rsrc;
+  if (read_pe_version_rsrc_from_disk(filename, rsrc)) {
+    if (len < rsrc.size()) return 0;
+    std::memcpy(data, rsrc.data(), rsrc.size());
+    return 1;
+  }
+  if (len < sizeof(VerBlockA)) return 0;
   auto* vb = static_cast<VerBlockA*>(data);
   std::memset(vb, 0, sizeof(*vb));
   vb->sig = 0xFEEF04BDu;
@@ -102,9 +141,17 @@ URN_MS_ABI BOOL ver_GetFileVersionInfoA(LPCSTR filename, DWORD, DWORD len, LPVOI
 URN_MS_ABI BOOL ver_VerQueryValueA(LPCVOID block, LPCSTR sub, LPVOID* out_buf, uint32_t* out_len) {
   if (!block || !sub || !out_buf || !out_len) return 0;
   if (std::strcmp(sub, "\\") == 0) {
-    *out_buf = const_cast<void*>(block);
-    *out_len = sizeof(VerBlockA);
-    return 1;
+    const auto* b = static_cast<const uint8_t*>(block);
+    for (size_t off = 0; off + 52 <= 96; off += 4) {
+      uint32_t sig = 0;
+      std::memcpy(&sig, b + off, 4);
+      if (sig == 0xFEEF04BDu) {
+        *out_buf = const_cast<uint8_t*>(b + off);
+        *out_len = 52;
+        return 1;
+      }
+    }
+    return 0;
   }
   if (std::strcmp(sub, "\\VarFileInfo\\Translation") == 0) {
     static const uint16_t kTrans[2] = {0x0409, 0x04B0};

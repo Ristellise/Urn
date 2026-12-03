@@ -336,12 +336,22 @@ URN_MS_ABI BOOL crypt32_CertVerifyCertificateChainPolicy(LPCSTR pszPolicyOID,
     if (ssl_para->pwszServerName && *ssl_para->pwszServerName) {
       std::string host = utf::utf16_to_utf8(
           std::u16string_view(ssl_para->pwszServerName, w16len(ssl_para->pwszServerName)));
-      int match = X509_check_host(pChainCtx->leaf, host.c_str(), host.size(), 0, nullptr);
-      if (match != 1) {
-        // Also check IP SAN if server name is an IP literal
-        match = X509_check_ip_asc(pChainCtx->leaf, host.c_str(), 0);
+      // Verify hostname or IP literal via non-deprecated X509_STORE_CTX + X509_VERIFY_PARAM
+      X509_STORE* store = X509_STORE_new();
+      X509_STORE_CTX* vctx = store ? X509_STORE_CTX_new() : nullptr;
+      bool matched = false;
+      if (vctx && X509_STORE_CTX_init(vctx, store, pChainCtx->leaf, nullptr) == 1) {
+        X509_VERIFY_PARAM* vp = X509_STORE_CTX_get0_param(vctx);
+        X509_VERIFY_PARAM_set_flags(vp, X509_V_FLAG_PARTIAL_CHAIN);
+        X509_STORE_add_cert(store, pChainCtx->leaf);
+        if (X509_VERIFY_PARAM_set1_ip_asc(vp, host.c_str()) != 1) {
+          X509_VERIFY_PARAM_set1_host(vp, host.c_str(), host.size());
+        }
+        matched = (X509_verify_cert(vctx) == 1);
       }
-      if (match != 1) {
+      if (vctx) X509_STORE_CTX_free(vctx);
+      if (store) X509_STORE_free(store);
+      if (!matched) {
         URN_WARN("crypt32", "X509 hostname mismatch for '%s'", host.c_str());
         err = X509_V_ERR_HOSTNAME_MISMATCH;
       }

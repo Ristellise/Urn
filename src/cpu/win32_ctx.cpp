@@ -1,6 +1,7 @@
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "win32/lowmem32.hpp"
+#include "win32/runtime.hpp"
 #include "common/log.hpp"
 
 #include <cstring>
@@ -148,6 +149,7 @@ Win32TEB* init_current_thread_teb32() {
   teb64->Wow32HasFsgsbase = detect_fsgsbase_support() ? 1u : 0u;
 
   t_teb32 = teb;
+  win32::Runtime::instance().init_thread_static_tls(teb64);
   URN_INFO("win32", "Bound TEB32 @ 0x%08x (FS=0x%x, stack=0x%08x..0x%08x, fsgsbase=%u, tid=%u)",
            teb->Self, fs_sel, stack_lo, stack_hi, teb64->Wow32HasFsgsbase, teb->ClientIdUniqueThread);
   return teb;
