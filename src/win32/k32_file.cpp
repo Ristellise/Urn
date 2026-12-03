@@ -161,11 +161,32 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
     return (win_path == "CONIN$") ? kStdInHandle : kStdOutHandle;
   }
 
-  bool wants_write = (dwDesiredAccess & 0x40000000u) != 0; // GENERIC_WRITE
+  bool wants_write = (dwDesiredAccess & (0x40000000u /*GENERIC_WRITE*/ |
+                                         0x10000000u /*GENERIC_ALL*/ |
+                                         0x00000002u /*FILE_WRITE_DATA*/ |
+                                         0x00000004u /*FILE_APPEND_DATA*/)) != 0 ||
+                     dwCreationDisposition == 1 /*CREATE_NEW*/ ||
+                     dwCreationDisposition == 2 /*CREATE_ALWAYS*/ ||
+                     dwCreationDisposition == 4 /*OPEN_ALWAYS*/ ||
+                     dwCreationDisposition == 5 /*TRUNCATE_EXISTING*/;
   fs::path host = Runtime::instance().vfs.to_host_path(win_path, wants_write);
 
+  std::error_code ec_ex;
+  bool existed_before = fs::exists(host, ec_ex);
+  if (wants_write && !existed_before && dwCreationDisposition != 1 /*CREATE_NEW*/) {
+    // Copy-on-write if the file exists in read-only game_root but not yet in _game_overlay
+    fs::path ro_host = Runtime::instance().vfs.to_host_path(win_path, false);
+    if (ro_host != host && fs::is_regular_file(ro_host, ec_ex)) {
+      std::error_code ec_cp;
+      fs::copy_file(ro_host, host, fs::copy_options::overwrite_existing, ec_cp);
+      existed_before = !ec_cp;
+    }
+  }
+
   int flags = O_CLOEXEC;
-  bool wants_read = (dwDesiredAccess & 0x80000000u) != 0; // GENERIC_READ
+  bool wants_read = (dwDesiredAccess & (0x80000000u /*GENERIC_READ*/ |
+                                        0x10000000u /*GENERIC_ALL*/ |
+                                        0x00000001u /*FILE_READ_DATA*/)) != 0;
   if (wants_read && wants_write) flags |= O_RDWR;
   else if (wants_write) flags |= O_WRONLY;
   else flags |= O_RDONLY;
@@ -180,9 +201,16 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
 
   int fd = ::open(host.c_str(), flags, 0644);
   if (fd < 0) {
-    cpu::set_last_error(kErrorFileNotFound);
-    URN_TRACE("file", "CreateFileW('%s' -> '%s') FAILED", win_path.c_str(), host.string().c_str());
+    if (errno == EEXIST) cpu::set_last_error(80 /*ERROR_FILE_EXISTS*/);
+    else if (errno == EACCES || errno == EPERM) cpu::set_last_error(5 /*ERROR_ACCESS_DENIED*/);
+    else cpu::set_last_error(kErrorFileNotFound);
+    URN_TRACE("file", "CreateFileW('%s' -> '%s') FAILED (errno=%d)", win_path.c_str(), host.string().c_str(), errno);
     return kInvalidHandle;
+  }
+  if ((dwCreationDisposition == 2 || dwCreationDisposition == 4) && existed_before) {
+    cpu::set_last_error(183 /*ERROR_ALREADY_EXISTS*/);
+  } else {
+    cpu::set_last_error(0);
   }
   URN_TRACE("file", "CreateFileW('%s' -> '%s') -> fd=%d", win_path.c_str(), host.string().c_str(), fd);
 

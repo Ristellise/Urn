@@ -42,8 +42,17 @@ URN_MS_ABI BOOL k32_MoveFileExW(LPCWSTR lpExisting, LPCWSTR lpNew, DWORD /*flags
   fs::path src = Runtime::instance().vfs.to_host_path(src_w, false);
   fs::path dst = Runtime::instance().vfs.to_host_path(dst_w, true);
   std::error_code ec;
+  if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+  ec.clear();
   fs::rename(src, dst, ec);
   if (ec) {
+    // Cross-device move fallback (e.g. game_root -> _game_overlay)
+    ec.clear();
+    if (fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec)) {
+      std::error_code ec_rm;
+      fs::remove(src, ec_rm);
+      return 1;
+    }
     cpu::set_last_error(kErrorFileNotFound);
     return 0;
   }

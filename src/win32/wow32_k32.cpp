@@ -266,6 +266,75 @@ uint32_t w32_GetShortPathNameW(const uint32_t* a, cpu::Guest32Regs*) {
   std::memcpy(p32(a[1]), src, (len + 1) * sizeof(char16_t));
   return len;
 }
+uint32_t w32_GetFullPathNameW(const uint32_t* a, cpu::Guest32Regs*) {
+  // DWORD GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLength, LPWSTR lpBuffer, LPWSTR* lpFilePart)
+  using Fn = DWORD (URN_MS_ABI*)(LPCWSTR, DWORD, LPWSTR, LPWSTR*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetFullPathNameW"));
+  LPWSTR file_part64 = nullptr;
+  DWORD r = fn ? fn(static_cast<LPCWSTR>(p32(a[0])), a[1], static_cast<LPWSTR>(p32(a[2])),
+                    a[3] ? &file_part64 : nullptr) : 0;
+  if (a[3]) {
+    *static_cast<uint32_t*>(p32(a[3])) = file_part64 ? to32(file_part64) : 0;
+  }
+  return r;
+}
+
+uint32_t w32_FormatMessageW(const uint32_t* a, cpu::Guest32Regs*) {
+  // DWORD FormatMessageW(DWORD flags, LPCVOID src, DWORD msg_id, DWORD lang, LPWSTR buf, DWORD size, va_list*)
+  DWORD flags = a[0], msg_id = a[2], size = a[5];
+  if (!a[4]) return 0;
+  const char* desc = nullptr;
+  switch (msg_id) {
+    case 0:   desc = "The operation completed successfully."; break;
+    case 2:   desc = "The system cannot find the file specified."; break;
+    case 3:   desc = "The system cannot find the path specified."; break;
+    case 5:   desc = "Access is denied."; break;
+    case 32:  desc = "The process cannot access the file because it is being used by another process."; break;
+    case 80:
+    case 183: desc = "Cannot create a file when that file already exists."; break;
+    default:  break;
+  }
+  char tmp[128];
+  if (!desc) {
+    std::snprintf(tmp, sizeof(tmp), "Win32 error %u", msg_id);
+    desc = tmp;
+  }
+  std::u16string w = utf::utf8_to_utf16(desc);
+  if (flags & 0x00000100u /*FORMAT_MESSAGE_ALLOCATE_BUFFER*/) {
+    auto* out = static_cast<char16_t*>(low32_malloc((w.size() + 1) * sizeof(char16_t)));
+    if (!out) return 0;
+    std::memcpy(out, w.data(), (w.size() + 1) * sizeof(char16_t));
+    *static_cast<uint32_t*>(p32(a[4])) = to32(out);
+    return static_cast<uint32_t>(w.size());
+  }
+  if (size == 0) return 0;
+  uint32_t copy = static_cast<uint32_t>(std::min<size_t>(w.size(), size - 1));
+  auto* dst = static_cast<char16_t*>(p32(a[4]));
+  std::memcpy(dst, w.data(), copy * sizeof(char16_t));
+  dst[copy] = 0;
+  return copy;
+}
+
+uint32_t w32_FormatMessageA(const uint32_t* a, cpu::Guest32Regs*) {
+  DWORD flags = a[0], msg_id = a[2], size = a[5];
+  if (!a[4]) return 0;
+  char tmp[128];
+  int len = std::snprintf(tmp, sizeof(tmp), "Win32 error %u", msg_id);
+  if (flags & 0x00000100u) {
+    auto* out = static_cast<char*>(low32_malloc(static_cast<size_t>(len) + 1));
+    if (!out) return 0;
+    std::memcpy(out, tmp, static_cast<size_t>(len) + 1);
+    *static_cast<uint32_t*>(p32(a[4])) = to32(out);
+    return static_cast<uint32_t>(len);
+  }
+  if (size == 0) return 0;
+  uint32_t copy = static_cast<uint32_t>(std::min<size_t>(static_cast<size_t>(len), size - 1));
+  auto* dst = static_cast<char*>(p32(a[4]));
+  std::memcpy(dst, tmp, copy);
+  dst[copy] = '\0';
+  return copy;
+}
+
 uint32_t w32_GetLongPathNameW(const uint32_t* a, cpu::Guest32Regs*) {
   return w32_GetShortPathNameW(a, nullptr);
 }
@@ -1121,7 +1190,9 @@ void register_wow32_k32_extra() {
   reg32_fwd("kernel32.dll", "CopyFileW",                  3);
   reg32_fwd("kernel32.dll", "RemoveDirectoryW",           1);
   reg32_fwd("kernel32.dll", "GetFileAttributesA",         1);
-  reg32_fwd("kernel32.dll", "FormatMessageW",             7);
+  reg32_custom("kernel32.dll", "GetFullPathNameW",        4, w32_GetFullPathNameW);
+  reg32_custom("kernel32.dll", "FormatMessageW",          7, w32_FormatMessageW);
+  reg32_custom("kernel32.dll", "FormatMessageA",          7, w32_FormatMessageA);
 
   reg32_custom("advapi32.dll", "RegOpenKeyExW",         5, w32_RegOpenKeyExW);
   reg32_custom("advapi32.dll", "RegQueryValueExW",      6, w32_RegQueryValueExW);

@@ -720,7 +720,6 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   reg32_fwd("kernel32.dll", "GetFileAttributesExW",      3);
   reg32_fwd("kernel32.dll", "DeleteFileW",               1);
   reg32_fwd("kernel32.dll", "CreateDirectoryW",          2);
-  reg32_fwd("kernel32.dll", "GetFullPathNameW",          4);
   reg32_fwd("kernel32.dll", "GetCurrentDirectoryW",      2);
   reg32_fwd("kernel32.dll", "SetCurrentDirectoryW",      1);
   reg32_fwd("kernel32.dll", "OutputDebugStringA",        1);
