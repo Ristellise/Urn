@@ -1,4 +1,4 @@
-package dev.urn.touch
+package moe.shinon71.urn.touch
 
 import android.content.Context
 import android.graphics.Canvas
@@ -8,7 +8,7 @@ import android.graphics.Typeface
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import dev.urn.UrnNative
+import moe.shinon71.urn.UrnNative
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max

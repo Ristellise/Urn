@@ -44,5 +44,5 @@ if [[ "${1:-}" == "--install" ]]; then
   echo "==> Installing APK onto connected Android device..."
   "${ADB}" install -r "${APK}"
   echo "==> Launching Urn..."
-  "${ADB}" shell monkey -p dev.urn -c android.intent.category.LAUNCHER 1
+  "${ADB}" shell monkey -p moe.shinon71.urn -c android.intent.category.LAUNCHER 1
 fi

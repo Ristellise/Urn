@@ -1,4 +1,4 @@
-package dev.urn
+package moe.shinon71.urn
 
 import android.app.AlertDialog
 import android.graphics.Color
@@ -19,7 +19,7 @@ import android.widget.RelativeLayout
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
-import dev.urn.touch.*
+import moe.shinon71.urn.touch.*
 import org.libsdl.app.SDLActivity
 import java.io.File
 import java.util.UUID
@@ -55,7 +55,7 @@ class UrnGameActivity : SDLActivity() {
         if (gameDir.isNotBlank()) {
             UrnNative.nativeSetLaunchConfig(
                 gameDir, saveRoot,
-                cfg.targetFps, cfg.traceLogs, cfg.dxvkHud, cfg.muteAudio
+                cfg.targetFps, cfg.traceLogs, cfg.dxvkHud, cfg.muteAudio, cfg.f2fsCache
             )
         }
         super.onCreate(savedInstanceState)

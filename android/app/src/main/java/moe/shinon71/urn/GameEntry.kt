@@ -1,4 +1,4 @@
-package dev.urn
+package moe.shinon71.urn
 
 import android.content.Context
 import android.os.Build
@@ -24,7 +24,8 @@ data class UrnSettings(
     val traceLogs: Boolean = false,
     val dxvkHud: Boolean = false,
     val muteAudio: Boolean = false,
-    val keepAspectRatio: Boolean = true
+    val keepAspectRatio: Boolean = true,
+    val f2fsCache: Boolean = true
 )
 
 object SettingsStore {
@@ -37,7 +38,8 @@ object SettingsStore {
             traceLogs = sp.getBoolean("traceLogs", false),
             dxvkHud = sp.getBoolean("dxvkHud", false),
             muteAudio = sp.getBoolean("muteAudio", false),
-            keepAspectRatio = sp.getBoolean("keepAspectRatio", true)
+            keepAspectRatio = sp.getBoolean("keepAspectRatio", true),
+            f2fsCache = sp.getBoolean("f2fsCache", true)
         )
     }
 
@@ -48,7 +50,20 @@ object SettingsStore {
             .putBoolean("dxvkHud", s.dxvkHud)
             .putBoolean("muteAudio", s.muteAudio)
             .putBoolean("keepAspectRatio", s.keepAspectRatio)
+            .putBoolean("f2fsCache", s.f2fsCache)
             .apply()
+    }
+
+    fun f2fsCacheDir(context: Context): File = File(context.cacheDir, "f2fs_assets")
+
+    fun f2fsCacheBytes(context: Context): Long {
+        fun walk(f: File): Long = if (f.isFile) f.length() else (f.listFiles()?.sumOf { walk(it) } ?: 0L)
+        val dir = f2fsCacheDir(context)
+        return if (dir.exists()) walk(dir) else 0L
+    }
+
+    fun clearF2fsCache(context: Context) {
+        f2fsCacheDir(context).deleteRecursively()
     }
 }
 

@@ -1,4 +1,4 @@
-package dev.urn.touch
+package moe.shinon71.urn.touch
 
 import org.json.JSONArray
 import org.json.JSONObject

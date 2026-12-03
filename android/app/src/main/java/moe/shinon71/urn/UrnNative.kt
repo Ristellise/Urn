@@ -1,4 +1,4 @@
-package dev.urn
+package moe.shinon71.urn
 
 object UrnNative {
     private var loaded = false
@@ -23,7 +23,8 @@ object UrnNative {
         targetFps: Int,
         traceLogs: Boolean,
         dxvkHud: Boolean,
-        muteAudio: Boolean
+        muteAudio: Boolean,
+        f2fsCache: Boolean
     )
 
     @JvmStatic external fun nativeInjectKey(vk: Int, pressed: Boolean)

@@ -1,4 +1,4 @@
-package dev.urn.touch
+package moe.shinon71.urn.touch
 
 import android.content.Context
 import android.graphics.Canvas
@@ -9,7 +9,7 @@ import android.graphics.Typeface
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import dev.urn.UrnNative
+import moe.shinon71.urn.UrnNative
 
 // Compact, translucent, holdable PC Mini-Keyboard that injects real Win32 VK + PS/2 scancodes
 // directly into Urn without shrinking or resizing the game's Vulkan surface.

@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.urn"
+    namespace = "moe.shinon71.urn"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.urn"
+        applicationId = "moe.shinon71.urn"
         minSdk = 31
         targetSdk = 35
         versionCode = 1
