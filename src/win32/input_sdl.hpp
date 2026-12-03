@@ -26,6 +26,14 @@ struct LiveInputState {
 
 LiveInputState& live_input();
 
+// Translates a Win32 GetKeyNameText lParam (PS/2 Set-1 scancode in bits 16..23 + extended bit 24)
+// into the exact US-English Windows key name ("Space", "Shift", "Tab", "Enter", "Up", "F1", ...).
+const char* ps2_lparam_to_key_name(uint32_t lparam);
+
+// Returns a bitmask (bits 0..3) of currently connected SDL3 gamepads mapped to XInput slots 0..3.
+uint32_t xinput_connected_gamepad_mask();
+void xinput_refresh_gamepads();
+
 // Registers xinput1_4.dll / xinput1_3.dll / xinput9_1_0.dll backed by SDL3 Gamepad API.
 void register_xinput_apis(Runtime& rt);
 

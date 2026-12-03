@@ -1042,34 +1042,13 @@ uint32_t u32_32_RegisterWindowMessageW(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t u32_32_GetKeyNameTextW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1] || static_cast<int32_t>(a[2]) <= 0) return 0;
-  uint32_t sc = (a[0] >> 16) & 0xFFu;
-  using Fn = DWORD (URN_MS_ABI *)(DWORD, DWORD);
-  auto fn = reinterpret_cast<Fn>(dll_host64("user32.dll", "MapVirtualKeyW"));
-  uint32_t vk = fn ? fn(sc, 1 /*MAPVK_VSC_TO_VK*/) : 0;
-  std::string name;
-  if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
-    name.push_back(static_cast<char>(vk));
-  } else if (vk >= 0x70 && vk <= 0x7B) {
-    name = "F" + std::to_string(vk - 0x70 + 1);
-  } else {
-    switch (vk) {
-      case 0x08: name = "Backspace"; break;
-      case 0x09: name = "Tab"; break;
-      case 0x0D: name = "Enter"; break;
-      case 0x10: name = "Shift"; break;
-      case 0x11: name = "Ctrl"; break;
-      case 0x12: name = "Alt"; break;
-      case 0x1B: name = "Esc"; break;
-      case 0x20: name = "Space"; break;
-      case 0x25: name = "Left"; break;
-      case 0x26: name = "Up"; break;
-      case 0x27: name = "Right"; break;
-      case 0x28: name = "Down"; break;
-      case 0x2E: name = "Delete"; break;
-      default:   name = "Key"; break;
-    }
+  const char* kn = ps2_lparam_to_key_name(a[0]);
+  char tmp[32];
+  if (!kn) {
+    std::snprintf(tmp, sizeof(tmp), "Key_%u", (a[0] >> 16) & 0x1FFu);
+    kn = tmp;
   }
-  std::u16string w = utf::utf8_to_utf16(name);
+  std::u16string w = utf::utf8_to_utf16(kn);
   int32_t copy = std::min<int32_t>(static_cast<int32_t>(a[2]) - 1, static_cast<int32_t>(w.size()));
   if (copy > 0) std::memcpy(p32(a[1]), w.data(), static_cast<size_t>(copy) * 2);
   static_cast<char16_t*>(p32(a[1]))[copy] = 0;

@@ -1,6 +1,7 @@
 #include "win32/win32_types.hpp"
 #include "win32/runtime.hpp"
 #include "win32/user32_win.hpp"
+#include "win32/input_sdl.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -132,10 +133,14 @@ URN_MS_ABI BOOL u32_EnumWindows(void* cb_ptr, int64_t lparam) {
 
 URN_MS_ABI int32_t u32_GetKeyNameTextW(int32_t lparam, LPWSTR out, int32_t n) {
   if (!out || n <= 0) return 0;
-  uint32_t sc = (static_cast<uint32_t>(lparam) >> 16) & 0x1FFu;
+  const char* kn = ps2_lparam_to_key_name(static_cast<uint32_t>(lparam));
   char tmp[32];
-  std::snprintf(tmp, sizeof(tmp), "Key_%u", sc);
-  std::u16string w = utf::utf8_to_utf16(tmp);
+  if (!kn) {
+    uint32_t sc = (static_cast<uint32_t>(lparam) >> 16) & 0x1FFu;
+    std::snprintf(tmp, sizeof(tmp), "Key_%u", sc);
+    kn = tmp;
+  }
+  std::u16string w = utf::utf8_to_utf16(kn);
   int32_t copy = std::min<int32_t>(static_cast<int32_t>(w.size()), n - 1);
   std::memcpy(out, w.data(), static_cast<size_t>(copy) * sizeof(char16_t));
   out[copy] = 0;

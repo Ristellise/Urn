@@ -12,6 +12,16 @@ namespace {
 
 const HANDLE kRawMouseDev    = reinterpret_cast<HANDLE>(0x7001ULL);
 const HANDLE kRawKeyboardDev = reinterpret_cast<HANDLE>(0x7002ULL);
+constexpr uintptr_t kRawGamepadBase = 0x7010ULL; // 0x7010..0x7013 -> XInput pads 0..3
+
+bool is_raw_gamepad_handle(HANDLE h, uint32_t* out_idx = nullptr) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(h);
+  if (v >= kRawGamepadBase && v < kRawGamepadBase + 4) {
+    if (out_idx) *out_idx = static_cast<uint32_t>(v - kRawGamepadBase);
+    return true;
+  }
+  return false;
+}
 
 struct RAWINPUTHEADER {
   DWORD  dwType;   // 0 = RIM_TYPEMOUSE, 1 = RIM_TYPEKEYBOARD
@@ -142,28 +152,51 @@ URN_MS_ABI BOOL u32_RegisterRawInputDevices(const void*, DWORD, DWORD) { return 
 
 URN_MS_ABI DWORD u32_GetRawInputDeviceList(RAWINPUTDEVICELIST* list, DWORD* pNum, DWORD cbSize) {
   if (!pNum) return 0xFFFFFFFFu;
+  uint32_t pad_mask = xinput_connected_gamepad_mask();
+  DWORD total = 2;
+  for (uint32_t i = 0; i < 4; ++i) {
+    if (pad_mask & (1u << i)) ++total;
+  }
   if (!list) {
-    *pNum = 2;
+    *pNum = total;
     return 0;
   }
-  if (*pNum < 2 || cbSize < sizeof(RAWINPUTDEVICELIST)) {
-    *pNum = 2;
+  if (*pNum < total || cbSize < sizeof(RAWINPUTDEVICELIST)) {
+    *pNum = total;
     cpu::set_last_error(kErrorInsufficientBuffer);
     return 0xFFFFFFFFu;
   }
   list[0] = {kRawMouseDev, 0};    // RIM_TYPEMOUSE
   list[1] = {kRawKeyboardDev, 1}; // RIM_TYPEKEYBOARD
-  *pNum = 2;
-  return 2;
+  DWORD out_i = 2;
+  for (uint32_t i = 0; i < 4; ++i) {
+    if (pad_mask & (1u << i)) {
+      list[out_i++] = {reinterpret_cast<HANDLE>(kRawGamepadBase + i), 2 /*RIM_TYPEHID*/};
+    }
+  }
+  *pNum = out_i;
+  return out_i;
 }
 
 URN_MS_ABI DWORD u32_GetRawInputDeviceInfoW(HANDLE hDev, DWORD uiCommand, void* pData, DWORD* pcbSize) {
   if (!pcbSize) return 0xFFFFFFFFu;
+  uint32_t pad_idx = 0;
+  bool is_pad = is_raw_gamepad_handle(hDev, &pad_idx);
   if (uiCommand == 0x20000007u) { // RIDI_DEVICENAME
-    const char16_t* name = (hDev == kRawKeyboardDev) ? u"\\\\?\\HID#URN_KBD#0" : u"\\\\?\\HID#URN_MOUSE#0";
-    DWORD chars = static_cast<DWORD>(w16len(name) + 1);
+    std::u16string name;
+    if (is_pad) {
+      // Standard Windows XInput HID device path with `IG_0X` so Unity Input System binds XInputControllerWindows!
+      char buf[128];
+      std::snprintf(buf, sizeof(buf),
+                    "\\\\?\\HID#VID_045E&PID_028E&IG_%02u#7&12345678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+                    pad_idx);
+      for (const char* p = buf; *p; ++p) name.push_back(static_cast<char16_t>(*p));
+    } else {
+      name = (hDev == kRawKeyboardDev) ? u"\\\\?\\HID#URN_KBD#0" : u"\\\\?\\HID#URN_MOUSE#0";
+    }
+    DWORD chars = static_cast<DWORD>(name.size() + 1);
     if (!pData || *pcbSize < chars) { *pcbSize = chars; return pData ? 0xFFFFFFFFu : 0; }
-    std::memcpy(pData, name, chars * sizeof(char16_t));
+    std::memcpy(pData, name.c_str(), chars * sizeof(char16_t));
     *pcbSize = chars;
     return chars;
   }
@@ -171,10 +204,19 @@ URN_MS_ABI DWORD u32_GetRawInputDeviceInfoW(HANDLE hDev, DWORD uiCommand, void* 
     if (!pData || *pcbSize < 32) { *pcbSize = 32; return pData ? 0xFFFFFFFFu : 0; }
     std::memset(pData, 0, 32);
     DWORD sz = 32;
-    DWORD type = (hDev == kRawKeyboardDev) ? 1u : 0u;
+    DWORD type = is_pad ? 2u /*RIM_TYPEHID*/ : ((hDev == kRawKeyboardDev) ? 1u : 0u);
     std::memcpy(pData, &sz, 4);
     std::memcpy(static_cast<uint8_t*>(pData) + 4, &type, 4);
-    if (type == 1) {
+    if (type == 2) {
+      // RID_DEVICE_INFO_HID: dwVendorId(+8), dwProductId(+12), dwVersionNumber(+16), usUsagePage(+20), usUsage(+22)
+      DWORD vid = 0x045Eu, pid = 0x028Eu, ver = 0x0114u;
+      WORD up = 0x0001u, usage = 0x0005u; // Generic Desktop / Gamepad
+      std::memcpy(static_cast<uint8_t*>(pData) + 8,  &vid, 4);
+      std::memcpy(static_cast<uint8_t*>(pData) + 12, &pid, 4);
+      std::memcpy(static_cast<uint8_t*>(pData) + 16, &ver, 4);
+      std::memcpy(static_cast<uint8_t*>(pData) + 20, &up, 2);
+      std::memcpy(static_cast<uint8_t*>(pData) + 22, &usage, 2);
+    } else if (type == 1) {
       DWORD keys = 104;
       std::memcpy(static_cast<uint8_t*>(pData) + 28, &keys, 4);
     } else {

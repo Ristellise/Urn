@@ -40,30 +40,67 @@ struct XINPUT_CAPABILITIES {
   XINPUT_VIBRATION Vibration;
 };
 
+struct XINPUT_BATTERY_INFORMATION {
+  BYTE BatteryType;
+  BYTE BatteryLevel;
+};
+
 std::mutex g_pad_mtx;
 SDL_Gamepad* g_pads[4]{};
 DWORD g_packet_num[4]{};
 std::atomic<bool> g_xinput_enabled{true};
 
+void ensure_sdl_gamepad_init() {
+  if (!SDL_WasInit(SDL_INIT_GAMEPAD)) {
+    SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+  }
+}
+
+void refresh_pads_locked() {
+  ensure_sdl_gamepad_init();
+  SDL_UpdateGamepads();
+  int count = 0;
+  SDL_JoystickID* ids = SDL_GetGamepads(&count);
+  for (int i = 0; i < 4; ++i) {
+    if (g_pads[i] && !SDL_GamepadConnected(g_pads[i])) {
+      URN_INFO("xinput", "Disconnected SDL3 Gamepad #%d", i);
+      SDL_CloseGamepad(g_pads[i]);
+      g_pads[i] = nullptr;
+    }
+  }
+  if (ids) {
+    for (int k = 0; k < count; ++k) {
+      bool already = false;
+      for (int i = 0; i < 4; ++i) {
+        if (g_pads[i] && SDL_GetGamepadID(g_pads[i]) == ids[k]) { already = true; break; }
+      }
+      if (already) continue;
+      for (int i = 0; i < 4; ++i) {
+        if (!g_pads[i]) {
+          g_pads[i] = SDL_OpenGamepad(ids[k]);
+          if (g_pads[i]) {
+            const char* nm = SDL_GetGamepadName(g_pads[i]);
+            URN_INFO("xinput", "Connected SDL3 Gamepad #%d: %s", i, nm ? nm : "Unknown");
+          }
+          break;
+        }
+      }
+    }
+    SDL_free(ids);
+  }
+}
+
 SDL_Gamepad* get_or_open_pad(DWORD idx) {
   if (idx >= 4) return nullptr;
   if (g_pads[idx] && SDL_GamepadConnected(g_pads[idx])) {
+    SDL_UpdateGamepads();
     return g_pads[idx];
   }
-  if (g_pads[idx]) {
-    SDL_CloseGamepad(g_pads[idx]);
-    g_pads[idx] = nullptr;
-  }
-  int count = 0;
-  SDL_JoystickID* ids = SDL_GetGamepads(&count);
-  if (ids && static_cast<int>(idx) < count) {
-    g_pads[idx] = SDL_OpenGamepad(ids[idx]);
-  }
-  SDL_free(ids);
+  refresh_pads_locked();
   return g_pads[idx];
 }
 
-URN_MS_ABI DWORD xinput_GetState(DWORD idx, XINPUT_STATE* out) {
+DWORD fill_xinput_state(DWORD idx, XINPUT_STATE* out, bool include_guide) {
   if (!out || idx >= 4) return 1167; // ERROR_DEVICE_NOT_CONNECTED
   std::lock_guard<std::mutex> lock(g_pad_mtx);
   SDL_Gamepad* pad = get_or_open_pad(idx);
@@ -83,6 +120,7 @@ URN_MS_ABI DWORD xinput_GetState(DWORD idx, XINPUT_STATE* out) {
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK))    btns |= 0x0080;
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))  btns |= 0x0100;
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) btns |= 0x0200;
+  if (include_guide && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE)) btns |= 0x0400;
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH))          btns |= 0x1000; // A
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST))           btns |= 0x2000; // B
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST))           btns |= 0x4000; // X
@@ -102,6 +140,14 @@ URN_MS_ABI DWORD xinput_GetState(DWORD idx, XINPUT_STATE* out) {
   return 0; // ERROR_SUCCESS
 }
 
+URN_MS_ABI DWORD xinput_GetState(DWORD idx, XINPUT_STATE* out) {
+  return fill_xinput_state(idx, out, false);
+}
+
+URN_MS_ABI DWORD xinput_GetStateEx(DWORD idx, XINPUT_STATE* out) {
+  return fill_xinput_state(idx, out, true);
+}
+
 URN_MS_ABI DWORD xinput_SetState(DWORD idx, XINPUT_VIBRATION* vib) {
   if (!vib || idx >= 4) return 1167;
   std::lock_guard<std::mutex> lock(g_pad_mtx);
@@ -118,7 +164,35 @@ URN_MS_ABI DWORD xinput_GetCapabilities(DWORD idx, DWORD /*flags*/, XINPUT_CAPAB
   std::memset(caps, 0, sizeof(XINPUT_CAPABILITIES));
   caps->Type = 1;    // XINPUT_DEVTYPE_GAMEPAD
   caps->SubType = 1; // XINPUT_DEVSUBTYPE_GAMEPAD
+  caps->Flags = 0;
+  // Report full standard Xbox 360/One button, trigger, stick, and rumble capability bitmasks
+  caps->Gamepad.wButtons      = 0xF3FFu;
+  caps->Gamepad.bLeftTrigger  = 0xFFu;
+  caps->Gamepad.bRightTrigger = 0xFFu;
+  caps->Gamepad.sThumbLX      = static_cast<int16_t>(0xFFC0);
+  caps->Gamepad.sThumbLY      = static_cast<int16_t>(0xFFC0);
+  caps->Gamepad.sThumbRX      = static_cast<int16_t>(0xFFC0);
+  caps->Gamepad.sThumbRY      = static_cast<int16_t>(0xFFC0);
+  caps->Vibration.wLeftMotorSpeed  = 0xFFu;
+  caps->Vibration.wRightMotorSpeed = 0xFFu;
   return 0;
+}
+
+URN_MS_ABI DWORD xinput_GetBatteryInformation(DWORD idx, BYTE /*devType*/, XINPUT_BATTERY_INFORMATION* bat) {
+  if (!bat || idx >= 4) return 1167;
+  std::lock_guard<std::mutex> lock(g_pad_mtx);
+  SDL_Gamepad* pad = get_or_open_pad(idx);
+  if (!pad) return 1167;
+  int pct = -1;
+  SDL_PowerState ps = SDL_GetGamepadPowerInfo(pad, &pct);
+  bat->BatteryType = (ps == SDL_POWERSTATE_ON_BATTERY || ps == SDL_POWERSTATE_CHARGING) ? 2 /*ALKALINE*/ : 1 /*WIRED*/;
+  bat->BatteryLevel = (pct < 0 || pct >= 70) ? 3 /*FULL*/ : (pct >= 35) ? 2 /*MEDIUM*/ : (pct >= 10) ? 1 /*LOW*/ : 0 /*EMPTY*/;
+  return 0;
+}
+
+URN_MS_ABI DWORD xinput_GetKeystroke(DWORD idx, DWORD /*res*/, void*) {
+  std::lock_guard<std::mutex> lock(g_pad_mtx);
+  return get_or_open_pad(idx) ? 4306u /*ERROR_EMPTY*/ : 1167u;
 }
 
 URN_MS_ABI void xinput_Enable(BOOL enable) {
@@ -169,12 +243,105 @@ uint8_t sdl_scancode_to_vk(SDL_Scancode sc) {
   }
 }
 
+uint32_t xinput_connected_gamepad_mask() {
+  std::lock_guard<std::mutex> lock(g_pad_mtx);
+  refresh_pads_locked();
+  uint32_t mask = 0;
+  for (int i = 0; i < 4; ++i) {
+    if (g_pads[i] && SDL_GamepadConnected(g_pads[i])) mask |= (1u << i);
+  }
+  return mask;
+}
+
+void xinput_refresh_gamepads() {
+  std::lock_guard<std::mutex> lock(g_pad_mtx);
+  refresh_pads_locked();
+}
+
+const char* ps2_lparam_to_key_name(uint32_t lparam) {
+  uint32_t sc = (lparam >> 16) & 0xFFu;
+  bool ext = (lparam & (1u << 24)) != 0;
+  if (ext) {
+    switch (sc) {
+      case 0x1C: return "Num Enter";
+      case 0x1D: return "Right Ctrl";
+      case 0x35: return "Num /";
+      case 0x37: return "Prnt Scrn";
+      case 0x38: return "Right Alt";
+      case 0x45: return "Num Lock";
+      case 0x46: return "Break";
+      case 0x47: return "Home";
+      case 0x48: return "Up";
+      case 0x49: return "Page Up";
+      case 0x4B: return "Left";
+      case 0x4D: return "Right";
+      case 0x4F: return "End";
+      case 0x50: return "Down";
+      case 0x51: return "Page Down";
+      case 0x52: return "Insert";
+      case 0x53: return "Delete";
+      case 0x5B: return "Left Windows";
+      case 0x5C: return "Right Windows";
+      case 0x5D: return "Application";
+      default: break;
+    }
+  }
+  switch (sc) {
+    case 0x01: return "Esc";
+    case 0x02: return "1";   case 0x03: return "2";   case 0x04: return "3";
+    case 0x05: return "4";   case 0x06: return "5";   case 0x07: return "6";
+    case 0x08: return "7";   case 0x09: return "8";   case 0x0A: return "9";
+    case 0x0B: return "0";   case 0x0C: return "-";   case 0x0D: return "=";
+    case 0x0E: return "Backspace";
+    case 0x0F: return "Tab";
+    case 0x10: return "Q";   case 0x11: return "W";   case 0x12: return "E";
+    case 0x13: return "R";   case 0x14: return "T";   case 0x15: return "Y";
+    case 0x16: return "U";   case 0x17: return "I";   case 0x18: return "O";
+    case 0x19: return "P";   case 0x1A: return "[";   case 0x1B: return "]";
+    case 0x1C: return "Enter";
+    case 0x1D: return "Ctrl";
+    case 0x1E: return "A";   case 0x1F: return "S";   case 0x20: return "D";
+    case 0x21: return "F";   case 0x22: return "G";   case 0x23: return "H";
+    case 0x24: return "J";   case 0x25: return "K";   case 0x26: return "L";
+    case 0x27: return ";";   case 0x28: return "'";   case 0x29: return "`";
+    case 0x2A: return "Shift";
+    case 0x2B: return "\\";
+    case 0x2C: return "Z";   case 0x2D: return "X";   case 0x2E: return "C";
+    case 0x2F: return "V";   case 0x30: return "B";   case 0x31: return "N";
+    case 0x32: return "M";   case 0x33: return ",";   case 0x34: return ".";
+    case 0x35: return "/";
+    case 0x36: return "Right Shift";
+    case 0x37: return "Num *";
+    case 0x38: return "Alt";
+    case 0x39: return "Space";
+    case 0x3A: return "Caps Lock";
+    case 0x3B: return "F1";  case 0x3C: return "F2";  case 0x3D: return "F3";
+    case 0x3E: return "F4";  case 0x3F: return "F5";  case 0x40: return "F6";
+    case 0x41: return "F7";  case 0x42: return "F8";  case 0x43: return "F9";
+    case 0x44: return "F10";
+    case 0x45: return "Pause";
+    case 0x46: return "Scroll Lock";
+    case 0x47: return "Num 7"; case 0x48: return "Num 8"; case 0x49: return "Num 9";
+    case 0x4A: return "Num -";
+    case 0x4B: return "Num 4"; case 0x4C: return "Num 5"; case 0x4D: return "Num 6";
+    case 0x4E: return "Num +";
+    case 0x4F: return "Num 1"; case 0x50: return "Num 2"; case 0x51: return "Num 3";
+    case 0x52: return "Num 0"; case 0x53: return "Num Del";
+    case 0x57: return "F11"; case 0x58: return "F12";
+    default: return nullptr;
+  }
+}
+
 void register_xinput_apis(Runtime& rt) {
   for (const char* dll : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
-    rt.register_api(dll, "XInputGetState",        reinterpret_cast<void*>(&xinput_GetState));
-    rt.register_api(dll, "XInputSetState",        reinterpret_cast<void*>(&xinput_SetState));
-    rt.register_api(dll, "XInputGetCapabilities", reinterpret_cast<void*>(&xinput_GetCapabilities));
-    rt.register_api(dll, "XInputEnable",          reinterpret_cast<void*>(&xinput_Enable));
+    rt.register_api(dll, "XInputGetState",              reinterpret_cast<void*>(&xinput_GetState));
+    rt.register_api(dll, "ord_100",                     reinterpret_cast<void*>(&xinput_GetStateEx));
+    rt.register_api(dll, "XInputGetStateEx",            reinterpret_cast<void*>(&xinput_GetStateEx));
+    rt.register_api(dll, "XInputSetState",              reinterpret_cast<void*>(&xinput_SetState));
+    rt.register_api(dll, "XInputGetCapabilities",       reinterpret_cast<void*>(&xinput_GetCapabilities));
+    rt.register_api(dll, "XInputGetBatteryInformation", reinterpret_cast<void*>(&xinput_GetBatteryInformation));
+    rt.register_api(dll, "XInputGetKeystroke",          reinterpret_cast<void*>(&xinput_GetKeystroke));
+    rt.register_api(dll, "XInputEnable",                reinterpret_cast<void*>(&xinput_Enable));
   }
 }
 

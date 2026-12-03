@@ -488,6 +488,16 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
         g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
         break;
       }
+      case SDL_EVENT_GAMEPAD_ADDED:
+      case SDL_EVENT_GAMEPAD_REMOVED: {
+        xinput_refresh_gamepads();
+        if (g_primary_win) {
+          uint64_t gidc = (ev.type == SDL_EVENT_GAMEPAD_ADDED) ? 1ULL /*GIDC_ARRIVAL*/ : 2ULL /*GIDC_REMOVAL*/;
+          g_msg_queue.push_back(MSG{g_primary_win, 0x00FE /*WM_INPUT_DEVICE_CHANGE*/, gidc, 0x7010LL, ts, {inp.mouse_x, inp.mouse_y}});
+          g_msg_queue.push_back(MSG{g_primary_win, 0x0219 /*WM_DEVICECHANGE*/, 0x0007ULL /*DBT_DEVNODES_CHANGED*/, 0, ts, {inp.mouse_x, inp.mouse_y}});
+        }
+        break;
+      }
       case SDL_EVENT_KEY_DOWN:
       case SDL_EVENT_KEY_UP: {
         bool down = (ev.type == SDL_EVENT_KEY_DOWN);
