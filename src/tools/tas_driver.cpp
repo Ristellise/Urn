@@ -140,7 +140,8 @@ bool is_active() {
   return g_active;
 }
 
-void on_frame_presented(void* real_swapchain, uint64_t frame_num) {
+void on_frame_presented_impl(void* real_swapchain, uint64_t frame_num,
+                             void (*shot_cb)(void*, const char*), void* shot_ctx) {
   if (!g_active) return;
   std::lock_guard<std::mutex> lock(g_tas_mtx);
   if (g_wait_rem > 0) {
@@ -160,7 +161,8 @@ void on_frame_presented(void* real_swapchain, uint64_t frame_num) {
       case Op::Shot:
         URN_INFO("tas", "Frame #%llu: capturing screenshot -> %s",
                  static_cast<unsigned long long>(frame_num), s.text.c_str());
-        gpu::save_swapchain_png(real_swapchain, s.text);
+        if (shot_cb) shot_cb(shot_ctx, s.text.c_str());
+        else gpu::save_swapchain_png(real_swapchain, s.text);
         break;
       case Op::Move:
         URN_INFO("tas", "Frame #%llu: mouse move (%d, %d)",
@@ -186,6 +188,14 @@ void on_frame_presented(void* real_swapchain, uint64_t frame_num) {
         std::_Exit(0);
     }
   }
+}
+
+void on_frame_presented(void* real_swapchain, uint64_t frame_num) {
+  on_frame_presented_impl(real_swapchain, frame_num, nullptr, nullptr);
+}
+
+void on_frame_presented_sdl(uint64_t frame_num, void (*shot_cb)(void* ctx, const char* path), void* ctx) {
+  on_frame_presented_impl(nullptr, frame_num, shot_cb, ctx);
 }
 
 } // namespace urn::tas

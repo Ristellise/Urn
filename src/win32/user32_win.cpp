@@ -1,4 +1,5 @@
 #include "win32/user32_win.hpp"
+#include "win32/wow32_bridge.hpp"
 #include "win32/input_sdl.hpp"
 #include "win32/sdl_icon_cursor.hpp"
 #include "common/log.hpp"
@@ -791,6 +792,15 @@ void inject_mouse_move(int32_t x, int32_t y) {
   auto& inp = live_input();
   inp.mouse_x = x;
   inp.mouse_y = y;
+  if (auto* w32 = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
+    SDL_Event ev{};
+    ev.type = SDL_EVENT_MOUSE_MOTION;
+    ev.motion.windowID = SDL_GetWindowID(w32);
+    ev.motion.x = static_cast<float>(x);
+    ev.motion.y = static_cast<float>(y);
+    SDL_PushEvent(&ev);
+    return;
+  }
   int64_t lp = static_cast<int64_t>((static_cast<uint32_t>(y & 0xFFFF) << 16) | static_cast<uint32_t>(x & 0xFFFF));
   uint64_t wp = ((inp.keys[0x01] & 0x80) ? 1ULL : 0ULL) | ((inp.keys[0x02] & 0x80) ? 2ULL : 0ULL);
   std::lock_guard<std::mutex> lock(g_u32_mtx);
@@ -799,6 +809,17 @@ void inject_mouse_move(int32_t x, int32_t y) {
 
 void inject_mouse_button(int button, bool down) {
   auto& inp = live_input();
+  if (auto* w32 = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
+    SDL_Event ev{};
+    ev.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    ev.button.windowID = SDL_GetWindowID(w32);
+    ev.button.button = (button == 1) ? SDL_BUTTON_LEFT : (button == 2) ? SDL_BUTTON_RIGHT : SDL_BUTTON_MIDDLE;
+    ev.button.down = down;
+    ev.button.x = static_cast<float>(inp.mouse_x);
+    ev.button.y = static_cast<float>(inp.mouse_y);
+    SDL_PushEvent(&ev);
+    return;
+  }
   DWORD wm = 0;
   uint8_t vk = 0;
   if (button == 1)      { vk = 0x01; wm = down ? 0x0201u : 0x0202u; }

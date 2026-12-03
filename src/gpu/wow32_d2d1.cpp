@@ -441,6 +441,12 @@ uint32_t dxgi_sc_Present(const uint32_t* a, cpu::Guest32Regs*) {
         save_sdl_renderer_png(ren, sp);
       }
     }
+    if (tas::is_active()) {
+      auto cb = [](void* ctx, const char* path) {
+        save_sdl_renderer_png(static_cast<SDL_Renderer*>(ctx), path);
+      };
+      tas::on_frame_presented_sdl(sc->frame_count, cb, ren);
+    }
     SDL_RenderPresent(ren);
     if (sc->frame_count <= 5 || (sc->frame_count % 60) == 0) {
       URN_INFO("d2d1", "SwapChain::Present frame #%llu (%dx%d)",
