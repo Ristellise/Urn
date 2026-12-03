@@ -173,6 +173,7 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
       obj->sdl_win = SDL_CreateWindow(tstr.c_str(), win_w, win_h,
                                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
       if (obj->sdl_win) {
+        SDL_StartTextInput(obj->sdl_win);
         URN_INFO("user32", "Created SDL3 Vulkan window '%s' (%dx%d) hwnd=%p",
                  tstr.c_str(), win_w, win_h, static_cast<void*>(obj));
       } else {
@@ -473,8 +474,20 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
                        (is_e0 ? (1LL << 24) : 0LL) |
                        (down ? 0LL : ((1LL << 30) | (1LL << 31)));
           g_msg_queue.push_back(MSG{g_primary_win, down ? 0x0100u : 0x0101u, vk, lp, ts, {inp.mouse_x, inp.mouse_y}});
+          if (down && (vk == 0x08 || vk == 0x09 || vk == 0x0D)) {
+            g_msg_queue.push_back(MSG{g_primary_win, 0x0102u /*WM_CHAR*/, vk, lp, ts, {inp.mouse_x, inp.mouse_y}});
+          }
           int64_t rseq = push_raw_key_event(vk, ps2, is_e0, down);
           g_msg_queue.push_back(MSG{g_primary_win, 0x00FF /*WM_INPUT*/, 0, rseq, ts, {inp.mouse_x, inp.mouse_y}});
+        }
+        break;
+      }
+      case SDL_EVENT_TEXT_INPUT: {
+        if (ev.text.text && *ev.text.text) {
+          std::u16string w = utf::utf8_to_utf16(ev.text.text);
+          for (char16_t ch : w) {
+            g_msg_queue.push_back(MSG{g_primary_win, 0x0102u /*WM_CHAR*/, static_cast<uint64_t>(ch), 1, ts, {inp.mouse_x, inp.mouse_y}});
+          }
         }
         break;
       }
@@ -611,7 +624,11 @@ URN_MS_ABI BOOL   u32_GetWindowPlacement(HANDLE, void* wp) {
 URN_MS_ABI BOOL   u32_SetWindowPlacement(HANDLE, const void*) { return 1; }
 URN_MS_ABI BOOL   u32_RegisterTouchWindow(HANDLE, ULONG) { return 1; }
 URN_MS_ABI BOOL   u32_UnregisterTouchWindow(HANDLE) { return 1; }
-URN_MS_ABI DWORD   u32_GetMessagePos()  { return 0; }
+URN_MS_ABI DWORD   u32_GetMessagePos()  {
+  auto& inp = live_input();
+  return static_cast<DWORD>((static_cast<uint32_t>(inp.mouse_x) & 0xFFFFu) |
+                            ((static_cast<uint32_t>(inp.mouse_y) & 0xFFFFu) << 16));
+}
 URN_MS_ABI LONG    u32_GetMessageTime() { return static_cast<LONG>(SDL_GetTicks()); }
 URN_MS_ABI int64_t u32_GetMessageExtraInfo() { return 0; }
 URN_MS_ABI DWORD   u32_GetDpiForWindow(HANDLE) { return 96; }

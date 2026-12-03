@@ -5,8 +5,10 @@
 #include "gpu/dxvk_bridge.hpp"
 #include "video/mf_internal.hpp"
 #include "common/log.hpp"
+#include "common/utf.hpp"
 
 #include <cstring>
+#include <string>
 #include <sys/random.h>
 
 namespace urn::win32 {
@@ -56,6 +58,73 @@ URN_MS_ABI DWORD winmm_timeGetTime() {
 URN_MS_ABI DWORD winmm_timeBeginPeriod(DWORD) { return 0; }
 URN_MS_ABI DWORD winmm_timeEndPeriod(DWORD)   { return 0; }
 
+URN_MS_ABI void k32_OutputDebugStringA(LPCSTR s) {
+  if (!s || !*s) return;
+  std::string msg(s);
+  while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+  if (!msg.empty()) URN_INFO("dbg", "%s", msg.c_str());
+}
+
+URN_MS_ABI void k32_OutputDebugStringW(LPCWSTR s) {
+  if (!s || !*s) return;
+  std::string msg = utf::utf16_to_utf8(std::u16string_view(s, w16len(s)));
+  while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+  if (!msg.empty()) URN_INFO("dbg", "%s", msg.c_str());
+}
+
+struct CERT_CHAIN_POLICY_STATUS {
+  DWORD cbSize;
+  DWORD dwError;
+  LONG  lChainIndex;
+  LONG  lElementIndex;
+  void* pvExtraPolicyStatus;
+};
+
+struct CERT_CHAIN_CONTEXT_MIN {
+  DWORD cbSize;
+  DWORD dwErrorStatus;
+  DWORD dwInfoStatus;
+  DWORD cChain;
+  void* rgpChain;
+  DWORD cLowerQualityChainContext;
+  void* rgpLowerQualityChainContext;
+  BOOL  fHasRevocationFreshnessTime;
+  DWORD dwRevocationFreshnessTime;
+};
+
+URN_MS_ABI HANDLE crypt32_CertOpenStore(LPCSTR, DWORD, uintptr_t, DWORD, const void*) {
+  return reinterpret_cast<HANDLE>(0xC327001ULL);
+}
+URN_MS_ABI BOOL crypt32_CertCloseStore(HANDLE, DWORD) { return 1; }
+URN_MS_ABI BOOL crypt32_CertAddEncodedCertificateToStore(HANDLE, DWORD, const BYTE*, DWORD, DWORD, void** ppCertCtx) {
+  if (ppCertCtx) *ppCertCtx = new uint64_t[8]{};
+  return 1;
+}
+URN_MS_ABI BOOL crypt32_CertFreeCertificateContext(void* pCertCtx) {
+  delete[] static_cast<uint64_t*>(pCertCtx);
+  return 1;
+}
+URN_MS_ABI BOOL crypt32_CertGetCertificateChain(HANDLE, const void*, const void*, HANDLE, const void*,
+                                                DWORD, void*, CERT_CHAIN_CONTEXT_MIN** ppChainCtx) {
+  if (!ppChainCtx) return 0;
+  auto* ctx = new CERT_CHAIN_CONTEXT_MIN{};
+  ctx->cbSize = sizeof(CERT_CHAIN_CONTEXT_MIN);
+  *ppChainCtx = ctx;
+  return 1;
+}
+URN_MS_ABI void crypt32_CertFreeCertificateChain(CERT_CHAIN_CONTEXT_MIN* pChainCtx) {
+  delete pChainCtx;
+}
+URN_MS_ABI BOOL crypt32_CertVerifyCertificateChainPolicy(LPCSTR, const void*, const void*,
+                                                         CERT_CHAIN_POLICY_STATUS* pStatus) {
+  if (pStatus) {
+    pStatus->dwError = 0;
+    pStatus->lChainIndex = -1;
+    pStatus->lElementIndex = -1;
+  }
+  return 1;
+}
+
 } // namespace
 
 void register_kernel32_apis(Runtime& rt) {
@@ -95,6 +164,16 @@ void register_misc_apis(Runtime& rt) {
   rt.register_api("setupapi.dll", "SetupDiEnumDeviceInterfaces", reinterpret_cast<void*>(&setupapi_EnumDeviceInterfaces));
   rt.register_api("setupapi.dll", "SetupDiDestroyDeviceInfoList",reinterpret_cast<void*>(&setupapi_DestroyDeviceInfoList));
 
+  rt.register_api("kernel32.dll", "OutputDebugStringA", reinterpret_cast<void*>(&k32_OutputDebugStringA));
+  rt.register_api("kernel32.dll", "OutputDebugStringW", reinterpret_cast<void*>(&k32_OutputDebugStringW));
+  rt.register_api("crypt32.dll",  "CertOpenStore",                    reinterpret_cast<void*>(&crypt32_CertOpenStore));
+  rt.register_api("crypt32.dll",  "CertCloseStore",                   reinterpret_cast<void*>(&crypt32_CertCloseStore));
+  rt.register_api("crypt32.dll",  "CertAddEncodedCertificateToStore", reinterpret_cast<void*>(&crypt32_CertAddEncodedCertificateToStore));
+  rt.register_api("crypt32.dll",  "CertFreeCertificateContext",       reinterpret_cast<void*>(&crypt32_CertFreeCertificateContext));
+  rt.register_api("crypt32.dll",  "CertGetCertificateChain",          reinterpret_cast<void*>(&crypt32_CertGetCertificateChain));
+  rt.register_api("crypt32.dll",  "CertFreeCertificateChain",         reinterpret_cast<void*>(&crypt32_CertFreeCertificateChain));
+  rt.register_api("crypt32.dll",  "CertVerifyCertificateChainPolicy", reinterpret_cast<void*>(&crypt32_CertVerifyCertificateChainPolicy));
+
   // Ensure key system DLL names are recognized as synthetic OS DLLs for LoadLibrary probing
   rt.register_soft_stub("user32.dll",   "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);
   rt.register_soft_stub("user32.dll",   "SetProcessDPIAware",       StubBehavior::ReturnOne);
@@ -102,9 +181,6 @@ void register_misc_apis(Runtime& rt) {
   rt.register_soft_stub("advapi32.dll", "EventUnregister",          StubBehavior::ReturnZero);
   rt.register_soft_stub("advapi32.dll", "EventSetInformation",      StubBehavior::ReturnZero);
   rt.register_soft_stub("advapi32.dll", "EventWriteTransfer",       StubBehavior::ReturnZero);
-  rt.register_soft_stub("kernel32.dll", "SetThreadDescription",     StubBehavior::ReturnZero);
-  rt.register_soft_stub("kernel32.dll", "OutputDebugStringW",       StubBehavior::ReturnZero);
-  rt.register_soft_stub("kernel32.dll", "OutputDebugStringA",       StubBehavior::ReturnZero);
 }
 
 } // namespace urn::win32

@@ -1,6 +1,7 @@
 #include "win32/win32_types.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
+#include "common/utf.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -593,6 +594,51 @@ URN_MS_ABI BOOL k32_DuplicateHandle(HANDLE /*src_proc*/, HANDLE src_handle,
   return 1;
 }
 
+URN_MS_ABI LONG k32_SetThreadDescription(HANDLE h, LPCWSTR desc) {
+  if (!desc) return 0;
+  std::string utf8 = utf::utf16_to_utf8(std::u16string_view(desc, w16len(desc)));
+  if (utf8.size() > 15) utf8.resize(15); // Linux/Android pthread_setname_np 16-byte limit incl. NUL
+  pthread_t pt = 0;
+  if (h == kCurrentThreadPseudo) {
+    pt = pthread_self();
+  } else {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it != g_sync_handles.end() && it->second->is_thread) {
+      pt = it->second->tid;
+    }
+  }
+  if (pt != 0) {
+    pthread_setname_np(pt, utf8.c_str());
+  }
+  return 0; // S_OK
+}
+
+URN_MS_ABI LONG k32_GetThreadDescription(HANDLE h, LPWSTR* out_desc) {
+  if (!out_desc) return static_cast<LONG>(0x80070057u); // E_INVALIDARG
+  char name[32]{};
+  pthread_t pt = 0;
+  if (h == kCurrentThreadPseudo) {
+    pt = pthread_self();
+  } else {
+    std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+    auto it = g_sync_handles.find(h);
+    if (it != g_sync_handles.end() && it->second->is_thread) {
+      pt = it->second->tid;
+    }
+  }
+  if (pt != 0) {
+    pthread_getname_np(pt, name, sizeof(name));
+  }
+  std::u16string w = utf::utf8_to_utf16(name);
+  auto* buf = static_cast<char16_t*>(std::malloc((w.size() + 1) * sizeof(char16_t)));
+  if (buf) {
+    std::memcpy(buf, w.data(), (w.size() + 1) * sizeof(char16_t));
+  }
+  *out_desc = buf;
+  return 0; // S_OK
+}
+
 URN_MS_ABI DWORD k32_SuspendThread(HANDLE h) {
   return gc_suspend_thread_handle(h);
 }
@@ -746,6 +792,8 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32(rt, "ResumeThread",                          k32_ResumeThread);
   URN_REG_K32(rt, "SuspendThread",                         k32_SuspendThread);
   URN_REG_K32(rt, "GetThreadId",                           k32_GetThreadId);
+  URN_REG_K32(rt, "SetThreadDescription",                  k32_SetThreadDescription);
+  URN_REG_K32(rt, "GetThreadDescription",                  k32_GetThreadDescription);
   URN_REG_K32(rt, "DuplicateHandle",                       k32_DuplicateHandle);
   URN_REG_K32(rt, "GetExitCodeThread",                     k32_GetExitCodeThread);
   URN_REG_K32(rt, "Sleep",                                 k32_Sleep);

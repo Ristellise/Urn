@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <sched.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -515,7 +516,10 @@ URN_MS_ABI BOOL k32_SystemTimeToTzSpecificLocalTime(const void* /*tz*/, const SY
 
 URN_MS_ABI BOOL k32_AreFileApisANSI() { return 1; }
 URN_MS_ABI void k32_FlushProcessWriteBuffers() { __sync_synchronize(); }
-URN_MS_ABI DWORD k32_GetCurrentProcessorNumber() { return 0; }
+URN_MS_ABI DWORD k32_GetCurrentProcessorNumber() {
+  int cpu = sched_getcpu();
+  return cpu >= 0 ? static_cast<DWORD>(cpu) : 0u;
+}
 
 URN_MS_ABI BOOL k32_InitializeProcThreadAttributeList(void* list, DWORD /*cnt*/, DWORD /*flags*/, SIZE_T* sz) {
   if (!list) {

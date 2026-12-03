@@ -265,7 +265,66 @@ URN_MS_ABI DWORD   u32_MapVirtualKeyW(DWORD code, DWORD map_type) {
 URN_MS_ABI DWORD   u32_MapVirtualKeyExW(DWORD code, DWORD map_type, HANDLE) {
   return u32_MapVirtualKeyW(code, map_type);
 }
-URN_MS_ABI int32_t u32_ToUnicodeEx(DWORD, DWORD, const BYTE*, LPWSTR, int32_t, DWORD, HANDLE) { return 0; }
+URN_MS_ABI int32_t u32_ToUnicodeEx(DWORD vk, DWORD /*sc*/, const BYTE* key_state,
+                                   LPWSTR out_buf, int32_t out_len, DWORD /*flags*/, HANDLE /*hkl*/) {
+  if (!out_buf || out_len <= 0) return 0;
+  bool shift = key_state && ((key_state[0x10] & 0x80) || (key_state[0xA0] & 0x80) || (key_state[0xA1] & 0x80));
+  bool caps  = key_state && ((key_state[0x14] & 0x01) != 0);
+  bool ctrl  = key_state && ((key_state[0x11] & 0x80) || (key_state[0xA2] & 0x80) || (key_state[0xA3] & 0x80));
+
+  char16_t ch = 0;
+  if (vk >= 'A' && vk <= 'Z') {
+    if (ctrl) {
+      ch = static_cast<char16_t>(vk - 'A' + 1);
+    } else {
+      bool upper = shift ^ caps;
+      ch = static_cast<char16_t>(upper ? vk : (vk - 'A' + 'a'));
+    }
+  } else if (vk >= '0' && vk <= '9') {
+    static constexpr char16_t kShiftDigits[10] = {')', '!', '@', '#', '$', '%', '^', '&', '*', '('};
+    ch = shift ? kShiftDigits[vk - '0'] : static_cast<char16_t>(vk);
+  } else if (vk >= 0x60 && vk <= 0x69) { // VK_NUMPAD0..9
+    ch = static_cast<char16_t>('0' + (vk - 0x60));
+  } else {
+    switch (vk) {
+      case 0x08: ch = '\b'; break; // VK_BACK
+      case 0x09: ch = '\t'; break; // VK_TAB
+      case 0x0D: ch = '\r'; break; // VK_RETURN
+      case 0x1B: ch = 0x1B; break; // VK_ESCAPE
+      case 0x20: ch = ' ';  break; // VK_SPACE
+      case 0x6A: ch = '*';  break; // VK_MULTIPLY
+      case 0x6B: ch = '+';  break; // VK_ADD
+      case 0x6D: ch = '-';  break; // VK_SUBTRACT
+      case 0x6E: ch = '.';  break; // VK_DECIMAL
+      case 0x6F: ch = '/';  break; // VK_DIVIDE
+      case 0xBA: ch = shift ? ':' : ';'; break;
+      case 0xBB: ch = shift ? '+' : '='; break;
+      case 0xBC: ch = shift ? '<' : ','; break;
+      case 0xBD: ch = shift ? '_' : '-'; break;
+      case 0xBE: ch = shift ? '>' : '.'; break;
+      case 0xBF: ch = shift ? '?' : '/'; break;
+      case 0xC0: ch = shift ? '~' : '`'; break;
+      case 0xDB: ch = shift ? '{' : '['; break;
+      case 0xDC: ch = shift ? '|' : '\\'; break;
+      case 0xDD: ch = shift ? '}' : ']'; break;
+      case 0xDE: ch = shift ? '"' : '\''; break;
+      default: break;
+    }
+  }
+  if (ch == 0) return 0;
+  out_buf[0] = ch;
+  if (out_len > 1) out_buf[1] = 0;
+  return 1;
+}
+URN_MS_ABI int32_t u32_ToUnicode(DWORD vk, DWORD sc, const BYTE* ks, LPWSTR buf, int32_t len, DWORD fl) {
+  return u32_ToUnicodeEx(vk, sc, ks, buf, len, fl, nullptr);
+}
+URN_MS_ABI int32_t u32_ToAscii(DWORD vk, DWORD sc, const BYTE* ks, WORD* out_ch, DWORD fl) {
+  char16_t buf[2]{};
+  int32_t n = u32_ToUnicodeEx(vk, sc, ks, buf, 2, fl, nullptr);
+  if (n > 0 && out_ch) *out_ch = static_cast<WORD>(buf[0] & 0xFFu);
+  return n;
+}
 URN_MS_ABI int32_t u32_GetDoubleClickTime() { return 500; }
 
 URN_MS_ABI BOOL u32_TrackMouseEvent(void*) { return 1; }
@@ -429,6 +488,8 @@ void register_user32_input_apis(Runtime& rt) {
   reg("MapVirtualKeyExW",           reinterpret_cast<void*>(&u32_MapVirtualKeyExW));
   reg("MapVirtualKeyExA",           reinterpret_cast<void*>(&u32_MapVirtualKeyExW));
   reg("ToUnicodeEx",                reinterpret_cast<void*>(&u32_ToUnicodeEx));
+  reg("ToUnicode",                  reinterpret_cast<void*>(&u32_ToUnicode));
+  reg("ToAscii",                    reinterpret_cast<void*>(&u32_ToAscii));
   reg("GetDoubleClickTime",         reinterpret_cast<void*>(&u32_GetDoubleClickTime));
   reg("TrackMouseEvent",            reinterpret_cast<void*>(&u32_TrackMouseEvent));
   reg("GetDisplayConfigBufferSizes",reinterpret_cast<void*>(&u32_GetDisplayConfigBufferSizes));

@@ -5,7 +5,9 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <pwd.h>
 #include <string>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -373,6 +375,49 @@ URN_MS_ABI LONG adv_RegCreateKeyExA(HANDLE hKey, LPCSTR lpSubKey, DWORD r, LPSTR
   return adv_RegCreateKeyExW(hKey, lpSubKey ? w.c_str() : nullptr, r, nullptr, o, s, sa, out, disp);
 }
 
+URN_MS_ABI LONG adv_RegDeleteValueA(HANDLE hKey, LPCSTR lpValueName) {
+  std::u16string w = lpValueName ? utf::utf8_to_utf16(lpValueName) : u"";
+  return adv_RegDeleteValueW(hKey, lpValueName ? w.c_str() : nullptr);
+}
+
+std::string host_username_utf8() {
+  if (struct passwd* pw = getpwuid(getuid()); pw && pw->pw_name && *pw->pw_name) {
+    return pw->pw_name;
+  }
+  if (const char* env = std::getenv("USER"); env && *env) {
+    return env;
+  }
+  return "urn";
+}
+
+URN_MS_ABI BOOL adv_GetUserNameA(LPSTR buf, DWORD* pcb) {
+  if (!pcb) return 0;
+  std::string u = host_username_utf8();
+  DWORD need = static_cast<DWORD>(u.size() + 1);
+  if (!buf || *pcb < need) {
+    *pcb = need;
+    cpu::set_last_error(kErrorInsufficientBuffer);
+    return 0;
+  }
+  std::memcpy(buf, u.c_str(), need);
+  *pcb = need;
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_GetUserNameW(LPWSTR buf, DWORD* pcch) {
+  if (!pcch) return 0;
+  std::u16string w = utf::utf8_to_utf16(host_username_utf8());
+  DWORD need = static_cast<DWORD>(w.size() + 1);
+  if (!buf || *pcch < need) {
+    *pcch = need;
+    cpu::set_last_error(kErrorInsufficientBuffer);
+    return 0;
+  }
+  std::memcpy(buf, w.data(), static_cast<size_t>(need) * sizeof(char16_t));
+  *pcch = need;
+  return 1;
+}
+
 URN_MS_ABI LONG adv_RegEnumValueA(HANDLE, DWORD, LPSTR, DWORD*, DWORD*, DWORD*, BYTE*, DWORD*) {
   return 259;
 }
@@ -399,6 +444,9 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegOpenKeyExA",       reinterpret_cast<void*>(&adv_RegOpenKeyExA));
   rt.register_api("advapi32.dll", "RegCreateKeyExA",     reinterpret_cast<void*>(&adv_RegCreateKeyExA));
   rt.register_api("advapi32.dll", "RegDeleteValueW",     reinterpret_cast<void*>(&adv_RegDeleteValueW));
+  rt.register_api("advapi32.dll", "RegDeleteValueA",     reinterpret_cast<void*>(&adv_RegDeleteValueA));
+  rt.register_api("advapi32.dll", "GetUserNameA",        reinterpret_cast<void*>(&adv_GetUserNameA));
+  rt.register_api("advapi32.dll", "GetUserNameW",        reinterpret_cast<void*>(&adv_GetUserNameW));
   rt.register_api("advapi32.dll", "RegEnumValueW",       reinterpret_cast<void*>(&adv_RegEnumValueW));
   rt.register_api("advapi32.dll", "RegEnumValueA",       reinterpret_cast<void*>(&adv_RegEnumValueA));
   rt.register_api("advapi32.dll", "RegQueryInfoKeyW",    reinterpret_cast<void*>(&adv_RegQueryInfoKeyW));

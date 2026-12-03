@@ -147,112 +147,211 @@ URN_MS_ABI int32_t k32_CompareStringW(DWORD /*lcid*/, DWORD flags,
   return k32_CompareStringEx(nullptr, flags, s1, c1, s2, c2, nullptr, nullptr, 0);
 }
 
-URN_MS_ABI DWORD k32_GetUserDefaultLCID()   { return 0x0409; } // en-US
-URN_MS_ABI DWORD k32_GetSystemDefaultLCID() { return 0x0409; }
-URN_MS_ABI DWORD k32_GetThreadLocale()      { return 0x0409; }
-URN_MS_ABI BOOL  k32_SetThreadLocale(DWORD) { return 1; }
-URN_MS_ABI WORD  k32_GetUserDefaultUILanguage() { return 0x0409; }
-URN_MS_ABI int32_t k32_GetUserGeoID(DWORD)  { return 244; } // US
-URN_MS_ABI int32_t k32_GetGeoInfoW(int32_t, DWORD, LPWSTR buf, int32_t len, WORD) {
-  const char16_t us[] = u"US";
-  if (!buf || len < 3) return 3;
-  std::memcpy(buf, us, sizeof(us));
-  return 3;
+struct LocaleEntry {
+  DWORD lcid;
+  int32_t geo_id;
+  const char* bcp47;
+  const char* iso639;
+  const char* iso3166;
+  const char* display;
+};
+
+constexpr LocaleEntry kLocaleTable[] = {
+    {0x0409, 244, "en-US", "en", "US", "English (United States)"},
+    {0x0809, 242, "en-GB", "en", "GB", "English (United Kingdom)"},
+    {0x0411, 122, "ja-JP", "ja", "JP", "Japanese (Japan)"},
+    {0x0804,  45, "zh-CN", "zh", "CN", "Chinese (Simplified, China)"},
+    {0x0404, 237, "zh-TW", "zh", "TW", "Chinese (Traditional, Taiwan)"},
+    {0x0412, 134, "ko-KR", "ko", "KR", "Korean (Korea)"},
+    {0x040C,  84, "fr-FR", "fr", "FR", "French (France)"},
+    {0x0407,  94, "de-DE", "de", "DE", "German (Germany)"},
+    {0x0C0A, 217, "es-ES", "es", "ES", "Spanish (Spain)"},
+    {0x0410, 118, "it-IT", "it", "IT", "Italian (Italy)"},
+    {0x0416,  32, "pt-BR", "pt", "BR", "Portuguese (Brazil)"},
+    {0x0419, 203, "ru-RU", "ru", "RU", "Russian (Russia)"},
+    {0x0415, 191, "pl-PL", "pl", "PL", "Polish (Poland)"},
+    {0x041F, 235, "tr-TR", "tr", "TR", "Turkish (Turkey)"},
+    {0x041E, 227, "th-TH", "th", "TH", "Thai (Thailand)"},
+    {0x042A, 251, "vi-VN", "vi", "VN", "Vietnamese (Vietnam)"},
+};
+
+const LocaleEntry& detect_host_locale() {
+  static const LocaleEntry* s_cached = []() -> const LocaleEntry* {
+    const char* raw = std::getenv("URN_LANG");
+    if (!raw || !*raw) raw = std::getenv("LC_ALL");
+    if (!raw || !*raw) raw = std::getenv("LC_CTYPE");
+    if (!raw || !*raw) raw = std::getenv("LANG");
+    if (raw && *raw) {
+      std::string s(raw);
+      if (auto dot = s.find('.'); dot != std::string::npos) s.resize(dot);
+      if (auto at = s.find('@'); at != std::string::npos) s.resize(at);
+      for (char& c : s) {
+        if (c == '_') c = '-';
+      }
+      std::string low = utf::ascii_lower(s);
+      for (const auto& e : kLocaleTable) {
+        if (utf::ascii_lower(e.bcp47) == low) return &e;
+      }
+      for (const auto& e : kLocaleTable) {
+        if (low.starts_with(e.iso639)) return &e;
+      }
+    }
+    return &kLocaleTable[0]; // en-US fallback
+  }();
+  return *s_cached;
 }
-URN_MS_ABI int32_t k32_GetLocaleInfoA(DWORD, DWORD, LPSTR buf, int32_t len) {
-  const char fallback[] = "en-US";
-  if (!buf || len == 0) return 6;
-  int32_t n = std::min<int32_t>(len - 1, 5);
-  std::memcpy(buf, fallback, static_cast<size_t>(n));
-  buf[n] = '\0';
-  return n + 1;
+
+const LocaleEntry& find_locale_by_lcid(DWORD lcid) {
+  if (lcid == 0 || lcid == 0x0400 || lcid == 0x0800) return detect_host_locale();
+  for (const auto& e : kLocaleTable) {
+    if (e.lcid == lcid) return e;
+  }
+  for (const auto& e : kLocaleTable) {
+    if ((e.lcid & 0x3FFu) == (lcid & 0x3FFu)) return e;
+  }
+  return detect_host_locale();
+}
+
+const LocaleEntry& find_locale_by_name(LPCWSTR loc_name) {
+  if (!loc_name || !*loc_name) return detect_host_locale();
+  std::string s = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(loc_name, w16len(loc_name))));
+  for (char& c : s) {
+    if (c == '_') c = '-';
+  }
+  for (const auto& e : kLocaleTable) {
+    if (utf::ascii_lower(e.bcp47) == s) return e;
+  }
+  for (const auto& e : kLocaleTable) {
+    if (s == e.iso639 || s.starts_with(std::string(e.iso639) + "-")) return e;
+  }
+  return detect_host_locale();
+}
+
+thread_local DWORD t_thread_lcid = 0;
+
+URN_MS_ABI DWORD k32_GetUserDefaultLCID()       { return detect_host_locale().lcid; }
+URN_MS_ABI DWORD k32_GetSystemDefaultLCID()     { return detect_host_locale().lcid; }
+URN_MS_ABI DWORD k32_GetThreadLocale()          { return t_thread_lcid ? t_thread_lcid : detect_host_locale().lcid; }
+URN_MS_ABI BOOL  k32_SetThreadLocale(DWORD id)  { t_thread_lcid = id; return 1; }
+URN_MS_ABI WORD  k32_GetUserDefaultUILanguage() { return static_cast<WORD>(detect_host_locale().lcid); }
+URN_MS_ABI WORD  k32_GetSystemDefaultUILanguage() { return static_cast<WORD>(detect_host_locale().lcid); }
+URN_MS_ABI int32_t k32_GetUserGeoID(DWORD)      { return detect_host_locale().geo_id; }
+URN_MS_ABI int32_t k32_GetGeoInfoW(int32_t geo, DWORD, LPWSTR buf, int32_t len, WORD) {
+  const LocaleEntry* ent = &detect_host_locale();
+  for (const auto& e : kLocaleTable) {
+    if (e.geo_id == geo) { ent = &e; break; }
+  }
+  std::u16string w = utf::utf8_to_utf16(ent->iso3166);
+  int32_t need = static_cast<int32_t>(w.size() + 1);
+  if (!buf || len == 0) return need;
+  int32_t copy = std::min<int32_t>(len - 1, static_cast<int32_t>(w.size()));
+  std::memcpy(buf, w.data(), static_cast<size_t>(copy) * sizeof(char16_t));
+  buf[copy] = 0;
+  return copy + 1;
+}
+URN_MS_ABI int32_t k32_GetLocaleInfoA(DWORD lcid, DWORD, LPSTR buf, int32_t len) {
+  const char* name = find_locale_by_lcid(lcid).bcp47;
+  int32_t n = static_cast<int32_t>(std::strlen(name));
+  if (!buf || len == 0) return n + 1;
+  int32_t copy = std::min<int32_t>(len - 1, n);
+  std::memcpy(buf, name, static_cast<size_t>(copy));
+  buf[copy] = '\0';
+  return copy + 1;
 }
 
 URN_MS_ABI int32_t k32_GetUserDefaultLocaleName(LPWSTR buf, int32_t len) {
-  const char16_t loc[] = u"en-US";
-  if (!buf || len < 6) return 6;
-  std::memcpy(buf, loc, sizeof(loc));
-  return 6;
+  std::u16string loc = utf::utf8_to_utf16(detect_host_locale().bcp47);
+  int32_t need = static_cast<int32_t>(loc.size() + 1);
+  if (!buf || len == 0) return need;
+  int32_t copy = std::min<int32_t>(len - 1, static_cast<int32_t>(loc.size()));
+  std::memcpy(buf, loc.data(), static_cast<size_t>(copy) * sizeof(char16_t));
+  buf[copy] = 0;
+  return copy + 1;
 }
 
-URN_MS_ABI int32_t k32_GetLocaleInfoEx(LPCWSTR /*loc*/, DWORD lctype, LPWSTR buf, int32_t len) {
+URN_MS_ABI int32_t k32_GetLocaleInfoEx(LPCWSTR loc, DWORD lctype, LPWSTR buf, int32_t len) {
+  const LocaleEntry& ent = find_locale_by_name(loc);
   constexpr DWORD kReturnNumber = 0x20000000u;
   DWORD base = lctype & 0x0000FFFFu;
   if (lctype & kReturnNumber) {
     if (len == 0 || !buf) return 2; // 2 WCHARs = 4 bytes = DWORD
     DWORD val = 0;
     switch (base) {
-      case 0x0001: val = 0x0409; break; // LOCALE_ILANGUAGE
-      case 0x0011: val = 2; break;      // LOCALE_IDIGITS
-      case 0x0012: val = 1; break;      // LOCALE_ILZERO
-      case 0x0019: val = 2; break;      // LOCALE_ICURRDIGITS
-      case 0x001B: val = 0; break;      // LOCALE_ICURRENCY
-      case 0x001C: val = 0; break;      // LOCALE_INEGCURR
-      case 0x001F: val = 0; break;      // LOCALE_IDATE
-      case 0x0023: val = 0; break;      // LOCALE_ITIME
-      case 0x1010: val = 1; break;      // LOCALE_INEGNUMBER
+      case 0x0001: val = ent.lcid; break; // LOCALE_ILANGUAGE
+      case 0x0011: val = 2; break;        // LOCALE_IDIGITS
+      case 0x0012: val = 1; break;        // LOCALE_ILZERO
+      case 0x0019: val = 2; break;        // LOCALE_ICURRDIGITS
+      case 0x001B: val = 0; break;        // LOCALE_ICURRENCY
+      case 0x001C: val = 0; break;        // LOCALE_INEGCURR
+      case 0x001F: val = 0; break;        // LOCALE_IDATE
+      case 0x0023: val = 0; break;        // LOCALE_ITIME
+      case 0x1010: val = 1; break;        // LOCALE_INEGNUMBER
       default:     val = 0; break;
     }
     if (len >= 2) std::memcpy(buf, &val, 4);
     return 2;
   }
 
-  std::u16string_view sv = u"en-US";
+  std::u16string tmp;
   switch (base) {
-    case 0x0002: sv = u"English (United States)"; break; // LOCALE_SLOCALIZEDDISPLAYNAME
-    case 0x0003: sv = u"English (United States)"; break; // LOCALE_SENGLISHDISPLAYNAME
-    case 0x0004: sv = u"English"; break; // LOCALE_SNATIVELANGUAGENAME
-    case 0x0006: sv = u"United States"; break; // LOCALE_SLOCALIZEDCOUNTRYNAME
-    case 0x0008: sv = u"United States"; break; // LOCALE_SNATIVECOUNTRYNAME
-    case 0x000E: sv = u"."; break;       // LOCALE_SDECIMAL
-    case 0x000F: sv = u","; break;       // LOCALE_STHOUSAND
-    case 0x0010: sv = u"3;0"; break;     // LOCALE_SGROUPING
-    case 0x0014: sv = u"$"; break;       // LOCALE_SCURRENCY
-    case 0x0015: sv = u"USD"; break;     // LOCALE_SINTLSYMBOL
-    case 0x0016: sv = u"."; break;       // LOCALE_SMONDECIMALSEP
-    case 0x0017: sv = u","; break;       // LOCALE_SMONTHOUSANDSEP
-    case 0x0018: sv = u"3;0"; break;     // LOCALE_SMONGROUPING
-    case 0x001D: sv = u"/"; break;       // LOCALE_SDATE
-    case 0x001E: sv = u":"; break;       // LOCALE_STIME
-    case 0x001F: sv = u"M/d/yyyy"; break;// LOCALE_SSHORTDATE
-    case 0x0020: sv = u"dddd, MMMM d, yyyy"; break; // LOCALE_SLONGDATE
-    case 0x0028: sv = u"AM"; break;      // LOCALE_S1159
-    case 0x0029: sv = u"PM"; break;      // LOCALE_S2359
-    case 0x0050: sv = u"+"; break;       // LOCALE_SPOSITIVESIGN
-    case 0x0051: sv = u"-"; break;       // LOCALE_SNEGATIVESIGN
-    case 0x0059: sv = u"en"; break;      // LOCALE_SISO639LANGNAME
-    case 0x005A: sv = u"US"; break;      // LOCALE_SISO3166CTRYNAME
-    case 0x005C: sv = u"en-US"; break;   // LOCALE_SNAME
-    case 0x006D: sv = u"en"; break;      // LOCALE_SPARENT
-    case 0x0069: sv = u"NaN"; break;     // LOCALE_SNAN
-    case 0x006A: sv = u"Infinity"; break;// LOCALE_SPOSINFINITY
-    case 0x006B: sv = u"-Infinity"; break;// LOCALE_SNEGINFINITY
-    case 0x0076: sv = u"%"; break;       // LOCALE_SPERCENT
-    case 0x1001: sv = u"English"; break; // LOCALE_SENGLISHLANGUAGENAME
-    case 0x1002: sv = u"United States"; break; // LOCALE_SENGLISHCOUNTRYNAME
-    case 0x1003: sv = u"h:mm:ss tt"; break; // LOCALE_STIMEFORMAT
-    default:     sv = u"en-US"; break;
+    case 0x0002: case 0x0003: tmp = utf::utf8_to_utf16(ent.display); break;
+    case 0x0004: case 0x1001: tmp = utf::utf8_to_utf16(ent.display); break;
+    case 0x0006: case 0x0008: case 0x1002: tmp = utf::utf8_to_utf16(ent.iso3166); break;
+    case 0x000E: tmp = u"."; break;
+    case 0x000F: tmp = u","; break;
+    case 0x0010: tmp = u"3;0"; break;
+    case 0x0014: tmp = (ent.lcid == 0x0411) ? u"¥" : u"$"; break;
+    case 0x0015: tmp = (ent.lcid == 0x0411) ? u"JPY" : u"USD"; break;
+    case 0x0016: tmp = u"."; break;
+    case 0x0017: tmp = u","; break;
+    case 0x0018: tmp = u"3;0"; break;
+    case 0x001D: tmp = u"/"; break;
+    case 0x001E: tmp = u":"; break;
+    case 0x001F: tmp = u"M/d/yyyy"; break;
+    case 0x0020: tmp = u"dddd, MMMM d, yyyy"; break;
+    case 0x0028: tmp = u"AM"; break;
+    case 0x0029: tmp = u"PM"; break;
+    case 0x0050: tmp = u"+"; break;
+    case 0x0051: tmp = u"-"; break;
+    case 0x0059: case 0x006D: tmp = utf::utf8_to_utf16(ent.iso639); break;
+    case 0x005A: tmp = utf::utf8_to_utf16(ent.iso3166); break;
+    case 0x005C: tmp = utf::utf8_to_utf16(ent.bcp47); break;
+    case 0x0069: tmp = u"NaN"; break;
+    case 0x006A: tmp = u"Infinity"; break;
+    case 0x006B: tmp = u"-Infinity"; break;
+    case 0x0076: tmp = u"%"; break;
+    case 0x1003: tmp = u"h:mm:ss tt"; break;
+    default:     tmp = utf::utf8_to_utf16(ent.bcp47); break;
   }
-  int32_t needed = static_cast<int32_t>(sv.size() + 1);
+  int32_t needed = static_cast<int32_t>(tmp.size() + 1);
   if (len == 0 || !buf) return needed;
-  int32_t copy = std::min<int32_t>(len - 1, static_cast<int32_t>(sv.size()));
-  if (copy > 0) std::memcpy(buf, sv.data(), static_cast<size_t>(copy) * sizeof(char16_t));
+  int32_t copy = std::min<int32_t>(len - 1, static_cast<int32_t>(tmp.size()));
+  if (copy > 0) std::memcpy(buf, tmp.data(), static_cast<size_t>(copy) * sizeof(char16_t));
   buf[copy] = 0;
   return copy + 1;
 }
 
-URN_MS_ABI int32_t k32_GetLocaleInfoW(DWORD /*lcid*/, DWORD lctype, LPWSTR buf, int32_t len) {
-  return k32_GetLocaleInfoEx(nullptr, lctype, buf, len);
+URN_MS_ABI int32_t k32_GetLocaleInfoW(DWORD lcid, DWORD lctype, LPWSTR buf, int32_t len) {
+  std::u16string loc = utf::utf8_to_utf16(find_locale_by_lcid(lcid).bcp47);
+  return k32_GetLocaleInfoEx(loc.c_str(), lctype, buf, len);
 }
 
 URN_MS_ABI BOOL k32_IsValidLocaleName(LPCWSTR) { return 1; }
 URN_MS_ABI BOOL k32_IsValidLocale(DWORD, DWORD) { return 1; }
 
-URN_MS_ABI int32_t k32_LCIDToLocaleName(DWORD, LPWSTR buf, int32_t len, DWORD) {
-  return k32_GetUserDefaultLocaleName(buf, len);
+URN_MS_ABI int32_t k32_LCIDToLocaleName(DWORD lcid, LPWSTR buf, int32_t len, DWORD) {
+  std::u16string loc = utf::utf8_to_utf16(find_locale_by_lcid(lcid).bcp47);
+  int32_t need = static_cast<int32_t>(loc.size() + 1);
+  if (!buf || len == 0) return need;
+  int32_t copy = std::min<int32_t>(len - 1, static_cast<int32_t>(loc.size()));
+  std::memcpy(buf, loc.data(), static_cast<size_t>(copy) * sizeof(char16_t));
+  buf[copy] = 0;
+  return copy + 1;
 }
 
-URN_MS_ABI DWORD k32_LocaleNameToLCID(LPCWSTR, DWORD) { return 0x0409; }
+URN_MS_ABI DWORD k32_LocaleNameToLCID(LPCWSTR loc, DWORD) {
+  return find_locale_by_name(loc).lcid;
+}
 
 URN_MS_ABI DWORD k32_FormatMessageW(DWORD flags, LPCVOID, DWORD msg_id, DWORD, LPWSTR buf, DWORD size, void*) {
   if (!buf) return 0;
@@ -308,10 +407,12 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetThreadLocale",     k32_GetThreadLocale);
   URN_REG_K32(rt, "SetThreadLocale",     k32_SetThreadLocale);
   URN_REG_K32(rt, "GetUserDefaultUILanguage", k32_GetUserDefaultUILanguage);
+  URN_REG_K32(rt, "GetSystemDefaultUILanguage", k32_GetSystemDefaultUILanguage);
   URN_REG_K32(rt, "GetUserGeoID",        k32_GetUserGeoID);
   URN_REG_K32(rt, "GetGeoInfoW",         k32_GetGeoInfoW);
   URN_REG_K32(rt, "GetLocaleInfoA",      k32_GetLocaleInfoA);
-  URN_REG_K32(rt, "GetUserDefaultLocaleName", k32_GetUserDefaultLocaleName);
+  URN_REG_K32(rt, "GetUserDefaultLocaleName",   k32_GetUserDefaultLocaleName);
+  URN_REG_K32(rt, "GetSystemDefaultLocaleName", k32_GetUserDefaultLocaleName);
   URN_REG_K32(rt, "GetLocaleInfoW",      k32_GetLocaleInfoW);
   URN_REG_K32(rt, "GetLocaleInfoEx",     k32_GetLocaleInfoEx);
   URN_REG_K32(rt, "IsValidLocaleName",   k32_IsValidLocaleName);
