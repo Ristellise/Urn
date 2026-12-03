@@ -83,6 +83,8 @@ void register_kernel32_apis(Runtime& rt) {
   register_k32_file(rt);
   register_k32_fs_extra(rt);
   register_k32_gc_ctx(rt);
+  register_k32_extra(rt);
+  register_misc_core_extra(rt);
   cpu::register_seh_apis(rt);
   register_k32_sys(rt);
 }

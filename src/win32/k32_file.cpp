@@ -548,6 +548,19 @@ bool close_file_handle(HANDLE h) {
   return true;
 }
 
+int get_host_fd(HANDLE h) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  auto it = g_files.find(h);
+  return (it != g_files.end() && it->second) ? it->second->fd : -1;
+}
+
+HANDLE register_host_fd_handle(int fd, std::string_view tag) {
+  auto* obj = new FileHandleObj{fd, false, fs::path(tag)};
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  g_files[obj] = obj;
+  return obj;
+}
+
 void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetStdHandle",          k32_GetStdHandle);
   URN_REG_K32(rt, "SetStdHandle",          k32_SetStdHandle);

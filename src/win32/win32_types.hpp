@@ -98,6 +98,9 @@ void register_ws2_apis(Runtime& rt);
 // Shared handle cleanup (implemented in k32_file.cpp / k32_sync.cpp)
 bool close_sync_handle(HANDLE h);
 bool close_file_handle(HANDLE h);
+int  get_host_fd(HANDLE h);
+HANDLE register_host_fd_handle(int fd, std::string_view tag);
+HANDLE lookup_thread_handle_by_tid(DWORD os_tid);
 bool close_mapping_handle(HANDLE h);
 bool close_ntdir_handle(HANDLE h);
 void run_thread_fls_destructors();
@@ -108,6 +111,8 @@ void register_crypt32_apis(Runtime& rt);
 void register_iphlpapi_apis(Runtime& rt);
 void register_dxvk_d3d9_apis(Runtime& rt);
 void register_k32_gc_ctx(Runtime& rt);
+void register_k32_extra(Runtime& rt);
+void register_misc_core_extra(Runtime& rt);
 DWORD gc_suspend_thread_handle(HANDLE h);
 bool  gc_resume_thread_handle(HANDLE h, DWORD* out_prev);
 

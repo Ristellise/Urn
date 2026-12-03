@@ -718,6 +718,17 @@ bool get_thread_pthread(HANDLE h, pthread_t* out_pt, bool* is_start_suspended) {
   return true;
 }
 
+HANDLE lookup_thread_handle_by_tid(DWORD os_tid) {
+  std::lock_guard<std::mutex> lock(g_sync_handles_mtx);
+  for (auto& [h, obj] : g_sync_handles) {
+    if (obj && obj->is_thread && (static_cast<DWORD>(obj->tid) == os_tid || os_tid == static_cast<DWORD>(::gettid()))) {
+      obj->refs.fetch_add(1);
+      return h;
+    }
+  }
+  return nullptr;
+}
+
 void on_current_thread_exit(DWORD exit_code) {
   if (t_thread_exit_notified) return;
   t_thread_exit_notified = true;

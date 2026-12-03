@@ -741,6 +741,7 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   register_wow32_d3d9();
   register_wow32_dshow();
   register_wow32_ole();
+  register_wow32_k32_sweep();
   register_wow32_seh();
 }
 
