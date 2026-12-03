@@ -94,6 +94,17 @@ struct FexSyscallNode {
   uint64_t saved_callret_sp = 0;
 };
 
+// Per-thread active 32-bit guest->host thunk frame (`dispatch_syscall` for `id >= kFexThunk32Base`).
+// Reclaims host ARM64 stack immediately when a 32-bit SEH handler (`__CxxFrameHandler3`) jumps
+// directly to an in-frame `catch` block inside `WinMain` without returning from `w32_RaiseException`.
+struct FexSyscall32Node {
+  FexSyscall32Node* prev = nullptr;
+  FexCallbackNode* cb_top = nullptr;
+  jmp_buf jb{};
+  uint32_t entry_esp = 0;
+  uint32_t saved_refcount = 0;
+};
+
 class FexArm64Backend;
 
 class UrnFexSyscallHandler final : public FEXCore::HLE::SyscallHandler {
@@ -272,6 +283,7 @@ public:
     }
     t_cb_head_ = nullptr;
     t_syscall_head_ = nullptr;
+    t_syscall32_head_ = nullptr;
   }
 
   void cleanup_thread_teb32() override {
@@ -620,17 +632,46 @@ public:
     }
 
     if (id >= kFexThunk32Base) {
-      uint32_t thunk_id = id - kFexThunk32Base;
-      Guest32Regs regs{};
-      regs.eax = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
-      regs.ebx = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RBX]);
-      regs.ecx = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RCX]);
-      regs.edx = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RDX]);
-      regs.esi = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSI]);
-      regs.edi = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RDI]);
-      regs.ebp = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RBP]);
-
       uint32_t orig_esp = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RSP]);
+
+      // If an inner `call_guest32` (e.g. `w32_RaiseException -> __CxxFrameHandler3`) was abandoned
+      // by a non-local C++ `jmp catch` inside an outer frame like `WinMain`, unwind the dead host
+      // C++ frames right now in O(1) so Android's 1 MB SDLThread host stack never overflows!
+      if (t_cb_head_ && orig_esp > t_cb_head_->caller_base_rsp && t_syscall32_head_) {
+        FexSyscall32Node* target = t_syscall32_head_;
+        while (target->prev && orig_esp > target->prev->entry_esp) {
+          target = target->prev;
+        }
+        t_syscall32_head_ = target;
+        t_cb_head_        = target->cb_top;
+        Frame->SignalHandlerRefCounter = target->saved_refcount;
+        std::longjmp(target->jb, 1);
+      }
+
+      FexSyscall32Node s32{};
+      s32.prev           = t_syscall32_head_;
+      s32.cb_top         = t_cb_head_;
+      s32.entry_esp      = orig_esp;
+      s32.saved_refcount = Frame->SignalHandlerRefCounter;
+      t_syscall32_head_  = &s32;
+      (void)setjmp(s32.jb);
+
+      // Reload volatile pointer from TLS after `setjmp` so `-O2` never caches stale pre-longjmp state!
+      auto* volatile cur_frame = t_fex_thread_->CurrentFrame;
+      auto& cur_st = cur_frame->State;
+      uint32_t cur_id   = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RAX]);
+      uint32_t thunk_id = cur_id - kFexThunk32Base;
+      orig_esp          = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RSP]);
+
+      Guest32Regs regs{};
+      regs.eax = cur_id;
+      regs.ebx = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RBX]);
+      regs.ecx = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RCX]);
+      regs.edx = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RDX]);
+      regs.esi = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RSI]);
+      regs.edi = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RDI]);
+      regs.ebp = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RBP]);
+
       auto* t64 = current_teb();
       uint32_t prev_wow_esp = t64 ? t64->Wow32SavedEsp32 : 0;
       if (t64) t64->Wow32SavedEsp32 = orig_esp;
@@ -638,28 +679,36 @@ public:
       *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(regs.esp)) = thunk_id;
 
       urn_win32_thunk_dispatch_c(&regs);
+      t_syscall32_head_ = s32.prev;
       if (t64) t64->Wow32SavedEsp32 = prev_wow_esp;
 
-      // Push return address back onto guest ESP and resume at the `ret` (0xC3) right after `int 0x80`
-      // so FEX's CallRetStack pops 1:1 with the guest's `call`!
       uint32_t ret_esp = regs.esp - 4u;
       *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ret_esp)) = regs.eip;
-      st.gregs[FEXCore::X86State::REG_RAX] = regs.eax;
-      st.gregs[FEXCore::X86State::REG_RDX] = regs.edx;
-      st.gregs[FEXCore::X86State::REG_RSP] = ret_esp;
-      st.rip = st.rip + 2; // skip 2-byte `CD 80` (`int 0x80`) -> execute `C3` (`ret`)
+      cur_st.gregs[FEXCore::X86State::REG_RAX] = regs.eax;
+      cur_st.gregs[FEXCore::X86State::REG_RDX] = regs.edx;
+      cur_st.gregs[FEXCore::X86State::REG_RSP] = ret_esp;
+      cur_st.rip = cur_st.rip + 2; // skip 2-byte `CD 80` (`int 0x80`) -> execute `C3` (`ret`)
     }
   }
 
 private:
   FEXCore::Core::InternalThreadState* ensure_fex_thread() {
     if (!t_fex_thread_) {
-      constexpr size_t kStackSz = 8 * 1024 * 1024;
-      void* stk = is_32bit_
-          ? win32::alloc_low32_pages(kStackSz, 0, PROT_READ | PROT_WRITE)
-          : mmap(nullptr, kStackSz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      t_guest_stack_base_ = reinterpret_cast<uint64_t>(stk);
-      t_guest_stack_size_ = kStackSz;
+      auto* teb64 = init_current_thread_teb();
+      Win32TEB* teb32 = nullptr;
+      if (is_32bit_) {
+        // Reuse TEB32's single 4 MB `< 2 GB` stack so `TEB32->StackLimit..StackBase`,
+        // `Wow32SavedEsp32`, and FEX `REG_RSP` all share the exact same stack!
+        teb32 = init_current_thread_teb32();
+        t_guest_stack_base_ = 0; // owned & unmapped by `cleanup_current_thread_teb32()`
+        t_guest_stack_size_ = 0;
+      } else {
+        constexpr size_t kStackSz = 8 * 1024 * 1024;
+        void* stk = mmap(nullptr, kStackSz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        t_guest_stack_base_ = reinterpret_cast<uint64_t>(stk);
+        t_guest_stack_size_ = kStackSz;
+      }
+
       t_fex_thread_ = ctx_->CreateThread(nullptr);
       t_callret_stack_.init(t_fex_thread_);
       {
@@ -668,24 +717,24 @@ private:
       }
 
       auto& st = t_fex_thread_->CurrentFrame->State;
-      st.FCW = 0x027Fu; // Windows 53-bit x87 FPU control word (matches WOW64/MSVC CRT default)
+      st.FCW = 0x027Fu; // Windows 53-bit x87 FPU control word
       st.segment_arrays[0] = gdt_;
       st.segment_arrays[1] = gdt_;
       st.cs_idx = is_32bit_ ? 0x23u : 0x33u;
       st.ds_idx = 0x2Bu;
       st.es_idx = 0x2Bu;
       st.ss_idx = 0x2Bu;
-      st.gregs[FEXCore::X86State::REG_RSP] = reinterpret_cast<uint64_t>(stk) + kStackSz - 64ULL;
-
-      auto* teb64 = init_current_thread_teb();
       st.gs_cached = reinterpret_cast<uint64_t>(teb64);
-      teb64->StackBase  = t_guest_stack_base_ + t_guest_stack_size_;
-      teb64->StackLimit = t_guest_stack_base_;
-      if (is_32bit_) {
-        auto* teb32 = init_current_thread_teb32();
-        teb32->StackBase  = static_cast<uint32_t>(t_guest_stack_base_ + t_guest_stack_size_);
-        teb32->StackLimit = static_cast<uint32_t>(t_guest_stack_base_);
+
+      if (is_32bit_ && teb32) {
+        st.gregs[FEXCore::X86State::REG_RSP] = teb64->Wow32SavedEsp32;
+        teb64->StackBase  = teb32->StackBase;
+        teb64->StackLimit = teb32->StackLimit;
         st.fs_cached = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(teb32));
+      } else {
+        st.gregs[FEXCore::X86State::REG_RSP] = t_guest_stack_base_ + t_guest_stack_size_ - 64ULL;
+        teb64->StackBase  = t_guest_stack_base_ + t_guest_stack_size_;
+        teb64->StackLimit = t_guest_stack_base_;
       }
       t_fex_thread_->CurrentFrame->Pointers.ThunkCallbackRet = static_cast<uintptr_t>(ret_stub64_);
     }
@@ -712,16 +761,18 @@ private:
   static thread_local fex_detail::GuardedCallRetStack     t_callret_stack_;
   static thread_local uint64_t         t_guest_stack_base_;
   static thread_local size_t           t_guest_stack_size_;
-  static thread_local FexCallbackNode* t_cb_head_;
-  static thread_local FexSyscallNode*  t_syscall_head_;
+  static thread_local FexCallbackNode*  t_cb_head_;
+  static thread_local FexSyscallNode*   t_syscall_head_;
+  static thread_local FexSyscall32Node* t_syscall32_head_;
 };
 
 thread_local FEXCore::Core::InternalThreadState* FexArm64Backend::t_fex_thread_ = nullptr;
 thread_local fex_detail::GuardedCallRetStack     FexArm64Backend::t_callret_stack_{};
-thread_local uint64_t         FexArm64Backend::t_guest_stack_base_ = 0;
-thread_local size_t           FexArm64Backend::t_guest_stack_size_ = 0;
-thread_local FexCallbackNode* FexArm64Backend::t_cb_head_ = nullptr;
-thread_local FexSyscallNode*  FexArm64Backend::t_syscall_head_ = nullptr;
+thread_local uint64_t          FexArm64Backend::t_guest_stack_base_ = 0;
+thread_local size_t            FexArm64Backend::t_guest_stack_size_ = 0;
+thread_local FexCallbackNode*  FexArm64Backend::t_cb_head_ = nullptr;
+thread_local FexSyscallNode*   FexArm64Backend::t_syscall_head_ = nullptr;
+thread_local FexSyscall32Node* FexArm64Backend::t_syscall32_head_ = nullptr;
 
 void UrnFexSyscallHandler::HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) {
   owner_->dispatch_syscall(Frame);

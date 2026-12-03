@@ -142,8 +142,14 @@ void* thread32_trampoline(void* raw) {
   }
   t->cv.notify_all();
 
-  auto* teb64 = cpu::init_current_thread_teb();
-  (void)cpu::init_current_thread_teb32();
+  auto* teb64 = cpu::backend().init_thread_teb64();
+  (void)cpu::backend().init_thread_teb32();
+  struct ExitGuard32 {
+    ~ExitGuard32() {
+      on_current_thread_exit(0);
+      cpu::backend().cleanup_thread_teb32();
+    }
+  } guard;
   {
     std::unique_lock<std::mutex> lock(t->mtx);
     t->cv.wait(lock, [&]() { return !t->suspended; });
@@ -155,7 +161,6 @@ void* thread32_trampoline(void* raw) {
     t->signaled = true;
   }
   t->cv.notify_all();
-  cpu::cleanup_current_thread_teb32();
   return nullptr;
 }
 
@@ -172,6 +177,7 @@ uint32_t w32_CreateThread(const uint32_t* a, cpu::Guest32Regs*) {
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&attr, 4 * 1024 * 1024);
   int rc = pthread_create(&pt, &attr, thread32_trampoline, t);
   pthread_attr_destroy(&attr);
   if (rc != 0) {
@@ -221,7 +227,7 @@ uint32_t w32_SuspendThread(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_ExitThread(const uint32_t* a, cpu::Guest32Regs*) {
   on_current_thread_exit(a[0]);
-  cpu::cleanup_current_thread_teb32();
+  cpu::backend().cleanup_thread_teb32();
   if (t_cur_thread32) {
     {
       std::lock_guard<std::mutex> lock(t_cur_thread32->mtx);

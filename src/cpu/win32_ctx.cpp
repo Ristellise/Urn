@@ -170,6 +170,9 @@ void cleanup_current_thread_teb32() {
     t_guest_stack = nullptr;
   }
   if (t_teb32) {
+    if (t_teb32->ThreadLocalStoragePointer) {
+      win32::low32_free(reinterpret_cast<void*>(static_cast<uintptr_t>(t_teb32->ThreadLocalStoragePointer)));
+    }
     win32::low32_free(t_teb32);
     t_teb32 = nullptr;
   }

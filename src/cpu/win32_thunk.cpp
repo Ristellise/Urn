@@ -144,6 +144,23 @@ __asm__(
   "urn_thunk32_common_64:\n"
   // Entered in 64-bit mode with RSP = host 64-bit RSP (16n+8 from urn_enter_guest32_asm),
   // %gs:0x1688 = guest32 ESP, and ALL 32-bit GPRs (eax..ebp) intact!
+  // Prune any inner Wow32CallChain frames abandoned by in-frame 32-bit SEH `jmp catch`!
+  "  movq %gs:0x16b0, %r11\n"
+  "  testq %r11, %r11\n"
+  "  jz .Lthk_chain_ok\n"
+  "  movl %gs:0x1688, %r10d\n"
+  ".Lthk_prune_chain:\n"
+  "  cmpq $0, 0x00(%r11)\n"
+  "  je .Lthk_set_chain\n"
+  "  cmpl 0x08(%r11), %r10d\n"
+  "  jbe .Lthk_set_chain\n"
+  "  movq 0x00(%r11), %r11\n"
+  "  movq %r11, %rsp\n"
+  "  movq %r11, %gs:0x1680\n"
+  "  jmp .Lthk_prune_chain\n"
+  ".Lthk_set_chain:\n"
+  "  movq %r11, %gs:0x16b0\n"
+  ".Lthk_chain_ok:\n"
   "  movq %rsp, %r11\n"
   "  andq $-16, %rsp\n"             // guarantee 16-byte stack alignment before calling C++!
   "  subq $0x40, %rsp\n"            // 64 bytes: Guest32Regs[0..0x28] + saved_rsp64[0x30] + unaligned_rsp[0x38]

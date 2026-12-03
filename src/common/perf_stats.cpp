@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <mutex>
 #include <unistd.h>
@@ -20,9 +21,19 @@ uint64_t now_ns() {
       std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
 }
 
+uint64_t thread_cpu_ns() {
+  struct timespec ts{};
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+  }
+  return 0;
+}
+
 std::atomic<uint64_t> g_last_frame_end_ns{0};
+std::atomic<uint64_t> g_last_thread_cpu_ns{0};
 std::atomic<uint64_t> g_win_frames{0};
 std::atomic<uint64_t> g_win_guest_ns{0};
+std::atomic<uint64_t> g_win_work_cpu_ns{0};
 std::atomic<uint64_t> g_win_gpu_ns{0};
 std::atomic<uint64_t> g_win_pace_ns{0};
 std::atomic<uint64_t> g_win_max_frame_ns{0};
@@ -91,8 +102,13 @@ void on_present_end(uint64_t t_enter_ns,
   uint64_t pace_ns  = (t_after_pace_ns > t_after_gpu_ns) ? (t_after_pace_ns - t_after_gpu_ns) : 0;
   uint64_t frame_ns = (prev_end != 0 && t_after_pace_ns > prev_end) ? (t_after_pace_ns - prev_end) : (guest_ns + gpu_ns + pace_ns);
 
+  uint64_t cur_tcpu  = thread_cpu_ns();
+  uint64_t prev_tcpu = g_last_thread_cpu_ns.exchange(cur_tcpu, std::memory_order_relaxed);
+  uint64_t work_ns   = (prev_tcpu != 0 && cur_tcpu > prev_tcpu) ? (cur_tcpu - prev_tcpu) : guest_ns;
+
   atomic_add_relaxed(g_win_frames, 1);
   atomic_add_relaxed(g_win_guest_ns, guest_ns);
+  atomic_add_relaxed(g_win_work_cpu_ns, work_ns);
   atomic_add_relaxed(g_win_gpu_ns, gpu_ns);
   atomic_add_relaxed(g_win_pace_ns, pace_ns);
 
@@ -138,6 +154,7 @@ std::string sample_hud_text(float battery_temp_c) {
 
   uint64_t frames   = g_win_frames.exchange(0, std::memory_order_relaxed);
   uint64_t guest_ns = g_win_guest_ns.exchange(0, std::memory_order_relaxed);
+  uint64_t work_ns  = g_win_work_cpu_ns.exchange(0, std::memory_order_relaxed);
   uint64_t gpu_ns   = g_win_gpu_ns.exchange(0, std::memory_order_relaxed);
   uint64_t pace_ns  = g_win_pace_ns.exchange(0, std::memory_order_relaxed);
   uint64_t max_ns   = g_win_max_frame_ns.exchange(0, std::memory_order_relaxed);
@@ -170,10 +187,12 @@ std::string sample_hud_text(float battery_temp_c) {
 
   double fps = static_cast<double>(frames) / dt_s;
   double inv_f = (frames > 0) ? (1.0 / static_cast<double>(frames)) : 0.0;
-  double guest_ms = static_cast<double>(guest_ns) * 1e-6 * inv_f;
+  double guest_wall_ms = static_cast<double>(guest_ns) * 1e-6 * inv_f;
+  double work_ms  = static_cast<double>(work_ns) * 1e-6 * inv_f;
   double gpu_ms   = static_cast<double>(gpu_ns) * 1e-6 * inv_f;
   double pace_ms  = static_cast<double>(pace_ns) * 1e-6 * inv_f;
-  double avg_ms   = (frames > 0) ? (guest_ms + gpu_ms + pace_ms) : (dt_s * 1000.0);
+  double wait_ms  = std::max(0.0, guest_wall_ms - work_ms) + pace_ms;
+  double avg_ms   = (frames > 0) ? (guest_wall_ms + gpu_ms + pace_ms) : (dt_s * 1000.0);
   double max_ms   = static_cast<double>(max_ns) * 1e-6;
   uint64_t draws_pf = (frames > 0) ? (d_draws / frames) : 0;
   double api_ks   = (static_cast<double>(d_syscalls) / dt_s) * 1e-3;
@@ -185,16 +204,22 @@ std::string sample_hud_text(float battery_temp_c) {
     stage_file = g_staging_name;
   }
 
-  // Automatic bottleneck diagnosis tag
+  // Automatic bottleneck diagnosis tag (distinguishes event-driven VN idle from real CPU/GPU bound!)
   const char* tag = "PACED";
   if (frames == 0) {
-    tag = (io_mbs > 5.0) ? "LOADING IO" : "STALLED / INIT";
+    tag = (io_mbs > 5.0) ? "LOADING IO" : (cpu_pct < 50.0 ? "EVENT IDLE" : "BUSY / INIT");
   } else if (d_shaders > 0 && max_ms > 28.0) {
     tag = "SHADER COMPILE";
   } else if (io_mbs > 25.0 && max_ms > 28.0) {
     tag = "ASSET IO";
-  } else if (pace_ms < 0.8 && fps < 56.0) {
-    tag = (guest_ms >= gpu_ms) ? "CPU / FEX BOUND" : "GPU / VSYNC BOUND";
+  } else if (fps < 56.0) {
+    if (cpu_pct < 65.0 && work_ms < 12.0 && gpu_ms < 12.0) {
+      tag = "EVENT IDLE";
+    } else if (work_ms >= gpu_ms) {
+      tag = "CPU / FEX BOUND";
+    } else {
+      tag = "GPU / VSYNC BOUND";
+    }
   }
 
   char temp_str[24] = "";
@@ -207,11 +232,11 @@ std::string sample_hud_text(float battery_temp_c) {
       buf, sizeof(buf),
       "%4.1f FPS · %4.1fms (max %4.1fms) [%s]\n"
       "CPU %3.0f%% (%d thr)%s · RAM %llu MB\n"
-      "Frame: CPU %.1fms | GPU %.1fms | Idle %.1fms\n"
+      "Frame: Work %.1fms | GPU %.1fms | Wait %.1fms\n"
       "GPU: %llu draw/f · +%llu shd | API: %.1fk/s",
       fps, avg_ms, max_ms, tag,
       cpu_pct, threads, temp_str, static_cast<unsigned long long>(rss_mb),
-      guest_ms, gpu_ms, pace_ms,
+      work_ms, gpu_ms, wait_ms,
       static_cast<unsigned long long>(draws_pf),
       static_cast<unsigned long long>(d_shaders),
       api_ks);

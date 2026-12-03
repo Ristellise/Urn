@@ -652,6 +652,7 @@ bool run_pe32_child(int report_fd) {
     ocode[oo++] = 0x55;                                                 // push ebp
     ocode[oo++] = 0x89; ocode[oo++] = 0xE5;                             // mov ebp, esp
     ocode[oo++] = 0x53;                                                 // push ebx ([ebp-4])
+    ocode[oo++] = 0x56;                                                 // push esi ([ebp-8])
     ocode[oo++] = 0xBB; uint32_t bmagic = 0x13572468u; std::memcpy(ocode + oo, &bmagic, 4); oo += 4;
     ocode[oo++] = 0x83; ocode[oo++] = 0xEC; ocode[oo++] = 0x14;         // sub esp, 20 (frame @ esp)
     ocode[oo++] = 0x64; ocode[oo++] = 0xA1; std::memcpy(ocode + oo, &zero, 4); oo += 4; // mov eax, fs:[0]
@@ -686,22 +687,46 @@ bool run_pe32_child(int report_fd) {
     uint32_t tag = 0x77770000u;
     ocode[oo++] = 0x05; std::memcpy(ocode + oo, &tag, 4); oo += 4;      // add eax, 0x77770000
     // done:
+    ocode[oo++] = 0x8B; ocode[oo++] = 0x75; ocode[oo++] = 0xF8;         // mov esi, [ebp-8]
     ocode[oo++] = 0x8B; ocode[oo++] = 0x5D; ocode[oo++] = 0xFC;         // mov ebx, [ebp-4]
     ocode[oo++] = 0x89; ocode[oo++] = 0xEC;                             // mov esp, ebp
     ocode[oo++] = 0x5D;                                                 // pop ebp
     ocode[oo++] = 0xC3;                                                 // ret
 
     std::memcpy(page + 0x500, ocode, oo);
+
+    // Also build `in_frame_loop32(iters)`: stays INSIDE a single `WinMain`-like 32-bit frame
+    // while calling `outer32_va` 1,500 times in a row without returning to host — proves O(1)
+    // host stack usage on Android's 1 MB SDLThread stack across thousands of caught C++ exceptions!
+    uint32_t loop32_va = base32 + 0x600u;
+    uint8_t lcode[64]{};
+    size_t lo = 0;
+    lcode[lo++] = 0x56;                                     // push esi
+    lcode[lo++] = 0x8B; lcode[lo++] = 0x74; lcode[lo++] = 0x24; lcode[lo++] = 0x08; // mov esi, [esp+8] (iters)
+    size_t ltop = lo;
+    lcode[lo++] = 0x56;                                     // push esi
+    lcode[lo++] = 0xB8; std::memcpy(lcode + lo, &outer32_va, 4); lo += 4;
+    lcode[lo++] = 0xFF; lcode[lo++] = 0xD0;                 // call outer32_va
+    lcode[lo++] = 0x83; lcode[lo++] = 0xC4; lcode[lo++] = 0x04; // add esp, 4
+    lcode[lo++] = 0x29; lcode[lo++] = 0xF0;                 // sub eax, esi -> must equal 0x77770000
+    lcode[lo++] = 0x3D; std::memcpy(lcode + lo, &tag, 4); lo += 4; // cmp eax, 0x77770000
+    lcode[lo++] = 0x75; lcode[lo++] = 0x05;                 // jne fail (+5)
+    lcode[lo++] = 0x4E;                                     // dec esi
+    lcode[lo++] = 0x75; lcode[lo] = static_cast<uint8_t>(static_cast<int8_t>(static_cast<int>(ltop) - static_cast<int>(lo + 1))); ++lo;
+    lcode[lo++] = 0x5E;                                     // pop esi
+    lcode[lo++] = 0xC3;                                     // ret (eax == 0x77770000)
+    // fail:
+    lcode[lo++] = 0x31; lcode[lo++] = 0xC0; lcode[lo++] = 0x5E; lcode[lo++] = 0xC3;
+    std::memcpy(page + 0x600, lcode, lo);
     be.flush_code_range(base32 + 0x400u, 0x300u);
 
-    for (uint32_t i = 1; i <= 100; ++i) {
-      uint32_t got = be.call_guest32(outer32_va, &i, 1, /*is_cdecl=*/true);
-      if (got != 0x77770000u + i) {
-        report("[FAIL] PE32 [10] Non-local 32-bit SEH unwind + callee-saved EBX\n");
-        return false;
-      }
+    uint32_t in_frame_iters = 1500u;
+    uint32_t loop_res = be.call_guest32(loop32_va, &in_frame_iters, 1, /*is_cdecl=*/true);
+    if (loop_res != 0x77770000u) {
+      report("[FAIL] PE32 [10] 1500x in-frame non-local 32-bit SEH unwinds overflowed or failed\n");
+      return false;
     }
-    report("[PASS] PE32 [10] 100x non-local 32-bit SEH C++ catch unwinds\n");
+    report("[PASS] PE32 [10] 1500x in-frame non-local 32-bit SEH C++ catch unwinds (O(1) stack)\n");
   }
 
   // -------------------------------------------------------------------------
