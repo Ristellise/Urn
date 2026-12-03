@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
 
 #include <atomic>
@@ -189,9 +190,24 @@ bool gc_resume_thread_handle(HANDLE h, DWORD* out_prev) {
   return true;
 }
 
-URN_MS_ABI WORD k32_RtlCaptureStackBackTrace(DWORD, DWORD, void**, DWORD* hash) {
-  if (hash) *hash = 0;
-  return 0;
+URN_MS_ABI WORD k32_RtlCaptureStackBackTrace(DWORD frames_to_skip, DWORD frames_to_capture,
+                                             void** backtrace, DWORD* hash) {
+  if (!backtrace || frames_to_capture == 0) {
+    if (hash) *hash = 0;
+    return 0;
+  }
+  uint64_t rrip = reinterpret_cast<uint64_t>(__builtin_return_address(0));
+  uint64_t rrsp = reinterpret_cast<uint64_t>(__builtin_frame_address(0)) + 16;
+  int want = static_cast<int>(std::min<DWORD>(frames_to_skip + frames_to_capture, 128u));
+  auto frames = cpu::capture_guest_stack_frames(rrip, rrsp, want);
+  WORD count = 0;
+  DWORD h = 0;
+  for (size_t i = frames_to_skip; i < frames.size() && count < frames_to_capture; ++i) {
+    backtrace[count++] = reinterpret_cast<void*>(frames[i]);
+    h = (h * 33u) ^ static_cast<DWORD>(frames[i] ^ (frames[i] >> 32));
+  }
+  if (hash) *hash = h;
+  return count;
 }
 
 void register_k32_gc_ctx(Runtime& rt) {

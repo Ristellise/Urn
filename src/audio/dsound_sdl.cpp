@@ -98,6 +98,17 @@ void SDLCALL dsound_stream_callback(void* userdata, SDL_AudioStream* stream,
         }
       }
     }
+    // Apply DirectSound stereo pan (-10000 = full left, 0 = center, +10000 = full right)
+    if (b->pan != 0 && b->wfx.nChannels == 2 && b->wfx.wBitsPerSample == 16 && copied >= 4) {
+      float l_gain = (b->pan > 0) ? static_cast<float>(std::pow(10.0, -b->pan / 2000.0)) : 1.0f;
+      float r_gain = (b->pan < 0) ? static_cast<float>(std::pow(10.0,  b->pan / 2000.0)) : 1.0f;
+      auto* s16 = reinterpret_cast<int16_t*>(tmp.data());
+      uint32_t frames = copied / 4u;
+      for (uint32_t i = 0; i < frames; ++i) {
+        s16[i * 2 + 0] = static_cast<int16_t>(s16[i * 2 + 0] * l_gain);
+        s16[i * 2 + 1] = static_cast<int16_t>(s16[i * 2 + 1] * r_gain);
+      }
+    }
   }
   SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
 }

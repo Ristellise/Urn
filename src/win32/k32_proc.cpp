@@ -3,6 +3,7 @@
 #include "common/utf.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -154,13 +155,27 @@ URN_MS_ABI BOOL k32_FileTimeToSystemTime(const FILETIME* ft, SYSTEMTIME* st) {
 
 URN_MS_ABI BOOL k32_FileTimeToLocalFileTime(const FILETIME* in, FILETIME* out) {
   if (!in || !out) return 0;
-  *out = *in;
+  time_t now = std::time(nullptr);
+  struct tm lt{};
+  localtime_r(&now, &lt);
+  int64_t offset_100ns = static_cast<int64_t>(lt.tm_gmtoff) * 10000000LL;
+  uint64_t t = (static_cast<uint64_t>(in->dwHighDateTime) << 32) | in->dwLowDateTime;
+  uint64_t loc = static_cast<uint64_t>(static_cast<int64_t>(t) + offset_100ns);
+  out->dwLowDateTime  = static_cast<DWORD>(loc & 0xFFFFFFFFULL);
+  out->dwHighDateTime = static_cast<DWORD>(loc >> 32);
   return 1;
 }
 
 URN_MS_ABI BOOL k32_LocalFileTimeToFileTime(const FILETIME* in, FILETIME* out) {
   if (!in || !out) return 0;
-  *out = *in;
+  time_t now = std::time(nullptr);
+  struct tm lt{};
+  localtime_r(&now, &lt);
+  int64_t offset_100ns = static_cast<int64_t>(lt.tm_gmtoff) * 10000000LL;
+  uint64_t t = (static_cast<uint64_t>(in->dwHighDateTime) << 32) | in->dwLowDateTime;
+  uint64_t utc = static_cast<uint64_t>(static_cast<int64_t>(t) - offset_100ns);
+  out->dwLowDateTime  = static_cast<DWORD>(utc & 0xFFFFFFFFULL);
+  out->dwHighDateTime = static_cast<DWORD>(utc >> 32);
   return 1;
 }
 
@@ -441,7 +456,13 @@ URN_MS_ABI void* k32_RtlLookupFunctionEntry(uint64_t control_pc, uint64_t* image
   return nullptr;
 }
 
-URN_MS_ABI void* k32_SetUnhandledExceptionFilter(void* /*fn*/) { return nullptr; }
+std::atomic<void*> g_unhandled_exc_filter{nullptr};
+std::atomic<DWORD> g_proc_error_mode{0};
+thread_local DWORD t_thread_error_mode = 0;
+
+URN_MS_ABI void* k32_SetUnhandledExceptionFilter(void* fn) {
+  return g_unhandled_exc_filter.exchange(fn);
+}
 URN_MS_ABI LONG  k32_UnhandledExceptionFilter(void* /*info*/) { return 0; }
 
 URN_MS_ABI void k32_ExitProcess(DWORD code) {
@@ -533,9 +554,17 @@ URN_MS_ABI BOOL k32_InitializeProcThreadAttributeList(void* list, DWORD /*cnt*/,
 URN_MS_ABI BOOL k32_UpdateProcThreadAttribute(void*, DWORD, ULONG_PTR, void*, SIZE_T, void*, SIZE_T*) { return 1; }
 URN_MS_ABI void k32_DeleteProcThreadAttributeList(void*) {}
 
-URN_MS_ABI DWORD k32_SetErrorMode(DWORD /*mode*/) { return 0; }
-URN_MS_ABI DWORD k32_GetErrorMode() { return 0; }
-URN_MS_ABI BOOL  k32_SetThreadErrorMode(DWORD /*mode*/, DWORD* old_mode) { if (old_mode) *old_mode = 0; return 1; }
+URN_MS_ABI DWORD k32_SetErrorMode(DWORD mode) {
+  return g_proc_error_mode.exchange(mode);
+}
+URN_MS_ABI DWORD k32_GetErrorMode() {
+  return g_proc_error_mode.load();
+}
+URN_MS_ABI BOOL  k32_SetThreadErrorMode(DWORD mode, DWORD* old_mode) {
+  if (old_mode) *old_mode = t_thread_error_mode;
+  t_thread_error_mode = mode;
+  return 1;
+}
 URN_MS_ABI void* k32_AddVectoredExceptionHandler(ULONG /*first*/, void* handler) { return handler; }
 URN_MS_ABI ULONG k32_RemoveVectoredExceptionHandler(void* /*handle*/) { return 1; }
 

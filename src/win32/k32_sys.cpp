@@ -149,10 +149,18 @@ URN_MS_ABI BOOL k32_GetProcessAffinityMask(HANDLE, ULONG_PTR* proc_mask, ULONG_P
   return 1;
 }
 URN_MS_ABI ULONG_PTR k32_SetThreadAffinityMask(HANDLE, ULONG_PTR mask) { return mask ? mask : 1; }
-URN_MS_ABI BOOL k32_SetThreadPriority(HANDLE, int32_t) { return 1; }
-URN_MS_ABI int32_t k32_GetThreadPriority(HANDLE) { return 0; }
-URN_MS_ABI BOOL k32_SetThreadGroupAffinity(HANDLE, const GROUP_AFFINITY*, GROUP_AFFINITY* prev) {
-  if (prev) std::memset(prev, 0, sizeof(GROUP_AFFINITY));
+thread_local int32_t t_thread_priority = 0;
+
+URN_MS_ABI BOOL k32_SetThreadPriority(HANDLE, int32_t prio) {
+  t_thread_priority = prio;
+  return 1;
+}
+URN_MS_ABI int32_t k32_GetThreadPriority(HANDLE) {
+  return t_thread_priority;
+}
+URN_MS_ABI BOOL k32_GetThreadGroupAffinity(HANDLE, GROUP_AFFINITY* aff);
+URN_MS_ABI BOOL k32_SetThreadGroupAffinity(HANDLE h, const GROUP_AFFINITY*, GROUP_AFFINITY* prev) {
+  if (prev) k32_GetThreadGroupAffinity(h, prev);
   return 1;
 }
 

@@ -73,6 +73,7 @@ struct WinObj {
   DWORD ex_style = 0;
   int64_t user_data = 0;
   bool visible = false;
+  bool enabled = true;
   std::string title;
 };
 
@@ -138,7 +139,12 @@ URN_MS_ABI WORD u32_RegisterClassExW(const WNDCLASSEXW* wc) {
   return static_cast<WORD>(g_classes.size() + 0xC000);
 }
 
-URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR, HANDLE) { return 1; }
+URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR name, HANDLE) {
+  if (!name) return 0;
+  std::string key = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  return g_classes.erase(key) > 0 ? 1 : 0;
+}
 
 URN_MS_ABI int64_t u32_DefWindowProcW(HANDLE, DWORD msg, uint64_t, int64_t) {
   if (msg == 0x0081 || msg == 0x0001) return 1; // WM_NCCREATE / WM_CREATE
@@ -247,8 +253,21 @@ URN_MS_ABI BOOL u32_IsWindowVisible(HANDLE hwnd) {
   auto it = g_windows.find(hwnd);
   return (it != g_windows.end() && it->second->visible) ? 1 : 0;
 }
-URN_MS_ABI BOOL u32_IsIconic(HANDLE) { return 0; }
-URN_MS_ABI BOOL u32_SetForegroundWindow(HANDLE) { return 1; }
+URN_MS_ABI BOOL u32_IsIconic(HANDLE hwnd) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  if (it != g_windows.end() && it->second->sdl_win) {
+    return (SDL_GetWindowFlags(it->second->sdl_win) & SDL_WINDOW_MINIMIZED) ? 1 : 0;
+  }
+  return 0;
+}
+URN_MS_ABI BOOL u32_SetForegroundWindow(HANDLE hwnd) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  if (auto it = g_windows.find(hwnd); it != g_windows.end() && it->second->sdl_win) {
+    SDL_RaiseWindow(it->second->sdl_win);
+  }
+  return 1;
+}
 URN_MS_ABI HANDLE u32_GetForegroundWindow() { return g_primary_win; }
 URN_MS_ABI HANDLE u32_GetActiveWindow()     { return g_primary_win; }
 URN_MS_ABI HANDLE u32_GetFocus()            { return g_primary_win; }
@@ -637,22 +656,54 @@ URN_MS_ABI BOOL u32_ClipCursor(const RECT* rc) {
   update_sdl_mouse_grab_locked();
   return 1;
 }
-URN_MS_ABI HANDLE u32_SetCapture(HANDLE h) { return h; }
-URN_MS_ABI BOOL u32_ReleaseCapture() { return 1; }
+URN_MS_ABI HANDLE u32_SetCapture(HANDLE h) {
+  SDL_CaptureMouse(h != nullptr);
+  return h;
+}
+URN_MS_ABI BOOL u32_ReleaseCapture() {
+  SDL_CaptureMouse(false);
+  return 1;
+}
 URN_MS_ABI HANDLE u32_GetParent(HANDLE) { return nullptr; }
 URN_MS_ABI HANDLE u32_GetAncestor(HANDLE h, DWORD) { return h; }
 URN_MS_ABI BOOL   u32_IsChild(HANDLE, HANDLE) { return 0; }
-URN_MS_ABI BOOL   u32_EnableWindow(HANDLE, BOOL) { return 1; }
+URN_MS_ABI BOOL   u32_EnableWindow(HANDLE hwnd, BOOL enable) {
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  auto it = g_windows.find(hwnd);
+  if (it == g_windows.end()) return 0;
+  bool was_disabled = !it->second->enabled;
+  it->second->enabled = (enable != 0);
+  return was_disabled ? 1 : 0;
+}
 URN_MS_ABI BOOL   u32_InvalidateRect(HANDLE, const RECT*, BOOL) { return 1; }
 URN_MS_ABI BOOL   u32_RedrawWindow(HANDLE, const RECT*, HANDLE, DWORD) { return 1; }
 URN_MS_ABI BOOL   u32_MoveWindow(HANDLE h, int32_t x, int32_t y, int32_t w, int32_t hgt, BOOL) {
   return u32_SetWindowPos(h, nullptr, x, y, w, hgt, 0);
 }
-URN_MS_ABI BOOL   u32_GetWindowPlacement(HANDLE, void* wp) {
-  if (wp) std::memset(wp, 0, 44);
+URN_MS_ABI BOOL   u32_GetWindowPlacement(HANDLE hwnd, void* wp) {
+  if (!wp) return 0;
+  auto* p = static_cast<uint32_t*>(wp);
+  std::memset(p, 0, 44);
+  p[0] = 44;
+  p[2] = 1; // SW_SHOWNORMAL
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  if (auto it = g_windows.find(hwnd); it != g_windows.end()) {
+    p[9] = static_cast<uint32_t>(it->second->width);
+    p[10] = static_cast<uint32_t>(it->second->height);
+  }
   return 1;
 }
-URN_MS_ABI BOOL   u32_SetWindowPlacement(HANDLE, const void*) { return 1; }
+URN_MS_ABI BOOL   u32_SetWindowPlacement(HANDLE hwnd, const void* wp) {
+  if (!wp) return 0;
+  uint32_t cmd = static_cast<const uint32_t*>(wp)[2];
+  std::lock_guard<std::mutex> lock(g_u32_mtx);
+  if (auto it = g_windows.find(hwnd); it != g_windows.end() && it->second->sdl_win) {
+    if (cmd == 3) SDL_MaximizeWindow(it->second->sdl_win);
+    else if (cmd == 2 || cmd == 6) SDL_MinimizeWindow(it->second->sdl_win);
+    else if (cmd == 9) SDL_RestoreWindow(it->second->sdl_win);
+  }
+  return 1;
+}
 URN_MS_ABI BOOL   u32_RegisterTouchWindow(HANDLE, ULONG) { return 1; }
 URN_MS_ABI BOOL   u32_UnregisterTouchWindow(HANDLE) { return 1; }
 URN_MS_ABI DWORD   u32_GetMessagePos()  {
@@ -666,10 +717,20 @@ URN_MS_ABI DWORD   u32_GetDpiForWindow(HANDLE) { return 96; }
 URN_MS_ABI int32_t u32_GetSystemMetricsForDpi(int32_t idx, DWORD) { return u32_GetSystemMetrics(idx); }
 URN_MS_ABI BOOL    u32_AdjustWindowRectExForDpi(RECT*, DWORD, BOOL, DWORD, DWORD) { return 1; }
 URN_MS_ABI BOOL    u32_EnableNonClientDpiScaling(HANDLE) { return 1; }
-URN_MS_ABI BOOL    u32_SystemParametersInfoForDpi(DWORD, DWORD, void*, DWORD, DWORD) {
+URN_MS_ABI BOOL    u32_SystemParametersInfoForDpi(DWORD action, DWORD, void* pvParam, DWORD, DWORD) {
+  if (action == 0x0030 /*SPI_GETWORKAREA*/ && pvParam) {
+    SDL_Rect r{0, 0, 1920, 1080};
+    SDL_DisplayID did = SDL_GetPrimaryDisplay();
+    if (did) SDL_GetDisplayUsableBounds(did, &r);
+    *static_cast<RECT*>(pvParam) = RECT{r.x, r.y, r.x + r.w, r.y + r.h};
+    return 1;
+  }
   return 0;
 }
-URN_MS_ABI BOOL    u32_WaitMessage() { SDL_Delay(1); return 1; }
+URN_MS_ABI BOOL    u32_WaitMessage() {
+  if (g_msg_queue.empty()) SDL_WaitEventTimeout(nullptr, 16);
+  return 1;
+}
 
 URN_MS_ABI BOOL u32_SetWindowDisplayAffinity(HANDLE, DWORD) { return 1; }
 URN_MS_ABI HANDLE gdi_GetStockObject(int32_t) { return reinterpret_cast<HANDLE>(0x6D01); }
@@ -689,7 +750,9 @@ URN_MS_ABI BOOL u32_SetCursorPos(int32_t x, int32_t y) {
 }
 URN_MS_ABI BOOL u32_ScreenToClient(HANDLE, POINT*) { return 1; }
 URN_MS_ABI BOOL u32_ClientToScreen(HANDLE, POINT*) { return 1; }
-URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD, DWORD, void*, DWORD) { return 0; }
+URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD action, DWORD uiParam, void* pvParam, DWORD fWinIni) {
+  return u32_SystemParametersInfoForDpi(action, uiParam, pvParam, fWinIni, 96);
+}
 URN_MS_ABI int32_t gdi_GetDeviceCaps(HANDLE, int32_t idx) {
   if (idx == 88 || idx == 90) return 96; // LOGPIXELSX / LOGPIXELSY
   if (idx == 116) return 60;             // VREFRESH

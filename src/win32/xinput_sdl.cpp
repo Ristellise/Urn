@@ -2,6 +2,7 @@
 #include "common/log.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 
@@ -42,6 +43,7 @@ struct XINPUT_CAPABILITIES {
 std::mutex g_pad_mtx;
 SDL_Gamepad* g_pads[4]{};
 DWORD g_packet_num[4]{};
+std::atomic<bool> g_xinput_enabled{true};
 
 SDL_Gamepad* get_or_open_pad(DWORD idx) {
   if (idx >= 4) return nullptr;
@@ -69,6 +71,7 @@ URN_MS_ABI DWORD xinput_GetState(DWORD idx, XINPUT_STATE* out) {
 
   std::memset(out, 0, sizeof(XINPUT_STATE));
   out->dwPacketNumber = ++g_packet_num[idx];
+  if (!g_xinput_enabled.load()) return 0; // XInputEnable(FALSE) zeroes state per Win32 spec
   WORD btns = 0;
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP))        btns |= 0x0001;
   if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))      btns |= 0x0002;
@@ -118,7 +121,16 @@ URN_MS_ABI DWORD xinput_GetCapabilities(DWORD idx, DWORD /*flags*/, XINPUT_CAPAB
   return 0;
 }
 
-URN_MS_ABI void xinput_Enable(BOOL) {}
+URN_MS_ABI void xinput_Enable(BOOL enable) {
+  bool en = (enable != 0);
+  g_xinput_enabled.store(en);
+  if (!en) {
+    std::lock_guard<std::mutex> lock(g_pad_mtx);
+    for (int i = 0; i < 4; ++i) {
+      if (g_pads[i]) SDL_RumbleGamepad(g_pads[i], 0, 0, 0);
+    }
+  }
+}
 
 } // namespace
 
