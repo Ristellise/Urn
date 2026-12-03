@@ -91,18 +91,18 @@ Baseline snapshot:
 ## Phase D — Networking, WinHTTP, Audio (WinMM), HID & OpenGL/WGL
 
 ### D1. PE64 `ws2_32.dll`, `iphlpapi.dll`, `winhttp.dll` (18 functions)
-- [ ] `ws2_32.dll` (12): `WSACreateEvent`, `WSACloseEvent`, `WSAResetEvent`, `WSAEventSelect`, `WSAEnumNetworkEvents`, `WSAWaitForMultipleEvents`, `WSASendDisconnect` (real POSIX `poll()` + `shutdown(SHUT_WR)`), plus legacy Winsock ordinals `ord_51` (`gethostbyaddr`), `ord_52` (`gethostbyname`), `ord_53` (`getprotobyname`), `ord_103` (`WSAAsyncGetHostByName`), `ord_108` (`WSAAsyncSelect`)
-- [ ] `iphlpapi.dll` (2): `GetIfEntry` (`/sys/class/net` + `if_indextoname`), `GetNetworkParams` (`/etc/resolv.conf` + `gethostname`)
-- [ ] `winhttp.dll` (4): `WinHttpOpen`, `WinHttpCloseHandle`, `WinHttpGetIEProxyConfigForCurrentUser`, `WinHttpGetProxyForUrl` (reads POSIX `http_proxy`/`https_proxy`/`no_proxy`)
+- [x] `ws2_32.dll` (12): `WSACreateEvent`, `WSACloseEvent`, `WSAResetEvent`, `WSAEventSelect`, `WSAEnumNetworkEvents`, `WSAWaitForMultipleEvents`, `WSASendDisconnect` (real POSIX `poll()` + `shutdown(SHUT_WR)`), plus legacy Winsock ordinals `ord_51` (`gethostbyaddr`), `ord_52` (`gethostbyname`), `ord_53` (`getprotobyname`), `ord_103` (`WSAAsyncGetHostByName`), `ord_108` (`WSAAsyncSelect`)
+- [x] `iphlpapi.dll` (2): `GetIfEntry` (`/sys/class/net` + `if_indextoname`), `GetNetworkParams` (`/etc/resolv.conf` + `gethostname`)
+- [x] `winhttp.dll` (4): `WinHttpOpen`, `WinHttpCloseHandle`, `WinHttpGetIEProxyConfigForCurrentUser`, `WinHttpGetProxyForUrl` (reads POSIX `http_proxy`/`https_proxy`/`no_proxy`)
 
 ### D2. PE64 & PE32 `winmm.dll` (22 functions)
-- [ ] PE64 `waveOut*` (10, backed by `SDL_AudioStream` playback): `waveOutGetNumDevs`, `waveOutGetDevCapsA`, `waveOutGetDevCapsW`, `waveOutOpen`, `waveOutClose`, `waveOutPrepareHeader`, `waveOutUnprepareHeader`, `waveOutWrite`, `waveOutReset`, `waveOutGetPosition`
-- [ ] PE64 `waveIn*` (10, backed by `SDL_AudioStream` recording): `waveInGetNumDevs`, `waveInGetDevCapsA`, `waveInGetDevCapsW`, `waveInOpen`, `waveInClose`, `waveInPrepareHeader`, `waveInUnprepareHeader`, `waveInAddBuffer`, `waveInStart`, `waveInReset`
-- [ ] PE32 multimedia timers (2): `timeSetEvent`, `timeKillEvent` (real timer thread invoking guest 32-bit callback)
+- [x] PE64 `waveOut*` (10, backed by `SDL_AudioStream` playback): `waveOutGetNumDevs`, `waveOutGetDevCapsA`, `waveOutGetDevCapsW`, `waveOutOpen`, `waveOutClose`, `waveOutPrepareHeader`, `waveOutUnprepareHeader`, `waveOutWrite`, `waveOutReset`, `waveOutGetPosition`
+- [x] PE64 `waveIn*` (10, backed by `SDL_AudioStream` recording): `waveInGetNumDevs`, `waveInGetDevCapsA`, `waveInGetDevCapsW`, `waveInOpen`, `waveInClose`, `waveInPrepareHeader`, `waveInUnprepareHeader`, `waveInAddBuffer`, `waveInStart`, `waveInReset`
+- [x] PE32 multimedia timers (2): `timeSetEvent`, `timeKillEvent` (real timer thread invoking guest 32-bit callback)
 
 ### D3. PE64 `hid.dll`, `setupapi.dll`, `opengl32.dll`, `gdi32.dll` WGL (24 functions)
-- [ ] `hid.dll` (13) & `setupapi.dll` (2): `SetupDiEnumDeviceInfo`, `SetupDiGetDeviceInterfaceDetailW`, `HidD_GetAttributes`, `HidD_GetManufacturerString`, `HidD_GetProductString`, `HidD_GetSerialNumberString`, `HidD_GetPreparsedData`, `HidD_FreePreparsedData`, `HidP_GetCaps`, `HidP_GetButtonCaps`, `HidP_GetValueCaps`, `HidP_MaxDataListLength`, `HidP_GetData`, `HidP_SetUsages`, `HidP_SetUsageValue` (backed by Linux `/dev/hidraw*` + `SDL_Joystick`)
-- [ ] `gdi32.dll` (3) & `opengl32.dll` (6): `ChoosePixelFormat`, `SetPixelFormat`, `SwapBuffers`, `wglCreateContext`, `wglDeleteContext`, `wglMakeCurrent`, `wglGetCurrentContext`, `wglGetCurrentDC`, `wglGetProcAddress` (backed by `SDL_GL_*`)
+- [x] `hid.dll` (13) & `setupapi.dll` (2): `SetupDiEnumDeviceInfo`, `SetupDiGetDeviceInterfaceDetailW`, `HidD_GetAttributes`, `HidD_GetManufacturerString`, `HidD_GetProductString`, `HidD_GetSerialNumberString`, `HidD_GetPreparsedData`, `HidD_FreePreparsedData`, `HidP_GetCaps`, `HidP_GetButtonCaps`, `HidP_GetValueCaps`, `HidP_MaxDataListLength`, `HidP_GetData`, `HidP_SetUsages`, `HidP_SetUsageValue` (backed by Linux `/dev/hidraw*` + `SDL_Joystick`)
+- [x] `gdi32.dll` (3) & `opengl32.dll` (6): `ChoosePixelFormat`, `SetPixelFormat`, `SwapBuffers`, `wglCreateContext`, `wglDeleteContext`, `wglMakeCurrent`, `wglGetCurrentContext`, `wglGetCurrentDC`, `wglGetProcAddress` (backed by `SDL_GL_*`)
 
 ---
 
