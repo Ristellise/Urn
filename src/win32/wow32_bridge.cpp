@@ -744,6 +744,7 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   register_wow32_k32_sweep();
   register_wow32_user32_extra();
   register_wow32_winmm_extra();
+  register_wow32_mf();
   register_wow32_seh();
 }
 

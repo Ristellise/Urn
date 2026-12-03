@@ -2,9 +2,9 @@
 
 Goal: Reach **0 MISSING** in `./build/urn-inspect <game_dir> --check-missing` across both 64-bit Unity (PE64) and 32-bit Visual Novel (PE32) reference suites with faithful OS/library forwarding (POSIX, SDL3, Cairo, FreeType2, FFmpeg, OpenSSL, DXVK-Native) before starting Milestone 5 (FEX-Core / Android ARM64).
 
-Baseline snapshot:
-- **PE64 union missing:** 174 functions across 18 DLLs
-- **PE32 union missing:** 302 functions across 14 DLLs
+Baseline snapshot $\rightarrow$ **COMPLETE (100.0% / 0 MISSING across all PE64 & PE32 reference suites):**
+- **PE64 union missing:** 174 $\rightarrow$ **0**
+- **PE32 union missing:** 302 $\rightarrow$ **0**
 
 ---
 
@@ -108,18 +108,18 @@ Baseline snapshot:
 
 ## Phase E — PE32 Full Cairo GDI+ (`gdiplus.dll`, 118 functions)
 
-- [ ] **Matrix & World Transform (14):** `GdipCreateMatrix3`, `GdipGetMatrixElements`, `GdipSetMatrixElements`, `GdipMultiplyMatrix`, `GdipTranslateMatrix`, `GdipScaleMatrix`, `GdipRotateMatrix`, `GdipShearMatrix`, `GdipInvertMatrix`, `GdipIsMatrixInvertible`, `GdipIsMatrixIdentity`, `GdipIsMatrixEqual`, `GdipTransformMatrixPoints`, `GdipMultiplyWorldTransform`, `GdipResetWorldTransform`
-- [ ] **GraphicsPath & Draw/Fill (22):** `GdipStartPathFigure`, `GdipClosePathFigure`, `GdipAddPathLine`, `GdipAddPathLine2`, `GdipAddPathArc`, `GdipAddPathBezier`, `GdipAddPathBeziers`, `GdipAddPathCurve`, `GdipAddPathCurve2`, `GdipAddPathCurve3`, `GdipAddPathClosedCurve`, `GdipAddPathClosedCurve2`, `GdipAddPathEllipse`, `GdipAddPathPie`, `GdipAddPathPolygon`, `GdipAddPathRectangle`, `GdipAddPathRectangles`, `GdipAddPathPath`, `GdipAddPathString`, `GdipGetPathWorldBounds`, `GdipDrawPath`, `GdipFillPath`
-- [ ] **Brushes & Gradients (21):** `GdipCloneBrush`, `GdipCreateHatchBrush`, `GdipCreateTexture`, `GdipCreateTexture2`, `GdipCreateLineBrush`, `GdipCreateLineBrushFromRect`, `GdipCreateLineBrushFromRectWithAngle`, `GdipSetLineBlend`, `GdipSetLineLinearBlend`, `GdipSetLinePresetBlend`, `GdipSetLineSigmaBlend`, `GdipSetLineWrapMode`, `GdipSetLineGammaCorrection`, `GdipCreatePathGradient`, `GdipGetPathGradientPointCount`, `GdipSetPathGradientCenterColor`, `GdipSetPathGradientCenterPoint`, `GdipSetPathGradientSurroundColorsWithCount`, `GdipSetPathGradientBlend`, `GdipSetPathGradientLinearBlend`, `GdipSetPathGradientPresetBlend`, `GdipSetPathGradientSigmaBlend`, `GdipSetPathGradientFocusScales`, `GdipSetPathGradientGammaCorrection`
-- [ ] **Pens & Line Caps (15):** `GdipCreatePen2`, `GdipClonePen`, `GdipSetPenWidth`, `GdipSetPenMode`, `GdipSetPenLineJoin`, `GdipSetPenMiterLimit`, `GdipSetPenStartCap`, `GdipSetPenEndCap`, `GdipSetPenDashStyle`, `GdipSetPenDashOffset`, `GdipSetPenDashArray`, `GdipSetPenDashCap197819`, `GdipSetPenCompoundArray`, `GdipCreateAdjustableArrowCap`, `GdipSetAdjustableArrowCapMiddleInset`, `GdipSetPenCustomStartCap`, `GdipSetPenCustomEndCap`, `GdipDeleteCustomLineCap`
-- [ ] **Regions & Containers (8):** `GdipCreateRegionRectI`, `GdipCombineRegionRectI`, `GdipGetRegionBounds`, `GdipGetRegionScansCount`, `GdipGetRegionScans`, `GdipSetClipRegion`, `GdipBeginContainer2`, `GdipEndContainer`
-- [ ] **Text & Fonts (11):** `GdipNewInstalledFontCollection`, `GdipPrivateAddFontFile`, `GdipPrivateAddMemoryFont`, `GdipGetFontCollectionFamilyCount`, `GdipGetFontCollectionFamilyList`, `GdipCloneFontFamily`, `GdipGetFamilyName`, `GdipCloneStringFormat`, `GdipStringFormatGetGenericDefault`, `GdipSetStringFormatMeasurableCharacterRanges`, `GdipSetTextRenderingHint`, `GdipDrawString`, `GdipMeasureString`, `GdipMeasureCharacterRanges`
-- [ ] **Images & Codecs (15):** `GdipCloneImage`, `GdipBitmapGetPixel`, `GdipGetImageBounds`, `GdipGetImageType`, `GdipGetImageFlags`, `GdipGetImagePixelFormat`, `GdipGetImageHorizontalResolution`, `GdipGetImageVerticalResolution`, `GdipImageRotateFlip`, `GdipDrawImageRect`, `GdipDrawImagePointsRect`, `GdipLoadImageFromStream`, `GdipLoadImageFromStreamICM`, `GdipSaveImageToFile`, `GdipGetImageEncodersSize`, `GdipGetImageEncoders`, `GdipRecordMetafileStream`
+- [x] **Matrix & World Transform (14):** `GdipCreateMatrix3`, `GdipGetMatrixElements`, `GdipSetMatrixElements`, `GdipMultiplyMatrix`, `GdipTranslateMatrix`, `GdipScaleMatrix`, `GdipRotateMatrix`, `GdipShearMatrix`, `GdipInvertMatrix`, `GdipIsMatrixInvertible`, `GdipIsMatrixIdentity`, `GdipIsMatrixEqual`, `GdipTransformMatrixPoints`, `GdipMultiplyWorldTransform`, `GdipResetWorldTransform`
+- [x] **GraphicsPath & Draw/Fill (22):** `GdipStartPathFigure`, `GdipClosePathFigure`, `GdipAddPathLine`, `GdipAddPathLine2`, `GdipAddPathArc`, `GdipAddPathBezier`, `GdipAddPathBeziers`, `GdipAddPathCurve`, `GdipAddPathCurve2`, `GdipAddPathCurve3`, `GdipAddPathClosedCurve`, `GdipAddPathClosedCurve2`, `GdipAddPathEllipse`, `GdipAddPathPie`, `GdipAddPathPolygon`, `GdipAddPathRectangle`, `GdipAddPathRectangles`, `GdipAddPathPath`, `GdipAddPathString`, `GdipGetPathWorldBounds`, `GdipDrawPath`, `GdipFillPath`
+- [x] **Brushes & Gradients (21):** `GdipCloneBrush`, `GdipCreateHatchBrush`, `GdipCreateTexture`, `GdipCreateTexture2`, `GdipCreateLineBrush`, `GdipCreateLineBrushFromRect`, `GdipCreateLineBrushFromRectWithAngle`, `GdipSetLineBlend`, `GdipSetLineLinearBlend`, `GdipSetLinePresetBlend`, `GdipSetLineSigmaBlend`, `GdipSetLineWrapMode`, `GdipSetLineGammaCorrection`, `GdipCreatePathGradient`, `GdipGetPathGradientPointCount`, `GdipSetPathGradientCenterColor`, `GdipSetPathGradientCenterPoint`, `GdipSetPathGradientSurroundColorsWithCount`, `GdipSetPathGradientBlend`, `GdipSetPathGradientLinearBlend`, `GdipSetPathGradientPresetBlend`, `GdipSetPathGradientSigmaBlend`, `GdipSetPathGradientFocusScales`, `GdipSetPathGradientGammaCorrection`
+- [x] **Pens & Line Caps (15):** `GdipCreatePen2`, `GdipClonePen`, `GdipSetPenWidth`, `GdipSetPenMode`, `GdipSetPenLineJoin`, `GdipSetPenMiterLimit`, `GdipSetPenStartCap`, `GdipSetPenEndCap`, `GdipSetPenDashStyle`, `GdipSetPenDashOffset`, `GdipSetPenDashArray`, `GdipSetPenDashCap197819`, `GdipSetPenCompoundArray`, `GdipCreateAdjustableArrowCap`, `GdipSetAdjustableArrowCapMiddleInset`, `GdipSetPenCustomStartCap`, `GdipSetPenCustomEndCap`, `GdipDeleteCustomLineCap`
+- [x] **Regions & Containers (8):** `GdipCreateRegionRectI`, `GdipCombineRegionRectI`, `GdipGetRegionBounds`, `GdipGetRegionScansCount`, `GdipGetRegionScans`, `GdipSetClipRegion`, `GdipBeginContainer2`, `GdipEndContainer`
+- [x] **Text & Fonts (11):** `GdipNewInstalledFontCollection`, `GdipPrivateAddFontFile`, `GdipPrivateAddMemoryFont`, `GdipGetFontCollectionFamilyCount`, `GdipGetFontCollectionFamilyList`, `GdipCloneFontFamily`, `GdipGetFamilyName`, `GdipCloneStringFormat`, `GdipStringFormatGetGenericDefault`, `GdipSetStringFormatMeasurableCharacterRanges`, `GdipSetTextRenderingHint`, `GdipDrawString`, `GdipMeasureString`, `GdipMeasureCharacterRanges`
+- [x] **Images & Codecs (15):** `GdipCloneImage`, `GdipBitmapGetPixel`, `GdipGetImageBounds`, `GdipGetImageType`, `GdipGetImageFlags`, `GdipGetImagePixelFormat`, `GdipGetImageHorizontalResolution`, `GdipGetImageVerticalResolution`, `GdipImageRotateFlip`, `GdipDrawImageRect`, `GdipDrawImagePointsRect`, `GdipLoadImageFromStream`, `GdipLoadImageFromStreamICM`, `GdipSaveImageToFile`, `GdipGetImageEncodersSize`, `GdipGetImageEncoders`, `GdipRecordMetafileStream`
 
 ---
 
 ## Phase F — PE32 Media Foundation (`mf.dll`, `mfplat.dll`, `propsys.dll`, 16 functions)
 
-- [ ] `mfplat.dll` (10): `MFStartup`, `MFShutdown`, `MFCreateAttributes`, `MFCreateAsyncResult`, `MFCreateSourceResolver`, `MFAllocateWorkQueue`, `MFUnlockWorkQueue`, `MFPutWorkItem`, `MFInvokeCallback`, `MFFrameRateToAverageTimePerFrame` (32-bit COM proxies backed by FFmpeg + worker thread pool)
-- [ ] `mf.dll` (5): `MFCreateMediaSession`, `MFCreateTopology`, `MFCreateTopologyNode`, `MFCreateAudioRendererActivate`, `MFCreateVideoRendererActivate`
-- [ ] `propsys.dll` (1): `PropVariantToDouble`
+- [x] `mfplat.dll` (10): `MFStartup`, `MFShutdown`, `MFCreateAttributes`, `MFCreateAsyncResult`, `MFCreateSourceResolver`, `MFAllocateWorkQueue`, `MFUnlockWorkQueue`, `MFPutWorkItem`, `MFInvokeCallback`, `MFFrameRateToAverageTimePerFrame` (32-bit COM proxies backed by FFmpeg + worker thread pool)
+- [x] `mf.dll` (5): `MFCreateMediaSession`, `MFCreateTopology`, `MFCreateTopologyNode`, `MFCreateAudioRendererActivate`, `MFCreateVideoRendererActivate`
+- [x] `propsys.dll` (1): `PropVariantToDouble`

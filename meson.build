@@ -114,6 +114,7 @@ urn_core_sources = files(
   'src/video/mf_attrs.cpp',
   'src/video/mf_reader.cpp',
   'src/video/dshow_ffmpeg.cpp',
+  'src/video/wow32_mf.cpp',
   'src/gpu/dxvk_bridge.cpp',
   'src/gpu/dxvk_capture.cpp',
   'src/gpu/dxvk_vtables_gen.cpp',
