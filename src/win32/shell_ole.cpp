@@ -165,6 +165,21 @@ URN_MS_ABI LONG shell_SHGetFolderPathW(HANDLE /*hwnd*/, int32_t csidl, HANDLE /*
 bool open_shell_target(const std::string& target, const std::string& params) {
   std::string raw = target;
   std::string low = utf::ascii_lower(raw);
+  // Unity's Application.OpenURL on Windows invokes:
+  //   rundll32.exe url.dll,FileProtocolHandler <url>
+  if ((low == "rundll32" || low == "rundll32.exe") && !params.empty()) {
+    std::string p = params;
+    std::string plow = utf::ascii_lower(p);
+    auto pos = plow.find("fileprotocolhandler");
+    if (pos != std::string::npos) {
+      p = p.substr(pos + std::strlen("fileprotocolhandler"));
+      while (!p.empty() && (p.front() == ' ' || p.front() == '\t')) p.erase(p.begin());
+    }
+    raw = p;
+    while (!raw.empty() && (raw.front() == '"' || raw.front() == ' ')) raw.erase(raw.begin());
+    while (!raw.empty() && (raw.back() == '"' || raw.back() == ' ')) raw.pop_back();
+    low = utf::ascii_lower(raw);
+  }
   // Unity / games sometimes invoke `explorer.exe <path>` to open a save/mods folder
   if ((low == "explorer" || low == "explorer.exe") && !params.empty()) {
     raw = params;

@@ -529,6 +529,15 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
   return 1;
 }
 
+URN_MS_ABI BOOL u32_GetMessageW(MSG* msg, HANDLE hwnd, DWORD msg_min, DWORD msg_max) {
+  for (;;) {
+    if (u32_PeekMessageW(msg, hwnd, msg_min, msg_max, 1 /*PM_REMOVE*/)) {
+      return (msg && msg->message == 0x0012 /*WM_QUIT*/) ? 0 : 1;
+    }
+    SDL_WaitEventTimeout(nullptr, 16);
+  }
+}
+
 URN_MS_ABI BOOL u32_TranslateMessage(const MSG*) { return 1; }
 URN_MS_ABI int64_t u32_DispatchMessageW(const MSG* msg) {
   if (!msg) return 0;
@@ -780,6 +789,8 @@ void register_user32_apis(Runtime& rt) {
   reg("EnumDisplaySettingsA",    reinterpret_cast<void*>(&u32_EnumDisplaySettingsA));
   reg("PeekMessageW",            reinterpret_cast<void*>(&u32_PeekMessageW));
   reg("PeekMessageA",            reinterpret_cast<void*>(&u32_PeekMessageW));
+  reg("GetMessageW",             reinterpret_cast<void*>(&u32_GetMessageW));
+  reg("GetMessageA",             reinterpret_cast<void*>(&u32_GetMessageW));
   reg("TranslateMessage",        reinterpret_cast<void*>(&u32_TranslateMessage));
   reg("DispatchMessageW",        reinterpret_cast<void*>(&u32_DispatchMessageW));
   reg("DispatchMessageA",        reinterpret_cast<void*>(&u32_DispatchMessageW));
