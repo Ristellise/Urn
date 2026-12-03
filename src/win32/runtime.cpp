@@ -619,6 +619,7 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
   if (auto it = modules_by_name_.find(key); it != modules_by_name_.end()) {
     pe::LoadedModule* existing = it->second;
     if (run_dll_main && !existing->dll_main_called) {
+      lock.unlock();
       initialize_module_tls_and_entry(existing);
     }
     return existing;
@@ -674,8 +675,12 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
         (is_32bit_process_ && has_wow32_dll(key))) {
       return ensure_synthetic_dll(key);
     }
-    URN_INFO("loader", "LoadLibrary('%.*s') -> not found (returning NULL)",
-             static_cast<int>(name_or_path.size()), name_or_path.data());
+    static std::unordered_map<std::string, bool> s_logged_missing_dlls;
+    if (!s_logged_missing_dlls[key]) {
+      s_logged_missing_dlls[key] = true;
+      URN_INFO("loader", "LoadLibrary('%.*s') -> not found (returning NULL)",
+               static_cast<int>(name_or_path.size()), name_or_path.data());
+    }
     cpu::set_last_error(126); // ERROR_MOD_NOT_FOUND
     return nullptr;
   }
@@ -745,6 +750,9 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
   }
 
   if (run_dll_main) {
+    // Release loader mutex BEFORE executing guest DllMain / TLS callbacks so threads
+    // spawned inside DllMain never deadlock on Runtime::mtx_ (e.g. init_thread_static_tls).
+    lock.unlock();
     for (auto* dep : deps) {
       if (dep && !dep->dll_main_called) {
         initialize_module_tls_and_entry(dep);

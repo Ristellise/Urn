@@ -134,20 +134,20 @@ thread_local Thread32Launch* t_cur_thread32 = nullptr;
 void* thread32_trampoline(void* raw) {
   auto* t = static_cast<Thread32Launch*>(raw);
   t_cur_thread32 = t;
-  auto* teb64 = cpu::init_current_thread_teb();
-  auto* teb32 = cpu::init_current_thread_teb32();
-  Runtime::instance().init_thread_static_tls(teb64);
   {
     std::lock_guard<std::mutex> lock(t->mtx);
-    t->tid = teb32->ClientIdUniqueThread;
+    t->tid = static_cast<uint32_t>(gettid());
     t->tid_ready = true;
   }
   t->cv.notify_all();
 
+  auto* teb64 = cpu::init_current_thread_teb();
+  (void)cpu::init_current_thread_teb32();
   {
     std::unique_lock<std::mutex> lock(t->mtx);
     t->cv.wait(lock, [&]() { return !t->suspended; });
   }
+  Runtime::instance().init_thread_static_tls(teb64);
   cpu::call_guest32(t->start32, &t->param32, 1);
   {
     std::lock_guard<std::mutex> lock(t->mtx);

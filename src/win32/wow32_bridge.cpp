@@ -785,18 +785,24 @@ void* resolve_wow32_import(std::string_view dll_lower,
   std::string sym = by_ordinal ? ("ord_" + std::to_string(ordinal)) : std::string(func_name);
   std::string key = make_key(ndll, sym);
 
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
-  if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
-    return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it->second].stub_addr));
-  }
-
   Reg32Spec spec{};
   bool has_spec = false;
-  if (auto sit = g_specs.find(key); sit != g_specs.end()) {
-    spec = sit->second;
-    has_spec = true;
+  {
+    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
+      return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it->second].stub_addr));
+    }
+    if (auto sit = g_specs.find(key); sit != g_specs.end()) {
+      spec = sit->second;
+      has_spec = true;
+    }
   }
 
+  if (!has_spec && !allow_stub) {
+    return nullptr;
+  }
+
+  // Resolve host64 symbol OUTSIDE g_w32_mtx to preserve strict lock order (Runtime::mtx_ -> g_w32_mtx).
   void* host64 = nullptr;
   if (has_spec && !spec.custom_fn) {
     auto* smod = Runtime::instance().find_loaded_module(ndll);
@@ -805,8 +811,9 @@ void* resolve_wow32_import(std::string_view dll_lower,
     }
   }
 
-  if (!has_spec && !allow_stub) {
-    return nullptr;
+  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it->second].stub_addr));
   }
 
   uint32_t id = static_cast<uint32_t>(g_thunks.size());

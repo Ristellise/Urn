@@ -568,6 +568,97 @@ uint32_t w32_lstrcmpiW(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(static_cast<int32_t>(lo(*s1)) - static_cast<int32_t>(lo(*s2)));
 }
 
+uint32_t w32_lstrlenA(const uint32_t* a, cpu::Guest32Regs*) {
+  return a[0] ? static_cast<uint32_t>(std::strlen(static_cast<const char*>(p32(a[0])))) : 0;
+}
+uint32_t w32_lstrcpyA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  std::strcpy(static_cast<char*>(p32(a[0])), static_cast<const char*>(p32(a[1])));
+  return a[0];
+}
+uint32_t w32_lstrcpynA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || static_cast<int32_t>(a[2]) <= 0) return 0;
+  int32_t n = static_cast<int32_t>(a[2]);
+  auto* dst = static_cast<char*>(p32(a[0]));
+  auto* src = static_cast<const char*>(p32(a[1]));
+  int32_t i = 0;
+  for (; i < n - 1 && src[i]; ++i) dst[i] = src[i];
+  dst[i] = '\0';
+  return a[0];
+}
+uint32_t w32_lstrcatA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  std::strcat(static_cast<char*>(p32(a[0])), static_cast<const char*>(p32(a[1])));
+  return a[0];
+}
+uint32_t w32_lstrcmpA(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* s1 = static_cast<const char*>(p32(a[0]));
+  auto* s2 = static_cast<const char*>(p32(a[1]));
+  if (!s1 || !s2) return (s1 == s2) ? 0 : (s1 ? 1 : -1);
+  return static_cast<uint32_t>(std::strcmp(s1, s2));
+}
+uint32_t w32_lstrcmpiA(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* s1 = static_cast<const char*>(p32(a[0]));
+  auto* s2 = static_cast<const char*>(p32(a[1]));
+  if (!s1 || !s2) return (s1 == s2) ? 0 : (s1 ? 1 : -1);
+  return static_cast<uint32_t>(strcasecmp(s1, s2));
+}
+
+struct UNICODE_STRING32 { uint16_t Length, MaximumLength; uint32_t Buffer; };
+struct OBJECT_ATTRIBUTES32 {
+  uint32_t Length, RootDirectory, ObjectName, Attributes, SecurityDescriptor, SecurityQualityOfService;
+};
+struct IO_STATUS_BLOCK32 { uint32_t Status; uint32_t Information; };
+
+uint32_t w32_NtCreateFile(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* oa = static_cast<const OBJECT_ATTRIBUTES32*>(p32(a[2]));
+  if (!a[0] || !oa || !oa->ObjectName) return 0xC000000Du;
+  auto* us = static_cast<const UNICODE_STRING32*>(p32(oa->ObjectName));
+  if (!us || !us->Buffer) return 0xC000000Du;
+  std::u16string path(static_cast<const char16_t*>(p32(us->Buffer)), us->Length / 2);
+  if (path.starts_with(u"\\??\\")) path.erase(0, 4);
+  else if (path.starts_with(u"\\Device\\")) return 0xC0000034u;
+  static const DWORD kDispMap[6] = {2, 3, 1, 4, 5, 2};
+  DWORD disp = (a[7] < 6) ? kDispMap[a[7]] : 3u;
+  using Fn = HANDLE (URN_MS_ABI*)(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "CreateFileW"));
+  HANDLE h = fn ? fn(path.c_str(), a[1], a[6], nullptr, disp, a[5], nullptr) : kInvalidHandle;
+  if (h == kInvalidHandle) return 0xC0000034u;
+  *static_cast<uint32_t*>(p32(a[0])) = wrap_h32(h);
+  if (a[3]) *static_cast<IO_STATUS_BLOCK32*>(p32(a[3])) = IO_STATUS_BLOCK32{0, 1};
+  return 0;
+}
+
+uint32_t w32_NtOpenFile(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t cf[11] = {a[0], a[1], a[2], a[3], 0, 0x80, a[4], 1, a[5], 0, 0};
+  return w32_NtCreateFile(cf, nullptr);
+}
+
+uint32_t w32_NtReadFile(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI*)(HANDLE, void*, DWORD, DWORD*, void*);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "ReadFile"));
+  DWORD rd = 0;
+  BOOL ok = fn ? fn(unwrap_h32(a[0]), p32(a[5]), a[6], &rd, nullptr) : 0;
+  if (a[4]) *static_cast<IO_STATUS_BLOCK32*>(p32(a[4])) = IO_STATUS_BLOCK32{ok ? 0u : 0xC0000011u, rd};
+  return ok ? 0u : 0xC0000011u;
+}
+
+uint32_t w32_NtClose(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI*)(HANDLE);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "CloseHandle"));
+  return (fn && fn(unwrap_h32(a[0]))) ? 0u : 0xC0000008u;
+}
+
+uint32_t w32_NtQueryInformationFile(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<IO_STATUS_BLOCK32*>(p32(a[1])) = IO_STATUS_BLOCK32{0, 0};
+  return 0;
+}
+
+uint32_t w32_NtSetInformationFile(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<IO_STATUS_BLOCK32*>(p32(a[1])) = IO_STATUS_BLOCK32{0, 0};
+  return 0;
+}
+
 } // namespace
 
 void register_wow32_k32_sweep() {
@@ -646,9 +737,23 @@ void register_wow32_k32_sweep() {
   reg32_custom("kernel32.dll", "WriteConsoleA",                 5, w32_WriteConsoleA);
   reg32_custom("kernel32.dll", "SetConsoleTitleW",              1, w32_SetConsoleTitleW);
   reg32_custom("kernel32.dll", "GenerateConsoleCtrlEvent",      2, w32_GenerateConsoleCtrlEvent);
+  reg32_custom("kernel32.dll", "lstrlenA",                      1, w32_lstrlenA);
+  reg32_custom("kernel32.dll", "lstrcpyA",                      2, w32_lstrcpyA);
+  reg32_custom("kernel32.dll", "lstrcpynA",                     3, w32_lstrcpynA);
+  reg32_custom("kernel32.dll", "lstrcatA",                      2, w32_lstrcatA);
+  reg32_custom("kernel32.dll", "lstrcmpA",                      2, w32_lstrcmpA);
+  reg32_custom("kernel32.dll", "lstrcmpiA",                     2, w32_lstrcmpiA);
   reg32_custom("kernel32.dll", "lstrlenW",                      1, w32_lstrlenW);
   reg32_custom("kernel32.dll", "lstrcmpW",                      2, w32_lstrcmpW);
   reg32_custom("kernel32.dll", "lstrcmpiW",                     2, w32_lstrcmpiW);
+  reg32_custom("ntdll.dll",    "NtCreateFile",                 11, w32_NtCreateFile);
+  reg32_custom("ntdll.dll",    "ZwCreateFile",                 11, w32_NtCreateFile);
+  reg32_custom("ntdll.dll",    "NtOpenFile",                    6, w32_NtOpenFile);
+  reg32_custom("ntdll.dll",    "ZwOpenFile",                    6, w32_NtOpenFile);
+  reg32_custom("ntdll.dll",    "NtReadFile",                    9, w32_NtReadFile);
+  reg32_custom("ntdll.dll",    "NtClose",                       1, w32_NtClose);
+  reg32_custom("ntdll.dll",    "NtQueryInformationFile",        5, w32_NtQueryInformationFile);
+  reg32_custom("ntdll.dll",    "NtSetInformationFile",          5, w32_NtSetInformationFile);
 }
 
 } // namespace urn::win32
