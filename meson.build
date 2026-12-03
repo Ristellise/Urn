@@ -23,6 +23,21 @@ elif host_cpu == 'aarch64'
   add_project_arguments('-DURN_HOST_ARM64=1', language : ['c', 'cpp'])
 endif
 
+cpu_backend_opt = get_option('cpu_backend')
+use_fex_backend = (cpu_backend_opt == 'fex') or (cpu_backend_opt == 'auto' and host_cpu == 'aarch64')
+fex_deps = []
+fex_inc = []
+if use_fex_backend
+  add_project_arguments('-DURN_WITH_FEX=1', '-DURN_FORCE_FEX_BACKEND=1', language : ['c', 'cpp'])
+  fex_inc = include_directories('third_party/FEX/FEXCore/include', 'third_party/FEX/External/fmt/include')
+  fex_lib_dir = join_paths(meson.project_source_root(), get_option('fex_prefix'), 'lib')
+  fex_deps += [
+    cpp.find_library('FEXCore', dirs : [fex_lib_dir], required : true),
+    cpp.find_library('Common',  dirs : [fex_lib_dir], required : false),
+    cpp.find_library('fmt',     dirs : [fex_lib_dir], required : false),
+  ]
+endif
+
 threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
@@ -63,6 +78,8 @@ urn_core_sources = files(
   'src/pe/pe_image.cpp',
   'src/pe/pe_loader.cpp',
   'src/scanner/game_scanner.cpp',
+  'src/cpu/native_x86_64_backend.cpp',
+  'src/cpu/fex_arm64_backend.cpp',
   'src/cpu/win32_ctx.cpp',
   'src/cpu/win32_thunk.cpp',
   'src/cpu/win32_seh.cpp',
@@ -126,14 +143,14 @@ urn_core_sources = files(
 
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
-  include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps,
+  include_directories : [urn_inc, fex_inc],
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
-  include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps,
+  include_directories : [urn_inc, fex_inc],
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps,
 )
 
 if get_option('build_tools')

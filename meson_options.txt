@@ -2,3 +2,7 @@ option('use_system_sdl3', type : 'boolean', value : true,
        description : 'Use system SDL3 via pkg-config on Linux dev builds when available')
 option('build_tools', type : 'boolean', value : true,
        description : 'Build CLI tools (urn-inspect, urn-run)')
+option('cpu_backend', type : 'combo', choices : ['auto', 'native', 'fex'], value : 'auto',
+       description : 'CPU execution backend: native (Linux x86_64) or fex (ARM64 / Android via FEXCore)')
+option('fex_prefix', type : 'string', value : 'out/fex-arm64',
+       description : 'Prefix containing prebuilt FEXCore headers/libs for -Dcpu_backend=fex')

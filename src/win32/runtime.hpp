@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "pe/pe_loader.hpp"
 #include "vfs/vfs.hpp"
@@ -60,6 +61,21 @@ public:
 
   // Registers a host C++ `ms_abi` Win32 API implementation for `<dll_lower>!<func_name>`.
   void register_api(std::string_view dll_name, std::string_view func_name, void* fn_ptr);
+  void register_api_marshaled(std::string_view dll_name,
+                              std::string_view func_name,
+                              void* fn_ptr,
+                              cpu::Win64MarshalFn marshaler);
+
+  // Typed overload: automatically generates a zero-libffi Win64->ARM64 marshaler at compile time!
+  template <typename Ret, typename... Args>
+  void register_api(std::string_view dll_name,
+                    std::string_view func_name,
+                    Ret (URN_MS_ABI *fn)(Args...)) {
+    using FnPtr = Ret (URN_MS_ABI *)(Args...);
+    register_api_marshaled(dll_name, func_name,
+                           reinterpret_cast<void*>(fn),
+                           &cpu::win64_marshal_trampoline<FnPtr, Ret, Args...>);
+  }
 
   // Registers a safe non-fatal stub policy for harmless telemetry/desktop-only APIs.
   void register_soft_stub(std::string_view dll_name,

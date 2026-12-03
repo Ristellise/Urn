@@ -134,5 +134,5 @@ inline size_t w16len(LPCWSTR s) {
 } // namespace urn::win32
 
 #define URN_REG_K32(rt, name, fn) do { \
-  (rt).register_api("kernel32.dll", name, reinterpret_cast<void*>(&(fn))); \
+  (rt).register_api("kernel32.dll", name, &(fn)); \
 } while (0)

@@ -205,6 +205,16 @@ void Runtime::register_api(std::string_view dll_name, std::string_view func_name
   api_table_[key][std::string(func_name)] = fn_ptr;
 }
 
+void Runtime::register_api_marshaled(std::string_view dll_name,
+                                     std::string_view func_name,
+                                     void* fn_ptr,
+                                     cpu::Win64MarshalFn marshaler) {
+  void* guest_callable = cpu::backend().alloc_host64_thunk(fn_ptr, marshaler);
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  api_table_[key][std::string(func_name)] = guest_callable ? guest_callable : fn_ptr;
+}
+
 void Runtime::register_soft_stub(std::string_view dll_name,
                                  std::string_view func_name,
                                  StubBehavior behavior) {

@@ -250,7 +250,9 @@ uint32_t w32_VirtualProtect(const uint32_t* a, cpu::Guest32Regs*) {
   // Honor 32-bit Windows x86 OptIn DEP: keep readable pages executable so code-patching
   // DLLs that round-trip PAGE_READWRITE / PAGE_READONLY never lose PROT_EXEC.
   if (p & PROT_READ) p |= PROT_EXEC;
-  return mprotect(reinterpret_cast<void*>(lo), len, p) == 0 ? 1u : 0u;
+  int rc = mprotect(reinterpret_cast<void*>(lo), len, p);
+  if (rc == 0) cpu::backend().flush_code_range(lo, len);
+  return rc == 0 ? 1u : 0u;
 }
 
 uint32_t w32_GetCommandLineA(const uint32_t*, cpu::Guest32Regs*) {
@@ -817,7 +819,7 @@ void* resolve_wow32_import(std::string_view dll_lower,
   }
 
   uint32_t id = static_cast<uint32_t>(g_thunks.size());
-  uint32_t stub32 = cpu::alloc_win32_thunk_trampoline(id);
+  uint32_t stub32 = cpu::backend().alloc_host32_thunk(id);
 
   Thunk32Entry ent;
   ent.dll_name   = ndll;

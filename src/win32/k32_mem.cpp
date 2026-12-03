@@ -198,7 +198,9 @@ URN_MS_ABI BOOL k32_VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewP
   size_t len = ((reinterpret_cast<uintptr_t>(lpAddress) - start) + dwSize + page_sz - 1) & ~(page_sz - 1);
   if (len == 0) len = page_sz;
   if (lpflOldProtect) *lpflOldProtect = query_page_win_protect(start);
-  return mprotect(reinterpret_cast<void*>(start), len, win_prot_to_posix(flNewProtect)) == 0 ? 1 : 0;
+  int rc = mprotect(reinterpret_cast<void*>(start), len, win_prot_to_posix(flNewProtect));
+  if (rc == 0) cpu::backend().flush_code_range(start, len);
+  return rc == 0 ? 1 : 0;
 }
 
 URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* lpBuffer, SIZE_T dwLength) {
