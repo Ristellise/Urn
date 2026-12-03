@@ -3,6 +3,7 @@
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include <SDL3/SDL.h>
 #include <cstdlib>
 #include <cstring>
 #include <sys/random.h>
@@ -161,12 +162,91 @@ URN_MS_ABI LONG shell_SHGetFolderPathW(HANDLE /*hwnd*/, int32_t csidl, HANDLE /*
   return 0;
 }
 
+bool open_shell_target(const std::string& target, const std::string& params) {
+  std::string raw = target;
+  std::string low = utf::ascii_lower(raw);
+  // Unity / games sometimes invoke `explorer.exe <path>` to open a save/mods folder
+  if ((low == "explorer" || low == "explorer.exe") && !params.empty()) {
+    raw = params;
+    while (!raw.empty() && (raw.front() == '"' || raw.front() == ' ')) raw.erase(raw.begin());
+    while (!raw.empty() && (raw.back() == '"' || raw.back() == ' ')) raw.pop_back();
+    low = utf::ascii_lower(raw);
+  }
+  if (raw.empty()) return false;
+
+  std::string url = raw;
+  if (!low.starts_with("http://") && !low.starts_with("https://") &&
+      !low.starts_with("mailto:") && !low.starts_with("file://")) {
+    auto host_p = Runtime::instance().vfs.to_host_path(raw);
+    if (!host_p.empty()) {
+      url = "file://" + host_p.string();
+    }
+  }
+
+  URN_INFO("shell32", "ShellExecute -> SDL_OpenURL('%s')", url.c_str());
+  bool ok = SDL_OpenURL(url.c_str());
+  if (!ok) {
+    URN_WARN("shell32", "SDL_OpenURL('%s') failed: %s", url.c_str(), SDL_GetError());
+  }
+  return ok;
+}
+
+URN_MS_ABI HANDLE shell_ShellExecuteW(HANDLE /*hwnd*/, LPCWSTR lpOperation, LPCWSTR lpFile,
+                                      LPCWSTR lpParameters, LPCWSTR /*lpDirectory*/, int32_t /*nShowCmd*/) {
+  std::string op = lpOperation ? utf::utf16_to_utf8(std::u16string_view(lpOperation, w16len(lpOperation))) : "open";
+  std::string file = lpFile ? utf::utf16_to_utf8(std::u16string_view(lpFile, w16len(lpFile))) : "";
+  std::string params = lpParameters ? utf::utf16_to_utf8(std::u16string_view(lpParameters, w16len(lpParameters))) : "";
+  std::string op_low = utf::ascii_lower(op);
+  if (!op_low.empty() && op_low != "open" && op_low != "explore") {
+    URN_WARN("shell32", "ShellExecuteW unsupported verb '%s' on '%s'", op.c_str(), file.c_str());
+    return reinterpret_cast<HANDLE>(31); // SE_ERR_NOASSOC
+  }
+  return open_shell_target(file, params)
+      ? reinterpret_cast<HANDLE>(33) // > 32 = success per Win32 ShellExecute spec
+      : reinterpret_cast<HANDLE>(2); // SE_ERR_FNF
+}
+
+URN_MS_ABI HANDLE shell_ShellExecuteA(HANDLE hwnd, LPCSTR lpOperation, LPCSTR lpFile,
+                                      LPCSTR lpParameters, LPCSTR lpDirectory, int32_t nShowCmd) {
+  std::u16string wop = lpOperation ? utf::utf8_to_utf16(lpOperation) : u"";
+  std::u16string wf  = lpFile ? utf::utf8_to_utf16(lpFile) : u"";
+  std::u16string wp  = lpParameters ? utf::utf8_to_utf16(lpParameters) : u"";
+  std::u16string wd  = lpDirectory ? utf::utf8_to_utf16(lpDirectory) : u"";
+  return shell_ShellExecuteW(hwnd, lpOperation ? wop.c_str() : nullptr,
+                             lpFile ? wf.c_str() : nullptr,
+                             lpParameters ? wp.c_str() : nullptr,
+                             lpDirectory ? wd.c_str() : nullptr, nShowCmd);
+}
+
+struct SHELLEXECUTEINFOW_MIN {
+  DWORD   cbSize;
+  ULONG   fMask;
+  HANDLE  hwnd;
+  LPCWSTR lpVerb;
+  LPCWSTR lpFile;
+  LPCWSTR lpParameters;
+  LPCWSTR lpDirectory;
+  int32_t nShow;
+  HANDLE  hInstApp;
+};
+
+URN_MS_ABI BOOL shell_ShellExecuteExW(SHELLEXECUTEINFOW_MIN* pExecInfo) {
+  if (!pExecInfo) return 0;
+  HANDLE h = shell_ShellExecuteW(pExecInfo->hwnd, pExecInfo->lpVerb, pExecInfo->lpFile,
+                                 pExecInfo->lpParameters, pExecInfo->lpDirectory, pExecInfo->nShow);
+  pExecInfo->hInstApp = h;
+  return reinterpret_cast<uintptr_t>(h) > 32 ? 1 : 0;
+}
+
 } // namespace
 
 void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   reinterpret_cast<void*>(&shell_CommandLineToArgvW));
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", reinterpret_cast<void*>(&shell_SHGetKnownFolderPath));
   rt.register_api("shell32.dll", "SHGetFolderPathW",     reinterpret_cast<void*>(&shell_SHGetFolderPathW));
+  rt.register_api("shell32.dll", "ShellExecuteW",        reinterpret_cast<void*>(&shell_ShellExecuteW));
+  rt.register_api("shell32.dll", "ShellExecuteA",        reinterpret_cast<void*>(&shell_ShellExecuteA));
+  rt.register_api("shell32.dll", "ShellExecuteExW",      reinterpret_cast<void*>(&shell_ShellExecuteExW));
 
   rt.register_api("ole32.dll",   "CoInitializeEx",       reinterpret_cast<void*>(&ole_CoInitializeEx));
   rt.register_api("ole32.dll",   "CoInitialize",         reinterpret_cast<void*>(&ole_CoInitialize));
