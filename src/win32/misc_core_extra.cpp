@@ -247,15 +247,15 @@ URN_MS_ABI BOOL dbg_MiniDumpWriteDump(HANDLE /*proc*/, DWORD /*pid*/, HANDLE hFi
 } // namespace
 
 void register_misc_core_extra(Runtime& rt) {
-  rt.register_api("advapi32.dll", "GetSidSubAuthority",       reinterpret_cast<void*>(&adv_GetSidSubAuthority));
-  rt.register_api("shlwapi.dll",  "PathCanonicalizeW",        reinterpret_cast<void*>(&shlw_PathCanonicalizeW));
-  rt.register_api("shlwapi.dll",  "SHDeleteKeyW",             reinterpret_cast<void*>(&shlw_SHDeleteKeyW));
-  rt.register_api("version.dll",  "GetFileVersionInfoSizeA",  reinterpret_cast<void*>(&ver_GetFileVersionInfoSizeA));
-  rt.register_api("version.dll",  "GetFileVersionInfoA",      reinterpret_cast<void*>(&ver_GetFileVersionInfoA));
-  rt.register_api("version.dll",  "VerQueryValueA",           reinterpret_cast<void*>(&ver_VerQueryValueA));
-  rt.register_api("dbghelp.dll",  "SymInitialize",            reinterpret_cast<void*>(&dbg_SymInitialize));
-  rt.register_api("dbghelp.dll",  "SymFromAddr",              reinterpret_cast<void*>(&dbg_SymFromAddr));
-  rt.register_api("dbghelp.dll",  "MiniDumpWriteDump",        reinterpret_cast<void*>(&dbg_MiniDumpWriteDump));
+  rt.register_api("advapi32.dll", "GetSidSubAuthority",       &adv_GetSidSubAuthority);
+  rt.register_api("shlwapi.dll",  "PathCanonicalizeW",        &shlw_PathCanonicalizeW);
+  rt.register_api("shlwapi.dll",  "SHDeleteKeyW",             &shlw_SHDeleteKeyW);
+  rt.register_api("version.dll",  "GetFileVersionInfoSizeA",  &ver_GetFileVersionInfoSizeA);
+  rt.register_api("version.dll",  "GetFileVersionInfoA",      &ver_GetFileVersionInfoA);
+  rt.register_api("version.dll",  "VerQueryValueA",           &ver_VerQueryValueA);
+  rt.register_api("dbghelp.dll",  "SymInitialize",            &dbg_SymInitialize);
+  rt.register_api("dbghelp.dll",  "SymFromAddr",              &dbg_SymFromAddr);
+  rt.register_api("dbghelp.dll",  "MiniDumpWriteDump",        &dbg_MiniDumpWriteDump);
 }
 
 } // namespace urn::win32

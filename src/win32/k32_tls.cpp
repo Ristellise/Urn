@@ -218,13 +218,13 @@ void register_k32_tls(Runtime& rt) {
   URN_REG_K32(rt, "InterlockedPopEntrySList",  k32_InterlockedPopEntrySList);
   URN_REG_K32(rt, "InterlockedFlushSList",     k32_InterlockedFlushSList);
   URN_REG_K32(rt, "QueryDepthSList",           k32_QueryDepthSList);
-  rt.register_api("ntdll.dll", "RtlEncodePointer",            reinterpret_cast<void*>(&k32_EncodePointer));
-  rt.register_api("ntdll.dll", "RtlDecodePointer",            reinterpret_cast<void*>(&k32_DecodePointer));
-  rt.register_api("ntdll.dll", "RtlInitializeSListHead",      reinterpret_cast<void*>(&k32_InitializeSListHead));
-  rt.register_api("ntdll.dll", "RtlInterlockedPushEntrySList",reinterpret_cast<void*>(&k32_InterlockedPushEntrySList));
-  rt.register_api("ntdll.dll", "RtlInterlockedPopEntrySList", reinterpret_cast<void*>(&k32_InterlockedPopEntrySList));
-  rt.register_api("ntdll.dll", "RtlInterlockedFlushSList",    reinterpret_cast<void*>(&k32_InterlockedFlushSList));
-  rt.register_api("ntdll.dll", "RtlQueryDepthSList",          reinterpret_cast<void*>(&k32_QueryDepthSList));
+  rt.register_api("ntdll.dll", "RtlEncodePointer",            &k32_EncodePointer);
+  rt.register_api("ntdll.dll", "RtlDecodePointer",            &k32_DecodePointer);
+  rt.register_api("ntdll.dll", "RtlInitializeSListHead",      &k32_InitializeSListHead);
+  rt.register_api("ntdll.dll", "RtlInterlockedPushEntrySList",&k32_InterlockedPushEntrySList);
+  rt.register_api("ntdll.dll", "RtlInterlockedPopEntrySList", &k32_InterlockedPopEntrySList);
+  rt.register_api("ntdll.dll", "RtlInterlockedFlushSList",    &k32_InterlockedFlushSList);
+  rt.register_api("ntdll.dll", "RtlQueryDepthSList",          &k32_QueryDepthSList);
 }
 
 } // namespace urn::win32

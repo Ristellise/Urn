@@ -1,3 +1,4 @@
+#include "cpu/exec_backend.hpp"
 #include "audio/wasapi_sdl.hpp"
 #include "common/log.hpp"
 
@@ -132,13 +133,27 @@ URN_MS_ABI LONG rc_ReleaseBuffer(WasapiRenderClient* self, DWORD num_frames, DWO
   return 0;
 }
 
-static const void* const kVtblRenderClient[] = {
+static const void* const* get_kVtblRenderClient() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&com_qi_self<WasapiRenderClient>),
   reinterpret_cast<const void*>(&com_addref<WasapiRenderClient>),
   reinterpret_cast<const void*>(&com_release<WasapiRenderClient>),
   reinterpret_cast<const void*>(&rc_GetBuffer),
   reinterpret_cast<const void*>(&rc_ReleaseBuffer),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiRenderClient>),
+    reinterpret_cast<const void*>(&com_addref<WasapiRenderClient>),
+    reinterpret_cast<const void*>(&com_release<WasapiRenderClient>),
+    ::urn::cpu::wrap_com64_slot(&rc_GetBuffer),
+    ::urn::cpu::wrap_com64_slot(&rc_ReleaseBuffer),
+  };
+  return k;
+#endif
+}
 
 // --- IAudioClient methods ---
 URN_MS_ABI LONG ac_Initialize(WasapiAudioClient* self, DWORD /*share*/, DWORD /*flags*/,
@@ -309,7 +324,7 @@ URN_MS_ABI LONG ac_GetService(WasapiAudioClient* self, const GUID* riid, void** 
   if (!ppv) return static_cast<LONG>(0x80004003u);
   if (riid && riid->Data1 == 0xF294ACFCu) { // IID_IAudioRenderClient
     if (!self->render_client) {
-      self->render_client = new WasapiRenderClient{kVtblRenderClient, self};
+      self->render_client = new WasapiRenderClient{get_kVtblRenderClient(), self};
     }
     self->render_client->refs.fetch_add(1);
     *ppv = self->render_client;
@@ -319,7 +334,9 @@ URN_MS_ABI LONG ac_GetService(WasapiAudioClient* self, const GUID* riid, void** 
   return static_cast<LONG>(0x80004002u); // E_NOINTERFACE
 }
 
-static const void* const kVtblAudioClient[] = {
+static const void* const* get_kVtblAudioClient() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&com_qi_self<WasapiAudioClient>),
   reinterpret_cast<const void*>(&com_addref<WasapiAudioClient>),
   reinterpret_cast<const void*>(&com_release<WasapiAudioClient>),
@@ -336,6 +353,28 @@ static const void* const kVtblAudioClient[] = {
   reinterpret_cast<const void*>(&ac_SetEventHandle),
   reinterpret_cast<const void*>(&ac_GetService),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiAudioClient>),
+    reinterpret_cast<const void*>(&com_addref<WasapiAudioClient>),
+    reinterpret_cast<const void*>(&com_release<WasapiAudioClient>),
+    ::urn::cpu::wrap_com64_slot(&ac_Initialize),
+    ::urn::cpu::wrap_com64_slot(&ac_GetBufferSize),
+    ::urn::cpu::wrap_com64_slot(&ac_GetStreamLatency),
+    ::urn::cpu::wrap_com64_slot(&ac_GetCurrentPadding),
+    ::urn::cpu::wrap_com64_slot(&ac_IsFormatSupported),
+    ::urn::cpu::wrap_com64_slot(&ac_GetMixFormat),
+    ::urn::cpu::wrap_com64_slot(&ac_GetDevicePeriod),
+    ::urn::cpu::wrap_com64_slot(&ac_Start),
+    ::urn::cpu::wrap_com64_slot(&ac_Stop),
+    ::urn::cpu::wrap_com64_slot(&ac_Reset),
+    ::urn::cpu::wrap_com64_slot(&ac_SetEventHandle),
+    ::urn::cpu::wrap_com64_slot(&ac_GetService),
+  };
+  return k;
+#endif
+}
 
 // --- IPropertyStore ---
 URN_MS_ABI LONG ps_GetCount(WasapiPropStore*, DWORD* c) { if (c) *c = 1; return 0; }
@@ -353,7 +392,9 @@ URN_MS_ABI LONG ps_GetValue(WasapiPropStore*, const void*, PROPVARIANT* pv) {
 URN_MS_ABI LONG ps_SetValue(WasapiPropStore*, const void*, const void*) { return 0; }
 URN_MS_ABI LONG ps_Commit(WasapiPropStore*) { return 0; }
 
-static const void* const kVtblPropStore[] = {
+static const void* const* get_kVtblPropStore() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&com_qi_self<WasapiPropStore>),
   reinterpret_cast<const void*>(&com_addref<WasapiPropStore>),
   reinterpret_cast<const void*>(&com_release<WasapiPropStore>),
@@ -363,13 +404,28 @@ static const void* const kVtblPropStore[] = {
   reinterpret_cast<const void*>(&ps_SetValue),
   reinterpret_cast<const void*>(&ps_Commit),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiPropStore>),
+    reinterpret_cast<const void*>(&com_addref<WasapiPropStore>),
+    reinterpret_cast<const void*>(&com_release<WasapiPropStore>),
+    ::urn::cpu::wrap_com64_slot(&ps_GetCount),
+    ::urn::cpu::wrap_com64_slot(&ps_GetAt),
+    ::urn::cpu::wrap_com64_slot(&ps_GetValue),
+    ::urn::cpu::wrap_com64_slot(&ps_SetValue),
+    ::urn::cpu::wrap_com64_slot(&ps_Commit),
+  };
+  return k;
+#endif
+}
 
 // --- IMMDevice ---
 URN_MS_ABI LONG dev_Activate(WasapiDevice*, const GUID* riid, DWORD, void*, void** ppv) {
   if (!ppv) return static_cast<LONG>(0x80004003u);
   if (riid && riid->Data1 == 0x1CB9AD4Cu) { // IID_IAudioClient
     auto* ac = new WasapiAudioClient{};
-    ac->vtbl = kVtblAudioClient;
+    ac->vtbl = get_kVtblAudioClient();
     *ppv = ac;
     return 0;
   }
@@ -378,7 +434,7 @@ URN_MS_ABI LONG dev_Activate(WasapiDevice*, const GUID* riid, DWORD, void*, void
 }
 
 URN_MS_ABI LONG dev_OpenPropertyStore(WasapiDevice*, DWORD, void** ppStore) {
-  if (ppStore) *ppStore = new WasapiPropStore{kVtblPropStore};
+  if (ppStore) *ppStore = new WasapiPropStore{get_kVtblPropStore()};
   return 0;
 }
 
@@ -396,7 +452,9 @@ URN_MS_ABI LONG dev_GetState(WasapiDevice*, DWORD* st) {
   return 0;
 }
 
-static const void* const kVtblDevice[] = {
+static const void* const* get_kVtblDevice() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&com_qi_self<WasapiDevice>),
   reinterpret_cast<const void*>(&com_addref<WasapiDevice>),
   reinterpret_cast<const void*>(&com_release<WasapiDevice>),
@@ -405,22 +463,50 @@ static const void* const kVtblDevice[] = {
   reinterpret_cast<const void*>(&dev_GetId),
   reinterpret_cast<const void*>(&dev_GetState),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiDevice>),
+    reinterpret_cast<const void*>(&com_addref<WasapiDevice>),
+    reinterpret_cast<const void*>(&com_release<WasapiDevice>),
+    ::urn::cpu::wrap_com64_slot(&dev_Activate),
+    ::urn::cpu::wrap_com64_slot(&dev_OpenPropertyStore),
+    ::urn::cpu::wrap_com64_slot(&dev_GetId),
+    ::urn::cpu::wrap_com64_slot(&dev_GetState),
+  };
+  return k;
+#endif
+}
 
 // --- IMMDeviceCollection ---
 URN_MS_ABI LONG col_GetCount(WasapiCollection*, DWORD* c) { if (c) *c = 1; return 0; }
 URN_MS_ABI LONG col_Item(WasapiCollection*, DWORD idx, void** ppDev) {
   if (!ppDev || idx != 0) return static_cast<LONG>(0x80070057u);
-  *ppDev = new WasapiDevice{kVtblDevice};
+  *ppDev = new WasapiDevice{get_kVtblDevice()};
   return 0;
 }
 
-static const void* const kVtblCollection[] = {
+static const void* const* get_kVtblCollection() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&com_qi_self<WasapiCollection>),
   reinterpret_cast<const void*>(&com_addref<WasapiCollection>),
   reinterpret_cast<const void*>(&com_release<WasapiCollection>),
   reinterpret_cast<const void*>(&col_GetCount),
   reinterpret_cast<const void*>(&col_Item),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiCollection>),
+    reinterpret_cast<const void*>(&com_addref<WasapiCollection>),
+    reinterpret_cast<const void*>(&com_release<WasapiCollection>),
+    ::urn::cpu::wrap_com64_slot(&col_GetCount),
+    ::urn::cpu::wrap_com64_slot(&col_Item),
+  };
+  return k;
+#endif
+}
 
 // --- IMMDeviceEnumerator ---
 URN_MS_ABI LONG enum_EnumAudioEndpoints(WasapiEnumerator*, DWORD data_flow, DWORD, void** ppCol) {
@@ -429,7 +515,7 @@ URN_MS_ABI LONG enum_EnumAudioEndpoints(WasapiEnumerator*, DWORD data_flow, DWOR
     *ppCol = nullptr;
     return static_cast<LONG>(0x80070490u); // E_NOTFOUND
   }
-  *ppCol = new WasapiCollection{kVtblCollection};
+  *ppCol = new WasapiCollection{get_kVtblCollection()};
   return 0;
 }
 
@@ -439,18 +525,20 @@ URN_MS_ABI LONG enum_GetDefaultAudioEndpoint(WasapiEnumerator*, DWORD data_flow,
     *ppDev = nullptr;
     return static_cast<LONG>(0x80070490u);
   }
-  *ppDev = new WasapiDevice{kVtblDevice};
+  *ppDev = new WasapiDevice{get_kVtblDevice()};
   return 0;
 }
 
 URN_MS_ABI LONG enum_GetDevice(WasapiEnumerator*, LPCWSTR, void** ppDev) {
-  if (ppDev) *ppDev = new WasapiDevice{kVtblDevice};
+  if (ppDev) *ppDev = new WasapiDevice{get_kVtblDevice()};
   return 0;
 }
 URN_MS_ABI LONG enum_RegisterNotify(WasapiEnumerator*, void*)   { return 0; }
 URN_MS_ABI LONG enum_UnregisterNotify(WasapiEnumerator*, void*) { return 0; }
 
-static const void* const kVtblEnumerator[] = {
+static const void* const* get_kVtblEnumerator() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&com_qi_self<WasapiEnumerator>),
   reinterpret_cast<const void*>(&com_addref<WasapiEnumerator>),
   reinterpret_cast<const void*>(&com_release<WasapiEnumerator>),
@@ -460,6 +548,21 @@ static const void* const kVtblEnumerator[] = {
   reinterpret_cast<const void*>(&enum_RegisterNotify),
   reinterpret_cast<const void*>(&enum_UnregisterNotify),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiEnumerator>),
+    reinterpret_cast<const void*>(&com_addref<WasapiEnumerator>),
+    reinterpret_cast<const void*>(&com_release<WasapiEnumerator>),
+    ::urn::cpu::wrap_com64_slot(&enum_EnumAudioEndpoints),
+    ::urn::cpu::wrap_com64_slot(&enum_GetDefaultAudioEndpoint),
+    ::urn::cpu::wrap_com64_slot(&enum_GetDevice),
+    ::urn::cpu::wrap_com64_slot(&enum_RegisterNotify),
+    ::urn::cpu::wrap_com64_slot(&enum_UnregisterNotify),
+  };
+  return k;
+#endif
+}
 
 } // namespace
 
@@ -468,7 +571,7 @@ bool try_create_wasapi_instance(const void* clsid_guid, const void* /*riid_guid*
   const auto* c = static_cast<const GUID*>(clsid_guid);
   // CLSID_MMDeviceEnumerator = {BCDE0395-E52F-467C-8E3D-C4579291692E}
   if (c->Data1 == 0xBCDE0395u && c->Data2 == 0xE52Fu && c->Data3 == 0x467Cu) {
-    *ppv = new WasapiEnumerator{kVtblEnumerator};
+    *ppv = new WasapiEnumerator{get_kVtblEnumerator()};
     return true;
   }
   return false;

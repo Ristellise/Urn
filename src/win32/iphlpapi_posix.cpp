@@ -197,9 +197,9 @@ URN_MS_ABI ULONG iphlp_GetAdaptersAddresses(ULONG family, ULONG /*flags*/, void*
 } // namespace
 
 void register_iphlpapi_apis(Runtime& rt) {
-  rt.register_api("iphlpapi.dll", "if_nametoindex",       reinterpret_cast<void*>(&iphlp_if_nametoindex));
-  rt.register_api("iphlpapi.dll", "if_indextoname",       reinterpret_cast<void*>(&iphlp_if_indextoname));
-  rt.register_api("iphlpapi.dll", "GetAdaptersAddresses", reinterpret_cast<void*>(&iphlp_GetAdaptersAddresses));
+  rt.register_api("iphlpapi.dll", "if_nametoindex",       &iphlp_if_nametoindex);
+  rt.register_api("iphlpapi.dll", "if_indextoname",       &iphlp_if_indextoname);
+  rt.register_api("iphlpapi.dll", "GetAdaptersAddresses", &iphlp_GetAdaptersAddresses);
 }
 
 } // namespace urn::win32

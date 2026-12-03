@@ -1231,7 +1231,7 @@ URN_MS_ABI void* guest64_Direct3DCreate9(UINT sdk) {
 } // namespace
 
 void register_dxvk_d3d9_apis(Runtime& rt) {
-  rt.register_api("d3d9.dll", "Direct3DCreate9", reinterpret_cast<void*>(&guest64_Direct3DCreate9));
+  rt.register_api("d3d9.dll", "Direct3DCreate9", &guest64_Direct3DCreate9);
 }
 
 void register_wow32_d3d9() {

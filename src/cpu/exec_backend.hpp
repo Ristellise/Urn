@@ -40,8 +40,11 @@ inline uint64_t load_win64_slot(const Win64CallFrame& f) {
 
 template <typename T, size_t Idx>
 inline T extract_win64_arg(const Win64CallFrame& f) {
-  static_assert(sizeof(T) <= 8, "Win64 direct marshaler expects <= 8-byte scalar/pointer/value args");
-  if constexpr (std::is_same_v<std::decay_t<T>, float>) {
+  if constexpr (sizeof(T) > 8) {
+    // In Microsoft x64 ABI, structs > 8 bytes passed by value arrive as a pointer in the slot!
+    uint64_t ptr = load_win64_slot<Idx, false>(f);
+    return *reinterpret_cast<const T*>(static_cast<uintptr_t>(ptr));
+  } else if constexpr (std::is_same_v<std::decay_t<T>, float>) {
     uint32_t b32 = static_cast<uint32_t>(load_win64_slot<Idx, true>(f));
     float v = 0.0f;
     std::memcpy(&v, &b32, sizeof(v));
@@ -146,5 +149,22 @@ public:
 
 // Returns the active CPU execution backend singleton (NativeX86_64Backend on x86_64, FexArm64Backend on arm64).
 ExecutionBackend& backend();
+
+// Convenience wrapper for manual 64-bit COM vtable slots:
+//  - On x86_64: zero-overhead direct pointer (already URN_MS_ABI).
+//  - On ARM64/FEX: allocates an 11-byte x86_64 guest->host thunk with compile-time marshaling!
+template <typename Ret, typename... Args>
+inline void* wrap_com64_slot(Ret (*fn)(Args...)) {
+  using FnPtr = Ret (*)(Args...);
+  return backend().alloc_host64_thunk(
+      reinterpret_cast<void*>(fn),
+      &win64_marshal_trampoline<FnPtr, Ret, Args...>);
+}
+#if defined(URN_HOST_X86_64)
+template <typename Ret, typename... Args>
+inline void* wrap_com64_slot(Ret (__attribute__((ms_abi)) *fn)(Args...)) {
+  return reinterpret_cast<void*>(fn);
+}
+#endif
 
 } // namespace urn::cpu

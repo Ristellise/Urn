@@ -653,8 +653,8 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "InitializeProcThreadAttributeList", k32_InitializeProcThreadAttributeList);
   URN_REG_K32(rt, "UpdateProcThreadAttribute",         k32_UpdateProcThreadAttribute);
   URN_REG_K32(rt, "DeleteProcThreadAttributeList",     k32_DeleteProcThreadAttributeList);
-  rt.register_api("ntdll.dll", "RtlPcToFileHeader",      reinterpret_cast<void*>(&k32_RtlPcToFileHeader));
-  rt.register_api("ntdll.dll", "RtlLookupFunctionEntry", reinterpret_cast<void*>(&k32_RtlLookupFunctionEntry));
+  rt.register_api("ntdll.dll", "RtlPcToFileHeader",      &k32_RtlPcToFileHeader);
+  rt.register_api("ntdll.dll", "RtlLookupFunctionEntry", &k32_RtlLookupFunctionEntry);
 }
 
 } // namespace urn::win32

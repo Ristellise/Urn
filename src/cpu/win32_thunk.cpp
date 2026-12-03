@@ -1,3 +1,4 @@
+#include "cpu/exec_backend.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
@@ -333,8 +334,7 @@ uint32_t call_guest32(uint32_t fn32,
   teb64->Wow32SavedEsp32 = orig_esp;
   return ret;
 #else
-  (void)fn32; (void)args; (void)nargs; (void)is_cdecl; (void)out_edx;
-  return 0;
+  return backend().call_guest32(fn32, args, nargs, is_cdecl, out_edx);
 #endif
 }
 

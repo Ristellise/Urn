@@ -6,16 +6,31 @@ Instead of emulating a full Windows NT operating system (`wineserver`, registry 
 
 ---
 
+## General Support
+
+| Target / Engine | Status | Notes |
+|---|:---:|---|
+| **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — D3D11/DXGI via DXVK-Native, WASAPI audio, Media Foundation video, XInput + RawInput gamepads, keyboard/mouse, native plugins (Live2D, Obi, BepInEx Doorstop), persistent saves & `PlayerPrefs`. |
+| **Visual Novels (32-bit KirikiriZ / KAG)** | **△** | Support varies wildly depending on engine version and third-party plugins — includes hybrid PE32 execution, Direct2D (SDL3), Direct3D 9 (DXVK-Native) + D3DX9, FreeType2 GDI32, Cairo GDI+, DirectSound, DirectShow/FFmpeg, and copy-on-write save overlay. |
+| **Other 32-bit Engines / Custom DRM** | **△** | Experimental — generic PE32 loader, WinMM, OpenGL WGL, and OpenSSL crypto are in place, but engine-specific quirks or custom packers may still hit missing APIs. |
+| **Android (`arm64-v8a`)** | **✕** | Planned next — pluggable FEX-Core CPU execution backend, NDK cross-build, and JoiPlay-style Kotlin launcher. |
+
+*Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not yet supported*
+
+---
+
 ## Current Status (Linux `x86_64`)
 
-- **PE64 Loader & Win64 Process Environment:** Maps PE32+ executables and DLLs (`UnityPlayer.dll`, `GameAssembly.dll`, `baselib.dll`, `lib_burst_generated.dll`, native plugins like Live2D / Obi), applies base relocations, initializes static `.tls` + `ARCH_SET_GS` TEB/PEB, and runs TLS callbacks and `DllMain`.
-- **Win64 SEH Exception Handling:** Native `.pdata`/`.xdata` table-based unwinding (`RtlVirtualUnwind`, `RtlUnwindEx`, `RaiseException`, `STATUS_UNWIND_CONSOLIDATE`) supporting MSVC C++ and IL2CPP C# `try`/`catch`/`finally` blocks.
-- **BoehmGC Support:** Real `pthread_sigqueue(SIGRTMIN+5)` thread suspension + `ucontext_t` $\rightarrow$ Win64 `CONTEXT` snapshots for IL2CPP/Mono garbage collection.
-- **Graphics (DXVK-Native):** Auto-generated **89-interface DXGI & D3D11 COM ABI bridge** (`scripts/gen_dxvk_bridge.py`) translating Win64 `ms_abi` COM calls straight into native `libdxvk_d3d11.so` / `libdxvk_dxgi.so` with SDL3 Vulkan WSI and configurable frame pacing (`URN_FPS`, default 60).
-- **Audio (WASAPI $\rightarrow$ SDL3):** In-process `IMMDeviceEnumerator` / `IAudioClient` / `IAudioRenderClient` COM implementation piping FMOD/Unity PCM/Float audio streams directly to `SDL_AudioStream`.
-- **Input (User32 + RawInput + XInput $\rightarrow$ SDL3):** Mouse (with automatic swapchain-viewport scaling on window resize and `SDL_SetWindowRelativeMouseMode` cursor lock), keyboard (`WM_KEYDOWN` + `WM_INPUT` `RAWKEYBOARD` with PS/2 Set-1 `MapVirtualKey`), and `xinput1_4`/`1_3`/`9_1_0` gamepads via `SDL_Gamepad` (inspired by [InputFusion](https://github.com/xan105/InputFusion)).
-- **Virtual Filesystem, Persistent Registry & OS Fonts:** Case-insensitive VFS keeping game folders read-only, persistent `HKCU` virtual registry (`registry.bin`) for Unity `PlayerPrefs`, `ntdll!NtCreateFile` / `NtQueryDirectoryFile`, and zero-copyright SFNT TrueType font aliasing (`Arial`, `Segoe UI`, `Meiryo`, `MS Gothic`, etc. backed by host Linux/Android fonts).
-- **Diagnostics, Crash Reporting & TAS Automation:** Full crash reports (`<save_root>/crashes/crash_*.txt`) with registers, opcode bytes, 32-frame `.pdata` unwound call stacks, `dladdr` host symbols, module map, and log ring buffer — plus built-in D3D11 backbuffer PNG capture and `--tas` virtual input scripting.
+- **PE64 & Hybrid PE32 Loaders:** Maps PE32+ (64-bit) and PE32 (32-bit x86 via `CS=0x23 <-> CS=0x33` compat thunks, `SYS_modify_ldt` `FS:` TEB32, and `< 2 GB` `lowmem32` allocator) executables and DLLs in one 64-bit process, with base relocations, static `.tls`, TLS callbacks, `DllMain`, and dynamic `LoadLibrary` routing.
+- **Win64 & Win32 SEH + BoehmGC:** Native `.pdata`/`.xdata` table-based unwinding (`RtlVirtualUnwind`, `RtlUnwindEx`, `STATUS_UNWIND_CONSOLIDATE`) for 64-bit MSVC/IL2CPP, `FS:[0]` SEH chains for 32-bit x86, and `pthread_sigqueue` thread suspension + `CONTEXT` snapshots for BoehmGC.
+- **Graphics & 2D (DXVK-Native, SDL3, Cairo, FreeType2, WGL):**
+  - **D3D11 / DXGI:** Auto-generated 89-interface `ms_abi` $\leftrightarrow$ SysV COM bridge to `libdxvk_d3d11.so` / `libdxvk_dxgi.so` with SDL3 Vulkan WSI and configurable frame pacing (`URN_FPS`, default 60).
+  - **D3D9 & D3DX9:** 32-bit & 64-bit `d3d9.dll` bridge to `libdxvk_d3d9.so` plus `d3dx9_{43,42,36}.dll` math.
+  - **Direct2D, GDI32 & GDI+:** SDL3 hardware-accelerated 2D `d2d1.dll`, FreeType2 GDI32 with Win32 `OS/2` metrics & localized SFNT font matching, full Cairo `gdiplus.dll`, and `SDL_GL` WGL.
+- **Audio & Video (SDL3 + FFmpeg):** WASAPI (`IAudioClient`), DirectSound DMA ring buffer, WinMM `waveOut`/`timeSetEvent`, 64-bit & 32-bit Media Foundation (`IMFSourceReader`), and 32-bit DirectShow (`CLSID_FilterGraph` + `quartz.dll`) powered by FFmpeg.
+- **Display, Windowing & Input (SDL3):** Live SDL3 display metrics (`GetSystemMetrics`, `GetMonitorInfo`, `EnumDisplaySettings`), real borderless-fullscreen transitions, `WS_THICKFRAME` resize locking, clipboard & native file dialogs, mouse/keyboard (`WM_INPUT` `RAWKEYBOARD` + full PS/2 Set-1 `GetKeyNameTextW`), and XInput + RawInput HID (`IG_00..03`) gamepad hotplug via `SDL_Gamepad` (inspired by [InputFusion](https://github.com/xan105/InputFusion)).
+- **Virtual Filesystem, Registry, Networking & Crypto:** Read-only game folders with copy-on-write `_game_overlay/`, persistent `HKCU` virtual registry (`registry.bin`), `ws2_32` POSIX sockets, `iphlpapi`, OpenSSL `libcrypto` (`crypt32` / `bcrypt`), and zero-copyright SFNT TrueType font aliasing.
+- **Diagnostics, Capture & TAS Automation:** Detailed crash reports (`<save_root>/crashes/crash_*.txt`), built-in `--record <out.mp4>` capture, backbuffer PNG screenshots, `--tas` input scripting, and `urn-inspect` PE64/PE32 import auditing.
 
 ---
 
@@ -23,7 +38,7 @@ Instead of emulating a full Windows NT operating system (`wineserver`, registry 
 
 ### Prerequisites
 - `clang` / `clang++` (C++20), `meson`, `ninja`, `python3`, `pkg-config`
-- `sdl3`, `vulkan`, `ffmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`), and OpenSSL (`libcrypto`) development headers & libraries
+- `sdl3`, `vulkan`, `ffmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`), `openssl` (`libcrypto`), `freetype2`, and `cairo` development headers & libraries
 
 ### 1. Initialize Submodules & Build DXVK-Native
 ```bash

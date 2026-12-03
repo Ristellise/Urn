@@ -215,8 +215,8 @@ void register_k32_gc_ctx(Runtime& rt) {
   URN_REG_K32(rt, "GetThreadContext",         k32_GetThreadContext);
   URN_REG_K32(rt, "RtlCaptureContext",        k32_RtlCaptureContext);
   URN_REG_K32(rt, "RtlCaptureStackBackTrace", k32_RtlCaptureStackBackTrace);
-  rt.register_api("ntdll.dll", "RtlCaptureContext",        reinterpret_cast<void*>(&k32_RtlCaptureContext));
-  rt.register_api("ntdll.dll", "RtlCaptureStackBackTrace", reinterpret_cast<void*>(&k32_RtlCaptureStackBackTrace));
+  rt.register_api("ntdll.dll", "RtlCaptureContext",        &k32_RtlCaptureContext);
+  rt.register_api("ntdll.dll", "RtlCaptureStackBackTrace", &k32_RtlCaptureStackBackTrace);
 }
 
 } // namespace urn::win32

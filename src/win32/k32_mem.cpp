@@ -293,9 +293,9 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "GlobalFree",         k32_GlobalFree);
   URN_REG_K32(rt, "LocalAlloc",         k32_LocalAlloc);
   URN_REG_K32(rt, "LocalFree",          k32_LocalFree);
-  rt.register_api("ntdll.dll", "RtlAllocateHeap",   reinterpret_cast<void*>(&k32_HeapAlloc));
-  rt.register_api("ntdll.dll", "RtlReAllocateHeap", reinterpret_cast<void*>(&k32_HeapReAlloc));
-  rt.register_api("ntdll.dll", "RtlFreeHeap",       reinterpret_cast<void*>(&k32_HeapFree));
+  rt.register_api("ntdll.dll", "RtlAllocateHeap",   &k32_HeapAlloc);
+  rt.register_api("ntdll.dll", "RtlReAllocateHeap", &k32_HeapReAlloc);
+  rt.register_api("ntdll.dll", "RtlFreeHeap",       &k32_HeapFree);
 }
 
 } // namespace urn::win32

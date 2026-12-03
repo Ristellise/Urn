@@ -708,10 +708,10 @@ void register_seh_apis(win32::Runtime& rt) {
   rt.register_api("kernel32.dll", "RtlUnwindEx",       reinterpret_cast<void*>(&urn_seh_unwind_ex_asm));
   rt.register_api("ntdll.dll",    "RtlUnwindEx",       reinterpret_cast<void*>(&urn_seh_unwind_ex_asm));
 #endif
-  rt.register_api("kernel32.dll", "RtlVirtualUnwind",  reinterpret_cast<void*>(&seh_RtlVirtualUnwind));
-  rt.register_api("kernel32.dll", "RtlRestoreContext", reinterpret_cast<void*>(&seh_RtlRestoreContext));
-  rt.register_api("ntdll.dll",    "RtlVirtualUnwind",  reinterpret_cast<void*>(&seh_RtlVirtualUnwind));
-  rt.register_api("ntdll.dll",    "RtlRestoreContext", reinterpret_cast<void*>(&seh_RtlRestoreContext));
+  rt.register_api("kernel32.dll", "RtlVirtualUnwind",  &seh_RtlVirtualUnwind);
+  rt.register_api("kernel32.dll", "RtlRestoreContext", &seh_RtlRestoreContext);
+  rt.register_api("ntdll.dll",    "RtlVirtualUnwind",  &seh_RtlVirtualUnwind);
+  rt.register_api("ntdll.dll",    "RtlRestoreContext", &seh_RtlRestoreContext);
 }
 
 } // namespace urn::cpu

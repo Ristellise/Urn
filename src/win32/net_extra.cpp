@@ -290,27 +290,27 @@ URN_MS_ABI BOOL wh_WinHttpGetProxyForUrl(HANDLE, LPCWSTR, const void*, WINHTTP_P
 } // namespace
 
 void register_net_extra(Runtime& rt) {
-  rt.register_api("ws2_32.dll",   "WSACreateEvent",             reinterpret_cast<void*>(&ws_WSACreateEvent));
-  rt.register_api("ws2_32.dll",   "WSACloseEvent",              reinterpret_cast<void*>(&ws_WSACloseEvent));
-  rt.register_api("ws2_32.dll",   "WSAResetEvent",              reinterpret_cast<void*>(&ws_WSAResetEvent));
-  rt.register_api("ws2_32.dll",   "WSAEventSelect",             reinterpret_cast<void*>(&ws_WSAEventSelect));
-  rt.register_api("ws2_32.dll",   "WSAEnumNetworkEvents",       reinterpret_cast<void*>(&ws_WSAEnumNetworkEvents));
-  rt.register_api("ws2_32.dll",   "WSAWaitForMultipleEvents",   reinterpret_cast<void*>(&ws_WSAWaitForMultipleEvents));
-  rt.register_api("ws2_32.dll",   "WSASendDisconnect",          reinterpret_cast<void*>(&ws_WSASendDisconnect));
-  rt.register_api("ws2_32.dll",   "ord_51",                     reinterpret_cast<void*>(&ws_gethostbyaddr));
-  rt.register_api("ws2_32.dll",   "gethostbyaddr",              reinterpret_cast<void*>(&ws_gethostbyaddr));
-  rt.register_api("ws2_32.dll",   "ord_52",                     reinterpret_cast<void*>(&ws_gethostbyname));
-  rt.register_api("ws2_32.dll",   "gethostbyname",              reinterpret_cast<void*>(&ws_gethostbyname));
-  rt.register_api("ws2_32.dll",   "ord_53",                     reinterpret_cast<void*>(&ws_getprotobyname));
-  rt.register_api("ws2_32.dll",   "getprotobyname",             reinterpret_cast<void*>(&ws_getprotobyname));
-  rt.register_api("ws2_32.dll",   "ord_103",                    reinterpret_cast<void*>(&ws_WSAAsyncGetHostByName));
-  rt.register_api("ws2_32.dll",   "ord_108",                    reinterpret_cast<void*>(&ws_WSAAsyncSelect));
-  rt.register_api("iphlpapi.dll", "GetIfEntry",                 reinterpret_cast<void*>(&ip_GetIfEntry));
-  rt.register_api("iphlpapi.dll", "GetNetworkParams",           reinterpret_cast<void*>(&ip_GetNetworkParams));
-  rt.register_api("winhttp.dll",  "WinHttpOpen",                reinterpret_cast<void*>(&wh_WinHttpOpen));
-  rt.register_api("winhttp.dll",  "WinHttpCloseHandle",         reinterpret_cast<void*>(&wh_WinHttpCloseHandle));
-  rt.register_api("winhttp.dll",  "WinHttpGetIEProxyConfigForCurrentUser", reinterpret_cast<void*>(&wh_WinHttpGetIEProxyConfigForCurrentUser));
-  rt.register_api("winhttp.dll",  "WinHttpGetProxyForUrl",      reinterpret_cast<void*>(&wh_WinHttpGetProxyForUrl));
+  rt.register_api("ws2_32.dll",   "WSACreateEvent",             &ws_WSACreateEvent);
+  rt.register_api("ws2_32.dll",   "WSACloseEvent",              &ws_WSACloseEvent);
+  rt.register_api("ws2_32.dll",   "WSAResetEvent",              &ws_WSAResetEvent);
+  rt.register_api("ws2_32.dll",   "WSAEventSelect",             &ws_WSAEventSelect);
+  rt.register_api("ws2_32.dll",   "WSAEnumNetworkEvents",       &ws_WSAEnumNetworkEvents);
+  rt.register_api("ws2_32.dll",   "WSAWaitForMultipleEvents",   &ws_WSAWaitForMultipleEvents);
+  rt.register_api("ws2_32.dll",   "WSASendDisconnect",          &ws_WSASendDisconnect);
+  rt.register_api("ws2_32.dll",   "ord_51",                     &ws_gethostbyaddr);
+  rt.register_api("ws2_32.dll",   "gethostbyaddr",              &ws_gethostbyaddr);
+  rt.register_api("ws2_32.dll",   "ord_52",                     &ws_gethostbyname);
+  rt.register_api("ws2_32.dll",   "gethostbyname",              &ws_gethostbyname);
+  rt.register_api("ws2_32.dll",   "ord_53",                     &ws_getprotobyname);
+  rt.register_api("ws2_32.dll",   "getprotobyname",             &ws_getprotobyname);
+  rt.register_api("ws2_32.dll",   "ord_103",                    &ws_WSAAsyncGetHostByName);
+  rt.register_api("ws2_32.dll",   "ord_108",                    &ws_WSAAsyncSelect);
+  rt.register_api("iphlpapi.dll", "GetIfEntry",                 &ip_GetIfEntry);
+  rt.register_api("iphlpapi.dll", "GetNetworkParams",           &ip_GetNetworkParams);
+  rt.register_api("winhttp.dll",  "WinHttpOpen",                &wh_WinHttpOpen);
+  rt.register_api("winhttp.dll",  "WinHttpCloseHandle",         &wh_WinHttpCloseHandle);
+  rt.register_api("winhttp.dll",  "WinHttpGetIEProxyConfigForCurrentUser", &wh_WinHttpGetIEProxyConfigForCurrentUser);
+  rt.register_api("winhttp.dll",  "WinHttpGetProxyForUrl",      &wh_WinHttpGetProxyForUrl);
 }
 
 } // namespace urn::win32

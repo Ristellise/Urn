@@ -1,5 +1,6 @@
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win64_ctx.hpp"
@@ -9,14 +10,11 @@
 #include "win32/runtime.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string_view>
 
 namespace fs = std::filesystem;
-
-namespace {
-using Win64ExeEntryFn = int32_t (URN_MS_ABI *)();
-} // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {
@@ -57,9 +55,13 @@ int main(int argc, char** argv) {
            p.main_exe.filename().string().c_str());
 
   // Route all saves/temp writes outside the game directory (keeping .tmp/ read-only)
-  fs::path save_dir = fs::temp_directory_path() / "urn_saves" / p.product_name;
+  const char* env_save = std::getenv("URN_SAVE_DIR");
+  fs::path save_dir = (env_save && env_save[0])
+      ? (fs::path(env_save) / p.product_name)
+      : (fs::temp_directory_path() / "urn_saves" / p.product_name);
   urn::log::open_log_file(save_dir / "urn_latest.log");
-  URN_INFO("run", "Session log: %s", (save_dir / "urn_latest.log").string().c_str());
+  URN_INFO("run", "Session log: %s (backend=%s)",
+           (save_dir / "urn_latest.log").string().c_str(), urn::cpu::backend().name());
 
   urn::crash::configure(
       save_dir / "crashes",
@@ -71,12 +73,12 @@ int main(int argc, char** argv) {
   auto& rt = urn::win32::Runtime::instance();
   rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
 
-  // Initialize main thread TEB + gs: segment (and TEB32 + LDT fs: for PE32) BEFORE running any entry points!
-  urn::cpu::init_process_peb(0);
-  urn::cpu::init_current_thread_teb();
+  // Initialize CPU execution backend & main thread TEB BEFORE running any entry points!
+  auto& be = urn::cpu::backend();
+  be.init_process(is_32bit, 0);
+  be.init_thread_teb64();
   if (is_32bit) {
-    urn::cpu::init_process_peb32(0);
-    urn::cpu::init_current_thread_teb32();
+    be.init_thread_teb32();
   }
 
   std::string exe_win_path = rt.vfs.to_win_path(p.main_exe);
@@ -93,18 +95,18 @@ int main(int argc, char** argv) {
 
   if (is_32bit) {
     uint32_t entry32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(main_mod->base)) + main_mod->entry_rva;
-    URN_INFO("run", "Entering 32-bit compat mode (CS=0x23) for %s @ 0x%08x (RVA 0x%x)...",
-             main_mod->name.c_str(), entry32, main_mod->entry_rva);
-    uint32_t rc = urn::cpu::call_guest32(entry32);
+    URN_INFO("run", "Entering 32-bit guest (%s) for %s @ 0x%08x (RVA 0x%x)...",
+             be.name(), main_mod->name.c_str(), entry32, main_mod->entry_rva);
+    uint32_t rc = be.call_guest32(entry32, nullptr, 0);
     URN_INFO("run", "%s 32-bit entry returned %u", main_mod->name.c_str(), rc);
     return static_cast<int32_t>(rc);
   }
 
-  auto entry = reinterpret_cast<Win64ExeEntryFn>(main_mod->base + main_mod->entry_rva);
-  URN_INFO("run", "Jumping into %s entry point @ %p (RVA 0x%x)...",
-           main_mod->name.c_str(), reinterpret_cast<void*>(entry), main_mod->entry_rva);
+  uint64_t entry64 = reinterpret_cast<uint64_t>(main_mod->base + main_mod->entry_rva);
+  URN_INFO("run", "Jumping into %s entry point @ 0x%llx (RVA 0x%x, backend=%s)...",
+           main_mod->name.c_str(), static_cast<unsigned long long>(entry64), main_mod->entry_rva, be.name());
 
-  int32_t rc = entry();
+  int32_t rc = static_cast<int32_t>(be.call_guest64(entry64));
   URN_INFO("run", "%s entry returned %d", main_mod->name.c_str(), rc);
   return rc;
 }

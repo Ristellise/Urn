@@ -1,3 +1,4 @@
+#include "cpu/exec_backend.hpp"
 #include "video/mf_internal.hpp"
 #include "common/log.hpp"
 
@@ -180,7 +181,9 @@ URN_MS_ABI LONG mt_IsEqual(MfAttributes*, void*, DWORD* flags) { if (flags) *fla
 URN_MS_ABI LONG mt_GetRepresentation(MfAttributes*, MfGuid, void**) { return static_cast<LONG>(0x80004001u); }
 URN_MS_ABI LONG mt_FreeRepresentation(MfAttributes*, MfGuid, void*) { return 0; }
 
-static const void* const kVtblMediaType[] = {
+static const void* const* get_kVtblMediaType() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&mf_qi_self<MfAttributes>),
   reinterpret_cast<const void*>(&mf_addref<MfAttributes>),
   reinterpret_cast<const void*>(&mf_release<MfAttributes>),
@@ -220,6 +223,51 @@ static const void* const kVtblMediaType[] = {
   reinterpret_cast<const void*>(&mt_GetRepresentation),
   reinterpret_cast<const void*>(&mt_FreeRepresentation),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&mf_qi_self<MfAttributes>),
+    reinterpret_cast<const void*>(&mf_addref<MfAttributes>),
+    reinterpret_cast<const void*>(&mf_release<MfAttributes>),
+    ::urn::cpu::wrap_com64_slot(&attr_GetItem),
+    ::urn::cpu::wrap_com64_slot(&attr_GetItemType),
+    ::urn::cpu::wrap_com64_slot(&attr_CompareItem),
+    ::urn::cpu::wrap_com64_slot(&attr_Compare),
+    ::urn::cpu::wrap_com64_slot(&attr_GetUINT32),
+    ::urn::cpu::wrap_com64_slot(&attr_GetUINT64),
+    ::urn::cpu::wrap_com64_slot(&attr_GetDouble),
+    ::urn::cpu::wrap_com64_slot(&attr_GetGUID),
+    ::urn::cpu::wrap_com64_slot(&attr_GetStringLength),
+    ::urn::cpu::wrap_com64_slot(&attr_GetString),
+    ::urn::cpu::wrap_com64_slot(&attr_GetAllocatedString),
+    ::urn::cpu::wrap_com64_slot(&attr_GetBlobSize),
+    ::urn::cpu::wrap_com64_slot(&attr_GetBlob),
+    ::urn::cpu::wrap_com64_slot(&attr_GetAllocatedBlob),
+    ::urn::cpu::wrap_com64_slot(&attr_GetUnknown),
+    ::urn::cpu::wrap_com64_slot(&attr_SetItem),
+    ::urn::cpu::wrap_com64_slot(&attr_DeleteItem),
+    ::urn::cpu::wrap_com64_slot(&attr_DeleteAllItems),
+    ::urn::cpu::wrap_com64_slot(&attr_SetUINT32),
+    ::urn::cpu::wrap_com64_slot(&attr_SetUINT64),
+    ::urn::cpu::wrap_com64_slot(&attr_SetDouble),
+    ::urn::cpu::wrap_com64_slot(&attr_SetGUID),
+    ::urn::cpu::wrap_com64_slot(&attr_SetString),
+    ::urn::cpu::wrap_com64_slot(&attr_SetBlob),
+    ::urn::cpu::wrap_com64_slot(&attr_SetUnknown),
+    ::urn::cpu::wrap_com64_slot(&attr_LockStore),
+    ::urn::cpu::wrap_com64_slot(&attr_UnlockStore),
+    ::urn::cpu::wrap_com64_slot(&attr_GetCount),
+    ::urn::cpu::wrap_com64_slot(&attr_GetItemByIndex),
+    ::urn::cpu::wrap_com64_slot(&attr_CopyAllItems),
+    ::urn::cpu::wrap_com64_slot(&mt_GetMajorType),
+    ::urn::cpu::wrap_com64_slot(&mt_IsCompressedFormat),
+    ::urn::cpu::wrap_com64_slot(&mt_IsEqual),
+    ::urn::cpu::wrap_com64_slot(&mt_GetRepresentation),
+    ::urn::cpu::wrap_com64_slot(&mt_FreeRepresentation),
+  };
+  return k;
+#endif
+}
 
 // --- IMFMediaBuffer (indices 3..7) ---
 URN_MS_ABI LONG buf_Lock(MfMediaBuffer* self, BYTE** ppb, DWORD* max_len, DWORD* cur_len) {
@@ -233,7 +281,9 @@ URN_MS_ABI LONG buf_GetCurrentLength(MfMediaBuffer* self, DWORD* out) { if (out)
 URN_MS_ABI LONG buf_SetCurrentLength(MfMediaBuffer* self, DWORD len)  { self->cur_len = len; return 0; }
 URN_MS_ABI LONG buf_GetMaxLength(MfMediaBuffer* self, DWORD* out)     { if (out) *out = static_cast<DWORD>(self->data.size()); return 0; }
 
-static const void* const kVtblMediaBuffer[] = {
+static const void* const* get_kVtblMediaBuffer() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&mf_qi_self<MfMediaBuffer>),
   reinterpret_cast<const void*>(&mf_addref<MfMediaBuffer>),
   reinterpret_cast<const void*>(&mf_release<MfMediaBuffer>),
@@ -243,6 +293,21 @@ static const void* const kVtblMediaBuffer[] = {
   reinterpret_cast<const void*>(&buf_SetCurrentLength),
   reinterpret_cast<const void*>(&buf_GetMaxLength),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&mf_qi_self<MfMediaBuffer>),
+    reinterpret_cast<const void*>(&mf_addref<MfMediaBuffer>),
+    reinterpret_cast<const void*>(&mf_release<MfMediaBuffer>),
+    ::urn::cpu::wrap_com64_slot(&buf_Lock),
+    ::urn::cpu::wrap_com64_slot(&buf_Unlock),
+    ::urn::cpu::wrap_com64_slot(&buf_GetCurrentLength),
+    ::urn::cpu::wrap_com64_slot(&buf_SetCurrentLength),
+    ::urn::cpu::wrap_com64_slot(&buf_GetMaxLength),
+  };
+  return k;
+#endif
+}
 
 // --- IMFSample (inherits IMFAttributes 3..32, sample methods 33..45) ---
 URN_MS_ABI ULONG smp_Release(MfSample* self) {
@@ -300,7 +365,9 @@ URN_MS_ABI LONG smp_CopyToBuffer(MfSample* s, MfMediaBuffer* dst) {
 }
 
 // Note: MfSample has identical layout prefix (vtbl, refs, map) as MfAttributes!
-static const void* const kVtblSample[] = {
+static const void* const* get_kVtblSample() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&mf_qi_self<MfSample>),
   reinterpret_cast<const void*>(&mf_addref<MfSample>),
   reinterpret_cast<const void*>(&smp_Release),
@@ -349,25 +416,79 @@ static const void* const kVtblSample[] = {
   reinterpret_cast<const void*>(&smp_GetTotalLength),
   reinterpret_cast<const void*>(&smp_CopyToBuffer),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&mf_qi_self<MfSample>),
+    reinterpret_cast<const void*>(&mf_addref<MfSample>),
+    ::urn::cpu::wrap_com64_slot(&smp_Release),
+    ::urn::cpu::wrap_com64_slot(&attr_GetItem),
+    ::urn::cpu::wrap_com64_slot(&attr_GetItemType),
+    ::urn::cpu::wrap_com64_slot(&attr_CompareItem),
+    ::urn::cpu::wrap_com64_slot(&attr_Compare),
+    ::urn::cpu::wrap_com64_slot(&attr_GetUINT32),
+    ::urn::cpu::wrap_com64_slot(&attr_GetUINT64),
+    ::urn::cpu::wrap_com64_slot(&attr_GetDouble),
+    ::urn::cpu::wrap_com64_slot(&attr_GetGUID),
+    ::urn::cpu::wrap_com64_slot(&attr_GetStringLength),
+    ::urn::cpu::wrap_com64_slot(&attr_GetString),
+    ::urn::cpu::wrap_com64_slot(&attr_GetAllocatedString),
+    ::urn::cpu::wrap_com64_slot(&attr_GetBlobSize),
+    ::urn::cpu::wrap_com64_slot(&attr_GetBlob),
+    ::urn::cpu::wrap_com64_slot(&attr_GetAllocatedBlob),
+    ::urn::cpu::wrap_com64_slot(&attr_GetUnknown),
+    ::urn::cpu::wrap_com64_slot(&attr_SetItem),
+    ::urn::cpu::wrap_com64_slot(&attr_DeleteItem),
+    ::urn::cpu::wrap_com64_slot(&attr_DeleteAllItems),
+    ::urn::cpu::wrap_com64_slot(&attr_SetUINT32),
+    ::urn::cpu::wrap_com64_slot(&attr_SetUINT64),
+    ::urn::cpu::wrap_com64_slot(&attr_SetDouble),
+    ::urn::cpu::wrap_com64_slot(&attr_SetGUID),
+    ::urn::cpu::wrap_com64_slot(&attr_SetString),
+    ::urn::cpu::wrap_com64_slot(&attr_SetBlob),
+    ::urn::cpu::wrap_com64_slot(&attr_SetUnknown),
+    ::urn::cpu::wrap_com64_slot(&attr_LockStore),
+    ::urn::cpu::wrap_com64_slot(&attr_UnlockStore),
+    ::urn::cpu::wrap_com64_slot(&attr_GetCount),
+    ::urn::cpu::wrap_com64_slot(&attr_GetItemByIndex),
+    ::urn::cpu::wrap_com64_slot(&attr_CopyAllItems),
+    ::urn::cpu::wrap_com64_slot(&smp_GetSampleFlags),
+    ::urn::cpu::wrap_com64_slot(&smp_SetSampleFlags),
+    ::urn::cpu::wrap_com64_slot(&smp_GetSampleTime),
+    ::urn::cpu::wrap_com64_slot(&smp_SetSampleTime),
+    ::urn::cpu::wrap_com64_slot(&smp_GetSampleDuration),
+    ::urn::cpu::wrap_com64_slot(&smp_SetSampleDuration),
+    ::urn::cpu::wrap_com64_slot(&smp_GetBufferCount),
+    ::urn::cpu::wrap_com64_slot(&smp_GetBufferByIndex),
+    ::urn::cpu::wrap_com64_slot(&smp_ConvertToContiguousBuffer),
+    ::urn::cpu::wrap_com64_slot(&smp_AddBuffer),
+    ::urn::cpu::wrap_com64_slot(&smp_RemoveBufferByIndex),
+    ::urn::cpu::wrap_com64_slot(&smp_RemoveAllBuffers),
+    ::urn::cpu::wrap_com64_slot(&smp_GetTotalLength),
+    ::urn::cpu::wrap_com64_slot(&smp_CopyToBuffer),
+  };
+  return k;
+#endif
+}
 
 } // namespace
 
 MfAttributes* create_mf_attributes(bool /*is_media_type*/) {
   auto* a = new MfAttributes{};
-  a->vtbl = kVtblMediaType;
+  a->vtbl = get_kVtblMediaType();
   return a;
 }
 
 MfMediaBuffer* create_mf_buffer(size_t capacity) {
   auto* b = new MfMediaBuffer{};
-  b->vtbl = kVtblMediaBuffer;
+  b->vtbl = get_kVtblMediaBuffer();
   b->data.resize(capacity, 0);
   return b;
 }
 
 MfSample* create_mf_sample() {
   auto* s = new MfSample{};
-  s->vtbl = kVtblSample;
+  s->vtbl = get_kVtblSample();
   return s;
 }
 

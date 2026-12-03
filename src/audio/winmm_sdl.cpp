@@ -281,26 +281,26 @@ uint32_t w32_timeKillEvent(const uint32_t* a, cpu::Guest32Regs*) {
 } // namespace
 
 void register_winmm_sdl(Runtime& rt) {
-  rt.register_api("winmm.dll", "waveOutGetNumDevs",       reinterpret_cast<void*>(&mm_waveOutGetNumDevs));
-  rt.register_api("winmm.dll", "waveOutGetDevCapsA",      reinterpret_cast<void*>(&mm_waveOutGetDevCapsA));
-  rt.register_api("winmm.dll", "waveOutGetDevCapsW",      reinterpret_cast<void*>(&mm_waveOutGetDevCapsW));
-  rt.register_api("winmm.dll", "waveOutOpen",             reinterpret_cast<void*>(&mm_waveOutOpen));
-  rt.register_api("winmm.dll", "waveOutClose",            reinterpret_cast<void*>(&mm_waveOutClose));
-  rt.register_api("winmm.dll", "waveOutPrepareHeader",    reinterpret_cast<void*>(&mm_waveOutPrepareHeader));
-  rt.register_api("winmm.dll", "waveOutUnprepareHeader",  reinterpret_cast<void*>(&mm_waveOutUnprepareHeader));
-  rt.register_api("winmm.dll", "waveOutWrite",            reinterpret_cast<void*>(&mm_waveOutWrite));
-  rt.register_api("winmm.dll", "waveOutReset",            reinterpret_cast<void*>(&mm_waveOutReset));
-  rt.register_api("winmm.dll", "waveOutGetPosition",      reinterpret_cast<void*>(&mm_waveOutGetPosition));
-  rt.register_api("winmm.dll", "waveInGetNumDevs",        reinterpret_cast<void*>(&mm_waveInGetNumDevs));
-  rt.register_api("winmm.dll", "waveInGetDevCapsA",       reinterpret_cast<void*>(&mm_waveInGetDevCapsA));
-  rt.register_api("winmm.dll", "waveInGetDevCapsW",       reinterpret_cast<void*>(&mm_waveInGetDevCapsW));
-  rt.register_api("winmm.dll", "waveInOpen",              reinterpret_cast<void*>(&mm_waveInOpen));
-  rt.register_api("winmm.dll", "waveInClose",             reinterpret_cast<void*>(&mm_waveInClose));
-  rt.register_api("winmm.dll", "waveInPrepareHeader",     reinterpret_cast<void*>(&mm_waveInPrepareHeader));
-  rt.register_api("winmm.dll", "waveInUnprepareHeader",   reinterpret_cast<void*>(&mm_waveInUnprepareHeader));
-  rt.register_api("winmm.dll", "waveInAddBuffer",         reinterpret_cast<void*>(&mm_waveInAddBuffer));
-  rt.register_api("winmm.dll", "waveInStart",             reinterpret_cast<void*>(&mm_waveInStart));
-  rt.register_api("winmm.dll", "waveInReset",             reinterpret_cast<void*>(&mm_waveInReset));
+  rt.register_api("winmm.dll", "waveOutGetNumDevs",       &mm_waveOutGetNumDevs);
+  rt.register_api("winmm.dll", "waveOutGetDevCapsA",      &mm_waveOutGetDevCapsA);
+  rt.register_api("winmm.dll", "waveOutGetDevCapsW",      &mm_waveOutGetDevCapsW);
+  rt.register_api("winmm.dll", "waveOutOpen",             &mm_waveOutOpen);
+  rt.register_api("winmm.dll", "waveOutClose",            &mm_waveOutClose);
+  rt.register_api("winmm.dll", "waveOutPrepareHeader",    &mm_waveOutPrepareHeader);
+  rt.register_api("winmm.dll", "waveOutUnprepareHeader",  &mm_waveOutUnprepareHeader);
+  rt.register_api("winmm.dll", "waveOutWrite",            &mm_waveOutWrite);
+  rt.register_api("winmm.dll", "waveOutReset",            &mm_waveOutReset);
+  rt.register_api("winmm.dll", "waveOutGetPosition",      &mm_waveOutGetPosition);
+  rt.register_api("winmm.dll", "waveInGetNumDevs",        &mm_waveInGetNumDevs);
+  rt.register_api("winmm.dll", "waveInGetDevCapsA",       &mm_waveInGetDevCapsA);
+  rt.register_api("winmm.dll", "waveInGetDevCapsW",       &mm_waveInGetDevCapsW);
+  rt.register_api("winmm.dll", "waveInOpen",              &mm_waveInOpen);
+  rt.register_api("winmm.dll", "waveInClose",             &mm_waveInClose);
+  rt.register_api("winmm.dll", "waveInPrepareHeader",     &mm_waveInPrepareHeader);
+  rt.register_api("winmm.dll", "waveInUnprepareHeader",   &mm_waveInUnprepareHeader);
+  rt.register_api("winmm.dll", "waveInAddBuffer",         &mm_waveInAddBuffer);
+  rt.register_api("winmm.dll", "waveInStart",             &mm_waveInStart);
+  rt.register_api("winmm.dll", "waveInReset",             &mm_waveInReset);
 }
 
 void register_wow32_winmm_extra() {

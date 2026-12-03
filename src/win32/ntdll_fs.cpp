@@ -264,10 +264,10 @@ URN_MS_ABI DWORD ntdll_RtlNtStatusToDosError(LONG status) {
 }
 
 void register_ntdll_fs_apis(Runtime& rt) {
-  rt.register_api("ntdll.dll", "NtCreateFile",         reinterpret_cast<void*>(&ntdll_NtCreateFile));
-  rt.register_api("ntdll.dll", "NtQueryDirectoryFile", reinterpret_cast<void*>(&ntdll_NtQueryDirectoryFile));
-  rt.register_api("ntdll.dll", "NtClose",              reinterpret_cast<void*>(&ntdll_NtClose));
-  rt.register_api("ntdll.dll", "RtlNtStatusToDosError",reinterpret_cast<void*>(&ntdll_RtlNtStatusToDosError));
+  rt.register_api("ntdll.dll", "NtCreateFile",         &ntdll_NtCreateFile);
+  rt.register_api("ntdll.dll", "NtQueryDirectoryFile", &ntdll_NtQueryDirectoryFile);
+  rt.register_api("ntdll.dll", "NtClose",              &ntdll_NtClose);
+  rt.register_api("ntdll.dll", "RtlNtStatusToDosError",&ntdll_RtlNtStatusToDosError);
 }
 
 } // namespace urn::win32

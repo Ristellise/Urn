@@ -538,18 +538,18 @@ void register_user32_input_apis(Runtime& rt) {
   reg("QueryDisplayConfig",         reinterpret_cast<void*>(&u32_QueryDisplayConfig));
   reg("DisplayConfigGetDeviceInfo", reinterpret_cast<void*>(&u32_DisplayConfigGetDeviceInfo));
 
-  rt.register_api("imm32.dll",  "ImmGetContext",          reinterpret_cast<void*>(&imm_GetContext));
-  rt.register_api("imm32.dll",  "ImmReleaseContext",      reinterpret_cast<void*>(&imm_ReleaseContext));
-  rt.register_api("imm32.dll",  "ImmAssociateContext",    reinterpret_cast<void*>(&imm_AssociateContext));
-  rt.register_api("imm32.dll",  "ImmSetOpenStatus",       reinterpret_cast<void*>(&imm_SetOpenStatus));
-  rt.register_api("imm32.dll",  "ImmGetOpenStatus",       reinterpret_cast<void*>(&imm_GetOpenStatus));
-  rt.register_api("imm32.dll",  "ImmGetCompositionStringW",reinterpret_cast<void*>(&imm_GetCompositionStringW));
-  rt.register_api("imm32.dll",  "ImmSetCompositionWindow", reinterpret_cast<void*>(&imm_SetCompositionWindow));
-  rt.register_api("imm32.dll",  "ImmSetCandidateWindow",   reinterpret_cast<void*>(&imm_SetCandidateWindow));
-  rt.register_api("dwmapi.dll", "DwmIsCompositionEnabled",reinterpret_cast<void*>(&dwm_DwmIsCompositionEnabled));
-  rt.register_api("dwmapi.dll", "DwmFlush",               reinterpret_cast<void*>(&dwm_DwmFlush));
-  rt.register_api("dwmapi.dll", "DwmGetWindowAttribute",  reinterpret_cast<void*>(&dwm_DwmGetWindowAttribute));
-  rt.register_api("dwmapi.dll", "DwmSetWindowAttribute",  reinterpret_cast<void*>(&dwm_DwmSetWindowAttribute));
+  rt.register_api("imm32.dll",  "ImmGetContext",          &imm_GetContext);
+  rt.register_api("imm32.dll",  "ImmReleaseContext",      &imm_ReleaseContext);
+  rt.register_api("imm32.dll",  "ImmAssociateContext",    &imm_AssociateContext);
+  rt.register_api("imm32.dll",  "ImmSetOpenStatus",       &imm_SetOpenStatus);
+  rt.register_api("imm32.dll",  "ImmGetOpenStatus",       &imm_GetOpenStatus);
+  rt.register_api("imm32.dll",  "ImmGetCompositionStringW",&imm_GetCompositionStringW);
+  rt.register_api("imm32.dll",  "ImmSetCompositionWindow", &imm_SetCompositionWindow);
+  rt.register_api("imm32.dll",  "ImmSetCandidateWindow",   &imm_SetCandidateWindow);
+  rt.register_api("dwmapi.dll", "DwmIsCompositionEnabled",&dwm_DwmIsCompositionEnabled);
+  rt.register_api("dwmapi.dll", "DwmFlush",               &dwm_DwmFlush);
+  rt.register_api("dwmapi.dll", "DwmGetWindowAttribute",  &dwm_DwmGetWindowAttribute);
+  rt.register_api("dwmapi.dll", "DwmSetWindowAttribute",  &dwm_DwmSetWindowAttribute);
 }
 
 } // namespace urn::win32

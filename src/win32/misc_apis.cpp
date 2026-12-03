@@ -107,27 +107,27 @@ void register_misc_apis(Runtime& rt) {
   gpu::register_dxvk_apis(rt);
   register_dxvk_d3d9_apis(rt);
   video::register_mf_apis(rt);
-  rt.register_api("bcrypt.dll",   "BCryptGenRandom",      reinterpret_cast<void*>(&bcrypt_GenRandom));
-  rt.register_api("advapi32.dll", "CryptAcquireContextW", reinterpret_cast<void*>(&adv_CryptAcquireContextW));
-  rt.register_api("advapi32.dll", "CryptAcquireContextA", reinterpret_cast<void*>(&adv_CryptAcquireContextA));
-  rt.register_api("advapi32.dll", "CryptGenRandom",       reinterpret_cast<void*>(&adv_CryptGenRandom));
-  rt.register_api("advapi32.dll", "CryptReleaseContext",  reinterpret_cast<void*>(&adv_CryptReleaseContext));
-  rt.register_api("winmm.dll",  "timeGetTime",     reinterpret_cast<void*>(&winmm_timeGetTime));
-  rt.register_api("winmm.dll",    "timeBeginPeriod",      reinterpret_cast<void*>(&winmm_timeBeginPeriod));
-  rt.register_api("winmm.dll",    "timeEndPeriod",        reinterpret_cast<void*>(&winmm_timeEndPeriod));
-  rt.register_api("hid.dll",      "HidD_GetHidGuid",      reinterpret_cast<void*>(&hid_GetHidGuid));
-  rt.register_api("setupapi.dll", "SetupDiGetClassDevsW", reinterpret_cast<void*>(&setupapi_GetClassDevsW));
-  rt.register_api("setupapi.dll", "SetupDiGetClassDevsA", reinterpret_cast<void*>(&setupapi_GetClassDevsW));
-  rt.register_api("setupapi.dll", "SetupDiEnumDeviceInterfaces", reinterpret_cast<void*>(&setupapi_EnumDeviceInterfaces));
-  rt.register_api("setupapi.dll", "SetupDiDestroyDeviceInfoList",reinterpret_cast<void*>(&setupapi_DestroyDeviceInfoList));
+  rt.register_api("bcrypt.dll",   "BCryptGenRandom",      &bcrypt_GenRandom);
+  rt.register_api("advapi32.dll", "CryptAcquireContextW", &adv_CryptAcquireContextW);
+  rt.register_api("advapi32.dll", "CryptAcquireContextA", &adv_CryptAcquireContextA);
+  rt.register_api("advapi32.dll", "CryptGenRandom",       &adv_CryptGenRandom);
+  rt.register_api("advapi32.dll", "CryptReleaseContext",  &adv_CryptReleaseContext);
+  rt.register_api("winmm.dll",  "timeGetTime",     &winmm_timeGetTime);
+  rt.register_api("winmm.dll",    "timeBeginPeriod",      &winmm_timeBeginPeriod);
+  rt.register_api("winmm.dll",    "timeEndPeriod",        &winmm_timeEndPeriod);
+  rt.register_api("hid.dll",      "HidD_GetHidGuid",      &hid_GetHidGuid);
+  rt.register_api("setupapi.dll", "SetupDiGetClassDevsW", &setupapi_GetClassDevsW);
+  rt.register_api("setupapi.dll", "SetupDiGetClassDevsA", &setupapi_GetClassDevsW);
+  rt.register_api("setupapi.dll", "SetupDiEnumDeviceInterfaces", &setupapi_EnumDeviceInterfaces);
+  rt.register_api("setupapi.dll", "SetupDiDestroyDeviceInfoList",&setupapi_DestroyDeviceInfoList);
 
-  rt.register_api("kernel32.dll", "OutputDebugStringA", reinterpret_cast<void*>(&k32_OutputDebugStringA));
-  rt.register_api("kernel32.dll", "OutputDebugStringW", reinterpret_cast<void*>(&k32_OutputDebugStringW));
+  rt.register_api("kernel32.dll", "OutputDebugStringA", &k32_OutputDebugStringA);
+  rt.register_api("kernel32.dll", "OutputDebugStringW", &k32_OutputDebugStringW);
   // Register synthetic OS DLL markers so LoadLibraryW resolves WoW32-only DLLs cleanly
-  rt.register_api("dinput8.dll",  "DirectInput8Create", reinterpret_cast<void*>(&k32_OutputDebugStringA));
-  rt.register_api("dsound.dll",   "DirectSoundCreate",  reinterpret_cast<void*>(&k32_OutputDebugStringA));
-  rt.register_api("d2d1.dll",     "D2D1CreateFactory",  reinterpret_cast<void*>(&k32_OutputDebugStringA));
-  rt.register_api("gdiplus.dll",  "GdiplusStartup",     reinterpret_cast<void*>(&k32_OutputDebugStringA));
+  rt.register_api("dinput8.dll",  "DirectInput8Create", &k32_OutputDebugStringA);
+  rt.register_api("dsound.dll",   "DirectSoundCreate",  &k32_OutputDebugStringA);
+  rt.register_api("d2d1.dll",     "D2D1CreateFactory",  &k32_OutputDebugStringA);
+  rt.register_api("gdiplus.dll",  "GdiplusStartup",     &k32_OutputDebugStringA);
 
   // Ensure key system DLL names are recognized as synthetic OS DLLs for LoadLibrary probing
   rt.register_soft_stub("user32.dll",   "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);

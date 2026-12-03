@@ -277,10 +277,10 @@ URN_MS_ABI int32_t oa_SafeArrayGetVartype(const SAFEARRAY64* sa, uint16_t* pvt) 
 } // namespace
 
 void register_oleaut_com(Runtime& rt) {
-  rt.register_api("ole32.dll", "StringFromGUID2",               reinterpret_cast<void*>(&ole_StringFromGUID2));
-  rt.register_api("ole32.dll", "PropVariantCopy",               reinterpret_cast<void*>(&ole_PropVariantCopy));
-  rt.register_api("ole32.dll", "CoSetProxyBlanket",             reinterpret_cast<void*>(&ole_CoSetProxyBlanket));
-  rt.register_api("ole32.dll", "CoCreateFreeThreadedMarshaler", reinterpret_cast<void*>(&ole_CoCreateFreeThreadedMarshaler));
+  rt.register_api("ole32.dll", "StringFromGUID2",               &ole_StringFromGUID2);
+  rt.register_api("ole32.dll", "PropVariantCopy",               &ole_PropVariantCopy);
+  rt.register_api("ole32.dll", "CoSetProxyBlanket",             &ole_CoSetProxyBlanket);
+  rt.register_api("ole32.dll", "CoCreateFreeThreadedMarshaler", &ole_CoCreateFreeThreadedMarshaler);
 
   auto reg_oa = [&](const char* name, const char* ord, void* fn) {
     rt.register_api("oleaut32.dll", name, fn);

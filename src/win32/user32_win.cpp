@@ -274,7 +274,8 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
   }
 
   if (obj->wndproc) {
-    obj->wndproc(obj, 0x0001 /*WM_CREATE*/, 0, 0);
+    cpu::backend().call_guest64(reinterpret_cast<uint64_t>(obj->wndproc),
+                                reinterpret_cast<uint64_t>(obj), 0x0001 /*WM_CREATE*/, 0, 0);
   }
   return obj;
 }
@@ -423,7 +424,9 @@ URN_MS_ABI BOOL u32_EnumDisplayMonitors(HANDLE /*hdc*/, const RECT*, void* cb, i
   if (!cb) return 1;
   auto dm = query_display_metrics(g_primary_win ? g_primary_win->sdl_win : nullptr);
   RECT rc{dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
-  reinterpret_cast<MonitorEnumProcFn>(cb)(kPrimaryMonitor, nullptr, &rc, lParam);
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb),
+                              reinterpret_cast<uint64_t>(kPrimaryMonitor), 0,
+                              reinterpret_cast<uint64_t>(&rc), static_cast<uint64_t>(lParam));
   return 1;
 }
 
@@ -698,7 +701,12 @@ URN_MS_ABI int64_t u32_DispatchMessageW(const MSG* msg) {
     std::lock_guard<std::mutex> lock(g_u32_mtx);
     if (auto it = g_windows.find(msg->hwnd); it != g_windows.end()) wp = it->second->wndproc;
   }
-  return wp ? wp(msg->hwnd, msg->message, msg->wParam, msg->lParam) : 0;
+  return wp ? static_cast<int64_t>(cpu::backend().call_guest64(
+                  reinterpret_cast<uint64_t>(wp),
+                  reinterpret_cast<uint64_t>(msg->hwnd),
+                  static_cast<uint64_t>(msg->message),
+                  msg->wParam,
+                  static_cast<uint64_t>(msg->lParam))) : 0;
 }
 
 URN_MS_ABI HANDLE u32_LoadCursorW(HANDLE, LPCWSTR name) {
@@ -1068,8 +1076,8 @@ void register_user32_apis(Runtime& rt) {
   reg("ClientToScreen",          reinterpret_cast<void*>(&u32_ClientToScreen));
   reg("SystemParametersInfoW",   reinterpret_cast<void*>(&u32_SystemParametersInfoW));
   reg("MessageBoxW",             reinterpret_cast<void*>(&u32_MessageBoxW));
-  rt.register_api("gdi32.dll", "GetDeviceCaps",  reinterpret_cast<void*>(&gdi_GetDeviceCaps));
-  rt.register_api("gdi32.dll", "GetStockObject", reinterpret_cast<void*>(&gdi_GetStockObject));
+  rt.register_api("gdi32.dll", "GetDeviceCaps",  &gdi_GetDeviceCaps);
+  rt.register_api("gdi32.dll", "GetStockObject", &gdi_GetStockObject);
 }
 
 } // namespace urn::win32

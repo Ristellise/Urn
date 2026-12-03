@@ -288,8 +288,17 @@ void* Runtime::create_stub_trampoline(const std::string& dll_lower,
   stub_cache_[cache_key] = code;
   return code;
 #else
-  (void)behavior;
-  return nullptr;
+  uint32_t id = static_cast<uint32_t>(stub_records_.size());
+  stub_records_.push_back(StubRecord{dll_lower, func_name, behavior, 0});
+  void* thunk = cpu::backend().alloc_host64_thunk(
+      reinterpret_cast<void*>(static_cast<uintptr_t>(id)),
+      [](void* tag, const cpu::Win64CallFrame& in, cpu::Win64CallRet& out) {
+        uint32_t sid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tag));
+        uint64_t ret_rip = in.stack ? *(in.stack - 5) : 0;
+        out.rax = Runtime::instance().handle_stub_call(sid, ret_rip, in.gpr[0], in.gpr[1], in.gpr[2], in.gpr[3]);
+      });
+  stub_cache_[cache_key] = thunk;
+  return thunk;
 #endif
 }
 
@@ -534,14 +543,14 @@ void Runtime::notify_thread_attach() {
       continue;
     }
     if (mod->tls.present && mod->tls.callbacks_va != 0) {
-      auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
-      for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
-        cb_list[i](mod->base, kDllThreadAttach, nullptr);
+      auto* cb_list = reinterpret_cast<uint64_t*>(mod->tls.callbacks_va);
+      for (size_t i = 0; cb_list[i] != 0 && i < 64; ++i) {
+        cpu::backend().call_guest64(cb_list[i], reinterpret_cast<uint64_t>(mod->base), kDllThreadAttach, 0);
       }
     }
     if (mod->is_dll && !mod->disable_thread_calls && mod->entry_rva != 0) {
-      auto entry = reinterpret_cast<Win64DllMainFn>(mod->base + mod->entry_rva);
-      entry(mod->base, kDllThreadAttach, nullptr);
+      cpu::backend().call_guest64(reinterpret_cast<uint64_t>(mod->base + mod->entry_rva),
+                                  reinterpret_cast<uint64_t>(mod->base), kDllThreadAttach, 0);
     }
   }
 }
@@ -574,14 +583,14 @@ void Runtime::notify_thread_detach() {
       continue;
     }
     if (mod->tls.present && mod->tls.callbacks_va != 0) {
-      auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
-      for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
-        cb_list[i](mod->base, kDllThreadDetach, nullptr);
+      auto* cb_list = reinterpret_cast<uint64_t*>(mod->tls.callbacks_va);
+      for (size_t i = 0; cb_list[i] != 0 && i < 64; ++i) {
+        cpu::backend().call_guest64(cb_list[i], reinterpret_cast<uint64_t>(mod->base), kDllThreadDetach, 0);
       }
     }
     if (mod->is_dll && !mod->disable_thread_calls && mod->entry_rva != 0) {
-      auto entry = reinterpret_cast<Win64DllMainFn>(mod->base + mod->entry_rva);
-      entry(mod->base, kDllThreadDetach, nullptr);
+      cpu::backend().call_guest64(reinterpret_cast<uint64_t>(mod->base + mod->entry_rva),
+                                  reinterpret_cast<uint64_t>(mod->base), kDllThreadDetach, 0);
     }
   }
 }
@@ -603,19 +612,20 @@ bool Runtime::initialize_module_tls_and_entry(pe::LoadedModule* mod) {
 
   // Run static TLS callbacks if present
   if (mod->tls.present && mod->tls.callbacks_va != 0) {
-    auto* cb_list = reinterpret_cast<Win64TlsCbFn*>(mod->tls.callbacks_va);
-    for (size_t i = 0; cb_list[i] != nullptr && i < 64; ++i) {
+    auto* cb_list = reinterpret_cast<uint64_t*>(mod->tls.callbacks_va);
+    for (size_t i = 0; cb_list[i] != 0 && i < 64; ++i) {
       URN_INFO("loader", "Running TLS callback #%zu for %s", i, mod->name.c_str());
-      cb_list[i](mod->base, kDllProcessAttach, nullptr);
+      cpu::backend().call_guest64(cb_list[i], reinterpret_cast<uint64_t>(mod->base), kDllProcessAttach, 0);
     }
   }
 
   // Run DllMain(hinstDLL, DLL_PROCESS_ATTACH, NULL) for DLLs
   if (mod->is_dll && mod->entry_rva != 0) {
-    auto entry = reinterpret_cast<Win64DllMainFn>(mod->base + mod->entry_rva);
-    URN_INFO("loader", "Calling DllMain(DLL_PROCESS_ATTACH) for %s @ %p",
-             mod->name.c_str(), reinterpret_cast<void*>(entry));
-    int32_t ok = entry(mod->base, kDllProcessAttach, nullptr);
+    uint64_t entry_va = reinterpret_cast<uint64_t>(mod->base + mod->entry_rva);
+    URN_INFO("loader", "Calling DllMain(DLL_PROCESS_ATTACH) for %s @ 0x%llx",
+             mod->name.c_str(), static_cast<unsigned long long>(entry_va));
+    int32_t ok = static_cast<int32_t>(cpu::backend().call_guest64(
+        entry_va, reinterpret_cast<uint64_t>(mod->base), kDllProcessAttach, 0));
     URN_INFO("loader", "DllMain(%s) returned %d", mod->name.c_str(), ok);
     return ok != 0;
   }

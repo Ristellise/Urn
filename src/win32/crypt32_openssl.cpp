@@ -367,17 +367,17 @@ URN_MS_ABI BOOL crypt32_CertVerifyCertificateChainPolicy(LPCSTR pszPolicyOID,
 } // namespace
 
 void register_crypt32_apis(Runtime& rt) {
-  rt.register_api("advapi32.dll", "CryptCreateHash",                  reinterpret_cast<void*>(&adv_CryptCreateHash));
-  rt.register_api("advapi32.dll", "CryptHashData",                    reinterpret_cast<void*>(&adv_CryptHashData));
-  rt.register_api("advapi32.dll", "CryptGetHashParam",                reinterpret_cast<void*>(&adv_CryptGetHashParam));
-  rt.register_api("advapi32.dll", "CryptDestroyHash",                 reinterpret_cast<void*>(&adv_CryptDestroyHash));
-  rt.register_api("crypt32.dll",  "CertOpenStore",                    reinterpret_cast<void*>(&crypt32_CertOpenStore));
-  rt.register_api("crypt32.dll",  "CertCloseStore",                   reinterpret_cast<void*>(&crypt32_CertCloseStore));
-  rt.register_api("crypt32.dll",  "CertAddEncodedCertificateToStore", reinterpret_cast<void*>(&crypt32_CertAddEncodedCertificateToStore));
-  rt.register_api("crypt32.dll",  "CertFreeCertificateContext",       reinterpret_cast<void*>(&crypt32_CertFreeCertificateContext));
-  rt.register_api("crypt32.dll",  "CertGetCertificateChain",          reinterpret_cast<void*>(&crypt32_CertGetCertificateChain));
-  rt.register_api("crypt32.dll",  "CertFreeCertificateChain",         reinterpret_cast<void*>(&crypt32_CertFreeCertificateChain));
-  rt.register_api("crypt32.dll",  "CertVerifyCertificateChainPolicy", reinterpret_cast<void*>(&crypt32_CertVerifyCertificateChainPolicy));
+  rt.register_api("advapi32.dll", "CryptCreateHash",                  &adv_CryptCreateHash);
+  rt.register_api("advapi32.dll", "CryptHashData",                    &adv_CryptHashData);
+  rt.register_api("advapi32.dll", "CryptGetHashParam",                &adv_CryptGetHashParam);
+  rt.register_api("advapi32.dll", "CryptDestroyHash",                 &adv_CryptDestroyHash);
+  rt.register_api("crypt32.dll",  "CertOpenStore",                    &crypt32_CertOpenStore);
+  rt.register_api("crypt32.dll",  "CertCloseStore",                   &crypt32_CertCloseStore);
+  rt.register_api("crypt32.dll",  "CertAddEncodedCertificateToStore", &crypt32_CertAddEncodedCertificateToStore);
+  rt.register_api("crypt32.dll",  "CertFreeCertificateContext",       &crypt32_CertFreeCertificateContext);
+  rt.register_api("crypt32.dll",  "CertGetCertificateChain",          &crypt32_CertGetCertificateChain);
+  rt.register_api("crypt32.dll",  "CertFreeCertificateChain",         &crypt32_CertFreeCertificateChain);
+  rt.register_api("crypt32.dll",  "CertVerifyCertificateChainPolicy", &crypt32_CertVerifyCertificateChainPolicy);
 }
 
 } // namespace urn::win32

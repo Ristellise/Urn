@@ -304,12 +304,12 @@ void pace_present_frame(uint32_t sync_interval) {
 }
 
 void register_dxvk_apis(win32::Runtime& rt) {
-  rt.register_api("dxgi.dll",  "CreateDXGIFactory",  reinterpret_cast<void*>(&guest_CreateDXGIFactory));
-  rt.register_api("dxgi.dll",  "CreateDXGIFactory1", reinterpret_cast<void*>(&guest_CreateDXGIFactory1));
-  rt.register_api("dxgi.dll",  "CreateDXGIFactory2", reinterpret_cast<void*>(&guest_CreateDXGIFactory2));
-  rt.register_api("d3d11.dll", "D3D11CreateDevice",  reinterpret_cast<void*>(&guest_D3D11CreateDevice));
+  rt.register_api("dxgi.dll",  "CreateDXGIFactory",  &guest_CreateDXGIFactory);
+  rt.register_api("dxgi.dll",  "CreateDXGIFactory1", &guest_CreateDXGIFactory1);
+  rt.register_api("dxgi.dll",  "CreateDXGIFactory2", &guest_CreateDXGIFactory2);
+  rt.register_api("d3d11.dll", "D3D11CreateDevice",  &guest_D3D11CreateDevice);
   rt.register_api("d3d11.dll", "D3D11CreateDeviceAndSwapChain",
-                  reinterpret_cast<void*>(&guest_D3D11CreateDeviceAndSwapChain));
+                  &guest_D3D11CreateDeviceAndSwapChain);
 }
 
 } // namespace urn::gpu

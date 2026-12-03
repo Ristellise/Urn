@@ -501,7 +501,9 @@ void* urn_pthread_trampoline(void* raw) {
   auto fn = args->fn;
   auto param = args->param;
   delete args;
-  guard.code = fn(param);
+  guard.code = static_cast<DWORD>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(fn),
+      reinterpret_cast<uint64_t>(param)));
   return nullptr;
 }
 

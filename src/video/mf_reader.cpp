@@ -1,3 +1,4 @@
+#include "cpu/exec_backend.hpp"
 #include "video/mf_internal.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -404,7 +405,9 @@ URN_MS_ABI LONG sr_GetTransformForStream(MfSourceReader*, DWORD, DWORD, MfGuid*,
   return static_cast<LONG>(0xC00D36B5u); // MF_E_INVALIDINDEX (0 transforms)
 }
 
-static const void* const kVtblSourceReader[] = {
+static const void* const* get_kVtblSourceReader() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&mfr_qi<MfSourceReader>),
   reinterpret_cast<const void*>(&mfr_addref<MfSourceReader>),
   reinterpret_cast<const void*>(&mfr_release<MfSourceReader>),
@@ -423,10 +426,34 @@ static const void* const kVtblSourceReader[] = {
   reinterpret_cast<const void*>(&sr_RemoveAllTransformsForStream),
   reinterpret_cast<const void*>(&sr_GetTransformForStream),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&mfr_qi<MfSourceReader>),
+    reinterpret_cast<const void*>(&mfr_addref<MfSourceReader>),
+    reinterpret_cast<const void*>(&mfr_release<MfSourceReader>),
+    ::urn::cpu::wrap_com64_slot(&sr_GetStreamSelection),
+    ::urn::cpu::wrap_com64_slot(&sr_SetStreamSelection),
+    ::urn::cpu::wrap_com64_slot(&sr_GetNativeMediaType),
+    ::urn::cpu::wrap_com64_slot(&sr_GetCurrentMediaType),
+    ::urn::cpu::wrap_com64_slot(&sr_SetCurrentMediaType),
+    ::urn::cpu::wrap_com64_slot(&sr_SetCurrentPosition),
+    ::urn::cpu::wrap_com64_slot(&sr_ReadSample),
+    ::urn::cpu::wrap_com64_slot(&sr_Flush),
+    ::urn::cpu::wrap_com64_slot(&sr_GetServiceForStream),
+    ::urn::cpu::wrap_com64_slot(&sr_GetPresentationAttribute),
+    ::urn::cpu::wrap_com64_slot(&sr_SetNativeMediaType),
+    ::urn::cpu::wrap_com64_slot(&sr_AddTransformForStream),
+    ::urn::cpu::wrap_com64_slot(&sr_RemoveAllTransformsForStream),
+    ::urn::cpu::wrap_com64_slot(&sr_GetTransformForStream),
+  };
+  return k;
+#endif
+}
 
 MfSourceReader* open_ffmpeg_reader(const std::string* host_url, void* guest_bs) {
   auto* r = new MfSourceReader{};
-  r->vtbl = kVtblSourceReader;
+  r->vtbl = get_kVtblSourceReader();
 
   if (guest_bs) {
     auto** vtbl = *reinterpret_cast<void***>(guest_bs);
@@ -500,7 +527,9 @@ MfSourceReader* open_ffmpeg_reader(const std::string* host_url, void* guest_bs) 
 
 // --- IMFMediaSource / IMFSourceResolver stubs bridging to open_ffmpeg_reader ---
 URN_MS_ABI LONG ms_StubOk(MfMediaSource*) { return 0; }
-static const void* const kVtblMediaSource[] = {
+static const void* const* get_kVtblMediaSource() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&mfr_qi<MfMediaSource>),
   reinterpret_cast<const void*>(&mfr_addref<MfMediaSource>),
   reinterpret_cast<const void*>(&mfr_release<MfMediaSource>),
@@ -514,12 +543,31 @@ static const void* const kVtblMediaSource[] = {
   reinterpret_cast<const void*>(&ms_StubOk),
   reinterpret_cast<const void*>(&ms_StubOk),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&mfr_qi<MfMediaSource>),
+    reinterpret_cast<const void*>(&mfr_addref<MfMediaSource>),
+    reinterpret_cast<const void*>(&mfr_release<MfMediaSource>),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+    ::urn::cpu::wrap_com64_slot(&ms_StubOk),
+  };
+  return k;
+#endif
+}
 
 URN_MS_ABI LONG res_CreateFromURL(MfSourceResolver*, LPCWSTR url, DWORD, void*, DWORD* obj_type, void** ppObj) {
   if (!url || !ppObj) return kE_FAIL;
   std::string win = utf::utf16_to_utf8(std::u16string_view(url, w16len(url)));
   if (win.starts_with("file:///")) win.erase(0, 8);
-  auto* ms = new MfMediaSource{kVtblMediaSource, 1, Runtime::instance().vfs.to_host_path(win).string(), nullptr};
+  auto* ms = new MfMediaSource{get_kVtblMediaSource(), 1, Runtime::instance().vfs.to_host_path(win).string(), nullptr};
   if (obj_type) *obj_type = 0; // MF_OBJECT_MEDIASOURCE
   *ppObj = ms;
   return 0;
@@ -527,14 +575,16 @@ URN_MS_ABI LONG res_CreateFromURL(MfSourceResolver*, LPCWSTR url, DWORD, void*, 
 
 URN_MS_ABI LONG res_CreateFromByteStream(MfSourceResolver*, void* bs, LPCWSTR, DWORD, void*, DWORD* obj_type, void** ppObj) {
   if (!bs || !ppObj) return kE_FAIL;
-  auto* ms = new MfMediaSource{kVtblMediaSource, 1, {}, bs};
+  auto* ms = new MfMediaSource{get_kVtblMediaSource(), 1, {}, bs};
   if (obj_type) *obj_type = 0;
   *ppObj = ms;
   return 0;
 }
 URN_MS_ABI LONG res_NotImpl(MfSourceResolver*) { return kE_NOTIMPL; }
 
-static const void* const kVtblSourceResolver[] = {
+static const void* const* get_kVtblSourceResolver() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
   reinterpret_cast<const void*>(&mfr_qi<MfSourceResolver>),
   reinterpret_cast<const void*>(&mfr_addref<MfSourceResolver>),
   reinterpret_cast<const void*>(&mfr_release<MfSourceResolver>),
@@ -546,6 +596,23 @@ static const void* const kVtblSourceResolver[] = {
   reinterpret_cast<const void*>(&res_NotImpl),
   reinterpret_cast<const void*>(&res_NotImpl),
 };
+  return k;
+#else
+  static void* const k[] = {
+    reinterpret_cast<const void*>(&mfr_qi<MfSourceResolver>),
+    reinterpret_cast<const void*>(&mfr_addref<MfSourceResolver>),
+    reinterpret_cast<const void*>(&mfr_release<MfSourceResolver>),
+    ::urn::cpu::wrap_com64_slot(&res_CreateFromURL),
+    ::urn::cpu::wrap_com64_slot(&res_CreateFromByteStream),
+    ::urn::cpu::wrap_com64_slot(&res_NotImpl),
+    ::urn::cpu::wrap_com64_slot(&res_NotImpl),
+    ::urn::cpu::wrap_com64_slot(&res_NotImpl),
+    ::urn::cpu::wrap_com64_slot(&res_NotImpl),
+    ::urn::cpu::wrap_com64_slot(&res_NotImpl),
+  };
+  return k;
+#endif
+}
 
 // --- Top-level Media Foundation DLL exports ---
 URN_MS_ABI LONG mf_MFStartup(ULONG, DWORD) { return 0; }
@@ -554,7 +621,7 @@ URN_MS_ABI LONG mf_MFCreateAttributes(MfAttributes** out, DWORD) { if (out) *out
 URN_MS_ABI LONG mf_MFCreateMediaType(MfAttributes** out) { if (out) *out = create_mf_attributes(true); return 0; }
 URN_MS_ABI LONG mf_MFCreateMemoryBuffer(DWORD max_len, MfMediaBuffer** out) { if (out) *out = create_mf_buffer(max_len); return 0; }
 URN_MS_ABI LONG mf_MFCreateSample(MfSample** out) { if (out) *out = create_mf_sample(); return 0; }
-URN_MS_ABI LONG mf_MFCreateSourceResolver(MfSourceResolver** out) { if (out) *out = new MfSourceResolver{kVtblSourceResolver}; return 0; }
+URN_MS_ABI LONG mf_MFCreateSourceResolver(MfSourceResolver** out) { if (out) *out = new MfSourceResolver{get_kVtblSourceResolver()}; return 0; }
 
 URN_MS_ABI LONG mf_MFCreateSourceReaderFromURL(LPCWSTR url, MfAttributes*, MfSourceReader** out) {
   if (!url || !out) return kE_FAIL;

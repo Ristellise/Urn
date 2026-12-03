@@ -425,31 +425,31 @@ URN_MS_ABI LONG adv_RegEnumValueA(HANDLE, DWORD, LPSTR, DWORD*, DWORD*, DWORD*, 
 } // namespace
 
 void register_advapi_ntdll_apis(Runtime& rt) {
-  rt.register_api("ntdll.dll",    "RtlGetVersion",       reinterpret_cast<void*>(&ntdll_RtlGetVersion));
-  rt.register_api("ntdll.dll",    "RtlVerifyVersionInfo",reinterpret_cast<void*>(&ntdll_RtlVerifyVersionInfo));
-  rt.register_api("ntdll.dll",    "VerSetConditionMask", reinterpret_cast<void*>(&k32_VerSetConditionMask));
+  rt.register_api("ntdll.dll",    "RtlGetVersion",       &ntdll_RtlGetVersion);
+  rt.register_api("ntdll.dll",    "RtlVerifyVersionInfo",&ntdll_RtlVerifyVersionInfo);
+  rt.register_api("ntdll.dll",    "VerSetConditionMask", &k32_VerSetConditionMask);
   URN_REG_K32(rt, "VerSetConditionMask", k32_VerSetConditionMask);
   URN_REG_K32(rt, "VerifyVersionInfoW",  k32_VerifyVersionInfoW);
-  rt.register_api("advapi32.dll", "OpenProcessToken",    reinterpret_cast<void*>(&adv_OpenProcessToken));
-  rt.register_api("advapi32.dll", "GetTokenInformation", reinterpret_cast<void*>(&adv_GetTokenInformation));
-  rt.register_api("advapi32.dll", "RegOpenKeyExW",       reinterpret_cast<void*>(&adv_RegOpenKeyExW));
-  rt.register_api("advapi32.dll", "RegOpenKeyW",         reinterpret_cast<void*>(&adv_RegOpenKeyW));
-  rt.register_api("advapi32.dll", "RegCreateKeyExW",     reinterpret_cast<void*>(&adv_RegCreateKeyExW));
-  rt.register_api("advapi32.dll", "RegCreateKeyW",       reinterpret_cast<void*>(&adv_RegCreateKeyW));
-  rt.register_api("advapi32.dll", "RegCloseKey",         reinterpret_cast<void*>(&adv_RegCloseKey));
-  rt.register_api("advapi32.dll", "RegQueryValueExW",    reinterpret_cast<void*>(&adv_RegQueryValueExW));
-  rt.register_api("advapi32.dll", "RegQueryValueExA",    reinterpret_cast<void*>(&adv_RegQueryValueExA));
-  rt.register_api("advapi32.dll", "RegSetValueExW",      reinterpret_cast<void*>(&adv_RegSetValueExW));
-  rt.register_api("advapi32.dll", "RegSetValueExA",      reinterpret_cast<void*>(&adv_RegSetValueExA));
-  rt.register_api("advapi32.dll", "RegOpenKeyExA",       reinterpret_cast<void*>(&adv_RegOpenKeyExA));
-  rt.register_api("advapi32.dll", "RegCreateKeyExA",     reinterpret_cast<void*>(&adv_RegCreateKeyExA));
-  rt.register_api("advapi32.dll", "RegDeleteValueW",     reinterpret_cast<void*>(&adv_RegDeleteValueW));
-  rt.register_api("advapi32.dll", "RegDeleteValueA",     reinterpret_cast<void*>(&adv_RegDeleteValueA));
-  rt.register_api("advapi32.dll", "GetUserNameA",        reinterpret_cast<void*>(&adv_GetUserNameA));
-  rt.register_api("advapi32.dll", "GetUserNameW",        reinterpret_cast<void*>(&adv_GetUserNameW));
-  rt.register_api("advapi32.dll", "RegEnumValueW",       reinterpret_cast<void*>(&adv_RegEnumValueW));
-  rt.register_api("advapi32.dll", "RegEnumValueA",       reinterpret_cast<void*>(&adv_RegEnumValueA));
-  rt.register_api("advapi32.dll", "RegQueryInfoKeyW",    reinterpret_cast<void*>(&adv_RegQueryInfoKeyW));
+  rt.register_api("advapi32.dll", "OpenProcessToken",    &adv_OpenProcessToken);
+  rt.register_api("advapi32.dll", "GetTokenInformation", &adv_GetTokenInformation);
+  rt.register_api("advapi32.dll", "RegOpenKeyExW",       &adv_RegOpenKeyExW);
+  rt.register_api("advapi32.dll", "RegOpenKeyW",         &adv_RegOpenKeyW);
+  rt.register_api("advapi32.dll", "RegCreateKeyExW",     &adv_RegCreateKeyExW);
+  rt.register_api("advapi32.dll", "RegCreateKeyW",       &adv_RegCreateKeyW);
+  rt.register_api("advapi32.dll", "RegCloseKey",         &adv_RegCloseKey);
+  rt.register_api("advapi32.dll", "RegQueryValueExW",    &adv_RegQueryValueExW);
+  rt.register_api("advapi32.dll", "RegQueryValueExA",    &adv_RegQueryValueExA);
+  rt.register_api("advapi32.dll", "RegSetValueExW",      &adv_RegSetValueExW);
+  rt.register_api("advapi32.dll", "RegSetValueExA",      &adv_RegSetValueExA);
+  rt.register_api("advapi32.dll", "RegOpenKeyExA",       &adv_RegOpenKeyExA);
+  rt.register_api("advapi32.dll", "RegCreateKeyExA",     &adv_RegCreateKeyExA);
+  rt.register_api("advapi32.dll", "RegDeleteValueW",     &adv_RegDeleteValueW);
+  rt.register_api("advapi32.dll", "RegDeleteValueA",     &adv_RegDeleteValueA);
+  rt.register_api("advapi32.dll", "GetUserNameA",        &adv_GetUserNameA);
+  rt.register_api("advapi32.dll", "GetUserNameW",        &adv_GetUserNameW);
+  rt.register_api("advapi32.dll", "RegEnumValueW",       &adv_RegEnumValueW);
+  rt.register_api("advapi32.dll", "RegEnumValueA",       &adv_RegEnumValueA);
+  rt.register_api("advapi32.dll", "RegQueryInfoKeyW",    &adv_RegQueryInfoKeyW);
 }
 
 } // namespace urn::win32

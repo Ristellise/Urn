@@ -334,14 +334,14 @@ const char* ps2_lparam_to_key_name(uint32_t lparam) {
 
 void register_xinput_apis(Runtime& rt) {
   for (const char* dll : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
-    rt.register_api(dll, "XInputGetState",              reinterpret_cast<void*>(&xinput_GetState));
-    rt.register_api(dll, "ord_100",                     reinterpret_cast<void*>(&xinput_GetStateEx));
-    rt.register_api(dll, "XInputGetStateEx",            reinterpret_cast<void*>(&xinput_GetStateEx));
-    rt.register_api(dll, "XInputSetState",              reinterpret_cast<void*>(&xinput_SetState));
-    rt.register_api(dll, "XInputGetCapabilities",       reinterpret_cast<void*>(&xinput_GetCapabilities));
-    rt.register_api(dll, "XInputGetBatteryInformation", reinterpret_cast<void*>(&xinput_GetBatteryInformation));
-    rt.register_api(dll, "XInputGetKeystroke",          reinterpret_cast<void*>(&xinput_GetKeystroke));
-    rt.register_api(dll, "XInputEnable",                reinterpret_cast<void*>(&xinput_Enable));
+    rt.register_api(dll, "XInputGetState",              &xinput_GetState);
+    rt.register_api(dll, "ord_100",                     &xinput_GetStateEx);
+    rt.register_api(dll, "XInputGetStateEx",            &xinput_GetStateEx);
+    rt.register_api(dll, "XInputSetState",              &xinput_SetState);
+    rt.register_api(dll, "XInputGetCapabilities",       &xinput_GetCapabilities);
+    rt.register_api(dll, "XInputGetBatteryInformation", &xinput_GetBatteryInformation);
+    rt.register_api(dll, "XInputGetKeystroke",          &xinput_GetKeystroke);
+    rt.register_api(dll, "XInputEnable",                &xinput_Enable);
   }
 }
 

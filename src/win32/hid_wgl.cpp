@@ -155,30 +155,30 @@ URN_MS_ABI void*  wgl_GetProcAddress(LPCSTR name) {
 } // namespace
 
 void register_hid_wgl(Runtime& rt) {
-  rt.register_api("setupapi.dll", "SetupDiEnumDeviceInfo",            reinterpret_cast<void*>(&sp_SetupDiEnumDeviceInfo));
-  rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", reinterpret_cast<void*>(&sp_SetupDiGetDeviceInterfaceDetailW));
-  rt.register_api("hid.dll",      "HidD_GetAttributes",               reinterpret_cast<void*>(&hid_GetAttributes));
-  rt.register_api("hid.dll",      "HidD_GetManufacturerString",       reinterpret_cast<void*>(&hid_GetRawString));
-  rt.register_api("hid.dll",      "HidD_GetProductString",            reinterpret_cast<void*>(&hid_GetRawString));
-  rt.register_api("hid.dll",      "HidD_GetSerialNumberString",       reinterpret_cast<void*>(&hid_GetRawString));
-  rt.register_api("hid.dll",      "HidD_GetPreparsedData",            reinterpret_cast<void*>(&hid_GetPreparsedData));
-  rt.register_api("hid.dll",      "HidD_FreePreparsedData",           reinterpret_cast<void*>(&hid_FreePreparsedData));
-  rt.register_api("hid.dll",      "HidP_GetCaps",                     reinterpret_cast<void*>(&hidp_GetCaps));
-  rt.register_api("hid.dll",      "HidP_GetButtonCaps",               reinterpret_cast<void*>(&hidp_GetButtonCaps));
-  rt.register_api("hid.dll",      "HidP_GetValueCaps",                reinterpret_cast<void*>(&hidp_GetValueCaps));
-  rt.register_api("hid.dll",      "HidP_MaxDataListLength",           reinterpret_cast<void*>(&hidp_MaxDataListLength));
-  rt.register_api("hid.dll",      "HidP_GetData",                     reinterpret_cast<void*>(&hidp_GetData));
-  rt.register_api("hid.dll",      "HidP_SetUsages",                   reinterpret_cast<void*>(&hidp_SetUsages));
-  rt.register_api("hid.dll",      "HidP_SetUsageValue",               reinterpret_cast<void*>(&hidp_SetUsageValue));
-  rt.register_api("gdi32.dll",    "ChoosePixelFormat",                reinterpret_cast<void*>(&gdi_ChoosePixelFormat));
-  rt.register_api("gdi32.dll",    "SetPixelFormat",                   reinterpret_cast<void*>(&gdi_SetPixelFormat));
-  rt.register_api("gdi32.dll",    "SwapBuffers",                      reinterpret_cast<void*>(&gdi_SwapBuffers));
-  rt.register_api("opengl32.dll", "wglCreateContext",                 reinterpret_cast<void*>(&wgl_CreateContext));
-  rt.register_api("opengl32.dll", "wglDeleteContext",                 reinterpret_cast<void*>(&wgl_DeleteContext));
-  rt.register_api("opengl32.dll", "wglMakeCurrent",                   reinterpret_cast<void*>(&wgl_MakeCurrent));
-  rt.register_api("opengl32.dll", "wglGetCurrentContext",             reinterpret_cast<void*>(&wgl_GetCurrentContext));
-  rt.register_api("opengl32.dll", "wglGetCurrentDC",                  reinterpret_cast<void*>(&wgl_GetCurrentDC));
-  rt.register_api("opengl32.dll", "wglGetProcAddress",                reinterpret_cast<void*>(&wgl_GetProcAddress));
+  rt.register_api("setupapi.dll", "SetupDiEnumDeviceInfo",            &sp_SetupDiEnumDeviceInfo);
+  rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", &sp_SetupDiGetDeviceInterfaceDetailW);
+  rt.register_api("hid.dll",      "HidD_GetAttributes",               &hid_GetAttributes);
+  rt.register_api("hid.dll",      "HidD_GetManufacturerString",       &hid_GetRawString);
+  rt.register_api("hid.dll",      "HidD_GetProductString",            &hid_GetRawString);
+  rt.register_api("hid.dll",      "HidD_GetSerialNumberString",       &hid_GetRawString);
+  rt.register_api("hid.dll",      "HidD_GetPreparsedData",            &hid_GetPreparsedData);
+  rt.register_api("hid.dll",      "HidD_FreePreparsedData",           &hid_FreePreparsedData);
+  rt.register_api("hid.dll",      "HidP_GetCaps",                     &hidp_GetCaps);
+  rt.register_api("hid.dll",      "HidP_GetButtonCaps",               &hidp_GetButtonCaps);
+  rt.register_api("hid.dll",      "HidP_GetValueCaps",                &hidp_GetValueCaps);
+  rt.register_api("hid.dll",      "HidP_MaxDataListLength",           &hidp_MaxDataListLength);
+  rt.register_api("hid.dll",      "HidP_GetData",                     &hidp_GetData);
+  rt.register_api("hid.dll",      "HidP_SetUsages",                   &hidp_SetUsages);
+  rt.register_api("hid.dll",      "HidP_SetUsageValue",               &hidp_SetUsageValue);
+  rt.register_api("gdi32.dll",    "ChoosePixelFormat",                &gdi_ChoosePixelFormat);
+  rt.register_api("gdi32.dll",    "SetPixelFormat",                   &gdi_SetPixelFormat);
+  rt.register_api("gdi32.dll",    "SwapBuffers",                      &gdi_SwapBuffers);
+  rt.register_api("opengl32.dll", "wglCreateContext",                 &wgl_CreateContext);
+  rt.register_api("opengl32.dll", "wglDeleteContext",                 &wgl_DeleteContext);
+  rt.register_api("opengl32.dll", "wglMakeCurrent",                   &wgl_MakeCurrent);
+  rt.register_api("opengl32.dll", "wglGetCurrentContext",             &wgl_GetCurrentContext);
+  rt.register_api("opengl32.dll", "wglGetCurrentDC",                  &wgl_GetCurrentDC);
+  rt.register_api("opengl32.dll", "wglGetProcAddress",                &wgl_GetProcAddress);
 }
 
 } // namespace urn::win32
