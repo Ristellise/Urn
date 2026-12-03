@@ -6,7 +6,8 @@
 > - **`AGENTS.md`** (this file) — engineering & iteration guidelines
 
 ## Core Practices
-- **Small, modular files:** Split Win32 shims by domain (`k32_mem.cpp`, `k32_sync.cpp`, `k32_tls.cpp`, `k32_proc.cpp`, `k32_file.cpp`, `k32_fs_extra.cpp`, `k32_gc_ctx.cpp`, `k32_str.cpp`, `ntdll_fs.cpp`, etc.) — keep individual files concise (~200–300 lines).
+- **Small, modular files:** Split Win32 shims by domain (`k32_mem.cpp`, `k32_sync.cpp`, `k32_tls.cpp`, `k32_proc.cpp`, `k32_file.cpp`, `k32_fs_extra.cpp`, `k32_gc_ctx.cpp`, `k32_str.cpp`, `ntdll_fs.cpp`, `crypt32_openssl.cpp`, etc.) — keep individual files concise (~200–300 lines).
+- **No silent stubbing:** Writing trivial `return 0;` / `return 1;` / `return S_OK;` or unconditionally passing security/crypto/OS checks **is still stubbing**. Always forward functional Win32 APIs to real Linux/Android libraries or syscalls (POSIX, SDL3, DXVK-Native, FFmpeg, OpenSSL `libcrypto`, etc.). Only truly inapplicable desktop-only/ETW APIs may be no-ops, and they must be explicitly labeled as stubs — never reported as "implemented".
 - **Test-driven execution loop:** Never guess what Windows APIs a game needs next. Run `./build/urn-run <game_dir>`, inspect the crash report (`<save_root>/crashes/crash_*.txt`) or `[UNIMPL]` log, implement real Win32 semantics, rebuild (`meson compile -C build`), and verify visually via `--tas` backbuffer PNG captures (`read` the PNG).
 - **Guest ABI hygiene:**
   - Every function exposed to guest PE64 code **must** carry `URN_MS_ABI` (`__attribute__((ms_abi))` on `x86_64`).

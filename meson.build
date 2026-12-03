@@ -25,6 +25,7 @@ endif
 threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
+crypto_dep = dependency('libcrypto', required : true)
 avformat_dep   = dependency('libavformat',   required : true)
 avcodec_dep    = dependency('libavcodec',    required : true)
 swscale_dep    = dependency('libswscale',    required : true)
@@ -74,6 +75,7 @@ urn_core_sources = files(
   'src/win32/shell_ole.cpp',
   'src/win32/advapi32_reg.cpp',
   'src/win32/ntdll_fs.cpp',
+  'src/win32/crypt32_openssl.cpp',
   'src/win32/ws2_net.cpp',
   'src/win32/user32_win.cpp',
   'src/win32/user32_input.cpp',
@@ -91,13 +93,13 @@ urn_core_sources = files(
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, sdl3_dep] + ffmpeg_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : urn_inc,
-  dependencies : [threads_dep, dl_dep, sdl3_dep] + ffmpeg_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, sdl3_dep] + ffmpeg_deps,
 )
 
 if get_option('build_tools')
