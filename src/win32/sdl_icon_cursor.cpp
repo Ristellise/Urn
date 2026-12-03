@@ -160,6 +160,10 @@ uint32_t apply_cursor_handle(uint32_t hcursor) {
   uint32_t prev = g_current_hcursor;
   g_current_hcursor = hcursor;
 
+  // Only modify the OS cursor when our SDL window currently owns mouse focus
+  if (!SDL_GetMouseFocus()) {
+    return prev;
+  }
   if (hcursor == 0) {
     SDL_HideCursor();
     return prev;
@@ -177,6 +181,19 @@ uint32_t apply_cursor_handle(uint32_t hcursor) {
     SDL_SetCursor(cur);
   }
   return prev;
+}
+
+void restore_default_cursor() {
+  std::lock_guard<std::mutex> lock(g_cur_mtx);
+  SDL_ShowCursor();
+  SDL_Cursor* cur = nullptr;
+  if (auto it = g_sdl_cursors.find(32512u); it != g_sdl_cursors.end()) {
+    cur = it->second;
+  } else {
+    cur = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+    if (cur) g_sdl_cursors[32512u] = cur;
+  }
+  if (cur) SDL_SetCursor(cur);
 }
 
 } // namespace urn::win32

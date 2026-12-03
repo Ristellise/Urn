@@ -148,18 +148,15 @@ void pump_sdl32_events() {
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         g_msgq32.push_back(MSG32{hwnd, 0x0010 /*WM_CLOSE*/, 0, 0, ts, g_mouse_x32, g_mouse_y32});
         break;
+      case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+        restore_default_cursor();
+        break;
       case SDL_EVENT_MOUSE_MOTION: {
-        float mx = ev.motion.x, my = ev.motion.y;
-        if (g_primary32 && g_primary32->sdl_win) {
-          int ww = 0, wh = 0;
-          SDL_GetWindowSize(g_primary32->sdl_win, &ww, &wh);
-          if (ww > 0 && wh > 0 && (ww != g_primary32->width || wh != g_primary32->height)) {
-            mx = mx * static_cast<float>(g_primary32->width) / static_cast<float>(ww);
-            my = my * static_cast<float>(g_primary32->height) / static_cast<float>(wh);
-          }
-        }
-        g_mouse_x32 = static_cast<int32_t>(mx);
-        g_mouse_y32 = static_cast<int32_t>(my);
+        SDL_Renderer* ren = g_primary32 && g_primary32->sdl_win ? SDL_GetRenderer(g_primary32->sdl_win) : nullptr;
+        if (ren) SDL_ConvertEventToRenderCoordinates(ren, &ev);
+        g_mouse_x32 = static_cast<int32_t>(ev.motion.x);
+        g_mouse_y32 = static_cast<int32_t>(ev.motion.y);
         g_msgq32.push_back(MSG32{hwnd, 0x0200 /*WM_MOUSEMOVE*/, 0,
                                  (g_mouse_x32 & 0xFFFF) | ((g_mouse_y32 & 0xFFFF) << 16),
                                  ts, g_mouse_x32, g_mouse_y32});
@@ -172,17 +169,10 @@ void pump_sdl32_events() {
         if (ev.button.button == SDL_BUTTON_LEFT)   m = down ? 0x0201u : 0x0202u;
         if (ev.button.button == SDL_BUTTON_RIGHT)  m = down ? 0x0204u : 0x0205u;
         if (ev.button.button == SDL_BUTTON_MIDDLE) m = down ? 0x0207u : 0x0208u;
-        float mx = ev.button.x, my = ev.button.y;
-        if (g_primary32 && g_primary32->sdl_win) {
-          int ww = 0, wh = 0;
-          SDL_GetWindowSize(g_primary32->sdl_win, &ww, &wh);
-          if (ww > 0 && wh > 0 && (ww != g_primary32->width || wh != g_primary32->height)) {
-            mx = mx * static_cast<float>(g_primary32->width) / static_cast<float>(ww);
-            my = my * static_cast<float>(g_primary32->height) / static_cast<float>(wh);
-          }
-        }
-        g_mouse_x32 = static_cast<int32_t>(mx);
-        g_mouse_y32 = static_cast<int32_t>(my);
+        SDL_Renderer* ren = g_primary32 && g_primary32->sdl_win ? SDL_GetRenderer(g_primary32->sdl_win) : nullptr;
+        if (ren) SDL_ConvertEventToRenderCoordinates(ren, &ev);
+        g_mouse_x32 = static_cast<int32_t>(ev.button.x);
+        g_mouse_y32 = static_cast<int32_t>(ev.button.y);
         if (m) {
           g_msgq32.push_back(MSG32{hwnd, m, 0,
                                    (g_mouse_x32 & 0xFFFF) | ((g_mouse_y32 & 0xFFFF) << 16),
@@ -273,7 +263,9 @@ uint32_t u32_32_CreateWindowExW(const uint32_t* a, cpu::Guest32Regs*) {
           obj->class_name.find("queuewindow") == std::string::npos &&
           obj->class_name.find("timerwindow") == std::string::npos))) {
       int init_w = std::max(w, 1280), init_h = std::max(h, 720);
-      obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+      SDL_WindowFlags wf = SDL_WINDOW_VULKAN;
+      if (style & 0x00040000u /*WS_THICKFRAME*/) wf |= SDL_WINDOW_RESIZABLE;
+      obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
       if (obj->sdl_win) apply_main_exe_window_icon(obj->sdl_win);
       g_primary32 = obj;
       URN_INFO("user32", "CreateWindowExW(32) class='%s' title='%s' %dx%d hwnd=0x%x (SDL=%p)",
@@ -416,7 +408,13 @@ uint32_t u32_32_SetWindowLongW(const uint32_t* a, cpu::Guest32Regs*) {
   if (it == g_wnds32.end()) return 0;
   int32_t idx = static_cast<int32_t>(a[1]);
   uint32_t prev = 0;
-  if (idx == -16) { prev = it->second->style; it->second->style = a[2]; }
+  if (idx == -16) {
+    prev = it->second->style;
+    it->second->style = a[2];
+    if (it->second->sdl_win) {
+      SDL_SetWindowResizable(it->second->sdl_win, (a[2] & 0x00040000u) != 0);
+    }
+  }
   else if (idx == -20) { prev = it->second->ex_style; it->second->ex_style = a[2]; }
   else if (idx == -4) { prev = it->second->wndproc32; it->second->wndproc32 = a[2]; }
   else { prev = it->second->longs[idx]; it->second->longs[idx] = a[2]; }

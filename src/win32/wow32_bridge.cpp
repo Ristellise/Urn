@@ -704,7 +704,6 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   reg32_fwd("kernel32.dll", "GetLocaleInfoA",            4);
   reg32_fwd("kernel32.dll", "GetModuleHandleW",          1);
   reg32_fwd("kernel32.dll", "GetModuleHandleA",          1);
-  reg32_fwd("kernel32.dll", "GetModuleHandleExW",        3);
   reg32_fwd("kernel32.dll", "GetModuleFileNameW",        3);
   reg32_fwd("kernel32.dll", "GetModuleFileNameA",        3);
   reg32_fwd("kernel32.dll", "LoadLibraryW",              1);

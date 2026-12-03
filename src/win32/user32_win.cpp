@@ -171,8 +171,9 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
     URN_INFO("user32", "CreateWindowExW class='%s' title='%s' size=%dx%d style=0x%x",
              cname.c_str(), tstr.c_str(), win_w, win_h, style);
     if (!g_primary_win && (cname.find("unity") != std::string::npos || win_w >= 320)) {
-      obj->sdl_win = SDL_CreateWindow(tstr.c_str(), win_w, win_h,
-                                      SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+      SDL_WindowFlags wf = SDL_WINDOW_VULKAN;
+      if (style & 0x00040000u /*WS_THICKFRAME*/) wf |= SDL_WINDOW_RESIZABLE;
+      obj->sdl_win = SDL_CreateWindow(tstr.c_str(), win_w, win_h, wf);
       if (obj->sdl_win) {
         SDL_StartTextInput(obj->sdl_win);
         apply_main_exe_window_icon(obj->sdl_win);
@@ -305,7 +306,13 @@ URN_MS_ABI int64_t u32_SetWindowLongPtrW(HANDLE hwnd, int32_t idx, int64_t val) 
   auto it = g_windows.find(hwnd);
   if (it == g_windows.end()) return 0;
   int64_t prev = 0;
-  if (idx == -16) { prev = it->second->style; it->second->style = static_cast<DWORD>(val); }
+  if (idx == -16) {
+    prev = it->second->style;
+    it->second->style = static_cast<DWORD>(val);
+    if (it->second->sdl_win) {
+      SDL_SetWindowResizable(it->second->sdl_win, (static_cast<DWORD>(val) & 0x00040000u) != 0);
+    }
+  }
   else if (idx == -20) { prev = it->second->ex_style; it->second->ex_style = static_cast<DWORD>(val); }
   else if (idx == -21) { prev = it->second->user_data; it->second->user_data = val; }
   else if (idx == -4)  { prev = reinterpret_cast<int64_t>(it->second->wndproc); it->second->wndproc = reinterpret_cast<WndProcFn>(val); }
@@ -498,7 +505,11 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
         g_msg_queue.push_back(MSG{g_primary_win, 0x0006 /*WM_ACTIVATE*/, 1, 0, ts, {0, 0}});
         g_msg_queue.push_back(MSG{g_primary_win, 0x0007 /*WM_SETFOCUS*/, 0, 0, ts, {0, 0}});
         break;
+      case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        restore_default_cursor();
+        break;
       case SDL_EVENT_WINDOW_FOCUS_LOST:
+        restore_default_cursor();
         g_msg_queue.push_back(MSG{g_primary_win, 0x0008 /*WM_KILLFOCUS*/, 0, 0, ts, {0, 0}});
         g_msg_queue.push_back(MSG{g_primary_win, 0x0006 /*WM_ACTIVATE*/, 0, 0, ts, {0, 0}});
         g_msg_queue.push_back(MSG{g_primary_win, 0x001C /*WM_ACTIVATEAPP*/, 0, 0, ts, {0, 0}});

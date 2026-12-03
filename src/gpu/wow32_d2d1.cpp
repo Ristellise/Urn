@@ -468,6 +468,9 @@ uint32_t dxgi_sc_ResizeBuffers(const uint32_t* a, cpu::Guest32Regs*) {
   if (auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
     SDL_SetWindowSize(win, sc->width, sc->height);
   }
+  if (SDL_Renderer* ren = ensure_sdl_renderer32()) {
+    SDL_SetRenderLogicalPresentation(ren, sc->width, sc->height, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+  }
   URN_INFO("d2d1", "SwapChain::ResizeBuffers(%dx%d)", sc->width, sc->height);
   return 0;
 }
@@ -515,6 +518,9 @@ uint32_t dxgi_fac_CreateSwapChain(const uint32_t* a, cpu::Guest32Regs*) {
   if (auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
     SDL_SetWindowSize(win, w, h);
   }
+  if (sc->ren) {
+    SDL_SetRenderLogicalPresentation(sc->ren, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+  }
   *static_cast<uint32_t*>(p32(a[3])) = to32(sc);
   URN_INFO("d2d1", "CreateSwapChain(%dx%d, hwnd=0x%x) -> 0x%08x", w, h, sc->hwnd32, to32(sc));
   return 0;
@@ -533,6 +539,9 @@ uint32_t dxgi_fac_CreateSwapChainForHwnd(const uint32_t* a, cpu::Guest32Regs*) {
   sc->ren = ensure_sdl_renderer32();
   if (auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32())) {
     SDL_SetWindowSize(win, w, h);
+  }
+  if (sc->ren) {
+    SDL_SetRenderLogicalPresentation(sc->ren, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
   }
   *static_cast<uint32_t*>(p32(a[6])) = to32(sc);
   URN_INFO("d2d1", "CreateSwapChainForHwnd(%dx%d, hwnd=0x%x) -> 0x%08x", w, h, sc->hwnd32, to32(sc));

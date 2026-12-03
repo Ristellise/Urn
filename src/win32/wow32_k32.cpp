@@ -717,6 +717,34 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
   return 0x80040154u; // REGDB_E_CLASSNOTREG
 }
 
+uint32_t w32_GetModuleHandleExW(const uint32_t* a, cpu::Guest32Regs*) {
+  // BOOL GetModuleHandleExW(DWORD dwFlags, LPCWSTR lpModuleName, HMODULE* phModule)
+  // Must write strictly 4 bytes into phModule (64-bit HMODULE* would clobber 4 bytes on the 32-bit stack!).
+  uint32_t flags = a[0];
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
+  pe::LoadedModule* mod = nullptr;
+  if (flags & 4u /*GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS*/) {
+    mod = Runtime::instance().find_module_containing_address(a[1]);
+  } else if (!a[1]) {
+    mod = Runtime::instance().main_module();
+  } else {
+    auto* ws = static_cast<LPCWSTR>(p32(a[1]));
+    std::string nm = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+    mod = Runtime::instance().find_loaded_module(nm);
+  }
+  if (!mod) {
+    cpu::set_last_error(kErrorModNotFound);
+    return 0;
+  }
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(mod->base);
+  return 1;
+}
+
+uint32_t w32_CoGetContextToken(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0]) *static_cast<uint32_t*>(p32(a[0])) = 0x00C07001u;
+  return 0; // S_OK
+}
+
 uint32_t w32_CoTaskMemAlloc(const uint32_t* a, cpu::Guest32Regs*) {
   return to32(low32_malloc(a[0]));
 }
@@ -1080,11 +1108,12 @@ void register_wow32_k32_extra() {
   reg32_custom("shell32.dll",  "SHGetSpecialFolderLocation", 3, w32_SHGetSpecialFolderLocation);
   reg32_custom("shell32.dll",  "SHGetPathFromIDListW",  2, w32_SHGetPathFromIDListW);
   reg32_custom("shell32.dll",  "DragAcceptFiles",       2, w32_DragAcceptFiles);
+  reg32_custom("kernel32.dll", "GetModuleHandleExW",    3, w32_GetModuleHandleExW);
   reg32_custom("ole32.dll",    "CoTaskMemAlloc",        1, w32_CoTaskMemAlloc);
   reg32_custom("ole32.dll",    "CoTaskMemFree",         1, w32_CoTaskMemFree);
   reg32_custom("ole32.dll",    "CoCreateInstance",      5, w32_CoCreateInstance);
   reg32_fwd("ole32.dll",       "CoGetApartmentType",    2);
-  reg32_fwd("ole32.dll",       "CoGetContextToken",     1);
+  reg32_custom("ole32.dll",    "CoGetContextToken",     1, w32_CoGetContextToken);
   reg32_fwd("ole32.dll",       "CoCreateGuid",          1);
   reg32_fwd("ntdll.dll",       "RtlGetVersion",         1);
   reg32_fwd("kernel32.dll",    "SwitchToThread",        0);
@@ -1093,7 +1122,7 @@ void register_wow32_k32_extra() {
   reg32_fwd("combase.dll",     "CoInitializeEx",        2);
   reg32_fwd("combase.dll",     "CoUninitialize",        0);
   reg32_fwd("combase.dll",     "CoGetApartmentType",    2);
-  reg32_fwd("combase.dll",     "CoGetContextToken",     1);
+  reg32_custom("combase.dll",  "CoGetContextToken",     1, w32_CoGetContextToken);
   reg32_fwd("combase.dll",     "RoInitialize",          1);
   reg32_fwd("combase.dll",     "RoUninitialize",        0);
   reg32_fwd("shell32.dll",     "SHGetFolderPathW",      5);
