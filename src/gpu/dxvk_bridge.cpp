@@ -196,6 +196,25 @@ URN_MS_ABI HRESULT guest_D3D11CreateDeviceAndSwapChain(
 
 void* wrap_com_ptr(void* real_obj, uint32_t iface_id) {
   if (!real_obj) return nullptr;
+  // Upgrade generic ID3D11Resource to its concrete single-inheritance subclass
+  // (Buffer / Texture1D / Texture2D / Texture3D) so callers that check GetType()
+  // and static_cast<ID3D11Texture2D*>(res)->GetDesc() without QueryInterface work.
+  static const uint32_t kResId   = []() { GUID g = __uuidof(ID3D11Resource);  return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kBufId   = []() { GUID g = __uuidof(ID3D11Buffer);    return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kTex1DId = []() { GUID g = __uuidof(ID3D11Texture1D); return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kTex2DId = []() { GUID g = __uuidof(ID3D11Texture2D); return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kTex3DId = []() { GUID g = __uuidof(ID3D11Texture3D); return lookup_iface_id_by_guid(&g); }();
+  if (iface_id == kResId && kResId != 0) {
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    static_cast<ID3D11Resource*>(real_obj)->GetType(&dim);
+    switch (dim) {
+      case D3D11_RESOURCE_DIMENSION_BUFFER:    if (kBufId)   iface_id = kBufId;   break;
+      case D3D11_RESOURCE_DIMENSION_TEXTURE1D: if (kTex1DId) iface_id = kTex1DId; break;
+      case D3D11_RESOURCE_DIMENSION_TEXTURE2D: if (kTex2DId) iface_id = kTex2DId; break;
+      case D3D11_RESOURCE_DIMENSION_TEXTURE3D: if (kTex3DId) iface_id = kTex3DId; break;
+      default: break;
+    }
+  }
   std::lock_guard<std::mutex> lock(g_com_mtx);
   ProxyKey key{real_obj, iface_id};
   if (auto it = g_proxies.find(key); it != g_proxies.end()) {

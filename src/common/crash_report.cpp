@@ -95,8 +95,20 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
     std::string loc = rt.format_guest_address(ctx.regs.rip);
     if (!rt.find_module_containing_address(ctx.regs.rip)) {
       Dl_info dli{};
-      if (dladdr(reinterpret_cast<void*>(ctx.regs.rip), &dli) && dli.dli_sname) {
-        loc = std::string(dli.dli_sname) + " in " + (dli.dli_fname ? dli.dli_fname : "host");
+      if (dladdr(reinterpret_cast<void*>(ctx.regs.rip), &dli)) {
+        char hbuf[256];
+        auto foff = ctx.regs.rip - reinterpret_cast<uintptr_t>(dli.dli_fbase);
+        if (dli.dli_sname) {
+          std::snprintf(hbuf, sizeof(hbuf), "%s+0x%llx (%s+0x%llx)",
+                        dli.dli_sname,
+                        static_cast<unsigned long long>(ctx.regs.rip - reinterpret_cast<uintptr_t>(dli.dli_saddr)),
+                        dli.dli_fname ? dli.dli_fname : "host",
+                        static_cast<unsigned long long>(foff));
+        } else if (dli.dli_fname) {
+          std::snprintf(hbuf, sizeof(hbuf), "%s+0x%llx",
+                        dli.dli_fname, static_cast<unsigned long long>(foff));
+        }
+        if (dli.dli_sname || dli.dli_fname) loc = hbuf;
       }
     }
     std::snprintf(line, sizeof(line),
