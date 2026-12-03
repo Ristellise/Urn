@@ -118,15 +118,93 @@ void ensure_sdl() {
   }
 }
 
+struct DisplayMetrics {
+  int32_t mon_x = 0, mon_y = 0, mon_w = 1920, mon_h = 1080;
+  int32_t work_x = 0, work_y = 0, work_w = 1920, work_h = 1080;
+  int32_t hz = 60;
+};
+
+DisplayMetrics query_display_metrics(SDL_Window* win = nullptr) {
+  ensure_sdl();
+  DisplayMetrics dm{};
+  SDL_DisplayID did = win ? SDL_GetDisplayForWindow(win) : 0;
+  if (!did) did = SDL_GetPrimaryDisplay();
+  if (did) {
+    if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(did)) {
+      if (m->w > 0 && m->h > 0) { dm.mon_w = m->w; dm.mon_h = m->h; }
+      if (m->refresh_rate > 1.0f) dm.hz = static_cast<int32_t>(m->refresh_rate + 0.5f);
+    }
+    SDL_Rect bounds{};
+    if (SDL_GetDisplayBounds(did, &bounds) && bounds.w > 0 && bounds.h > 0) {
+      dm.mon_x = bounds.x; dm.mon_y = bounds.y; dm.mon_w = bounds.w; dm.mon_h = bounds.h;
+    }
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(did, &usable) && usable.w > 0 && usable.h > 0) {
+      dm.work_x = usable.x; dm.work_y = usable.y; dm.work_w = usable.w; dm.work_h = usable.h;
+    } else {
+      dm.work_x = dm.mon_x; dm.work_y = dm.mon_y; dm.work_w = dm.mon_w; dm.work_h = dm.mon_h;
+    }
+  }
+  return dm;
+}
+
+void apply_window_style_and_fullscreen(WinObj* obj, int32_t cx, int32_t cy, bool has_size) {
+  if (!obj || !obj->sdl_win) return;
+  auto dm = query_display_metrics(obj->sdl_win);
+  bool has_caption    = (obj->style & 0x00C00000u /*WS_CAPTION*/) != 0;
+  bool has_thickframe = (obj->style & 0x00040000u /*WS_THICKFRAME*/) != 0;
+  int32_t w = has_size ? cx : obj->width;
+  int32_t h = has_size ? cy : obj->height;
+  bool want_fs = (!has_caption) && (w >= dm.mon_w - 8 && h >= dm.mon_h - 8);
+  bool cur_fs  = (SDL_GetWindowFlags(obj->sdl_win) & SDL_WINDOW_FULLSCREEN) != 0;
+
+  if (want_fs) {
+    SDL_SetWindowMinimumSize(obj->sdl_win, 0, 0);
+    SDL_SetWindowMaximumSize(obj->sdl_win, 0, 0);
+    if (!cur_fs) {
+      URN_INFO("user32", "Entering real SDL3 fullscreen (%dx%d on monitor %dx%d)", w, h, dm.mon_w, dm.mon_h);
+      SDL_SetWindowFullscreen(obj->sdl_win, true);
+    }
+    obj->width = dm.mon_w;
+    obj->height = dm.mon_h;
+    return;
+  }
+
+  if (cur_fs) {
+    URN_INFO("user32", "Exiting SDL3 fullscreen -> windowed (%dx%d)", w, h);
+    SDL_SetWindowFullscreen(obj->sdl_win, false);
+  }
+  SDL_SetWindowBordered(obj->sdl_win, has_caption);
+  SDL_SetWindowResizable(obj->sdl_win, has_thickframe);
+  if (has_size && w > 0 && h > 0) {
+    SDL_SetWindowMinimumSize(obj->sdl_win, 0, 0);
+    SDL_SetWindowMaximumSize(obj->sdl_win, 0, 0);
+    SDL_SetWindowSize(obj->sdl_win, w, h);
+    if (!has_thickframe) {
+      SDL_SetWindowMinimumSize(obj->sdl_win, w, h);
+      SDL_SetWindowMaximumSize(obj->sdl_win, w, h);
+    }
+  } else if (!has_thickframe && obj->width > 0 && obj->height > 0) {
+    SDL_SetWindowMinimumSize(obj->sdl_win, obj->width, obj->height);
+    SDL_SetWindowMaximumSize(obj->sdl_win, obj->width, obj->height);
+  } else {
+    SDL_SetWindowMinimumSize(obj->sdl_win, 0, 0);
+    SDL_SetWindowMaximumSize(obj->sdl_win, 0, 0);
+  }
+}
+
 URN_MS_ABI int32_t u32_GetSystemMetrics(int32_t idx) {
+  auto dm = query_display_metrics(g_primary_win ? g_primary_win->sdl_win : nullptr);
   switch (idx) {
-    case 0:  return 1920; // SM_CXSCREEN
-    case 1:  return 1080; // SM_CYSCREEN
-    case 76: return 0;    // SM_XVIRTUALSCREEN
-    case 77: return 0;    // SM_YVIRTUALSCREEN
-    case 78: return 1920; // SM_CXVIRTUALSCREEN
-    case 79: return 1080; // SM_CYVIRTUALSCREEN
-    case 80: return 1;    // SM_CMONITORS
+    case 0:  return dm.mon_w; // SM_CXSCREEN
+    case 1:  return dm.mon_h; // SM_CYSCREEN
+    case 16: return dm.work_w; // SM_CXFULLSCREEN
+    case 17: return dm.work_h; // SM_CYFULLSCREEN
+    case 76: return dm.mon_x; // SM_XVIRTUALSCREEN
+    case 77: return dm.mon_y; // SM_YVIRTUALSCREEN
+    case 78: return dm.mon_w; // SM_CXVIRTUALSCREEN
+    case 79: return dm.mon_h; // SM_CYVIRTUALSCREEN
+    case 80: return 1;        // SM_CMONITORS
     default: return 0;
   }
 }
@@ -184,8 +262,9 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
       if (obj->sdl_win) {
         SDL_StartTextInput(obj->sdl_win);
         apply_main_exe_window_icon(obj->sdl_win);
+        apply_window_style_and_fullscreen(obj, win_w, win_h, true);
         URN_INFO("user32", "Created SDL3 Vulkan window '%s' (%dx%d) hwnd=%p",
-                 tstr.c_str(), win_w, win_h, static_cast<void*>(obj));
+                 tstr.c_str(), obj->width, obj->height, static_cast<void*>(obj));
       } else {
         URN_WARN("user32", "SDL_CreateWindow failed (%s), continuing headless", SDL_GetError());
       }
@@ -302,10 +381,13 @@ URN_MS_ABI BOOL u32_SetWindowPos(HANDLE hwnd, HANDLE, int32_t, int32_t, int32_t 
   URN_INFO("user32", "SetWindowPos(hwnd=%p, cx=%d, cy=%d, flags=0x%x)", hwnd, cx, cy, flags);
   std::lock_guard<std::mutex> lock(g_u32_mtx);
   auto it = g_windows.find(hwnd);
-  if (it != g_windows.end() && !(flags & 0x0001) && cx > 0 && cy > 0) {
-    it->second->width = cx;
-    it->second->height = cy;
-    if (it->second->sdl_win) SDL_SetWindowSize(it->second->sdl_win, cx, cy);
+  if (it != g_windows.end()) {
+    bool has_size = !(flags & 0x0001u /*SWP_NOSIZE*/) && cx > 0 && cy > 0;
+    if (has_size) {
+      it->second->width = cx;
+      it->second->height = cy;
+    }
+    apply_window_style_and_fullscreen(it->second, cx, cy, has_size);
   }
   return 1;
 }
@@ -329,9 +411,7 @@ URN_MS_ABI int64_t u32_SetWindowLongPtrW(HANDLE hwnd, int32_t idx, int64_t val) 
   if (idx == -16) {
     prev = it->second->style;
     it->second->style = static_cast<DWORD>(val);
-    if (it->second->sdl_win) {
-      SDL_SetWindowResizable(it->second->sdl_win, (static_cast<DWORD>(val) & 0x00040000u) != 0);
-    }
+    apply_window_style_and_fullscreen(it->second, it->second->width, it->second->height, false);
   }
   else if (idx == -20) { prev = it->second->ex_style; it->second->ex_style = static_cast<DWORD>(val); }
   else if (idx == -21) { prev = it->second->user_data; it->second->user_data = val; }
@@ -341,7 +421,8 @@ URN_MS_ABI int64_t u32_SetWindowLongPtrW(HANDLE hwnd, int32_t idx, int64_t val) 
 
 URN_MS_ABI BOOL u32_EnumDisplayMonitors(HANDLE /*hdc*/, const RECT*, void* cb, int64_t lParam) {
   if (!cb) return 1;
-  RECT rc{0, 0, 1920, 1080};
+  auto dm = query_display_metrics(g_primary_win ? g_primary_win->sdl_win : nullptr);
+  RECT rc{dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
   reinterpret_cast<MonitorEnumProcFn>(cb)(kPrimaryMonitor, nullptr, &rc, lParam);
   return 1;
 }
@@ -360,8 +441,9 @@ struct MONITORINFOEXA {
 
 URN_MS_ABI BOOL u32_GetMonitorInfoA(HANDLE, MONITORINFOEXA* info) {
   if (!info) return 0;
-  info->rcMonitor = {0, 0, 1920, 1080};
-  info->rcWork    = {0, 0, 1920, 1080};
+  auto dm = query_display_metrics(g_primary_win ? g_primary_win->sdl_win : nullptr);
+  info->rcMonitor = {dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
+  info->rcWork    = {dm.work_x, dm.work_y, dm.work_x + dm.work_w, dm.work_y + dm.work_h};
   info->dwFlags   = 1;
   if (info->cbSize >= sizeof(MONITORINFOEXA)) {
     std::strcpy(info->szDevice, "\\\\.\\DISPLAY1");
@@ -369,12 +451,37 @@ URN_MS_ABI BOOL u32_GetMonitorInfoA(HANDLE, MONITORINFOEXA* info) {
   return 1;
 }
 
+bool query_enum_display_mode(DWORD mode_num, DWORD* out_w, DWORD* out_h, DWORD* out_hz) {
+  auto dm = query_display_metrics(g_primary_win ? g_primary_win->sdl_win : nullptr);
+  if (mode_num == 0xFFFFFFFFu || mode_num == 0xFFFFFFFEu) {
+    *out_w = static_cast<DWORD>(dm.mon_w);
+    *out_h = static_cast<DWORD>(dm.mon_h);
+    *out_hz = static_cast<DWORD>(dm.hz);
+    return true;
+  }
+  std::vector<std::pair<int32_t, int32_t>> modes;
+  modes.emplace_back(dm.mon_w, dm.mon_h);
+  static const std::pair<int32_t, int32_t> kStd[] = {
+    {3840, 2160}, {2560, 1600}, {2560, 1440}, {1920, 1200}, {1920, 1080},
+    {1600, 900},  {1440, 900},  {1366, 768},  {1280, 800},  {1280, 720},
+  };
+  for (const auto& [sw, sh] : kStd) {
+    if (sw <= dm.mon_w && sh <= dm.mon_h && (sw != dm.mon_w || sh != dm.mon_h)) {
+      modes.emplace_back(sw, sh);
+    }
+  }
+  if (mode_num >= modes.size()) return false;
+  *out_w = static_cast<DWORD>(modes[mode_num].first);
+  *out_h = static_cast<DWORD>(modes[mode_num].second);
+  *out_hz = static_cast<DWORD>(dm.hz);
+  return true;
+}
+
 URN_MS_ABI BOOL u32_EnumDisplaySettingsA(LPCSTR, DWORD mode_num, void* devmode) {
-  if (mode_num != 0xFFFFFFFFu && mode_num != 0xFFFFFFFEu && mode_num != 0) return 0;
   if (!devmode) return 0;
-  // DEVMODEA key offsets: dmBitsPerPel@104, dmPelsWidth@108, dmPelsHeight@112, dmDisplayFrequency@120
+  DWORD w = 0, h = 0, hz = 60, bpp = 32;
+  if (!query_enum_display_mode(mode_num, &w, &h, &hz)) return 0;
   auto* b = static_cast<uint8_t*>(devmode);
-  DWORD bpp = 32, w = 1920, h = 1080, hz = 60;
   std::memcpy(b + 104, &bpp, 4);
   std::memcpy(b + 108, &w, 4);
   std::memcpy(b + 112, &h, 4);
@@ -384,9 +491,10 @@ URN_MS_ABI BOOL u32_EnumDisplaySettingsA(LPCSTR, DWORD mode_num, void* devmode) 
 
 URN_MS_ABI BOOL u32_GetMonitorInfoW(HANDLE, MONITORINFOEXW* info) {
   if (!info) return 0;
-  info->rcMonitor = {0, 0, 1920, 1080};
-  info->rcWork    = {0, 0, 1920, 1080};
-  info->dwFlags   = 1; // MONITORINFOF_PRIMARY
+  auto dm = query_display_metrics(g_primary_win ? g_primary_win->sdl_win : nullptr);
+  info->rcMonitor = {dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
+  info->rcWork    = {dm.work_x, dm.work_y, dm.work_x + dm.work_w, dm.work_y + dm.work_h};
+  info->dwFlags   = 1;
   if (info->cbSize >= sizeof(MONITORINFOEXW)) {
     const char16_t dev[] = u"\\\\.\\DISPLAY1";
     std::memcpy(info->szDevice, dev, sizeof(dev));
@@ -395,11 +503,10 @@ URN_MS_ABI BOOL u32_GetMonitorInfoW(HANDLE, MONITORINFOEXW* info) {
 }
 
 URN_MS_ABI BOOL u32_EnumDisplaySettingsW(LPCWSTR, DWORD mode_num, void* devmode) {
-  if (mode_num != 0xFFFFFFFFu && mode_num != 0xFFFFFFFEu && mode_num != 0) return 0;
   if (!devmode) return 0;
-  // DEVMODEW key offsets: dmSize@68, dmBitsPerPel@168, dmPelsWidth@172, dmPelsHeight@176, dmDisplayFrequency@184
+  DWORD w = 0, h = 0, hz = 60, bpp = 32;
+  if (!query_enum_display_mode(mode_num, &w, &h, &hz)) return 0;
   auto* b = static_cast<uint8_t*>(devmode);
-  DWORD bpp = 32, w = 1920, h = 1080, hz = 60;
   std::memcpy(b + 168, &bpp, 4);
   std::memcpy(b + 172, &w, 4);
   std::memcpy(b + 176, &h, 4);
@@ -546,19 +653,21 @@ URN_MS_ABI BOOL u32_PeekMessageW(MSG* msg, HANDLE, DWORD, DWORD, DWORD remove_ms
         break;
       case SDL_EVENT_WINDOW_RESIZED:
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-        // Only notify Unity of resize if the game opted into WS_THICKFRAME (resizable window);
-        // otherwise keep Unity's SwapChain viewport stable and let DXVK + map_sdl_mouse scale cleanly!
-        if (g_primary_win && (g_primary_win->style & 0x00040000u)) {
-          int pw = ev.window.data1, ph = ev.window.data2;
-          if (g_primary_win->sdl_win) {
-            SDL_GetWindowSizeInPixels(g_primary_win->sdl_win, &pw, &ph);
-          }
-          if (pw > 0 && ph > 0) {
-            g_primary_win->width  = pw;
-            g_primary_win->height = ph;
-            g_msg_queue.push_back(MSG{g_primary_win, 0x0005 /*WM_SIZE*/, 0,
-                                      pack_xy(pw, ph), ts, {0, 0}});
-            g_msg_queue.push_back(MSG{g_primary_win, 0x0232 /*WM_EXITSIZEMOVE*/, 0, 0, ts, {0, 0}});
+        // Notify Unity of resize when in fullscreen OR when the game opted into WS_THICKFRAME
+        if (g_primary_win) {
+          bool is_fs = g_primary_win->sdl_win && (SDL_GetWindowFlags(g_primary_win->sdl_win) & SDL_WINDOW_FULLSCREEN);
+          if (is_fs || (g_primary_win->style & 0x00040000u)) {
+            int pw = ev.window.data1, ph = ev.window.data2;
+            if (g_primary_win->sdl_win) {
+              SDL_GetWindowSizeInPixels(g_primary_win->sdl_win, &pw, &ph);
+            }
+            if (pw > 0 && ph > 0) {
+              g_primary_win->width  = pw;
+              g_primary_win->height = ph;
+              g_msg_queue.push_back(MSG{g_primary_win, 0x0005 /*WM_SIZE*/, 0,
+                                        pack_xy(pw, ph), ts, {0, 0}});
+              g_msg_queue.push_back(MSG{g_primary_win, 0x0232 /*WM_EXITSIZEMOVE*/, 0, 0, ts, {0, 0}});
+            }
           }
         }
         break;

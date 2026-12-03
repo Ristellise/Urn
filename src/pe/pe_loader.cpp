@@ -288,8 +288,13 @@ bool bind_and_protect_pe64(LoadedModule& mod,
     int prot = 0;
     if (sec.characteristics & 0x40000000u) prot |= PROT_READ;
     if (sec.characteristics & 0x80000000u) prot |= PROT_WRITE;
-    if (sec.characteristics & 0x20000000u) prot |= PROT_EXEC | PROT_READ;
+    if (sec.characteristics & (0x20000000u /*SCN_MEM_EXECUTE*/ | 0x00000020u /*SCN_CNT_CODE*/)) {
+      prot |= PROT_EXEC | PROT_READ;
+    }
     if (prot == 0) prot = PROT_READ;
+    // On 32-bit Windows x86 (DEP OptIn), legacy/packed PE32 DLLs frequently execute code
+    // from sections that omit IMAGE_SCN_MEM_EXECUTE (e.g. RW or R sections).
+    if (!mod.is_64bit) prot |= PROT_EXEC | PROT_READ;
 
     size_t first_p = page_align_down(sec.virtual_address, page_sz) / page_sz;
     size_t end_va = std::min<size_t>(mod.mapped_size,
