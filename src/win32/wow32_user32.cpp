@@ -3,6 +3,7 @@
 #include "win32/runtime.hpp"
 #include "win32/win32_types.hpp"
 #include "win32/input_sdl.hpp"
+#include "win32/sdl_icon_cursor.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -273,6 +274,7 @@ uint32_t u32_32_CreateWindowExW(const uint32_t* a, cpu::Guest32Regs*) {
           obj->class_name.find("timerwindow") == std::string::npos))) {
       int init_w = std::max(w, 1280), init_h = std::max(h, 720);
       obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+      if (obj->sdl_win) apply_main_exe_window_icon(obj->sdl_win);
       g_primary32 = obj;
       URN_INFO("user32", "CreateWindowExW(32) class='%s' title='%s' %dx%d hwnd=0x%x (SDL=%p)",
                obj->class_name.c_str(), obj->title.c_str(), w, h, obj->hwnd, static_cast<void*>(obj->sdl_win));
@@ -502,9 +504,13 @@ uint32_t u32_32_ScreenToClient(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_ClientToScreen(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t u32_32_GetDC(const uint32_t*, cpu::Guest32Regs*) { return 0x00DC0001u; }
 uint32_t u32_32_ReleaseDC(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t u32_32_LoadCursorW(const uint32_t*, cpu::Guest32Regs*) { return 0x00003001u; }
+uint32_t u32_32_LoadCursorW(const uint32_t* a, cpu::Guest32Regs*) {
+  return load_system_cursor_handle(a[1]);
+}
 uint32_t u32_32_LoadIconW(const uint32_t*, cpu::Guest32Regs*) { return 0x00003002u; }
-uint32_t u32_32_SetCursor(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
+uint32_t u32_32_SetCursor(const uint32_t* a, cpu::Guest32Regs*) {
+  return apply_cursor_handle(a[0]);
+}
 uint32_t u32_32_ShowCursor(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t u32_32_IsWindow(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_u32_32_mtx);

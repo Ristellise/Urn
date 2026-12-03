@@ -1,5 +1,6 @@
 #include "win32/user32_win.hpp"
 #include "win32/input_sdl.hpp"
+#include "win32/sdl_icon_cursor.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -174,6 +175,7 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
                                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
       if (obj->sdl_win) {
         SDL_StartTextInput(obj->sdl_win);
+        apply_main_exe_window_icon(obj->sdl_win);
         URN_INFO("user32", "Created SDL3 Vulkan window '%s' (%dx%d) hwnd=%p",
                  tstr.c_str(), win_w, win_h, static_cast<void*>(obj));
       } else {
@@ -549,12 +551,21 @@ URN_MS_ABI int64_t u32_DispatchMessageW(const MSG* msg) {
   return wp ? wp(msg->hwnd, msg->message, msg->wParam, msg->lParam) : 0;
 }
 
-URN_MS_ABI HANDLE u32_LoadCursorW(HANDLE, LPCWSTR) { return reinterpret_cast<HANDLE>(0x3001); }
-URN_MS_ABI HANDLE u32_LoadCursorA(HANDLE, LPCSTR)  { return reinterpret_cast<HANDLE>(0x3001); }
+URN_MS_ABI HANDLE u32_LoadCursorW(HANDLE, LPCWSTR name) {
+  uintptr_t id = reinterpret_cast<uintptr_t>(name);
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(load_system_cursor_handle(static_cast<uint32_t>(id))));
+}
+URN_MS_ABI HANDLE u32_LoadCursorA(HANDLE, LPCSTR name) {
+  uintptr_t id = reinterpret_cast<uintptr_t>(name);
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(load_system_cursor_handle(static_cast<uint32_t>(id))));
+}
 URN_MS_ABI HANDLE u32_LoadIconW(HANDLE, LPCWSTR)   { return reinterpret_cast<HANDLE>(0x3002); }
 URN_MS_ABI HANDLE u32_LoadIconA(HANDLE, LPCSTR)    { return reinterpret_cast<HANDLE>(0x3002); }
 URN_MS_ABI HANDLE u32_LoadImageW(HANDLE, LPCWSTR, DWORD, int32_t, int32_t, DWORD) { return reinterpret_cast<HANDLE>(0x3003); }
-URN_MS_ABI HANDLE u32_SetCursor(HANDLE h)          { return h; }
+URN_MS_ABI HANDLE u32_SetCursor(HANDLE h) {
+  uint32_t prev = apply_cursor_handle(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)));
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(prev));
+}
 URN_MS_ABI int32_t u32_ShowCursor(BOOL bShow) {
   std::lock_guard<std::mutex> lock(g_u32_mtx);
   g_cursor_show_count += bShow ? 1 : -1;
