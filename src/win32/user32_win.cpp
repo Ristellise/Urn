@@ -127,6 +127,18 @@ struct DisplayMetrics {
 DisplayMetrics query_display_metrics(SDL_Window* win = nullptr) {
   ensure_sdl();
   DisplayMetrics dm{};
+#ifdef __ANDROID__
+  if (win) {
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(win, &pw, &ph);
+    if (pw > 0 && ph > 0) {
+      dm.mon_w = dm.work_w = pw;
+      dm.mon_h = dm.work_h = ph;
+      dm.hz = 60;
+      return dm;
+    }
+  }
+#endif
   SDL_DisplayID did = win ? SDL_GetDisplayForWindow(win) : 0;
   if (!did) did = SDL_GetPrimaryDisplay();
   if (did) {
@@ -151,10 +163,14 @@ DisplayMetrics query_display_metrics(SDL_Window* win = nullptr) {
 void apply_window_style_and_fullscreen(WinObj* obj, int32_t cx, int32_t cy, bool has_size) {
   if (!obj || !obj->sdl_win) return;
 #ifdef __ANDROID__
+  // On Android, SurfaceView dictates the exact Vulkan swapchain size; never overwrite
+  // obj->width/height with smaller desktop window sizes or Unity's 3D viewport/shadows misalign!
   SDL_SetWindowFullscreen(obj->sdl_win, true);
-  if (has_size && cx > 0 && cy > 0) {
-    obj->width = cx;
-    obj->height = cy;
+  int pw = 0, ph = 0;
+  SDL_GetWindowSizeInPixels(obj->sdl_win, &pw, &ph);
+  if (pw > 0 && ph > 0) {
+    obj->width = pw;
+    obj->height = ph;
   }
   return;
 #endif
@@ -398,10 +414,12 @@ URN_MS_ABI BOOL u32_SetWindowPos(HANDLE hwnd, HANDLE, int32_t, int32_t, int32_t 
   auto it = g_windows.find(hwnd);
   if (it != g_windows.end()) {
     bool has_size = !(flags & 0x0001u /*SWP_NOSIZE*/) && cx > 0 && cy > 0;
+#ifndef __ANDROID__
     if (has_size) {
       it->second->width = cx;
       it->second->height = cy;
     }
+#endif
     apply_window_style_and_fullscreen(it->second, cx, cy, has_size);
   }
   return 1;
