@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 
@@ -195,7 +196,9 @@ void run_thread_fls_destructors() {
         uint32_t arg = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(val));
         cpu::call_guest32(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(cb)), &arg, 1);
       } else {
-        cb(val);
+        cpu::backend().call_guest64(
+            reinterpret_cast<uint64_t>(cb),
+            reinterpret_cast<uint64_t>(val));
       }
     }
   }

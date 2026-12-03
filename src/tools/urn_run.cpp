@@ -7,8 +7,10 @@
 #include "gpu/dxvk_capture.hpp"
 #include "redist/redist_manager.hpp"
 #include "scanner/game_scanner.hpp"
+#include "tools/self_test.hpp"
 #include "tools/tas_driver.hpp"
 #include "win32/runtime.hpp"
+#include "win32/steam_condenser.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -26,10 +28,13 @@ int main(int argc, char** argv) {
   fs::path game_dir;
   bool force_bootstrap = false;
   bool no_bootstrap = false;
+  bool run_self_test = false;
   for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
       urn::log::set_level(urn::log::Level::Trace);
+    } else if (arg == "--self-test") {
+      run_self_test = true;
     } else if (arg == "--record" && i + 1 < argc) {
       urn::gpu::start_video_recording(argv[++i], 60);
     } else if (arg == "--tas" && i + 1 < argc) {
@@ -38,9 +43,22 @@ int main(int argc, char** argv) {
       force_bootstrap = true;
     } else if (arg == "--no-bootstrap") {
       no_bootstrap = true;
+    } else if (arg == "--no-steam-condenser") {
+      urn::win32::set_steam_condenser_enabled(false);
+    } else if (arg == "--steam-lang" && i + 1 < argc) {
+      urn::win32::set_steam_condenser_language(argv[++i]);
+    } else if (arg == "--steam-appid" && i + 1 < argc) {
+      urn::win32::set_steam_condenser_appid(static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)));
     } else if (game_dir.empty() && !arg.starts_with("--")) {
       game_dir = argv[i];
     }
+  }
+
+  if (run_self_test) {
+    std::string report;
+    bool ok = urn::tools::run_self_test_suite(&report);
+    std::fputs(report.c_str(), stdout);
+    return ok ? 0 : 1;
   }
 
   if (force_bootstrap && game_dir.empty()) {
@@ -103,16 +121,15 @@ int main(int argc, char** argv) {
       p.main_exe.filename().string());
 
   urn::cpu::install_exception_handlers();
-  auto& rt = urn::win32::Runtime::instance();
-  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
-
-  // Initialize CPU execution backend & main thread TEB BEFORE running any entry points!
   auto& be = urn::cpu::backend();
   be.init_process(is_32bit, 0);
   be.init_thread_teb64();
   if (is_32bit) {
     be.init_thread_teb32();
   }
+
+  auto& rt = urn::win32::Runtime::instance();
+  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
 
   std::string exe_win_path = rt.vfs.to_win_path(p.main_exe);
   auto* main_mod = rt.load_module(exe_win_path, /*run_dll_main=*/true);

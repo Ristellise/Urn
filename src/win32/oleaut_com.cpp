@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "win32/runtime.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -85,10 +86,12 @@ URN_MS_ABI int32_t ftm_NotImpl(FreeThreadedMarshaler64*) { return static_cast<in
 
 URN_MS_ABI int32_t ole_CoCreateFreeThreadedMarshaler(void*, void** ppunk) {
   if (!ppunk) return static_cast<int32_t>(0x80004003u);
+  static void* s_noop = ::urn::cpu::wrap_com64_slot(&ftm_NotImpl);
   static void* s_vtbl[9] = {
-    reinterpret_cast<void*>(&ftm_QI), reinterpret_cast<void*>(&ftm_AddRef), reinterpret_cast<void*>(&ftm_Release),
-    reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl),
-    reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl), reinterpret_cast<void*>(&ftm_NotImpl),
+    ::urn::cpu::wrap_com64_slot(&ftm_QI),
+    ::urn::cpu::wrap_com64_slot(&ftm_AddRef),
+    ::urn::cpu::wrap_com64_slot(&ftm_Release),
+    s_noop, s_noop, s_noop, s_noop, s_noop, s_noop,
   };
   *ppunk = new FreeThreadedMarshaler64{s_vtbl};
   return 0;

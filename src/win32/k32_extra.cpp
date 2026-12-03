@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "win32/runtime.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "common/log.hpp"
@@ -67,7 +68,7 @@ URN_MS_ABI BOOL k32_CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE /*queue*/, 
   t->period_ms = period_ms;
   bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
   t->th = std::thread([t, cb, param, execute_once]() {
-    cpu::init_current_thread_teb();
+    cpu::backend().init_thread_teb64();
     struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
     std::unique_lock<std::mutex> lock(t->mtx);
     DWORD wait_ms = t->due_ms;
@@ -76,7 +77,10 @@ URN_MS_ABI BOOL k32_CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE /*queue*/, 
         break;
       }
       lock.unlock();
-      cb(param, 1);
+      cpu::backend().call_guest64(
+          reinterpret_cast<uint64_t>(cb),
+          reinterpret_cast<uint64_t>(param),
+          1ULL);
       if (execute_once) break;
       lock.lock();
       wait_ms = t->period_ms;
@@ -110,10 +114,8 @@ URN_MS_ABI BOOL k32_DeleteTimerQueueTimer(HANDLE /*queue*/, HANDLE hTimer, HANDL
   }
   if (completion_event && completion_event != kInvalidHandle) {
     using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
-    if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
-        fn(completion_event);
-      }
+    if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
+      fn(completion_event);
     }
   }
   delete t;
@@ -126,22 +128,25 @@ URN_MS_ABI BOOL k32_RegisterWaitForSingleObject(HANDLE* phNewWait, HANDLE hObj, 
   auto* w = new RegisteredWaitObj{};
   bool once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0;
   w->th = std::thread([w, hObj, cb, ctx, timeout_ms, once]() {
-    cpu::init_current_thread_teb();
+    cpu::backend().init_thread_teb64();
     struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
     using WaitFn = DWORD (URN_MS_ABI*)(HANDLE, DWORD);
-    WaitFn wait_fn = nullptr;
-    if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      wait_fn = reinterpret_cast<WaitFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "WaitForSingleObject"));
-    }
+    auto wait_fn = reinterpret_cast<WaitFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "WaitForSingleObject"));
     while (!w->cancelled.load()) {
       DWORD step = (timeout_ms == 0xFFFFFFFFu) ? 50u : std::min<DWORD>(timeout_ms, 50u);
       DWORD r = wait_fn ? wait_fn(hObj, step) : 0x00000102u;
       if (w->cancelled.load()) break;
       if (r == 0 /*WAIT_OBJECT_0*/) {
-        cb(ctx, 0);
+        cpu::backend().call_guest64(
+            reinterpret_cast<uint64_t>(cb),
+            reinterpret_cast<uint64_t>(ctx),
+            0ULL);
         if (once) break;
       } else if (timeout_ms != 0xFFFFFFFFu) {
-        cb(ctx, 1);
+        cpu::backend().call_guest64(
+            reinterpret_cast<uint64_t>(cb),
+            reinterpret_cast<uint64_t>(ctx),
+            1ULL);
         if (once) break;
       }
     }
@@ -536,13 +541,14 @@ URN_MS_ABI uint32_t k32_GetTempFileNameW(LPCWSTR dir, LPCWSTR prefix, uint32_t u
 
 URN_MS_ABI BOOL k32_EnumSystemLocalesW(void* cb_ptr, DWORD /*flags*/) {
   if (!cb_ptr) return 0;
-  using Cb = BOOL (URN_MS_ABI*)(LPWSTR);
-  auto cb = reinterpret_cast<Cb>(cb_ptr);
   static const char16_t* kLcids[] = {u"00000409", u"00000411", u"00000804"};
   for (auto* s : kLcids) {
     char16_t buf[16]{};
     std::memcpy(buf, s, 9 * sizeof(char16_t));
-    if (!cb(buf)) break;
+    BOOL cont = static_cast<BOOL>(cpu::backend().call_guest64(
+        reinterpret_cast<uint64_t>(cb_ptr),
+        reinterpret_cast<uint64_t>(buf)));
+    if (!cont) break;
   }
   return 1;
 }

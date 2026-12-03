@@ -23,23 +23,46 @@ namespace urn::win32 {
 namespace {
 
 // --- CRITICAL_SECTION ---
-std::mutex g_cs_map_mtx;
-std::unordered_map<CRITICAL_SECTION*, std::recursive_mutex*> g_cs_map;
+struct alignas(8) RtlCritSecDebug {
+  uint16_t Type = 0;
+  uint16_t CreatorBackTraceIndex = 0;
+  uint32_t pad0 = 0;
+  CRITICAL_SECTION* CriticalSection = nullptr;
+  void* ProcessLocksFlink = nullptr;
+  void* ProcessLocksBlink = nullptr;
+  uint32_t EntryCount = 0;
+  uint32_t ContentionCount = 0;
+  uint64_t Spare[4]{};
+};
 
-std::recursive_mutex* get_or_create_cs_mutex(CRITICAL_SECTION* cs) {
+struct CsState {
+  std::recursive_mutex mtx;
+  RtlCritSecDebug debug_info;
+};
+
+std::mutex g_cs_map_mtx;
+std::unordered_map<CRITICAL_SECTION*, CsState*> g_cs_map;
+
+CsState* get_or_create_cs_state(CRITICAL_SECTION* cs) {
   std::lock_guard<std::mutex> lock(g_cs_map_mtx);
   auto it = g_cs_map.find(cs);
   if (it != g_cs_map.end()) return it->second;
-  auto* m = new std::recursive_mutex();
-  g_cs_map[cs] = m;
-  return m;
+  auto* st = new CsState();
+  st->debug_info.CriticalSection = cs;
+  g_cs_map[cs] = st;
+  return st;
+}
+
+std::recursive_mutex* get_or_create_cs_mutex(CRITICAL_SECTION* cs) {
+  return &get_or_create_cs_state(cs)->mtx;
 }
 
 URN_MS_ABI void k32_InitializeCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
   std::memset(cs, 0, sizeof(CRITICAL_SECTION));
   cs->LockCount = -1;
-  get_or_create_cs_mutex(cs);
+  auto* st = get_or_create_cs_state(cs);
+  cs->DebugInfo = &st->debug_info;
 }
 
 URN_MS_ABI BOOL k32_InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION* cs, DWORD spin) {
@@ -54,17 +77,17 @@ URN_MS_ABI BOOL k32_InitializeCriticalSectionEx(CRITICAL_SECTION* cs, DWORD spin
 
 URN_MS_ABI void k32_EnterCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
-  get_or_create_cs_mutex(cs)->lock();
+  get_or_create_cs_state(cs)->mtx.lock();
 }
 
 URN_MS_ABI BOOL k32_TryEnterCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return 0;
-  return get_or_create_cs_mutex(cs)->try_lock() ? 1 : 0;
+  return get_or_create_cs_state(cs)->mtx.try_lock() ? 1 : 0;
 }
 
 URN_MS_ABI void k32_LeaveCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
-  get_or_create_cs_mutex(cs)->unlock();
+  get_or_create_cs_state(cs)->mtx.unlock();
 }
 
 URN_MS_ABI void k32_DeleteCriticalSection(CRITICAL_SECTION* cs) {
@@ -74,6 +97,7 @@ URN_MS_ABI void k32_DeleteCriticalSection(CRITICAL_SECTION* cs) {
     delete it->second;
     g_cs_map.erase(it);
   }
+  cs->DebugInfo = nullptr;
 }
 
 // --- SRWLOCK ---
@@ -102,28 +126,55 @@ URN_MS_ABI void k32_ReleaseSRWLockShared(void* srw)    { get_or_create_srw(srw)-
 URN_MS_ABI BYTE k32_TryAcquireSRWLockExclusive(void* srw) { return get_or_create_srw(srw)->try_lock() ? 1 : 0; }
 URN_MS_ABI BYTE k32_TryAcquireSRWLockShared(void* srw)    { return get_or_create_srw(srw)->try_lock_shared() ? 1 : 0; }
 
-// --- InitOnceExecuteOnce ---
-using Win64InitOnceFn = BOOL (URN_MS_ABI *)(void* init_once, void* param, void** ctx);
+// --- InitOnceExecuteOnce (per-variable state machine, safe for nested/recursive C++ static init!) ---
 std::mutex g_init_once_mtx;
+std::condition_variable g_init_once_cv;
 
 URN_MS_ABI BOOL k32_InitOnceExecuteOnce(uint64_t* init_once, void* init_fn, void* param, void** ctx) {
   if (!init_once) return 0;
   std::atomic_ref<uint64_t> state(*init_once);
-  if ((state.load(std::memory_order_acquire) & 3ULL) == 2ULL) {
-    if (ctx) *ctx = reinterpret_cast<void*>(state.load(std::memory_order_acquire) & ~3ULL);
+  uint64_t cur = state.load(std::memory_order_acquire);
+  if ((cur & 3ULL) == 2ULL) {
+    if (ctx) *ctx = reinterpret_cast<void*>(cur & ~3ULL);
     return 1;
   }
-  std::lock_guard<std::mutex> lock(g_init_once_mtx);
-  if ((state.load(std::memory_order_acquire) & 3ULL) == 2ULL) {
-    if (ctx) *ctx = reinterpret_cast<void*>(state.load(std::memory_order_acquire) & ~3ULL);
-    return 1;
+
+  {
+    std::unique_lock<std::mutex> lock(g_init_once_mtx);
+    for (;;) {
+      cur = state.load(std::memory_order_acquire);
+      if ((cur & 3ULL) == 2ULL) {
+        if (ctx) *ctx = reinterpret_cast<void*>(cur & ~3ULL);
+        return 1;
+      }
+      if ((cur & 3ULL) == 0ULL) {
+        state.store(1ULL, std::memory_order_release); // mark IN_PROGRESS
+        break;
+      }
+      g_init_once_cv.wait(lock);
+    }
   }
+
+  // Execute guest callback OUTSIDE `g_init_once_mtx` via `call_guest64` so nested static initializers
+  // never deadlock and FEX ARM64 never executes guest x86_64 code as host ARM64!
   void* out_ctx = nullptr;
-  BOOL ok = reinterpret_cast<Win64InitOnceFn>(init_fn)(init_once, param, &out_ctx);
-  if (ok) {
-    state.store((reinterpret_cast<uint64_t>(out_ctx) & ~3ULL) | 2ULL, std::memory_order_release);
-    if (ctx) *ctx = out_ctx;
+  BOOL ok = init_fn ? static_cast<BOOL>(cpu::backend().call_guest64(
+                          reinterpret_cast<uint64_t>(init_fn),
+                          reinterpret_cast<uint64_t>(init_once),
+                          reinterpret_cast<uint64_t>(param),
+                          reinterpret_cast<uint64_t>(&out_ctx)))
+                    : 1;
+
+  {
+    std::lock_guard<std::mutex> lock(g_init_once_mtx);
+    if (ok) {
+      state.store((reinterpret_cast<uint64_t>(out_ctx) & ~3ULL) | 2ULL, std::memory_order_release);
+      if (ctx) *ctx = out_ctx;
+    } else {
+      state.store(0ULL, std::memory_order_release);
+    }
   }
+  g_init_once_cv.notify_all();
   return ok;
 }
 
@@ -474,7 +525,7 @@ struct ThreadLaunchArgs {
 
 void* urn_pthread_trampoline(void* raw) {
   auto* args = static_cast<ThreadLaunchArgs*>(raw);
-  auto* teb = cpu::init_current_thread_teb();
+  auto* teb = cpu::backend().init_thread_teb64();
   SyncObj* sync = args->sync;
   t_current_thread_sync = sync;
   {
@@ -757,6 +808,7 @@ void on_current_thread_exit(DWORD exit_code) {
   t_thread_exit_notified = true;
   Runtime::instance().notify_thread_detach();
   run_thread_fls_destructors();
+  cpu::backend().cleanup_thread();
   if (SyncObj* s = t_current_thread_sync) {
     {
       std::lock_guard<std::mutex> lock(s->mtx);

@@ -282,7 +282,6 @@ URN_MS_ABI LONG ac_Start(WasapiAudioClient* self) {
   if (self->stream) SDL_ResumeAudioStreamDevice(self->stream);
   if (self->event_handle && !self->running.exchange(true)) {
     using FnSetEvent = BOOL (URN_MS_ABI *)(HANDLE);
-    auto* k32 = Runtime::instance().find_loaded_module("kernel32.dll");
     auto set_ev = reinterpret_cast<FnSetEvent>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"));
     self->event_thread = std::thread([self, set_ev]() {
       while (self->running.load()) {
@@ -300,7 +299,6 @@ URN_MS_ABI LONG ac_Stop(WasapiAudioClient* self) {
   self->started.store(false);
   if (self->event_handle) {
     using FnSetEvent = BOOL (URN_MS_ABI *)(HANDLE);
-    auto* k32 = Runtime::instance().find_loaded_module("kernel32.dll");
     auto set_ev = reinterpret_cast<FnSetEvent>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"));
     if (set_ev) set_ev(self->event_handle);
   }

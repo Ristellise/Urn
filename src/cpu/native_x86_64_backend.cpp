@@ -8,7 +8,7 @@ namespace urn::cpu {
 
 namespace {
 
-using Guest64Fn4 = uint64_t (__attribute__((ms_abi)) *)(uint64_t, uint64_t, uint64_t, uint64_t);
+using Guest64Fn6 = uint64_t (__attribute__((ms_abi)) *)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 class NativeX86_64Backend final : public ExecutionBackend {
 public:
@@ -38,9 +38,11 @@ public:
                         uint64_t a0,
                         uint64_t a1,
                         uint64_t a2,
-                        uint64_t a3) override {
-    auto fn = reinterpret_cast<Guest64Fn4>(static_cast<uintptr_t>(entry_va));
-    return fn(a0, a1, a2, a3);
+                        uint64_t a3,
+                        uint64_t a4,
+                        uint64_t a5) override {
+    auto fn = reinterpret_cast<Guest64Fn6>(static_cast<uintptr_t>(entry_va));
+    return fn(a0, a1, a2, a3, a4, a5);
   }
 
   uint32_t call_guest32(uint32_t entry_va,

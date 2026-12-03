@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -415,11 +416,14 @@ URN_MS_ABI int32_t k32_GetTimeFormatW(DWORD, DWORD fl, const SYSTEMTIME_S* st, L
 
 URN_MS_ABI BOOL k32_EnumSystemLocalesEx(void* cb_raw, DWORD, int64_t lparam, void*) {
   if (!cb_raw) return 0;
-  using CbFn = BOOL (URN_MS_ABI *)(LPWSTR, DWORD, int64_t);
-  auto cb = reinterpret_cast<CbFn>(cb_raw);
   for (const auto& e : kLocaleTable) {
     std::u16string w = utf::utf8_to_utf16(e.bcp47);
-    if (!cb(w.data(), 1, lparam)) break;
+    BOOL cont = static_cast<BOOL>(cpu::backend().call_guest64(
+        reinterpret_cast<uint64_t>(cb_raw),
+        reinterpret_cast<uint64_t>(w.data()),
+        1ULL,
+        static_cast<uint64_t>(lparam)));
+    if (!cont) break;
   }
   return 1;
 }
@@ -461,6 +465,30 @@ URN_MS_ABI DWORD k32_FormatMessageA(DWORD flags, LPCVOID, DWORD msg_id, DWORD, L
 
 } // namespace
 
+URN_MS_ABI BOOL k32_IsBadStringPtrA(const char* p, size_t max_chars) {
+  if (!max_chars) return 0;
+  return (reinterpret_cast<uintptr_t>(p) < 0x10000u) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_IsBadStringPtrW(const char16_t* p, size_t max_chars) {
+  if (!max_chars) return 0;
+  return (reinterpret_cast<uintptr_t>(p) < 0x10000u) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_IsBadReadPtr(const void* p, size_t cb) {
+  if (!cb) return 0;
+  return (reinterpret_cast<uintptr_t>(p) < 0x10000u) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_IsBadWritePtr(void* p, size_t cb) {
+  if (!cb) return 0;
+  return (reinterpret_cast<uintptr_t>(p) < 0x10000u) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_IsBadCodePtr(const void* p) {
+  return (reinterpret_cast<uintptr_t>(p) < 0x10000u) ? 1 : 0;
+}
+
 void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetACP",              k32_GetACP);
   URN_REG_K32(rt, "GetOEMCP",            k32_GetOEMCP);
@@ -497,6 +525,11 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "EnumSystemLocalesEx", k32_EnumSystemLocalesEx);
   URN_REG_K32(rt, "FormatMessageW",      k32_FormatMessageW);
   URN_REG_K32(rt, "FormatMessageA",      k32_FormatMessageA);
+  URN_REG_K32(rt, "IsBadStringPtrA",     k32_IsBadStringPtrA);
+  URN_REG_K32(rt, "IsBadStringPtrW",     k32_IsBadStringPtrW);
+  URN_REG_K32(rt, "IsBadReadPtr",        k32_IsBadReadPtr);
+  URN_REG_K32(rt, "IsBadWritePtr",       k32_IsBadWritePtr);
+  URN_REG_K32(rt, "IsBadCodePtr",        k32_IsBadCodePtr);
 }
 
 } // namespace urn::win32

@@ -194,25 +194,51 @@ int win_prot_to_posix32(uint32_t p) {
   }
 }
 
+std::mutex g_vm32_mtx;
+std::unordered_map<uint32_t, size_t> g_vm32_regions;
+
 uint32_t w32_VirtualAlloc(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t addr = a[0], size = a[1], fl_type = a[2], fl_prot = a[3];
+  const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   int prot = win_prot_to_posix32(fl_prot);
   if (addr != 0 && !(fl_type & 0x2000u /*MEM_RESERVE*/)) {
-    // Commit on already-reserved region
-    const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
     uintptr_t lo = static_cast<uintptr_t>(addr) & ~(ps - 1);
     size_t len = ((static_cast<uintptr_t>(addr) + size - lo) + ps - 1) & ~(ps - 1);
     mprotect(reinterpret_cast<void*>(lo), len, prot);
     return addr;
   }
-  void* mem = alloc_low32_pages(size, addr, prot);
-  return to32(mem);
+  size_t map_sz = ((size ? static_cast<size_t>(size) : ps) + ps - 1) & ~(ps - 1);
+  void* mem = alloc_low32_pages(map_sz, addr, prot);
+  uint32_t res = to32(mem);
+  if (res) {
+    std::lock_guard<std::mutex> lock(g_vm32_mtx);
+    g_vm32_regions[res] = map_sz;
+  }
+  return res;
 }
 
 uint32_t w32_VirtualFree(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t addr = a[0], size = a[1], free_type = a[2];
-  if ((free_type & 0x8000u) && addr && size) {
-    munmap(p32(addr), size);
+  if (!addr) return 0;
+  const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  if (free_type & 0x8000u /*MEM_RELEASE*/) {
+    size_t rel_sz = size;
+    {
+      std::lock_guard<std::mutex> lock(g_vm32_mtx);
+      if (auto it = g_vm32_regions.find(addr); it != g_vm32_regions.end()) {
+        rel_sz = it->second;
+        g_vm32_regions.erase(it);
+      }
+    }
+    if (rel_sz > 0) {
+      munmap(p32(addr), rel_sz);
+      cpu::backend().flush_code_range(addr, rel_sz);
+    }
+  } else if ((free_type & 0x4000u /*MEM_DECOMMIT*/) && size > 0) {
+    uintptr_t lo = static_cast<uintptr_t>(addr) & ~(ps - 1);
+    size_t len = ((static_cast<uintptr_t>(addr) + size - lo) + ps - 1) & ~(ps - 1);
+    madvise(reinterpret_cast<void*>(lo), len, MADV_DONTNEED);
+    cpu::backend().flush_code_range(lo, len);
   }
   return 1;
 }

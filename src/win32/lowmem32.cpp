@@ -69,7 +69,7 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
   {
     void* p = mmap(nullptr, map_sz, prot,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-    if (p != MAP_FAILED && reinterpret_cast<uintptr_t>(p) + map_sz <= 0xFFFF0000ULL) {
+    if (p != MAP_FAILED && reinterpret_cast<uintptr_t>(p) + map_sz <= kLow32Limit) {
       return p;
     }
     if (p != MAP_FAILED) munmap(p, map_sz);

@@ -422,6 +422,24 @@ URN_MS_ABI LONG adv_RegEnumValueA(HANDLE, DWORD, LPSTR, DWORD*, DWORD*, DWORD*, 
   return 259;
 }
 
+URN_MS_ABI BOOL adv_InitializeSecurityDescriptor(void* pSD, DWORD dwRevision) {
+  if (!pSD || dwRevision != 1) {
+    cpu::set_last_error(87); // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  std::memset(pSD, 0, 40);
+  *reinterpret_cast<uint8_t*>(pSD) = 1; // SECURITY_DESCRIPTOR_REVISION
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_SetSecurityDescriptorDacl(void* pSD, BOOL /*bDaclPresent*/, void* /*pDacl*/, BOOL /*bDaclDefaulted*/) {
+  if (!pSD) {
+    cpu::set_last_error(87);
+    return 0;
+  }
+  return 1;
+}
+
 } // namespace
 
 void register_advapi_ntdll_apis(Runtime& rt) {
@@ -450,6 +468,8 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegEnumValueW",       &adv_RegEnumValueW);
   rt.register_api("advapi32.dll", "RegEnumValueA",       &adv_RegEnumValueA);
   rt.register_api("advapi32.dll", "RegQueryInfoKeyW",    &adv_RegQueryInfoKeyW);
+  rt.register_api("advapi32.dll", "InitializeSecurityDescriptor", &adv_InitializeSecurityDescriptor);
+  rt.register_api("advapi32.dll", "SetSecurityDescriptorDacl",    &adv_SetSecurityDescriptorDacl);
 }
 
 } // namespace urn::win32

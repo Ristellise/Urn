@@ -157,9 +157,12 @@ urn_core_sources = files(
   'src/win32/touch_input.cpp',
   'src/win32/sdl_icon_cursor.cpp',
   'src/win32/xinput_sdl.cpp',
+  'src/win32/steam_condenser.cpp',
+  'src/win32/steam_interfaces.cpp',
   'src/win32/misc_apis.cpp',
   'src/audio/wasapi_sdl.cpp',
   'src/audio/dsound_sdl.cpp',
+  'src/audio/xaudio2_sdl.cpp',
   'src/video/mf_attrs.cpp',
   'src/video/mf_reader.cpp',
   'src/video/dshow_ffmpeg.cpp',
@@ -171,6 +174,7 @@ urn_core_sources = files(
   'src/gpu/dxvk_d3d9_bridge.cpp',
   'src/gpu/d3dx9_math.cpp',
   'src/redist/redist_manager.cpp',
+  'src/tools/self_test.cpp',
   'src/tools/tas_driver.cpp',
 )
 

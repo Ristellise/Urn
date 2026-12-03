@@ -28,6 +28,12 @@ bool g_peb_ready = false;
 thread_local Win64TEB* t_teb = nullptr;
 
 void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
+  // Let emulated CPU backend (FEX-Core) handle non-fatal internal JIT signals first
+  // (SIGBUS unaligned atomics, JITGuardPage buffer growth, CallRetStack guard rebalance).
+  if (backend().try_handle_signal(sig, info, uctx_raw)) {
+    return;
+  }
+
 #if defined(__linux__) && defined(URN_HOST_X86_64)
   // If we faulted while executing 32-bit guest code (FS = LDT selector -> TEB32),
   // restore glibc's 64-bit FS_BASE immediately via %gs:0x16A0 before using any C++/libc!
@@ -90,17 +96,29 @@ void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
   auto* uc = static_cast<ucontext_t*>(uctx_raw);
   cctx.regs.valid = true;
   uint64_t host_pc = static_cast<uint64_t>(uc->uc_mcontext.pc);
-  uint64_t guest_rip = backend().restore_guest_rip(host_pc);
-  cctx.regs.rip = guest_rip;
-  cctx.regs.rsp = static_cast<uint64_t>(uc->uc_mcontext.sp);
-  cctx.regs.rbp = static_cast<uint64_t>(uc->uc_mcontext.regs[29]);
-  cctx.regs.rax = static_cast<uint64_t>(uc->uc_mcontext.regs[0]);
-  cctx.regs.rcx = static_cast<uint64_t>(uc->uc_mcontext.regs[1]);
-  cctx.regs.rdx = static_cast<uint64_t>(uc->uc_mcontext.regs[2]);
-  cctx.regs.r8  = static_cast<uint64_t>(uc->uc_mcontext.regs[30]); // LR
+  alignas(16) uint8_t wctx[1232]{};
+  if (backend().capture_signal_context(uctx_raw, wctx)) {
+    auto rd64 = [&](size_t off) { uint64_t v = 0; std::memcpy(&v, wctx + off, 8); return v; };
+    uint32_t efl = 0;
+    std::memcpy(&efl, wctx + 0x44, 4);
+    cctx.regs.eflags = efl;
+    cctx.regs.rax = rd64(0x78); cctx.regs.rcx = rd64(0x80);
+    cctx.regs.rdx = rd64(0x88); cctx.regs.rbx = rd64(0x90);
+    cctx.regs.rsp = rd64(0x98); cctx.regs.rbp = rd64(0xA0);
+    cctx.regs.rsi = rd64(0xA8); cctx.regs.rdi = rd64(0xB0);
+    cctx.regs.r8  = rd64(0xB8); cctx.regs.r9  = rd64(0xC0);
+    cctx.regs.r10 = rd64(0xC8); cctx.regs.r11 = rd64(0xD0);
+    cctx.regs.r12 = rd64(0xD8); cctx.regs.r13 = rd64(0xE0);
+    cctx.regs.r14 = rd64(0xE8); cctx.regs.r15 = rd64(0xF0);
+    cctx.regs.rip = rd64(0xF8);
+  } else {
+    cctx.regs.rip = backend().restore_guest_rip(host_pc);
+    cctx.regs.rsp = static_cast<uint64_t>(uc->uc_mcontext.sp);
+    cctx.regs.rbp = static_cast<uint64_t>(uc->uc_mcontext.regs[29]);
+  }
   cctx.regs.fault_addr = info ? reinterpret_cast<uint64_t>(info->si_addr) : 0;
   cctx.regs.si_code = info ? info->si_code : 0;
-  std::string loc = win32::Runtime::instance().format_guest_address(guest_rip);
+  std::string loc = win32::Runtime::instance().format_guest_address(cctx.regs.rip);
   char sbuf[256];
   std::snprintf(sbuf, sizeof(sbuf), "%s at %s (host_pc=0x%llx FaultAddr=0x%llx si_code=%d)",
                 sig_name, loc.c_str(),

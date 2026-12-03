@@ -120,7 +120,6 @@ URN_MS_ABI LONG ntdll_NtCreateFile(HANDLE* FileHandle, DWORD /*DesiredAccess*/,
 
   // Regular file -> delegate to CreateFileW
   using FnCreateFileW = HANDLE (URN_MS_ABI *)(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
-  auto* k32 = Runtime::instance().find_loaded_module("kernel32.dll");
   auto cf = reinterpret_cast<FnCreateFileW>(Runtime::instance().get_host_proc_address("kernel32.dll", "CreateFileW"));
   std::u16string w = utf::utf8_to_utf16(win_path);
   HANDLE h = cf ? cf(w.c_str(), 0x80000000u, 7, nullptr, 3, 0x80, nullptr) : kInvalidHandle;

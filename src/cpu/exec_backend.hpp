@@ -122,13 +122,16 @@ public:
   virtual Win64TEB* init_thread_teb64() = 0;
   virtual Win32TEB* init_thread_teb32() = 0;
   virtual void cleanup_thread_teb32() = 0;
+  virtual void cleanup_thread() {}
 
   // Host -> Guest invocation (WinMain, DllMain, TLS callbacks, WndProc, ThreadProc, Enum* callbacks).
   virtual uint64_t call_guest64(uint64_t entry_va,
                                 uint64_t a0 = 0,
                                 uint64_t a1 = 0,
                                 uint64_t a2 = 0,
-                                uint64_t a3 = 0) = 0;
+                                uint64_t a3 = 0,
+                                uint64_t a4 = 0,
+                                uint64_t a5 = 0) = 0;
 
   virtual uint32_t call_guest32(uint32_t entry_va,
                                 const uint32_t* args,
@@ -146,6 +149,18 @@ public:
 
   // Notifies JIT code cache (FEX-Core) whenever executable guest memory is written or re-protected.
   virtual void flush_code_range(uintptr_t addr, size_t len) = 0;
+
+  // Notifies backend when Mono JIT (`mono-2.0-bdwgc.dll` / `mono.dll`) is loaded so SMC/ringbuffer
+  // protections can be enabled.
+  virtual void notify_mono_loaded() {}
+
+  // Intercepts internal JIT runtime signals (FEX SIGBUS unaligned atomics, JITGuardPage expansion,
+  // CallRetStack guard-page rebalance) before crash reporting treats them as fatal guest faults.
+  virtual bool try_handle_signal(int /*sig*/, void* /*siginfo_raw*/, void* /*uctx_raw*/) { return false; }
+
+  // Reconstructs live Win64 guest CPU context (1232-byte CONTEXT) inside an async signal handler
+  // (used by BoehmGC SIGRTMIN+5 SuspendThread/GetThreadContext and ARM64 crash reports).
+  virtual bool capture_signal_context(void* /*uctx_raw*/, void* /*win64_ctx_out*/) { return false; }
 
   // Translates a faulting host PC back to the corresponding guest x86/x86_64 RIP (when emulated).
   virtual uint64_t restore_guest_rip(uint64_t host_pc) { return host_pc; }

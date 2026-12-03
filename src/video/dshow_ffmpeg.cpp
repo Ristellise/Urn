@@ -245,10 +245,8 @@ void notify_dshow_complete(DShowGraph32* g) {
   g->completed.store(true);
   if (g->event_h32) {
     using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
-    if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
-        fn(unwrap_h32(g->event_h32));
-      }
+    if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
+      fn(unwrap_h32(g->event_h32));
     }
   }
   if (g->notify_hwnd && g->notify_msg) {
@@ -360,10 +358,8 @@ uint32_t dsg_ev_GetEventHandle(const uint32_t* a, cpu::Guest32Regs*) {
   if (!g || !a[1]) return 0x80004003u;
   if (!g->event_h32) {
     using EvFn = HANDLE (URN_MS_ABI*)(void*, BOOL, BOOL, LPCWSTR);
-    if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-      if (auto fn = reinterpret_cast<EvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "CreateEventW"))) {
-        g->event_h32 = wrap_h32(fn(nullptr, 1, g->completed.load() ? 1 : 0, nullptr));
-      }
+    if (auto fn = reinterpret_cast<EvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "CreateEventW"))) {
+      g->event_h32 = wrap_h32(fn(nullptr, 1, g->completed.load() ? 1 : 0, nullptr));
     }
   }
   *static_cast<uint32_t*>(p32(a[1])) = g->event_h32;

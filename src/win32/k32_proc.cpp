@@ -387,6 +387,34 @@ URN_MS_ABI BOOL k32_FreeEnvironmentStringsW(LPWSTR penv) {
   return 1;
 }
 
+URN_MS_ABI LPSTR k32_GetEnvironmentStringsA() {
+  static const char kEnv[] =
+      "USERPROFILE=C:\\Users\\urn\0"
+      "APPDATA=C:\\Users\\urn\\AppData\\Roaming\0"
+      "LOCALAPPDATA=C:\\Users\\urn\\AppData\\Local\0"
+      "TEMP=C:\\Temp\0"
+      "TMP=C:\\Temp\0"
+      "SystemRoot=C:\\Windows\0"
+      "COMPUTERNAME=URN-DEVICE\0"
+      "USERNAME=urn\0\0";
+  auto* buf = new char[sizeof(kEnv)];
+  std::memcpy(buf, kEnv, sizeof(kEnv));
+  return buf;
+}
+
+URN_MS_ABI BOOL k32_FreeEnvironmentStringsA(LPSTR penv) {
+  delete[] penv;
+  return 1;
+}
+
+URN_MS_ABI HANDLE k32_OpenProcess(DWORD /*access*/, BOOL /*inherit*/, DWORD pid) {
+  if (pid == static_cast<DWORD>(getpid())) {
+    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(-1));
+  }
+  cpu::set_last_error(5); // ERROR_ACCESS_DENIED
+  return nullptr;
+}
+
 std::mutex g_env_mtx;
 std::unordered_map<std::string, std::string> g_env_vars = {
   {"userprofile",  "C:\\Users\\urn"},
@@ -636,8 +664,12 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "GetStartupInfoW",            k32_GetStartupInfoW);
   URN_REG_K32(rt, "GetEnvironmentStringsW",     k32_GetEnvironmentStringsW);
   URN_REG_K32(rt, "FreeEnvironmentStringsW",    k32_FreeEnvironmentStringsW);
+  URN_REG_K32(rt, "GetEnvironmentStrings",      k32_GetEnvironmentStringsA);
+  URN_REG_K32(rt, "GetEnvironmentStringsA",     k32_GetEnvironmentStringsA);
+  URN_REG_K32(rt, "FreeEnvironmentStringsA",    k32_FreeEnvironmentStringsA);
   URN_REG_K32(rt, "GetEnvironmentVariableW",    k32_GetEnvironmentVariableW);
   URN_REG_K32(rt, "SetEnvironmentVariableW",    k32_SetEnvironmentVariableW);
+  URN_REG_K32(rt, "OpenProcess",                k32_OpenProcess);
   URN_REG_K32(rt, "RtlPcToFileHeader",          k32_RtlPcToFileHeader);
   URN_REG_K32(rt, "RtlLookupFunctionEntry",     k32_RtlLookupFunctionEntry);
   URN_REG_K32(rt, "SetUnhandledExceptionFilter",k32_SetUnhandledExceptionFilter);

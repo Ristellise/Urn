@@ -194,6 +194,9 @@ std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   if (s.starts_with("api-ms-win-core-")) {
     return "kernel32.dll";
   }
+  if (s.starts_with("api-ms-win-crt-")) {
+    return "ucrtbase.dll";
+  }
   if (s == "kernelbase.dll") {
     return "kernel32.dll";
   }
@@ -235,6 +238,11 @@ void Runtime::register_soft_stub(std::string_view dll_name,
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   std::string key = normalize_dll_key(dll_name);
   soft_stubs_[key][std::string(func_name)] = behavior;
+}
+
+void Runtime::register_forced_builtin_dll(std::string_view dll_name) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  forced_builtin_dlls_.insert(normalize_dll_key(dll_name));
 }
 
 pe::LoadedModule* Runtime::ensure_synthetic_dll(const std::string& dll_lower) {
@@ -659,11 +667,30 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     return existing;
   }
 
+  // If this DLL is explicitly forced to use Urn's built-in implementation (e.g. Steam Condenser),
+  // bypass any game-local DLL on disk.
+  if (forced_builtin_dlls_.contains(key)) {
+    URN_INFO("loader", "Intercepting '%s' -> Urn built-in condenser", key.c_str());
+    return ensure_synthetic_dll(key);
+  }
+
   // If we have registered host Win32 APIs for this DLL name (e.g. kernel32.dll, user32.dll, advapi32.dll),
   // prefer our synthetic Win32 OS module unless a real game-local DLL exists in the game folder!
   namespace fs = std::filesystem;
   std::error_code ec;
   fs::path candidate_host;
+
+  // If the game folder ships a BepInEx Doorstop `winhttp.dll` proxy (`doorstop_config.ini`),
+  // prefer Urn's built-in `winhttp.dll` unless URN_ENABLE_DOORSTOP=1 is explicitly set so
+  // vanilla Unity games don't try to boot Desktop .NET CoreCLR (`coreclr.dll`) on Android/Linux.
+  const char* env_ds = std::getenv("URN_ENABLE_DOORSTOP");
+  if (key == "winhttp.dll" && !(env_ds && env_ds[0] == '1')) {
+    fs::path ds_ini = vfs.to_host_path("C:\\Game\\doorstop_config.ini");
+    if (fs::is_regular_file(ds_ini, ec)) {
+      URN_INFO("loader", "Skipping Doorstop winhttp.dll proxy (set URN_ENABLE_DOORSTOP=1 to enable)");
+      return ensure_synthetic_dll(key);
+    }
+  }
 
   // Search order:
   //   1. Exact VFS path if path separators or drive letters were supplied
@@ -756,19 +783,19 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
   // Register in module table BEFORE resolving imports to break any circular DLL dependencies cleanly!
   modules_by_name_[raw->name_lower] = raw;
   modules_by_base_[raw->base] = raw;
+  if (raw->name_lower.starts_with("mono")) {
+    cpu::backend().notify_mono_loaded();
+  }
   modules_.push_back(std::move(mapped));
 
-  // Track dependent PE modules in topological order so their DllMain runs before ours
-  std::vector<pe::LoadedModule*> deps;
+  // Load dependent PE modules first so pending_dll_init_ records them in post-order (dependencies before dependents)
   for (const auto& imp_mod : raw->meta.imports) {
-    // Ensure dependent module is mapped (deferring its DllMain until after binding)
     std::string dep_key = normalize_dll_key(imp_mod.dll_name_lower);
     pe::LoadedModule* dep = load_module(imp_mod.dll_name, false);
     if (!dep) {
       // Static import of an OS DLL we haven't added explicit entries for yet -> create synthetic OS container
       dep = ensure_synthetic_dll(dep_key);
     }
-    deps.push_back(dep);
   }
 
   auto resolver = [&](const std::string& /*caller_mod*/,
@@ -790,18 +817,23 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     return nullptr;
   }
 
+  if (raw->is_dll) {
+    pending_dll_init_.push_back(raw);
+  }
+
   if (run_dll_main) {
+    // Drain all pending DLLs in topological post-order (deepest dependencies first).
+    std::vector<pe::LoadedModule*> to_init;
+    to_init.swap(pending_dll_init_);
     // Release loader mutex BEFORE executing guest DllMain / TLS callbacks so threads
     // spawned inside DllMain never deadlock on Runtime::mtx_ (e.g. init_thread_static_tls).
     lock.unlock();
-    for (auto* dep : deps) {
+    for (auto* dep : to_init) {
       if (dep && !dep->dll_main_called) {
         initialize_module_tls_and_entry(dep);
       }
     }
-    if (raw->is_dll) {
-      initialize_module_tls_and_entry(raw);
-    } else {
+    if (!raw->is_dll) {
       init_thread_static_tls(cpu::current_teb());
     }
   }

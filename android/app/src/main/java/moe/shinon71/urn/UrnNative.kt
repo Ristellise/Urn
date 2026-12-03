@@ -38,4 +38,5 @@ object UrnNative {
     )
     @JvmStatic external fun nativeIsRelativeMouseMode(): Boolean
     @JvmStatic external fun nativeHasPhysicalGamepad(): Boolean
+    @JvmStatic external fun nativeRunSelfTest(): String
 }

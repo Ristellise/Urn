@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace urn::win32 {
@@ -82,6 +83,10 @@ public:
                           std::string_view func_name,
                           StubBehavior behavior);
 
+  // Forces a DLL name (e.g. `steam_api64.dll`) to always resolve to Urn's built-in
+  // synthetic module even when a copy of the DLL exists on disk in the game folder.
+  void register_forced_builtin_dll(std::string_view dll_name);
+
   // Loads (or returns already-loaded) PE module or synthetic OS DLL.
   // If `run_dll_main` is true, initializes static TLS and runs DllMain(DLL_PROCESS_ATTACH).
   pe::LoadedModule* load_module(std::string_view name_or_path, bool run_dll_main = true);
@@ -136,6 +141,7 @@ private:
 
   std::recursive_mutex mtx_;
   std::vector<std::unique_ptr<pe::LoadedModule>> modules_;
+  std::vector<pe::LoadedModule*> pending_dll_init_;
   std::unordered_map<std::string, pe::LoadedModule*> modules_by_name_;
   std::unordered_map<void*, pe::LoadedModule*> modules_by_base_;
 
@@ -144,6 +150,7 @@ private:
   // Raw native host C++ pointers: dll_lower -> (func_name -> host fn_ptr)
   std::unordered_map<std::string, std::unordered_map<std::string, void*>> host_api_table_;
   std::unordered_map<std::string, std::unordered_map<std::string, StubBehavior>> soft_stubs_;
+  std::unordered_set<std::string> forced_builtin_dlls_;
 
   // Executable trampoline arena for synthesized stubs
   uint8_t* stub_exec_page_ = nullptr;

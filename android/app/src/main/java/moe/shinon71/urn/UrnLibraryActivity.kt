@@ -481,6 +481,12 @@ private fun UrnLibraryScreen() {
                     modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
                 )
             },
+            dismissButton = {
+                TextButton(onClick = {
+                    logDialogTitle = "FEX / ABI Self-Test"
+                    logDialogText = UrnNative.nativeRunSelfTest()
+                }) { Text("⚡ Run Self-Test") }
+            },
             confirmButton = {
                 TextButton(onClick = { logDialogTitle = null }) { Text("Close") }
             }

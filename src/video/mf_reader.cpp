@@ -50,24 +50,33 @@ int avio_guest_read(void* opaque, uint8_t* buf, int buf_size) {
   auto* io = static_cast<GuestByteStreamIO*>(opaque);
   if (!io || !io->bs) return AVERROR_EOF;
   auto** vtbl = *reinterpret_cast<void***>(io->bs);
-  auto fn = reinterpret_cast<FnBsRead>(vtbl[9]);
-  ULONG got = 0;
-  LONG hr = fn(io->bs, buf, static_cast<ULONG>(buf_size), &got);
-  if (hr < 0 || got == 0) return AVERROR_EOF;
-  return static_cast<int>(got);
+  int got = 0;
+  LONG hr = static_cast<LONG>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(vtbl[9]),
+      reinterpret_cast<uint64_t>(io->bs),
+      reinterpret_cast<uint64_t>(buf),
+      static_cast<uint64_t>(static_cast<ULONG>(buf_size)),
+      reinterpret_cast<uint64_t>(&got)));
+  if (hr < 0 || got <= 0) return AVERROR_EOF;
+  return got;
 }
 
 int64_t avio_guest_seek(void* opaque, int64_t offset, int whence) {
   auto* io = static_cast<GuestByteStreamIO*>(opaque);
   if (!io || !io->bs) return -1;
   auto** vtbl = *reinterpret_cast<void***>(io->bs);
-  if (whence == AVSEEK_SIZE) {
+  auto query_len = [&]() {
     if (io->length < 0) {
       uint64_t len = 0;
-      if (reinterpret_cast<FnBsGetLen>(vtbl[4])(io->bs, &len) >= 0) {
-        io->length = static_cast<int64_t>(len);
-      }
+      LONG hr = static_cast<LONG>(cpu::backend().call_guest64(
+          reinterpret_cast<uint64_t>(vtbl[4]),
+          reinterpret_cast<uint64_t>(io->bs),
+          reinterpret_cast<uint64_t>(&len)));
+      if (hr >= 0) io->length = static_cast<int64_t>(len);
     }
+  };
+  if (whence == AVSEEK_SIZE) {
+    query_len();
     return io->length;
   }
   int32_t origin = 0; // msoBegin
@@ -75,15 +84,18 @@ int64_t avio_guest_seek(void* opaque, int64_t offset, int whence) {
   if (whence == SEEK_CUR) {
     origin = 1; // msoCurrent
   } else if (whence == SEEK_END) {
-    if (io->length < 0) {
-      uint64_t len = 0;
-      if (reinterpret_cast<FnBsGetLen>(vtbl[4])(io->bs, &len) >= 0) io->length = static_cast<int64_t>(len);
-    }
+    query_len();
     origin = 0;
     target = (io->length >= 0) ? (io->length + offset) : 0;
   }
   uint64_t new_pos = 0;
-  LONG hr = reinterpret_cast<FnBsSeek>(vtbl[13])(io->bs, origin, target, 0, &new_pos);
+  LONG hr = static_cast<LONG>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(vtbl[13]),
+      reinterpret_cast<uint64_t>(io->bs),
+      static_cast<uint64_t>(static_cast<uint32_t>(origin)),
+      static_cast<uint64_t>(target),
+      0ULL,
+      reinterpret_cast<uint64_t>(&new_pos)));
   return (hr >= 0) ? static_cast<int64_t>(new_pos) : -1;
 }
 
@@ -141,7 +153,9 @@ struct MfSourceReader {
     if (bs_io) {
       if (bs_io->bs) {
         auto** vtbl = *reinterpret_cast<void***>(bs_io->bs);
-        reinterpret_cast<FnBsRelease>(vtbl[2])(bs_io->bs);
+        cpu::backend().call_guest64(
+            reinterpret_cast<uint64_t>(vtbl[2]),
+            reinterpret_cast<uint64_t>(bs_io->bs));
       }
       delete bs_io;
     }
@@ -457,7 +471,9 @@ MfSourceReader* open_ffmpeg_reader(const std::string* host_url, void* guest_bs) 
 
   if (guest_bs) {
     auto** vtbl = *reinterpret_cast<void***>(guest_bs);
-    reinterpret_cast<FnBsAddRef>(vtbl[1])(guest_bs);
+    cpu::backend().call_guest64(
+        reinterpret_cast<uint64_t>(vtbl[1]),
+        reinterpret_cast<uint64_t>(guest_bs));
     r->bs_io = new GuestByteStreamIO{guest_bs, -1};
     auto* iobuf = static_cast<uint8_t*>(av_malloc(65536));
     r->avio = avio_alloc_context(iobuf, 65536, 0, r->bs_io, &avio_guest_read, nullptr, &avio_guest_seek);

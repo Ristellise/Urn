@@ -1,4 +1,5 @@
 #include "win32/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
 
@@ -30,7 +31,9 @@ struct alignas(16) Win64Context {
   uint64_t Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi;         // 0x78 .. 0xB7
   uint64_t R8, R9, R10, R11, R12, R13, R14, R15;           // 0xB8 .. 0xF7
   uint64_t Rip;                                             // 0xF8 .. 0xFF
+  uint8_t  FloatAndVectorState[1232 - 0x100];               // 0x100 .. 0x4CF
 };
+static_assert(sizeof(Win64Context) == 1232);
 static_assert(offsetof(Win64Context, ContextFlags) == 0x30);
 static_assert(offsetof(Win64Context, Rax) == 0x78);
 static_assert(offsetof(Win64Context, Rsp) == 0x98);
@@ -85,7 +88,7 @@ void gc_suspend_sig_handler(int /*sig*/, siginfo_t* info, void* uctx_raw) {
   st->saved_ctx.R15 = static_cast<uint64_t>(g[REG_R15]);
   st->saved_ctx.Rip = static_cast<uint64_t>(g[REG_RIP]);
 #else
-  (void)uctx_raw;
+  cpu::backend().capture_signal_context(uctx_raw, &st->saved_ctx);
 #endif
 
   st->in_signal.store(true, std::memory_order_release);
@@ -107,18 +110,68 @@ void ensure_gc_sig_installed() {
   sigaction(gc_suspend_sig(), &sa, nullptr);
 }
 
+#if defined(URN_HOST_X86_64)
+extern "C" URN_MS_ABI void urn_rtl_capture_context_x64(Win64Context* ctx);
+__asm__(
+  ".text\n"
+  ".global urn_rtl_capture_context_x64\n"
+  ".type urn_rtl_capture_context_x64, @function\n"
+  "urn_rtl_capture_context_x64:\n"
+  // RCX = Win64Context* (1232 bytes). Zero-init via rep stosb preserving RDI/RCX/RAX first,
+  // or write all architectural fields directly and zero header/debug!
+  "  pushfq\n"
+  "  movq %rax, 0x78(%rcx)\n"
+  "  movq %rcx, 0x80(%rcx)\n"
+  "  movq %rdx, 0x88(%rcx)\n"
+  "  movq %rbx, 0x90(%rcx)\n"
+  "  leaq 16(%rsp), %rax\n"        // caller RSP = [rsp + 8 (pushfq) + 8 (retaddr)]
+  "  movq %rax, 0x98(%rcx)\n"
+  "  movq %rbp, 0xA0(%rcx)\n"
+  "  movq %rsi, 0xA8(%rcx)\n"
+  "  movq %rdi, 0xB0(%rcx)\n"
+  "  movq %r8,  0xB8(%rcx)\n"
+  "  movq %r9,  0xC0(%rcx)\n"
+  "  movq %r10, 0xC8(%rcx)\n"
+  "  movq %r11, 0xD0(%rcx)\n"
+  "  movq %r12, 0xD8(%rcx)\n"
+  "  movq %r13, 0xE0(%rcx)\n"
+  "  movq %r14, 0xE8(%rcx)\n"
+  "  movq %r15, 0xF0(%rcx)\n"
+  "  movq 8(%rsp), %rax\n"         // caller RIP = [rsp + 8]
+  "  movq %rax, 0xF8(%rcx)\n"
+  "  popq %rax\n"
+  "  movl %eax, 0x44(%rcx)\n"      // EFlags
+  "  movl $0x0010000F, 0x30(%rcx)\n"
+  "  stmxcsr 0x34(%rcx)\n"
+  "  movups %xmm0,  0x1A0(%rcx)\n"
+  "  movups %xmm1,  0x1B0(%rcx)\n"
+  "  movups %xmm2,  0x1C0(%rcx)\n"
+  "  movups %xmm3,  0x1D0(%rcx)\n"
+  "  movups %xmm4,  0x1E0(%rcx)\n"
+  "  movups %xmm5,  0x1F0(%rcx)\n"
+  "  movups %xmm6,  0x200(%rcx)\n"
+  "  movups %xmm7,  0x210(%rcx)\n"
+  "  movups %xmm8,  0x220(%rcx)\n"
+  "  movups %xmm9,  0x230(%rcx)\n"
+  "  movups %xmm10, 0x240(%rcx)\n"
+  "  movups %xmm11, 0x250(%rcx)\n"
+  "  movups %xmm12, 0x260(%rcx)\n"
+  "  movups %xmm13, 0x270(%rcx)\n"
+  "  movups %xmm14, 0x280(%rcx)\n"
+  "  movups %xmm15, 0x290(%rcx)\n"
+  "  movq 0x78(%rcx), %rax\n"
+  "  ret\n"
+);
+#endif
+
+#if !defined(URN_HOST_X86_64)
 URN_MS_ABI void k32_RtlCaptureContext(Win64Context* ctx) {
   if (!ctx) return;
   std::memset(ctx, 0, sizeof(Win64Context));
-  ctx->ContextFlags = 0x0010000B;
-#if defined(URN_HOST_X86_64)
-  uint64_t rsp_val = 0, rbp_val = 0;
-  __asm__ volatile("mov %%rsp, %0\n\tmov %%rbp, %1" : "=r"(rsp_val), "=r"(rbp_val));
-  ctx->Rsp = rsp_val;
-  ctx->Rbp = rbp_val;
-  ctx->Rip = reinterpret_cast<uint64_t>(__builtin_return_address(0));
-#endif
+  ctx->ContextFlags = 0x0010000F;
+  cpu::backend().capture_guest64_seh_context(ctx);
 }
+#endif
 
 URN_MS_ABI BOOL k32_GetThreadContext(HANDLE hThread, Win64Context* lpContext) {
   if (!lpContext) return 0;
@@ -127,7 +180,14 @@ URN_MS_ABI BOOL k32_GetThreadContext(HANDLE hThread, Win64Context* lpContext) {
   if (hThread == kCurrentThreadPseudo ||
       (get_thread_pthread(hThread, &pt, &start_susp) && pthread_equal(pt, pthread_self()))) {
     DWORD flags = lpContext->ContextFlags;
-    k32_RtlCaptureContext(lpContext);
+    Win64Context tmp{};
+#if defined(URN_HOST_X86_64)
+    urn_rtl_capture_context_x64(&tmp);
+#else
+    k32_RtlCaptureContext(&tmp);
+#endif
+    size_t copy_bytes = (flags & 0x00000008u /*CONTEXT_FLOATING_POINT*/) ? sizeof(Win64Context) : 0x100u;
+    std::memcpy(lpContext, &tmp, copy_bytes);
     lpContext->ContextFlags = flags ? flags : 0x0010000B;
     return 1;
   }
@@ -137,7 +197,8 @@ URN_MS_ABI BOOL k32_GetThreadContext(HANDLE hThread, Win64Context* lpContext) {
   }
   auto* st = get_susp_state(pt);
   DWORD orig_flags = lpContext->ContextFlags;
-  std::memcpy(lpContext, &st->saved_ctx, sizeof(Win64Context));
+  size_t copy_bytes = (orig_flags & 0x00000008u /*CONTEXT_FLOATING_POINT*/) ? sizeof(Win64Context) : 0x100u;
+  std::memcpy(lpContext, &st->saved_ctx, copy_bytes);
   lpContext->ContextFlags = orig_flags ? orig_flags : st->saved_ctx.ContextFlags;
   return 1;
 }
@@ -196,8 +257,15 @@ URN_MS_ABI WORD k32_RtlCaptureStackBackTrace(DWORD frames_to_skip, DWORD frames_
     if (hash) *hash = 0;
     return 0;
   }
+#if defined(URN_HOST_X86_64)
   uint64_t rrip = reinterpret_cast<uint64_t>(__builtin_return_address(0));
   uint64_t rrsp = reinterpret_cast<uint64_t>(__builtin_frame_address(0)) + 16;
+#else
+  Win64Context gctx{};
+  cpu::backend().capture_guest64_seh_context(&gctx);
+  uint64_t rrip = gctx.Rip;
+  uint64_t rrsp = gctx.Rsp;
+#endif
   int want = static_cast<int>(std::min<DWORD>(frames_to_skip + frames_to_capture, 128u));
   auto frames = cpu::capture_guest_stack_frames(rrip, rrsp, want);
   WORD count = 0;
@@ -213,9 +281,14 @@ URN_MS_ABI WORD k32_RtlCaptureStackBackTrace(DWORD frames_to_skip, DWORD frames_
 void register_k32_gc_ctx(Runtime& rt) {
   ensure_gc_sig_installed();
   URN_REG_K32(rt, "GetThreadContext",         k32_GetThreadContext);
+#if defined(URN_HOST_X86_64)
+  URN_REG_K32(rt, "RtlCaptureContext",        urn_rtl_capture_context_x64);
+  rt.register_api("ntdll.dll", "RtlCaptureContext",        &urn_rtl_capture_context_x64);
+#else
   URN_REG_K32(rt, "RtlCaptureContext",        k32_RtlCaptureContext);
-  URN_REG_K32(rt, "RtlCaptureStackBackTrace", k32_RtlCaptureStackBackTrace);
   rt.register_api("ntdll.dll", "RtlCaptureContext",        &k32_RtlCaptureContext);
+#endif
+  URN_REG_K32(rt, "RtlCaptureStackBackTrace", k32_RtlCaptureStackBackTrace);
   rt.register_api("ntdll.dll", "RtlCaptureStackBackTrace", &k32_RtlCaptureStackBackTrace);
 }
 

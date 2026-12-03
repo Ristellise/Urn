@@ -149,8 +149,13 @@ URN_MS_ABI uint32_t mm_waveOutWrite(HANDLE hwo, WAVEHDR_MM* hdr, uint32_t) {
   dev->bytes_written += hdr->dwBufferLength;
   hdr->dwFlags |= 0x00000001u; // WHDR_DONE
   if (dev->cb_flags == 0x00030000u /*CALLBACK_FUNCTION*/ && dev->cb) {
-    using Cb = void (URN_MS_ABI*)(HANDLE, uint32_t, uintptr_t, uintptr_t, uintptr_t);
-    reinterpret_cast<Cb>(dev->cb)(hwo, 0x3BD /*WOM_DONE*/, dev->inst, reinterpret_cast<uintptr_t>(hdr), 0);
+    cpu::backend().call_guest64(
+        static_cast<uint64_t>(dev->cb),
+        reinterpret_cast<uint64_t>(hwo),
+        0x3BDULL /*WOM_DONE*/,
+        static_cast<uint64_t>(dev->inst),
+        reinterpret_cast<uint64_t>(hdr),
+        0ULL);
   }
   return 0;
 }
@@ -243,16 +248,21 @@ uint32_t w32_timeSetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   }
   uint32_t id = t->id;
   t->th = std::thread([t, id, delay, cb, user, periodic, is_event]() {
-    struct Teb32Guard { ~Teb32Guard() { cpu::cleanup_current_thread_teb32(); } } guard;
+    if (!is_event && cb) {
+      cpu::backend().init_thread_teb64();
+      cpu::backend().init_thread_teb32();
+    }
+    struct Teb32Guard {
+      bool guest_inited;
+      ~Teb32Guard() { if (guest_inited) cpu::backend().cleanup_thread_teb32(); }
+    } guard{!is_event && cb != 0};
     while (!t->stop.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delay));
       if (t->stop.load()) break;
       if (is_event) {
         using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
-        if (auto* m = Runtime::instance().find_loaded_module("kernel32.dll")) {
-          if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
-            fn(unwrap_h32(cb));
-          }
+        if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
+          fn(unwrap_h32(cb));
         }
       } else if (cb) {
         uint32_t args[5] = {id, 0, user, 0, 0};

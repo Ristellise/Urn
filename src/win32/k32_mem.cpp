@@ -154,24 +154,29 @@ URN_MS_ABI LPVOID k32_VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllo
 
 URN_MS_ABI BOOL k32_VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType) {
   if (!lpAddress) return 0;
-  std::lock_guard<std::mutex> lock(g_vm_mtx);
-  uintptr_t addr = reinterpret_cast<uintptr_t>(lpAddress);
-  if (dwFreeType & kMemRelease) {
-    if (auto it = g_vm_regions.find(addr); it != g_vm_regions.end()) {
-      munmap(reinterpret_cast<void*>(it->second.base), it->second.size);
-      g_vm_regions.erase(it);
-      return 1;
+  uintptr_t flush_base = 0;
+  size_t flush_sz = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_vm_mtx);
+    uintptr_t addr = reinterpret_cast<uintptr_t>(lpAddress);
+    if (dwFreeType & kMemRelease) {
+      if (auto it = g_vm_regions.find(addr); it != g_vm_regions.end()) {
+        flush_base = it->second.base;
+        flush_sz = it->second.size;
+        munmap(reinterpret_cast<void*>(flush_base), flush_sz);
+        g_vm_regions.erase(it);
+      }
+    } else if (dwFreeType & kMemDecommit) {
+      const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      size_t sz = (dwSize + page_sz - 1) & ~(page_sz - 1);
+      if (sz > 0) {
+        flush_base = addr & ~(page_sz - 1);
+        flush_sz = sz;
+        madvise(reinterpret_cast<void*>(flush_base), sz, MADV_DONTNEED);
+      }
     }
-    return 1;
   }
-  if (dwFreeType & kMemDecommit) {
-    const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    size_t sz = (dwSize + page_sz - 1) & ~(page_sz - 1);
-    if (sz > 0) {
-      madvise(reinterpret_cast<void*>(addr & ~(page_sz - 1)), sz, MADV_DONTNEED);
-    }
-    return 1;
-  }
+  if (flush_sz > 0) cpu::backend().flush_code_range(flush_base, flush_sz);
   return 1;
 }
 
@@ -260,6 +265,13 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
   return sizeof(MEMORY_BASIC_INFORMATION);
 }
 
+URN_MS_ABI BOOL k32_FlushInstructionCache(HANDLE /*hProcess*/, LPCVOID lpBaseAddress, SIZE_T dwSize) {
+  if (lpBaseAddress) {
+    cpu::backend().flush_code_range(reinterpret_cast<uintptr_t>(lpBaseAddress), dwSize ? dwSize : 4096u);
+  }
+  return 1;
+}
+
 URN_MS_ABI LPVOID k32_GlobalAlloc(DWORD uFlags, SIZE_T dwBytes) {
   return k32_HeapAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, dwBytes);
 }
@@ -293,6 +305,7 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "VirtualFree",        k32_VirtualFree);
   URN_REG_K32(rt, "VirtualProtect",     k32_VirtualProtect);
   URN_REG_K32(rt, "VirtualQuery",       k32_VirtualQuery);
+  URN_REG_K32(rt, "FlushInstructionCache", k32_FlushInstructionCache);
   URN_REG_K32(rt, "GlobalAlloc",        k32_GlobalAlloc);
   URN_REG_K32(rt, "GlobalFree",         k32_GlobalFree);
   URN_REG_K32(rt, "LocalAlloc",         k32_LocalAlloc);

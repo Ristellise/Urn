@@ -67,6 +67,41 @@ struct CONTEXT32 {
 };
 static_assert(sizeof(CONTEXT32) == 716);
 
+struct alignas(16) UnwindScratchSlot32 {
+  EXCEPTION_RECORD32 fallback_rec;
+  CONTEXT32 ctx;
+  uint32_t disp[4];
+};
+
+// Dedicated 512-slot `EXCEPTION_RECORD32` ring (40 KB/thread) for `w32_RaiseException`
+// so MSVC `_getptd()->_curexception` stays intact across deep C++ `throw;` rethrow chains
+// without leaking `< 2 GB` heap when `__CxxFrameHandler3` jumps non-locally to `catch`!
+EXCEPTION_RECORD32* next_raise_rec32() {
+  constexpr size_t kRaiseSlots = 512;
+  thread_local EXCEPTION_RECORD32* t_recs = nullptr;
+  thread_local size_t t_idx = 0;
+  if (!t_recs) {
+    t_recs = static_cast<EXCEPTION_RECORD32*>(low32_calloc(kRaiseSlots, sizeof(EXCEPTION_RECORD32)));
+  }
+  auto* r = &t_recs[t_idx];
+  t_idx = (t_idx + 1) % kRaiseSlots;
+  std::memset(r, 0, sizeof(*r));
+  return r;
+}
+
+UnwindScratchSlot32* next_unwind_scratch32() {
+  constexpr size_t kUnwindSlots = 32;
+  thread_local UnwindScratchSlot32* t_ring = nullptr;
+  thread_local size_t t_idx = 0;
+  if (!t_ring) {
+    t_ring = static_cast<UnwindScratchSlot32*>(low32_calloc(kUnwindSlots, sizeof(UnwindScratchSlot32)));
+  }
+  auto* slot = &t_ring[t_idx];
+  t_idx = (t_idx + 1) % kUnwindSlots;
+  std::memset(slot, 0, sizeof(*slot));
+  return slot;
+}
+
 uint32_t w32_RtlUnwind(const uint32_t* a, cpu::Guest32Regs* regs) {
   uint32_t target_frame = a[0];
   uint32_t target_ip    = a[1];
@@ -76,19 +111,18 @@ uint32_t w32_RtlUnwind(const uint32_t* a, cpu::Guest32Regs* regs) {
   auto* teb32 = cpu::current_teb32();
   if (!teb32) return 0;
 
-  EXCEPTION_RECORD32* local_rec = nullptr;
+  auto* scratch = next_unwind_scratch32();
   if (!exc_rec32) {
-    local_rec = static_cast<EXCEPTION_RECORD32*>(low32_calloc(1, sizeof(EXCEPTION_RECORD32)));
-    local_rec->ExceptionCode = 0xC0000027u; // STATUS_UNWIND
-    local_rec->ExceptionAddress = regs->eip;
-    exc_rec32 = to32(local_rec);
+    scratch->fallback_rec.ExceptionCode = 0xC0000027u; // STATUS_UNWIND
+    scratch->fallback_rec.ExceptionAddress = regs->eip;
+    exc_rec32 = to32(&scratch->fallback_rec);
   }
   auto* rec = static_cast<EXCEPTION_RECORD32*>(p32(exc_rec32));
   uint32_t saved_flags = rec->ExceptionFlags;
   rec->ExceptionFlags |= 0x02u; // EXCEPTION_UNWINDING
   if (!target_frame) rec->ExceptionFlags |= 0x04u; // EXCEPTION_EXIT_UNWIND
 
-  auto* ctx = static_cast<CONTEXT32*>(low32_calloc(1, sizeof(CONTEXT32)));
+  auto* ctx = &scratch->ctx;
   ctx->ContextFlags = 0x00010007u;
   ctx->Eax = ret_val;
   ctx->Ebx = regs->ebx;
@@ -102,7 +136,7 @@ uint32_t w32_RtlUnwind(const uint32_t* a, cpu::Guest32Regs* regs) {
   ctx->SegCs = 0x23;
   ctx->SegDs = ctx->SegEs = ctx->SegSs = 0x2B;
 
-  auto* disp = static_cast<uint32_t*>(low32_calloc(1, 16));
+  uint32_t* disp = scratch->disp;
 
   for (int guard = 0; guard < 256; ++guard) {
     uint32_t cur = teb32->ExceptionList;
@@ -122,9 +156,6 @@ uint32_t w32_RtlUnwind(const uint32_t* a, cpu::Guest32Regs* regs) {
 
   // Restore original ExceptionFlags so _getptd()->_curexception stays valid for C++ re-throws (`throw;`)!
   rec->ExceptionFlags = saved_flags;
-  low32_free(disp);
-  low32_free(ctx);
-  if (local_rec) low32_free(local_rec);
   return ret_val;
 }
 
@@ -137,7 +168,8 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
   auto* teb32 = cpu::current_teb32();
   if (!teb32) std::_Exit(44);
 
-  auto* rec = static_cast<EXCEPTION_RECORD32*>(low32_calloc(1, sizeof(EXCEPTION_RECORD32)));
+  auto* rec = next_raise_rec32();
+  auto* scratch = next_unwind_scratch32();
   rec->ExceptionCode = code;
   rec->ExceptionFlags = flags;
   rec->ExceptionAddress = regs->eip;
@@ -146,7 +178,7 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
     std::memcpy(rec->ExceptionInformation, p32(argv), argc * sizeof(uint32_t));
   }
 
-  auto* ctx = static_cast<CONTEXT32*>(low32_calloc(1, sizeof(CONTEXT32)));
+  auto* ctx = &scratch->ctx;
   ctx->ContextFlags = 0x00010007u;
   ctx->Eax = regs->eax;
   ctx->Ebx = regs->ebx;
@@ -160,7 +192,7 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
   ctx->SegCs = 0x23;
   ctx->SegDs = ctx->SegEs = ctx->SegSs = 0x2B;
 
-  auto* disp = static_cast<uint32_t*>(low32_calloc(1, 16));
+  uint32_t* disp = scratch->disp;
 
   URN_TRACE("seh32", "RaiseException(0x%08x, flags=0x%x, argc=%u) at %s (FS:[0]=0x%08x)",
             code, flags, argc,
@@ -203,7 +235,6 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
         regs->eax = ctx->Eax; regs->ebx = ctx->Ebx; regs->ecx = ctx->Ecx; regs->edx = ctx->Edx;
         regs->esi = ctx->Esi; regs->edi = ctx->Edi; regs->ebp = ctx->Ebp;
         regs->esp = ctx->Esp; regs->eip = ctx->Eip;
-        low32_free(disp); low32_free(ctx); low32_free(rec);
         return 0;
       }
       if (res == 2 /*ExceptionNestedException*/) {

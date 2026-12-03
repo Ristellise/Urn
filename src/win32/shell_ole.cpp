@@ -162,6 +162,46 @@ URN_MS_ABI LONG shell_SHGetFolderPathW(HANDLE /*hwnd*/, int32_t csidl, HANDLE /*
   return 0;
 }
 
+struct UrnPidl {
+  uint16_t cb;
+  uint32_t magic;
+  char path[260];
+};
+
+constexpr uint32_t kUrnPidlMagic = 0x5049444Cu; // 'PIDL'
+
+URN_MS_ABI LONG shell_SHGetSpecialFolderLocation(HANDLE hwnd, int32_t csidl, void** ppidl) {
+  if (!ppidl) return static_cast<LONG>(0x80070057u);
+  char16_t wpath[260]{};
+  shell_SHGetFolderPathW(hwnd, csidl, nullptr, 0, wpath);
+  std::string u8 = utf::utf16_to_utf8(std::u16string_view(wpath));
+  auto* pidl = static_cast<UrnPidl*>(ole_CoTaskMemAlloc(sizeof(UrnPidl) + 2));
+  if (!pidl) return static_cast<LONG>(0x8007000Eu);
+  std::memset(pidl, 0, sizeof(UrnPidl) + 2);
+  pidl->cb = static_cast<uint16_t>(sizeof(UrnPidl));
+  pidl->magic = kUrnPidlMagic;
+  std::snprintf(pidl->path, sizeof(pidl->path), "%s", u8.c_str());
+  *ppidl = pidl;
+  return 0; // S_OK
+}
+
+URN_MS_ABI BOOL shell_SHGetPathFromIDListA(const void* raw_pidl, LPSTR pszPath) {
+  if (!raw_pidl || !pszPath) return 0;
+  auto* pidl = static_cast<const UrnPidl*>(raw_pidl);
+  if (pidl->magic != kUrnPidlMagic) return 0;
+  std::strcpy(pszPath, pidl->path);
+  return 1;
+}
+
+URN_MS_ABI BOOL shell_SHGetPathFromIDListW(const void* raw_pidl, LPWSTR pszPath) {
+  if (!raw_pidl || !pszPath) return 0;
+  auto* pidl = static_cast<const UrnPidl*>(raw_pidl);
+  if (pidl->magic != kUrnPidlMagic) return 0;
+  std::u16string w = utf::utf8_to_utf16(pidl->path);
+  std::memcpy(pszPath, w.data(), (w.size() + 1) * sizeof(char16_t));
+  return 1;
+}
+
 bool open_shell_target(const std::string& target, const std::string& params) {
   std::string raw = target;
   std::string low = utf::ascii_lower(raw);
@@ -259,6 +299,9 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   &shell_CommandLineToArgvW);
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", &shell_SHGetKnownFolderPath);
   rt.register_api("shell32.dll", "SHGetFolderPathW",     &shell_SHGetFolderPathW);
+  rt.register_api("shell32.dll", "SHGetSpecialFolderLocation", &shell_SHGetSpecialFolderLocation);
+  rt.register_api("shell32.dll", "SHGetPathFromIDListA", &shell_SHGetPathFromIDListA);
+  rt.register_api("shell32.dll", "SHGetPathFromIDListW", &shell_SHGetPathFromIDListW);
   rt.register_api("shell32.dll", "ShellExecuteW",        &shell_ShellExecuteW);
   rt.register_api("shell32.dll", "ShellExecuteA",        &shell_ShellExecuteA);
   rt.register_api("shell32.dll", "ShellExecuteExW",      &shell_ShellExecuteExW);

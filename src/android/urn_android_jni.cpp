@@ -5,6 +5,7 @@
 #include "cpu/win64_ctx.hpp"
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
+#include "tools/self_test.hpp"
 #include "win32/input_sdl.hpp"
 #include "win32/runtime.hpp"
 
@@ -252,6 +253,13 @@ int SDL_main(int argc, char* argv[]) {
   }
   uint64_t entry64 = reinterpret_cast<uint64_t>(main_mod->base + main_mod->entry_rva);
   return static_cast<int>(be.call_guest64(entry64));
+}
+
+JNIEXPORT jstring JNICALL
+Java_moe_shinon71_urn_UrnNative_nativeRunSelfTest(JNIEnv* env, jclass /*clazz*/) {
+  std::string report;
+  urn::tools::run_self_test_suite(&report);
+  return env->NewStringUTF(report.c_str());
 }
 
 } // extern "C"
