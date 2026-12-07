@@ -2,6 +2,7 @@
 #include "win32/runtime.hpp"
 #include "win32/user32_win.hpp"
 #include "win32/input_sdl.hpp"
+#include "wm/wm_core.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -27,8 +28,6 @@ struct Point32 { int32_t x, y; };
 
 std::mutex g_u32ex_mtx;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_clip_custom;
-std::unordered_map<std::string, uint32_t> g_reg_msgs;
-uint32_t g_next_reg_msg = 0xC000u;
 void* g_clip_last_hglobal = nullptr;
 std::unordered_map<uint64_t, std::u16string> g_dlg_texts;
 
@@ -124,12 +123,7 @@ URN_MS_ABI uint32_t u32_GetCaretBlinkTime() { return 530; }
 
 URN_MS_ABI BOOL u32_EnumWindows(void* cb_ptr, int64_t lparam) {
   if (!cb_ptr) return 0;
-  HWND hw = get_primary_hwnd();
-  if (hw) {
-    cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb_ptr),
-                                reinterpret_cast<uint64_t>(hw),
-                                static_cast<uint64_t>(lparam));
-  }
+  wm::enum_all_windows(/*is_32bit=*/false, reinterpret_cast<uint64_t>(cb_ptr), static_cast<uint64_t>(lparam));
   return 1;
 }
 
@@ -181,32 +175,37 @@ URN_MS_ABI int32_t u32_MessageBoxA(HWND, LPCSTR text, LPCSTR caption, uint32_t t
 
 URN_MS_ABI DWORD u32_MsgWaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wait_all,
                                                DWORD ms, DWORD /*wake_mask*/) {
-  SDL_Event ev{};
-  if (SDL_PollEvent(&ev)) {
-    SDL_PushEvent(&ev);
-    return count; // WAIT_OBJECT_0 + count (message available)
-  }
-  if (count > 0 && handles) {
-    using WaitFn = DWORD (URN_MS_ABI*)(DWORD, const HANDLE*, BOOL, DWORD);
-    if (auto fn = reinterpret_cast<WaitFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "WaitForMultipleObjects"))) {
-      return fn(count, handles, wait_all, std::min<DWORD>(ms, 16u));
-    }
-  }
-  return 0x00000102u; // WAIT_TIMEOUT
+  return wm::msg_wait_multiple(count, const_cast<void* const*>(handles), wait_all != 0, ms);
 }
 
-URN_MS_ABI uint16_t u32_RegisterClassW(const void* wc) {
-  if (!wc) return 0;
-  static std::atomic<uint16_t> s_atom{0xC100u};
-  return s_atom.fetch_add(1);
+URN_MS_ABI DWORD u32_MsgWaitForMultipleObjectsEx(DWORD count, const HANDLE* handles, DWORD ms,
+                                                 DWORD /*wake_mask*/, DWORD flags) {
+  return wm::msg_wait_multiple(count, const_cast<void* const*>(handles), (flags & 1u) != 0, ms);
+}
+
+URN_MS_ABI uint16_t u32_RegisterClassW(const void* wc_raw) {
+  if (!wc_raw) return 0;
+  struct WNDCLASSW64 {
+    uint32_t style, pad0;
+    void* lpfnWndProc;
+    int32_t cbClsExtra, cbWndExtra;
+    HANDLE hInstance, hIcon, hCursor, hbrBackground;
+    LPCWSTR lpszMenuName, lpszClassName;
+  };
+  const auto* wc = static_cast<const WNDCLASSW64*>(wc_raw);
+  if (!wc->lpszClassName) return 0;
+  std::string cname = utf::ascii_lower(
+      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
 }
 
 URN_MS_ABI uint32_t u32_RegisterWindowMessageA(LPCSTR name) {
+  return name ? wm::register_window_message(name) : 0;
+}
+
+URN_MS_ABI uint32_t u32_RegisterWindowMessageW(LPCWSTR name) {
   if (!name) return 0;
-  std::lock_guard<std::mutex> lock(g_u32ex_mtx);
-  auto [it, ins] = g_reg_msgs.emplace(name, g_next_reg_msg);
-  if (ins) ++g_next_reg_msg;
-  return it->second;
+  return wm::register_window_message(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
 }
 
 URN_MS_ABI int64_t u32_SendMessageTimeoutA(HWND hwnd, uint32_t msg, uint64_t wp, int64_t lp,
@@ -319,9 +318,11 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "GetThreadDesktop",           &u32_GetThreadDesktop);
   rt.register_api("user32.dll",  "GetUserObjectInformationA",  &u32_GetUserObjectInformationA);
   rt.register_api("user32.dll",  "MessageBoxA",                &u32_MessageBoxA);
-  rt.register_api("user32.dll",  "MsgWaitForMultipleObjects",  &u32_MsgWaitForMultipleObjects);
-  rt.register_api("user32.dll",  "RegisterClassW",             &u32_RegisterClassW);
-  rt.register_api("user32.dll",  "RegisterWindowMessageA",     &u32_RegisterWindowMessageA);
+  rt.register_api("user32.dll",  "MsgWaitForMultipleObjects",   &u32_MsgWaitForMultipleObjects);
+  rt.register_api("user32.dll",  "MsgWaitForMultipleObjectsEx", &u32_MsgWaitForMultipleObjectsEx);
+  rt.register_api("user32.dll",  "RegisterClassW",              &u32_RegisterClassW);
+  rt.register_api("user32.dll",  "RegisterWindowMessageA",      &u32_RegisterWindowMessageA);
+  rt.register_api("user32.dll",  "RegisterWindowMessageW",      &u32_RegisterWindowMessageW);
   rt.register_api("user32.dll",  "SendMessageTimeoutA",        &u32_SendMessageTimeoutA);
   rt.register_api("user32.dll",  "DialogBoxParamW",            &u32_DialogBoxParamW);
   rt.register_api("user32.dll",  "EndDialog",                  &u32_EndDialog);

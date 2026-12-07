@@ -1,0 +1,345 @@
+#include "gpu/d3d9_internal.hpp"
+#include "win32/runtime.hpp"
+#include "common/log.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
+#include <mutex>
+#include <string>
+
+namespace urn::win32 {
+
+namespace d3d9_impl {
+
+void pp32_to_dxvk(const D3DPRESENT_PARAMETERS32* src, D3DPRESENT_PARAMETERS* dst) {
+  std::memset(dst, 0, sizeof(*dst));
+  dst->BackBufferWidth            = src->BackBufferWidth;
+  dst->BackBufferHeight           = src->BackBufferHeight;
+  dst->BackBufferFormat           = static_cast<D3DFORMAT>(src->BackBufferFormat);
+  dst->BackBufferCount            = src->BackBufferCount;
+  dst->MultiSampleType            = static_cast<D3DMULTISAMPLE_TYPE>(src->MultiSampleType);
+  dst->MultiSampleQuality         = src->MultiSampleQuality;
+  dst->SwapEffect                 = static_cast<D3DSWAPEFFECT>(src->SwapEffect);
+  dst->hDeviceWindow              = reinterpret_cast<HWND>(get_primary_sdl_window32());
+  dst->Windowed                   = src->Windowed;
+  dst->EnableAutoDepthStencil     = src->EnableAutoDepthStencil;
+  dst->AutoDepthStencilFormat     = static_cast<D3DFORMAT>(src->AutoDepthStencilFormat);
+  dst->Flags                      = src->Flags;
+  dst->FullScreen_RefreshRateInHz = src->FullScreen_RefreshRateInHz;
+  dst->PresentationInterval       = src->PresentationInterval;
+}
+
+void pp_dxvk_to_32(const D3DPRESENT_PARAMETERS* src, D3DPRESENT_PARAMETERS32* dst) {
+  dst->BackBufferWidth  = src->BackBufferWidth;
+  dst->BackBufferHeight = src->BackBufferHeight;
+  dst->BackBufferFormat = static_cast<uint32_t>(src->BackBufferFormat);
+  dst->BackBufferCount  = src->BackBufferCount;
+}
+
+size_t compute_d3d9_lock_rows(D3DFORMAT fmt, uint32_t full_h, const RECT* rect) {
+  uint32_t rows = full_h;
+  if (rect && rect->bottom > rect->top) rows = static_cast<uint32_t>(rect->bottom - rect->top);
+  rows = std::max<uint32_t>(1, rows);
+  uint32_t f = static_cast<uint32_t>(fmt);
+  if (f == 0x31545844u || f == 0x32545844u || f == 0x33545844u || f == 0x34545844u || f == 0x35545844u) {
+    rows = (rows + 3u) / 4u;
+  }
+  return rows;
+}
+
+uint32_t build_d3d9_vtbl(const char* iface, int num_slots,
+                         const std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>>& methods) {
+  auto* v = static_cast<uint32_t*>(low32_calloc(static_cast<size_t>(num_slots), sizeof(uint32_t)));
+  for (int i = 0; i < num_slots; ++i) {
+    std::string nm = std::string("__d3d9_") + iface + "_slot" + std::to_string(i);
+    v[i] = to32(resolve_wow32_import("d3d9.dll", nm, 0, false, true));
+  }
+  for (const auto& [slot, spec] : methods) {
+    std::string nm = std::string("__d3d9_") + iface + "_m" + std::to_string(slot);
+    reg32_custom("d3d9.dll", nm, spec.first, spec.second);
+    v[slot] = to32(resolve_wow32_import("d3d9.dll", nm, 0, false, true));
+  }
+  return to32(v);
+}
+
+uint32_t wrap_d3d9_obj(void* real, uint32_t vtbl32) {
+  if (!real) return 0;
+  auto* p = static_cast<ComProxy32*>(low32_calloc(1, sizeof(ComProxy32)));
+  p->vtbl32 = vtbl32;
+  p->real = real;
+  return to32(p);
+}
+
+uint32_t d3d9_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<IUnknown*>(static_cast<ComProxy32*>(p32(a[0]))->real)->AddRef();
+}
+uint32_t d3d9_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* p = static_cast<ComProxy32*>(p32(a[0]));
+  ULONG r = static_cast<IUnknown*>(p->real)->Release();
+  if (r == 0) low32_free(p);
+  return r;
+}
+uint32_t d3d9_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  static_cast<IUnknown*>(static_cast<ComProxy32*>(p32(a[0]))->real)->AddRef();
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+
+namespace {
+
+uint32_t d3d9_surf_LockRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* s = static_cast<IDirect3DSurface9*>(px->real);
+  const auto* rect = static_cast<const RECT*>(p32(a[2]));
+  D3DLOCKED_RECT lr{};
+  HRESULT hr = s->LockRect(&lr, rect, a[3]);
+  if (hr >= 0 && a[1]) {
+    auto* out = static_cast<uint32_t*>(p32(a[1]));
+    out[0] = static_cast<uint32_t>(lr.Pitch);
+    if (is_low32_ptr(lr.pBits)) {
+      out[1] = to32(lr.pBits);
+      px->lock_low32_bits = nullptr;
+    } else {
+      D3DSURFACE_DESC desc{};
+      s->GetDesc(&desc);
+      size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
+      void* low = low32_malloc(sz);
+      if (low && !(a[3] & D3DLOCK_DISCARD)) std::memcpy(low, lr.pBits, sz);
+      px->lock_real_bits = lr.pBits;
+      px->lock_low32_bits = low;
+      px->lock_bytes = sz;
+      px->lock_readonly = (a[3] & D3DLOCK_READONLY) != 0;
+      out[1] = to32(low);
+    }
+  }
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_surf_UnlockRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* s = static_cast<IDirect3DSurface9*>(px->real);
+  if (px->lock_low32_bits) {
+    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes > 0) {
+      std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
+    }
+    low32_free(px->lock_low32_bits);
+    px->lock_low32_bits = px->lock_real_bits = nullptr;
+    px->lock_bytes = 0;
+  }
+  return static_cast<uint32_t>(s->UnlockRect());
+}
+uint32_t d3d9_surf_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->GetDesc(static_cast<D3DSURFACE_DESC*>(p32(a[1]))));
+}
+
+uint32_t d3d9_res_GetDevice(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* r = static_cast<IDirect3DResource9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  IDirect3DDevice9* dev = nullptr;
+  HRESULT hr = r->GetDevice(&dev);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = (hr >= 0 && dev) ? wrap_d3d9_obj(dev, get_vtbl_d3d9_dev32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_res_GetType(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DResource9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetType());
+}
+uint32_t d3d9_res_PreLoad(const uint32_t* a, cpu::Guest32Regs*) {
+  static_cast<IDirect3DResource9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->PreLoad();
+  return 0;
+}
+uint32_t d3d9_tex_GetLevelCount(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<IDirect3DTexture9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetLevelCount();
+}
+uint32_t d3d9_tex_AddDirtyRect(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DTexture9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->AddDirtyRect(static_cast<const RECT*>(p32(a[1]))));
+}
+uint32_t d3d9_tex_GetLevelDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DTexture9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->GetLevelDesc(a[1], static_cast<D3DSURFACE_DESC*>(p32(a[2]))));
+}
+uint32_t d3d9_tex_GetSurfaceLevel(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* t = static_cast<IDirect3DTexture9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  IDirect3DSurface9* s = nullptr;
+  HRESULT hr = t->GetSurfaceLevel(a[1], &s);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap_d3d9_obj(s, get_vtbl_d3d9_surf32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_tex_LockRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* t = static_cast<IDirect3DTexture9*>(px->real);
+  const auto* rect = static_cast<const RECT*>(p32(a[3]));
+  D3DLOCKED_RECT lr{};
+  HRESULT hr = t->LockRect(a[1], &lr, rect, a[4]);
+  if (hr >= 0 && a[2]) {
+    auto* out = static_cast<uint32_t*>(p32(a[2]));
+    out[0] = static_cast<uint32_t>(lr.Pitch);
+    if (is_low32_ptr(lr.pBits)) {
+      out[1] = to32(lr.pBits);
+      px->lock_low32_bits = nullptr;
+    } else {
+      D3DSURFACE_DESC desc{};
+      t->GetLevelDesc(a[1], &desc);
+      size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
+      void* low = low32_malloc(sz);
+      if (low && !(a[4] & D3DLOCK_DISCARD)) std::memcpy(low, lr.pBits, sz);
+      px->lock_real_bits = lr.pBits;
+      px->lock_low32_bits = low;
+      px->lock_bytes = sz;
+      px->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
+      out[1] = to32(low);
+    }
+  }
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_tex_UnlockRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* t = static_cast<IDirect3DTexture9*>(px->real);
+  if (px->lock_low32_bits) {
+    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes > 0) {
+      std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
+    }
+    low32_free(px->lock_low32_bits);
+    px->lock_low32_bits = px->lock_real_bits = nullptr;
+    px->lock_bytes = 0;
+  }
+  return static_cast<uint32_t>(t->UnlockRect(a[1]));
+}
+
+uint32_t d3d9_sb_GetDevice(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* sb = static_cast<IDirect3DStateBlock9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  IDirect3DDevice9* dev = nullptr;
+  HRESULT hr = sb->GetDevice(&dev);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = (hr >= 0 && dev) ? wrap_d3d9_obj(dev, get_vtbl_d3d9_dev32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_sb_Capture(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DStateBlock9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->Capture());
+}
+uint32_t d3d9_sb_Apply(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DStateBlock9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->Apply());
+}
+
+uint32_t d3d9_vb_Lock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* vb = static_cast<IDirect3DVertexBuffer9*>(px->real);
+  void* ptr64 = nullptr;
+  HRESULT hr = vb->Lock(a[1], a[2], &ptr64, a[4]);
+  if (hr >= 0 && a[3]) {
+    if (is_low32_ptr(ptr64)) {
+      *static_cast<uint32_t*>(p32(a[3])) = to32(ptr64);
+      px->lock_low32_bits = nullptr;
+    } else {
+      D3DVERTEXBUFFER_DESC desc{};
+      vb->GetDesc(&desc);
+      size_t sz = a[2] ? a[2] : ((desc.Size > a[1]) ? (desc.Size - a[1]) : desc.Size);
+      void* low = low32_malloc(std::max<size_t>(16, sz));
+      if (low && !(a[4] & D3DLOCK_DISCARD)) std::memcpy(low, ptr64, sz);
+      px->lock_real_bits = ptr64; px->lock_low32_bits = low; px->lock_bytes = sz;
+      px->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
+      *static_cast<uint32_t*>(p32(a[3])) = to32(low);
+    }
+  }
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_vb_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* vb = static_cast<IDirect3DVertexBuffer9*>(px->real);
+  if (px->lock_low32_bits) {
+    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes) std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
+    low32_free(px->lock_low32_bits);
+    px->lock_low32_bits = px->lock_real_bits = nullptr; px->lock_bytes = 0;
+  }
+  return static_cast<uint32_t>(vb->Unlock());
+}
+uint32_t d3d9_ib_Lock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* ib = static_cast<IDirect3DIndexBuffer9*>(px->real);
+  void* ptr64 = nullptr;
+  HRESULT hr = ib->Lock(a[1], a[2], &ptr64, a[4]);
+  if (hr >= 0 && a[3]) {
+    if (is_low32_ptr(ptr64)) {
+      *static_cast<uint32_t*>(p32(a[3])) = to32(ptr64);
+      px->lock_low32_bits = nullptr;
+    } else {
+      D3DINDEXBUFFER_DESC desc{};
+      ib->GetDesc(&desc);
+      size_t sz = a[2] ? a[2] : ((desc.Size > a[1]) ? (desc.Size - a[1]) : desc.Size);
+      void* low = low32_malloc(std::max<size_t>(16, sz));
+      if (low && !(a[4] & D3DLOCK_DISCARD)) std::memcpy(low, ptr64, sz);
+      px->lock_real_bits = ptr64; px->lock_low32_bits = low; px->lock_bytes = sz;
+      px->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
+      *static_cast<uint32_t*>(p32(a[3])) = to32(low);
+    }
+  }
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_ib_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* ib = static_cast<IDirect3DIndexBuffer9*>(px->real);
+  if (px->lock_low32_bits) {
+    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes) std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
+    low32_free(px->lock_low32_bits);
+    px->lock_low32_bits = px->lock_real_bits = nullptr; px->lock_bytes = 0;
+  }
+  return static_cast<uint32_t>(ib->Unlock());
+}
+
+} // namespace
+
+uint32_t get_vtbl_d3d9_surf32() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = build_d3d9_vtbl("surf", 17, {
+      {0,  {3, d3d9_QI}}, {1,  {1, d3d9_AddRef}}, {2,  {1, d3d9_Release}},
+      {3,  {2, d3d9_res_GetDevice}}, {9,  {1, d3d9_res_PreLoad}}, {10, {1, d3d9_res_GetType}},
+      {12, {2, d3d9_surf_GetDesc}}, {13, {4, d3d9_surf_LockRect}}, {14, {1, d3d9_surf_UnlockRect}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t get_vtbl_d3d9_tex32() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = build_d3d9_vtbl("tex", 22, {
+      {0,  {3, d3d9_QI}}, {1,  {1, d3d9_AddRef}}, {2,  {1, d3d9_Release}},
+      {3,  {2, d3d9_res_GetDevice}}, {9,  {1, d3d9_res_PreLoad}}, {10, {1, d3d9_res_GetType}},
+      {13, {1, d3d9_tex_GetLevelCount}}, {17, {3, d3d9_tex_GetLevelDesc}}, {18, {3, d3d9_tex_GetSurfaceLevel}},
+      {19, {5, d3d9_tex_LockRect}}, {20, {2, d3d9_tex_UnlockRect}}, {21, {2, d3d9_tex_AddDirtyRect}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t get_vtbl_d3d9_sb32() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = build_d3d9_vtbl("sb", 6, {
+      {0,{3,d3d9_QI}}, {1,{1,d3d9_AddRef}}, {2,{1,d3d9_Release}},
+      {3,{2,d3d9_sb_GetDevice}}, {4,{1,d3d9_sb_Capture}}, {5,{1,d3d9_sb_Apply}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t get_vtbl_d3d9_vb32() {
+  static uint32_t s_v = 0;
+  if (!s_v) s_v = build_d3d9_vtbl("vb", 14, {{0,{3,d3d9_QI}},{1,{1,d3d9_AddRef}},{2,{1,d3d9_Release}},{11,{5,d3d9_vb_Lock}},{12,{1,d3d9_vb_Unlock}}});
+  return s_v;
+}
+uint32_t get_vtbl_d3d9_ib32() {
+  static uint32_t s_v = 0;
+  if (!s_v) s_v = build_d3d9_vtbl("ib", 14, {{0,{3,d3d9_QI}},{1,{1,d3d9_AddRef}},{2,{1,d3d9_Release}},{11,{5,d3d9_ib_Lock}},{12,{1,d3d9_ib_Unlock}}});
+  return s_v;
+}
+uint32_t get_vtbl_d3d9_simple32() {
+  static uint32_t s_v = 0;
+  if (!s_v) s_v = build_d3d9_vtbl("obj", 6, {{0,{3,d3d9_QI}},{1,{1,d3d9_AddRef}},{2,{1,d3d9_Release}}});
+  return s_v;
+}
+
+} // namespace d3d9_impl
+} // namespace urn::win32

@@ -1,4 +1,5 @@
 #include "win32/wow32_bridge.hpp"
+#include "kernel/object_table.hpp"
 #include "win32/lowmem32.hpp"
 #include "win32/runtime.hpp"
 #include "win32/win32_types.hpp"
@@ -362,6 +363,12 @@ uint32_t w32_GetSystemInfo(const uint32_t* a, cpu::Guest32Regs*) {
   si->lpMinimumApplicationAddress = 0x00010000u;
   si->lpMaximumApplicationAddress = 0x7FFEFFFFu;
   unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+  if (const char* env = std::getenv("URN_CPU_CORES"); env && *env) {
+    int n = std::atoi(env);
+    if (n > 0) cores = std::clamp<unsigned>(static_cast<unsigned>(n), 1u, 32u);
+  } else if (cpu::backend().is_emulated()) {
+    cores = std::min<unsigned>(cores, 4u);
+  }
   si->dwNumberOfProcessors = cores;
   si->dwActiveProcessorMask = (cores >= 32) ? 0xFFFFFFFFu : ((1u << cores) - 1u);
   si->dwProcessorType = 586;
@@ -529,12 +536,7 @@ uint32_t w32_ResetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 0;
 }
 uint32_t w32_WaitForSingleObject(const uint32_t* a, cpu::Guest32Regs*) {
-  HANDLE h = unwrap_h32(a[0]);
-  uint32_t t_res = 0;
-  if (wait_thread32_handle(h, a[1], &t_res)) return t_res;
-  using Fn = DWORD (URN_MS_ABI *)(HANDLE, DWORD);
-  auto fn = reinterpret_cast<Fn>(k32_host64("WaitForSingleObject"));
-  return fn ? fn(h, a[1]) : 0xFFFFFFFFu;
+  return kernel::wait_single(unwrap_h32(a[0]), a[1]);
 }
 uint32_t w32_GetFileType(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = DWORD (URN_MS_ABI *)(HANDLE);
@@ -609,8 +611,10 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
 uint32_t wrap_h32(void* h64) {
   if (!h64) return 0;
   if (h64 == kInvalidHandle) return 0xFFFFFFFFu;
-  if (reinterpret_cast<uintptr_t>(h64) < 0x10000ULL) {
-    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h64));
+  if (h64 == kCurrentThreadPseudo) return 0xFFFFFFFEu;
+  uintptr_t v = reinterpret_cast<uintptr_t>(h64);
+  if (v < 0x10000ULL || kernel::is_kernel_id(v)) {
+    return static_cast<uint32_t>(v);
   }
   std::lock_guard<std::mutex> lock(g_h32_mtx);
   uint32_t idx = static_cast<uint32_t>(g_h32_table.size());
@@ -621,7 +625,10 @@ uint32_t wrap_h32(void* h64) {
 void* unwrap_h32(uint32_t h32) {
   if (h32 == 0) return nullptr;
   if (h32 == 0xFFFFFFFFu) return kInvalidHandle;
-  if (h32 < 0x10000u) return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h32));
+  if (h32 == 0xFFFFFFFEu) return kCurrentThreadPseudo;
+  if (h32 < 0x10000u || kernel::is_kernel_id(h32)) {
+    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h32));
+  }
   if (((h32 - 0x10000u) & 3u) == 0) {
     uint32_t idx = (h32 - 0x10000u) / 4u;
     std::lock_guard<std::mutex> lock(g_h32_mtx);
@@ -631,6 +638,7 @@ void* unwrap_h32(uint32_t h32) {
 }
 
 void release_h32(uint32_t h32) {
+  if (kernel::is_kernel_id(h32)) return;
   if (h32 >= 0x10000u && ((h32 - 0x10000u) & 3u) == 0) {
     uint32_t idx = (h32 - 0x10000u) / 4u;
     std::lock_guard<std::mutex> lock(g_h32_mtx);
@@ -855,6 +863,9 @@ void* resolve_wow32_import(std::string_view dll_lower,
 
   g_thunks.push_back(std::move(ent));
   g_thunk_by_key[key] = id;
+  if (key == "kernel32.dll!RaiseException" && stub32) {
+    cpu::backend().register_raise32_thunk_va(stub32);
+  }
   return reinterpret_cast<void*>(static_cast<uintptr_t>(stub32));
 }
 

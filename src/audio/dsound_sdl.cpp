@@ -42,6 +42,7 @@ struct DSoundBufObj {
   uint8_t* ring = nullptr; // in low-4GB memory!
   WAVEFORMATEX32 wfx{};
   SDL_AudioStream* stream = nullptr;
+  bool bound = false;
   std::mutex mtx;
   bool playing = false;
   bool looping = false;
@@ -113,21 +114,20 @@ void SDLCALL dsound_stream_callback(void* userdata, SDL_AudioStream* stream,
   SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
 }
 
-void ensure_buf_stream_locked(DSoundBufObj* b) {
-  if (b->stream || b->is_primary) return;
+std::mutex g_ds_dev_mtx;
+SDL_AudioDeviceID g_ds_dev = 0;
+
+SDL_AudioDeviceID ensure_shared_dsound_device() {
+  std::lock_guard<std::mutex> lk(g_ds_dev_mtx);
+  if (g_ds_dev != 0) return g_ds_dev;
   if (!SDL_WasInit(SDL_INIT_AUDIO)) {
     SDL_InitSubSystem(SDL_INIT_AUDIO);
   }
-  SDL_AudioSpec spec{};
-  spec.format   = wfx_to_sdl_fmt(b->wfx);
-  spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
-  spec.freq     = static_cast<int>(b->freq ? b->freq : 44100);
-  b->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
-                                        dsound_stream_callback, b);
-  if (b->stream) {
-    float gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
-    SDL_SetAudioStreamGain(b->stream, gain);
+  g_ds_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+  if (g_ds_dev != 0) {
+    SDL_ResumeAudioDevice(g_ds_dev);
   }
+  return g_ds_dev;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,7 +155,10 @@ uint32_t dsb_Release(const uint32_t* a, cpu::Guest32Regs*) {
       st = b->stream;
       b->stream = nullptr;
     }
-    if (st) SDL_DestroyAudioStream(st);
+    if (st) {
+      SDL_UnbindAudioStream(st);
+      SDL_DestroyAudioStream(st);
+    }
     if (b->ring) low32_free(b->ring);
     b->~DSoundBufObj();
     low32_free(b);
@@ -240,32 +243,71 @@ uint32_t dsb_Unlock(const uint32_t*, cpu::Guest32Regs*) {
 
 uint32_t dsb_Play(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  std::lock_guard<std::mutex> lock(b->mtx);
-  b->looping = (a[3] & 1u) != 0;
-  b->playing = true;
-  ensure_buf_stream_locked(b);
-  if (b->stream) {
-    SDL_ResumeAudioStreamDevice(b->stream);
+  SDL_AudioStream* st = nullptr;
+  bool need_bind = false;
+  float gain = 1.0f;
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->looping = (a[3] & 1u) != 0;
+    b->playing = true;
+    gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
+    if (!b->stream && !b->is_primary) {
+      SDL_AudioSpec spec{};
+      spec.format   = wfx_to_sdl_fmt(b->wfx);
+      spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
+      spec.freq     = static_cast<int>(b->freq ? b->freq : 44100);
+      b->stream = SDL_CreateAudioStream(&spec, nullptr);
+      if (b->stream) {
+        SDL_SetAudioStreamGetCallback(b->stream, dsound_stream_callback, b);
+      }
+    }
+    st = b->stream;
+    if (st && !b->bound) {
+      b->bound = true;
+      need_bind = true;
+    }
+  }
+  // Always call SDL device/stream functions OUTSIDE `b->mtx` (`SDL_dev_lock -> b->mtx` hierarchy)!
+  if (st) {
+    SDL_SetAudioStreamGain(st, gain);
+    if (need_bind) {
+      SDL_AudioDeviceID dev = ensure_shared_dsound_device();
+      if (dev == 0 || !SDL_BindAudioStream(dev, st)) {
+        std::lock_guard<std::mutex> lock(b->mtx);
+        b->bound = false;
+      }
+    }
   }
   return 0;
 }
 
 uint32_t dsb_Stop(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  std::lock_guard<std::mutex> lock(b->mtx);
-  b->playing = false;
-  if (b->stream) {
-    SDL_PauseAudioStreamDevice(b->stream);
-    SDL_ClearAudioStream(b->stream);
+  SDL_AudioStream* st = nullptr;
+  bool was_bound = false;
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->playing = false;
+    st = b->stream;
+    was_bound = b->bound;
+    b->bound = false;
+  }
+  if (st) {
+    if (was_bound) SDL_UnbindAudioStream(st);
+    SDL_ClearAudioStream(st);
   }
   return 0;
 }
 
 uint32_t dsb_SetCurrentPosition(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  std::lock_guard<std::mutex> lock(b->mtx);
-  b->play_cursor = b->buf_bytes ? (a[1] % b->buf_bytes) : 0;
-  if (b->stream) SDL_ClearAudioStream(b->stream);
+  SDL_AudioStream* st = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->play_cursor = b->buf_bytes ? (a[1] % b->buf_bytes) : 0;
+    st = b->stream;
+  }
+  if (st) SDL_ClearAudioStream(st);
   return 0;
 }
 
@@ -281,12 +323,15 @@ uint32_t dsb_SetFormat(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t dsb_SetVolume(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  std::lock_guard<std::mutex> lock(b->mtx);
-  b->volume_mb = std::clamp<int32_t>(static_cast<int32_t>(a[1]), -10000, 0);
-  if (b->stream) {
-    float gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
-    SDL_SetAudioStreamGain(b->stream, gain);
+  SDL_AudioStream* st = nullptr;
+  float gain = 1.0f;
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->volume_mb = std::clamp<int32_t>(static_cast<int32_t>(a[1]), -10000, 0);
+    gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
+    st = b->stream;
   }
+  if (st) SDL_SetAudioStreamGain(st, gain);
   return 0;
 }
 uint32_t dsb_SetPan(const uint32_t* a, cpu::Guest32Regs*) {
@@ -295,16 +340,18 @@ uint32_t dsb_SetPan(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t dsb_SetFrequency(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  std::lock_guard<std::mutex> lock(b->mtx);
+  SDL_AudioStream* st = nullptr;
+  SDL_AudioSpec spec{};
   if (a[1] > 0) {
-    b->freq = a[1];
-    if (b->stream) {
-      SDL_AudioSpec spec{};
+    {
+      std::lock_guard<std::mutex> lock(b->mtx);
+      b->freq = a[1];
       spec.format = wfx_to_sdl_fmt(b->wfx);
       spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
       spec.freq = static_cast<int>(b->freq);
-      SDL_SetAudioStreamFormat(b->stream, &spec, nullptr);
+      st = b->stream;
     }
+    if (st) SDL_SetAudioStreamFormat(st, &spec, nullptr);
   }
   return 0;
 }

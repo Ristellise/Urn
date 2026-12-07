@@ -154,6 +154,10 @@ public:
   // protections can be enabled.
   virtual void notify_mono_loaded() {}
 
+  // Marks a 32-bit guest->host thunk VA as `RaiseException` so emulated backends only arm
+  // `setjmp` O(1) stack reclamation around `RaiseException` (zero cost on normal Win32 calls).
+  virtual void register_raise32_thunk_va(uint32_t /*thunk_va*/) {}
+
   // Intercepts internal JIT runtime signals (FEX SIGBUS unaligned atomics, JITGuardPage expansion,
   // CallRetStack guard-page rebalance) before crash reporting treats them as fatal guest faults.
   virtual bool try_handle_signal(int /*sig*/, void* /*siginfo_raw*/, void* /*uctx_raw*/) { return false; }

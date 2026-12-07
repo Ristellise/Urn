@@ -1,6 +1,7 @@
 #include "win32/wow32_bridge.hpp"
 #include "win32/lowmem32.hpp"
 #include "win32/runtime.hpp"
+#include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/crash_report.hpp"

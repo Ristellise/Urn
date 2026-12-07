@@ -227,14 +227,22 @@ std::string sample_hud_text(float battery_temp_c) {
     std::snprintf(temp_str, sizeof(temp_str), " · %.1f°C", static_cast<double>(battery_temp_c));
   }
 
+  char line1[160];
+  if (frames == 0) {
+    std::snprintf(line1, sizeof(line1), " 0.0 FPS · idle (0 frames) [%s]", tag);
+  } else {
+    std::snprintf(line1, sizeof(line1), "%4.1f FPS · %4.1fms (max %4.1fms) [%s]",
+                  fps, avg_ms, max_ms, tag);
+  }
+
   char buf[512];
   int off = std::snprintf(
       buf, sizeof(buf),
-      "%4.1f FPS · %4.1fms (max %4.1fms) [%s]\n"
+      "%s\n"
       "CPU %3.0f%% (%d thr)%s · RAM %llu MB\n"
       "Frame: Work %.1fms | GPU %.1fms | Wait %.1fms\n"
       "GPU: %llu draw/f · +%llu shd | API: %.1fk/s",
-      fps, avg_ms, max_ms, tag,
+      line1,
       cpu_pct, threads, temp_str, static_cast<unsigned long long>(rss_mb),
       work_ms, gpu_ms, wait_ms,
       static_cast<unsigned long long>(draws_pf),

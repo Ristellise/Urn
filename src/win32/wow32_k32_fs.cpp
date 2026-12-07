@@ -1,0 +1,344 @@
+#include "win32/wow32_bridge.hpp"
+#include "win32/lowmem32.hpp"
+#include "win32/runtime.hpp"
+#include "win32/win32_types.hpp"
+#include "common/utf.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <sys/mman.h>
+#include <unordered_map>
+
+namespace urn::win32 {
+
+namespace {
+
+uint32_t fs_GetShortPathNameW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* src = static_cast<LPCWSTR>(p32(a[0]));
+  uint32_t len = static_cast<uint32_t>(w16len(src));
+  if (!a[1] || a[2] <= len) return len + 1;
+  std::memcpy(p32(a[1]), src, (len + 1) * sizeof(char16_t));
+  return len;
+}
+uint32_t fs_GetFullPathNameW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = DWORD (URN_MS_ABI*)(LPCWSTR, DWORD, LPWSTR, LPWSTR*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetFullPathNameW"));
+  LPWSTR file_part64 = nullptr;
+  DWORD r = fn ? fn(static_cast<LPCWSTR>(p32(a[0])), a[1], static_cast<LPWSTR>(p32(a[2])),
+                    a[3] ? &file_part64 : nullptr) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = file_part64 ? to32(file_part64) : 0;
+  return r;
+}
+uint32_t fs_GetSystemDirectoryW(const uint32_t* a, cpu::Guest32Regs*) {
+  const char16_t s[] = u"C:\\Windows\\System32";
+  if (!a[0] || a[1] <= 19) return 20;
+  std::memcpy(p32(a[0]), s, 20 * sizeof(char16_t));
+  return 19;
+}
+uint32_t fs_GetWindowsDirectoryW(const uint32_t* a, cpu::Guest32Regs*) {
+  const char16_t s[] = u"C:\\Windows";
+  if (!a[0] || a[1] <= 10) return 11;
+  std::memcpy(p32(a[0]), s, 11 * sizeof(char16_t));
+  return 10;
+}
+uint32_t fs_GetTempPathW(const uint32_t* a, cpu::Guest32Regs*) {
+  const char16_t tmp[] = u"C:\\Temp\\";
+  if (a[1] && a[0] > 8) { std::memcpy(p32(a[1]), tmp, 9 * sizeof(char16_t)); return 8; }
+  return 9;
+}
+uint32_t fs_GetTempPathA(const uint32_t* a, cpu::Guest32Regs*) {
+  const char tmp[] = "C:\\Temp\\";
+  if (a[1] && a[0] > 8) { std::memcpy(p32(a[1]), tmp, 9); return 8; }
+  return 9;
+}
+uint32_t fs_GetTempFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
+  static std::atomic<uint32_t> s_seq{1};
+  uint32_t id = a[2] ? a[2] : s_seq.fetch_add(1);
+  std::string dir = a[0] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))) : "C:\\Temp\\";
+  std::string pfx = a[1] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1]))))) : "urn";
+  if (!dir.empty() && dir.back() != '\\') dir.push_back('\\');
+  char num[16];
+  std::snprintf(num, sizeof(num), "%04X.tmp", id & 0xFFFFu);
+  std::u16string full = utf::utf8_to_utf16(dir + pfx.substr(0, 3) + num);
+  if (a[3]) std::memcpy(p32(a[3]), full.data(), (full.size() + 1) * sizeof(char16_t));
+  return id;
+}
+
+uint32_t fs_GetDriveTypeW(const uint32_t*, cpu::Guest32Regs*) { return 3; }
+uint32_t fs_GetDiskFreeSpaceExW(const uint32_t* a, cpu::Guest32Regs*) {
+  uint64_t avail = 64ULL << 30, total = 256ULL << 30;
+  if (a[1]) std::memcpy(p32(a[1]), &avail, 8);
+  if (a[2]) std::memcpy(p32(a[2]), &total, 8);
+  if (a[3]) std::memcpy(p32(a[3]), &avail, 8);
+  return 1;
+}
+uint32_t fs_GetVolumeInformationW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1] && a[2] > 3) std::memcpy(p32(a[1]), u"URN", 8);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0x12345678u;
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 255;
+  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0x00000003u;
+  if (a[6] && a[7] > 4) std::memcpy(p32(a[6]), u"NTFS", 10);
+  return 1;
+}
+
+uint32_t fs_FindFirstFileW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(LPCWSTR, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindFirstFileW"));
+  return wrap_h32(fn ? fn(static_cast<LPCWSTR>(p32(a[0])), p32(a[1])) : kInvalidHandle);
+}
+uint32_t fs_FindNextFileW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindNextFileW"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), p32(a[1]))) : 0;
+}
+uint32_t fs_FindClose(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindClose"));
+  HANDLE h = unwrap_h32(a[0]);
+  release_h32(a[0]);
+  return fn ? static_cast<uint32_t>(fn(h)) : 1;
+}
+
+uint32_t fs_CreateDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateDirectoryW"));
+  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  return fn ? static_cast<uint32_t>(fn(w.c_str(), p32(a[1]))) : 0;
+}
+uint32_t fs_RemoveDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "RemoveDirectoryW"));
+  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  return fn ? static_cast<uint32_t>(fn(w.c_str())) : 0;
+}
+uint32_t fs_MoveFileA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, LPCWSTR, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MoveFileExW"));
+  std::u16string s = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  std::u16string d = utf::utf8_to_utf16(static_cast<const char*>(p32(a[1])));
+  return fn ? static_cast<uint32_t>(fn(s.c_str(), d.c_str(), 1)) : 0;
+}
+uint32_t fs_MoveFileW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, LPCWSTR, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MoveFileExW"));
+  return fn ? static_cast<uint32_t>(fn(static_cast<LPCWSTR>(p32(a[0])), static_cast<LPCWSTR>(p32(a[1])), 1)) : 0;
+}
+uint32_t fs_CopyFileA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, LPCWSTR, BOOL);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CopyFileW"));
+  std::u16string s = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  std::u16string d = utf::utf8_to_utf16(static_cast<const char*>(p32(a[1])));
+  return fn ? static_cast<uint32_t>(fn(s.c_str(), d.c_str(), static_cast<BOOL>(a[2]))) : 0;
+}
+uint32_t fs_DeleteFileA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "DeleteFileW"));
+  return fn ? static_cast<uint32_t>(fn(w.c_str())) : 0;
+}
+
+uint32_t fs_SetEndOfFile(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetEndOfFile"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 1;
+}
+uint32_t fs_FlushFileBuffers(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FlushFileBuffers"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 1;
+}
+uint32_t fs_GetFileSizeEx(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, int64_t*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetFileSizeEx"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<int64_t*>(p32(a[1])))) : 0;
+}
+uint32_t fs_SetFilePointerEx(const uint32_t* a, cpu::Guest32Regs*) {
+  int64_t dist = static_cast<int64_t>((static_cast<uint64_t>(a[2]) << 32) | a[1]);
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, int64_t, int64_t*, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetFilePointerEx"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), dist, static_cast<int64_t*>(p32(a[3])), a[4])) : 0;
+}
+uint32_t fs_GetFileInformationByHandle(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetFileInformationByHandle"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), p32(a[1]))) : 0;
+}
+uint32_t fs_GetFileTime(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, void*, void*, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetFileTime"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), p32(a[1]), p32(a[2]), p32(a[3]))) : 0;
+}
+uint32_t fs_SetFileTime(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, const void*, const void*, const void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetFileTime"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), p32(a[1]), p32(a[2]), p32(a[3]))) : 1;
+}
+
+uint32_t fs_CreateFileMappingW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(HANDLE, void*, DWORD, DWORD, DWORD, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateFileMappingW"));
+  return wrap_h32(fn ? fn(unwrap_h32(a[0]), p32(a[1]), a[2], a[3], a[4], static_cast<LPCWSTR>(p32(a[5]))) : nullptr);
+}
+uint32_t fs_CreateFileMappingA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HANDLE (URN_MS_ABI *)(HANDLE, void*, DWORD, DWORD, DWORD, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateFileMappingW"));
+  std::u16string wname = a[5] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[5]))) : std::u16string{};
+  return wrap_h32(fn ? fn(unwrap_h32(a[0]), p32(a[1]), a[2], a[3], a[4], a[5] ? wname.c_str() : nullptr) : nullptr);
+}
+
+std::mutex g_views32_mtx;
+std::unordered_map<uint32_t, size_t> g_views32;
+
+uint32_t fs_MapViewOfFile(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = void* (URN_MS_ABI *)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MapViewOfFile"));
+  void* view64 = fn ? fn(unwrap_h32(a[0]), a[1], a[2], a[3], a[4]) : nullptr;
+  if (!view64) return 0;
+  if (is_low32_ptr(view64)) return to32(view64);
+  size_t sz = a[4] ? static_cast<size_t>(a[4]) : 65536u;
+  void* low = alloc_low32_pages(sz, 0, PROT_READ | PROT_WRITE);
+  if (low) {
+    std::memcpy(low, view64, sz);
+    std::lock_guard<std::mutex> lock(g_views32_mtx);
+    g_views32[to32(low)] = sz;
+  }
+  return to32(low);
+}
+uint32_t fs_UnmapViewOfFile(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_views32_mtx);
+  if (auto it = g_views32.find(a[0]); it != g_views32.end()) {
+    munmap(p32(a[0]), it->second);
+    g_views32.erase(it);
+  }
+  return 1;
+}
+
+uint32_t fs_PathFileExistsW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::error_code ec;
+  return std::filesystem::exists(Runtime::instance().vfs.to_host_path(
+      utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)))), ec) ? 1u : 0u;
+}
+uint32_t fs_PathIsDirectoryW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::error_code ec;
+  return std::filesystem::is_directory(Runtime::instance().vfs.to_host_path(
+      utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)))), ec) ? 16u : 0u;
+}
+uint32_t fs_PathFindFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  size_t len = w16len(ws), pos = 0;
+  for (size_t i = 0; i < len; ++i) {
+    if (ws[i] == u'\\' || ws[i] == u'/') pos = i + 1;
+  }
+  return a[0] + static_cast<uint32_t>(pos * 2);
+}
+
+uint32_t fs_GetFileVersionInfoSizeW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  auto* mod = Runtime::instance().main_module();
+  const uint8_t* data = nullptr;
+  uint32_t sz = 0;
+  return (mod && find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) ? sz : 0u;
+}
+uint32_t fs_GetFileVersionInfoW(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* mod = Runtime::instance().main_module();
+  const uint8_t* data = nullptr;
+  uint32_t sz = 0;
+  if (mod && a[3] && find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) {
+    std::memcpy(p32(a[3]), data, std::min<uint32_t>(a[2], sz));
+    return 1;
+  }
+  return 0;
+}
+uint32_t fs_VerQueryValueW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || !a[2] || !a[3]) return 0;
+  auto* sub = static_cast<LPCWSTR>(p32(a[1]));
+  if (utf::utf16_to_utf8(std::u16string_view(sub, w16len(sub))) == "\\") {
+    const auto* blk = static_cast<const uint8_t*>(p32(a[0]));
+    for (size_t off = 32; off + 52 <= 128; off += 4) {
+      uint32_t sig = 0;
+      std::memcpy(&sig, blk + off, 4);
+      if (sig == 0xFEEF04BDu) {
+        *static_cast<uint32_t*>(p32(a[2])) = a[0] + static_cast<uint32_t>(off);
+        *static_cast<uint32_t*>(p32(a[3])) = 52;
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+uint32_t fs_SetHandleCount(const uint32_t* a, cpu::Guest32Regs*)   { return a[0]; }
+uint32_t fs_Ret1(const uint32_t*, cpu::Guest32Regs*)               { return 1; }
+uint32_t fs_WNetNoShare(const uint32_t*, cpu::Guest32Regs*)        { return 2250u; }
+
+} // namespace
+
+void register_wow32_k32_fs() {
+  reg32_custom("kernel32.dll", "GetShortPathNameW",          3, fs_GetShortPathNameW);
+  reg32_custom("kernel32.dll", "GetLongPathNameW",           3, fs_GetShortPathNameW);
+  reg32_custom("kernel32.dll", "GetFullPathNameW",           4, fs_GetFullPathNameW);
+  reg32_custom("kernel32.dll", "GetSystemDirectoryW",        2, fs_GetSystemDirectoryW);
+  reg32_custom("kernel32.dll", "GetWindowsDirectoryW",       2, fs_GetWindowsDirectoryW);
+  reg32_custom("kernel32.dll", "GetTempPathW",               2, fs_GetTempPathW);
+  reg32_custom("kernel32.dll", "GetTempPath2W",              2, fs_GetTempPathW);
+  reg32_custom("kernel32.dll", "GetTempPathA",               2, fs_GetTempPathA);
+  reg32_custom("kernel32.dll", "GetTempFileNameW",           4, fs_GetTempFileNameW);
+  reg32_custom("kernel32.dll", "GetDriveTypeW",              1, fs_GetDriveTypeW);
+  reg32_custom("kernel32.dll", "GetDiskFreeSpaceExW",        4, fs_GetDiskFreeSpaceExW);
+  reg32_custom("kernel32.dll", "GetVolumeInformationW",      8, fs_GetVolumeInformationW);
+  reg32_custom("kernel32.dll", "FindFirstFileW",             2, fs_FindFirstFileW);
+  reg32_custom("kernel32.dll", "FindNextFileW",              2, fs_FindNextFileW);
+  reg32_custom("kernel32.dll", "FindClose",                  1, fs_FindClose);
+  reg32_custom("kernel32.dll", "CreateDirectoryA",           2, fs_CreateDirectoryA);
+  reg32_custom("kernel32.dll", "RemoveDirectoryA",           1, fs_RemoveDirectoryA);
+  reg32_custom("kernel32.dll", "MoveFileA",                  2, fs_MoveFileA);
+  reg32_custom("kernel32.dll", "MoveFileW",                  2, fs_MoveFileW);
+  reg32_custom("kernel32.dll", "CopyFileA",                  3, fs_CopyFileA);
+  reg32_custom("kernel32.dll", "DeleteFileA",                1, fs_DeleteFileA);
+  reg32_custom("kernel32.dll", "SetEndOfFile",               1, fs_SetEndOfFile);
+  reg32_custom("kernel32.dll", "FlushFileBuffers",           1, fs_FlushFileBuffers);
+  reg32_custom("kernel32.dll", "GetFileSizeEx",              2, fs_GetFileSizeEx);
+  reg32_custom("kernel32.dll", "SetFilePointerEx",           5, fs_SetFilePointerEx);
+  reg32_custom("kernel32.dll", "GetFileInformationByHandle", 2, fs_GetFileInformationByHandle);
+  reg32_custom("kernel32.dll", "GetFileTime",                4, fs_GetFileTime);
+  reg32_custom("kernel32.dll", "SetFileTime",                4, fs_SetFileTime);
+  reg32_custom("kernel32.dll", "CreateFileMappingW",         6, fs_CreateFileMappingW);
+  reg32_custom("kernel32.dll", "CreateFileMappingA",         6, fs_CreateFileMappingA);
+  reg32_custom("kernel32.dll", "MapViewOfFile",              5, fs_MapViewOfFile);
+  reg32_custom("kernel32.dll", "UnmapViewOfFile",            1, fs_UnmapViewOfFile);
+  reg32_custom("kernel32.dll", "SetHandleInformation",       3, fs_Ret1);
+  reg32_custom("kernel32.dll", "SetHandleCount",             1, fs_SetHandleCount);
+  reg32_custom("kernel32.dll", "SetStdHandle",               2, fs_Ret1);
+
+  reg32_fwd("kernel32.dll", "CreateSymbolicLinkW",           3);
+  reg32_fwd("kernel32.dll", "AreFileApisANSI",               0);
+  reg32_fwd("kernel32.dll", "MoveFileExW",                   3);
+  reg32_fwd("kernel32.dll", "CopyFileW",                     3);
+  reg32_fwd("kernel32.dll", "RemoveDirectoryW",              1);
+  reg32_fwd("kernel32.dll", "GetFileAttributesA",            1);
+
+  reg32_custom("shlwapi.dll", "PathFileExistsW",             1, fs_PathFileExistsW);
+  reg32_custom("shlwapi.dll", "PathIsDirectoryW",            1, fs_PathIsDirectoryW);
+  reg32_custom("shlwapi.dll", "PathFindFileNameW",           1, fs_PathFindFileNameW);
+  reg32_custom("mpr.dll",     "WNetGetUniversalNameW",       4, fs_WNetNoShare);
+  reg32_custom("version.dll", "GetFileVersionInfoSizeW",     2, fs_GetFileVersionInfoSizeW);
+  reg32_custom("version.dll", "GetFileVersionInfoW",        4, fs_GetFileVersionInfoW);
+  reg32_custom("version.dll", "VerQueryValueW",             4, fs_VerQueryValueW);
+}
+
+} // namespace urn::win32

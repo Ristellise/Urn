@@ -1,0 +1,65 @@
+#pragma once
+
+#include "win32/wow32_bridge.hpp"
+#include "win32/lowmem32.hpp"
+
+#ifndef DXVK_NATIVE
+#define DXVK_NATIVE 1
+#endif
+#include "d3d9.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace urn::win32::d3d9_impl {
+
+struct D3DPRESENT_PARAMETERS32 {
+  uint32_t BackBufferWidth;
+  uint32_t BackBufferHeight;
+  uint32_t BackBufferFormat;
+  uint32_t BackBufferCount;
+  uint32_t MultiSampleType;
+  uint32_t MultiSampleQuality;
+  uint32_t SwapEffect;
+  uint32_t hDeviceWindow;
+  int32_t  Windowed;
+  int32_t  EnableAutoDepthStencil;
+  uint32_t AutoDepthStencilFormat;
+  uint32_t Flags;
+  uint32_t FullScreen_RefreshRateInHz;
+  uint32_t PresentationInterval;
+};
+static_assert(sizeof(D3DPRESENT_PARAMETERS32) == 56);
+
+struct ComProxy32 {
+  uint32_t vtbl32 = 0;
+  void*    real = nullptr;
+  void*    lock_real_bits = nullptr;
+  void*    lock_low32_bits = nullptr;
+  size_t   lock_bytes = 0;
+  bool     lock_readonly = false;
+};
+
+void   pp32_to_dxvk(const D3DPRESENT_PARAMETERS32* src, D3DPRESENT_PARAMETERS* dst);
+void   pp_dxvk_to_32(const D3DPRESENT_PARAMETERS* src, D3DPRESENT_PARAMETERS32* dst);
+size_t compute_d3d9_lock_rows(D3DFORMAT fmt, uint32_t full_h, const RECT* rect);
+
+uint32_t build_d3d9_vtbl(const char* iface, int num_slots,
+                         const std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>>& methods);
+uint32_t wrap_d3d9_obj(void* real, uint32_t vtbl32);
+
+uint32_t d3d9_QI(const uint32_t* a, cpu::Guest32Regs*);
+uint32_t d3d9_AddRef(const uint32_t* a, cpu::Guest32Regs*);
+uint32_t d3d9_Release(const uint32_t* a, cpu::Guest32Regs*);
+
+uint32_t get_vtbl_d3d9_dev32();
+uint32_t get_vtbl_d3d9_tex32();
+uint32_t get_vtbl_d3d9_surf32();
+uint32_t get_vtbl_d3d9_sb32();
+uint32_t get_vtbl_d3d9_vb32();
+uint32_t get_vtbl_d3d9_ib32();
+uint32_t get_vtbl_d3d9_simple32();
+
+} // namespace urn::win32::d3d9_impl

@@ -51,6 +51,11 @@ uint8_t parse_vk(std::string_view tok) {
   if (k == "tab")                    return 0x09;
   if (k == "ctrl")                   return 0x11;
   if (k == "shift")                  return 0x10;
+  if (k == "alt")                    return 0x12;
+  if (k.size() >= 2 && k[0] == 'f') {
+    int fn = std::atoi(k.c_str() + 1);
+    if (fn >= 1 && fn <= 12) return static_cast<uint8_t>(0x70 + fn - 1);
+  }
   if (k.size() == 1) {
     char c = k[0];
     if (c >= 'a' && c <= 'z') return static_cast<uint8_t>('A' + (c - 'a'));

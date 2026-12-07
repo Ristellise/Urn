@@ -1,0 +1,410 @@
+#include "cpu/exec_backend.hpp"
+#include "cpu/win32_ctx.hpp"
+#include "cpu/win64_ctx.hpp"
+#include "kernel/object_table.hpp"
+#include "wm/wm_core.hpp"
+#include "win32/lowmem32.hpp"
+#include "win32/runtime.hpp"
+#include "win32/wow32_bridge.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <sys/mman.h>
+#include <thread>
+#include <unistd.h>
+
+namespace urn::tools {
+
+namespace {
+
+std::filesystem::path pick_temp_root32(const char* leaf) {
+  std::error_code ec;
+  if (const char* t = std::getenv("TMPDIR"); t && *t) {
+    return std::filesystem::path(t) / leaf;
+  }
+  auto p = std::filesystem::temp_directory_path(ec);
+  if (ec || p.empty()) p = "/data/local/tmp";
+  return p / leaf;
+}
+
+} // namespace
+
+bool run_selftest_pe32_child(int report_fd) {
+  auto report = [&](const char* msg) {
+    if (report_fd >= 0) {
+      ssize_t r = ::write(report_fd, msg, std::strlen(msg));
+      (void)r;
+    }
+  };
+
+  std::filesystem::path tmp_dir = pick_temp_root32("urn_selftest32");
+  std::error_code ec;
+  std::filesystem::create_directories(tmp_dir, ec);
+
+  cpu::install_exception_handlers();
+  auto& be = cpu::backend();
+  be.init_process(/*is_32bit=*/true, 0x00400000ULL);
+  be.init_thread_teb64();
+  auto* teb32 = be.init_thread_teb32();
+  auto& rt = win32::Runtime::instance();
+  rt.init(tmp_dir, tmp_dir / "_save", "Urn", "SelfTest32", tmp_dir / "dummy32.exe", /*is_32bit=*/true);
+
+  auto* page = static_cast<uint8_t*>(win32::alloc_low32_pages(65536, 0, PROT_READ | PROT_WRITE | PROT_EXEC));
+  if (!page || reinterpret_cast<uintptr_t>(page) >= 0x7FFF0000ULL) {
+    report("[FAIL] PE32: alloc_low32_pages RWX arena failed\n");
+    return false;
+  }
+  uint32_t base32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(page));
+
+  // [8] PE32 FS:[0x18] TEB32 + 50k stdcall thunk loop
+  {
+    uint32_t set_err32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "SetLastError", 0, false, false)));
+    uint32_t get_err32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "GetLastError", 0, false, false)));
+
+    uint8_t c6[64]{};
+    size_t o = 0;
+    c6[o++] = 0x56; c6[o++] = 0x53;
+    c6[o++] = 0x8B; c6[o++] = 0x74; c6[o++] = 0x24; c6[o++] = 0x0C;
+    c6[o++] = 0x31; c6[o++] = 0xDB;
+    size_t loop_off = o;
+    c6[o++] = 0x56;
+    c6[o++] = 0xB8; std::memcpy(c6 + o, &set_err32, 4); o += 4;
+    c6[o++] = 0xFF; c6[o++] = 0xD0;
+    c6[o++] = 0xB8; std::memcpy(c6 + o, &get_err32, 4); o += 4;
+    c6[o++] = 0xFF; c6[o++] = 0xD0;
+    c6[o++] = 0x01; c6[o++] = 0xC3;
+    c6[o++] = 0x4E;
+    c6[o++] = 0x75; c6[o] = static_cast<uint8_t>(static_cast<int8_t>(static_cast<int>(loop_off) - static_cast<int>(o + 1))); ++o;
+    c6[o++] = 0x64; c6[o++] = 0xA1; uint32_t fs18 = 0x18; std::memcpy(c6 + o, &fs18, 4); o += 4;
+    c6[o++] = 0x01; c6[o++] = 0xD8;
+    c6[o++] = 0x5B; c6[o++] = 0x5E; c6[o++] = 0xC3;
+
+    std::memcpy(page, c6, o);
+    be.flush_code_range(base32, 128);
+    uint32_t iters = 50000u;
+    uint32_t sum_expected = static_cast<uint32_t>((50000ULL * 50001ULL) / 2ULL) + teb32->Self;
+    if (be.call_guest32(base32, &iters, 1, /*is_cdecl=*/true) != sum_expected) {
+      report("[FAIL] PE32 [8] 50k stdcall thunk loop + FS:[0x18] TEB32\n");
+      return false;
+    }
+    report("[PASS] PE32 [8] 50k stdcall thunk loop + FS:[0x18] TEB32\n");
+  }
+
+  // [9] PE32 300k `push imm32; ret` CallRetStack guard-page torture
+  {
+    uint32_t pr32 = base32 + 0x200u;
+    uint32_t loop_va = pr32 + 6u;
+    uint8_t c7[32]{};
+    size_t o = 0;
+    c7[o++] = 0x8B; c7[o++] = 0x4C; c7[o++] = 0x24; c7[o++] = 0x04;
+    c7[o++] = 0x31; c7[o++] = 0xC0;
+    c7[o++] = 0x85; c7[o++] = 0xC9;
+    c7[o++] = 0x74; c7[o++] = 0x08;
+    c7[o++] = 0x49; c7[o++] = 0x40;
+    c7[o++] = 0x68; std::memcpy(c7 + o, &loop_va, 4); o += 4;
+    c7[o++] = 0xC3; c7[o++] = 0xC3;
+    std::memcpy(page + 0x200, c7, o);
+    be.flush_code_range(pr32, 64);
+    uint32_t arg = 300000u;
+    if (be.call_guest32(pr32, &arg, 1, /*is_cdecl=*/true) != 300000u) {
+      report("[FAIL] PE32 [9] CallRetStack 300k `push; ret` guard-page recovery\n");
+      return false;
+    }
+    report("[PASS] PE32 [9] CallRetStack 300k `push; ret` guard-page recovery\n");
+  }
+
+  // [10] PE32 1,500x in-frame non-local SEH unwinds (O(1) host stack)
+  {
+    uint32_t raise32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "RaiseException", 0, false, false)));
+    uint32_t unwind32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "RtlUnwind", 0, false, false)));
+
+    uint32_t handler32_va = base32 + 0x400u;
+    uint8_t hcode[64]{};
+    size_t ho = 0;
+    hcode[ho++] = 0x8B; hcode[ho++] = 0x44; hcode[ho++] = 0x24; hcode[ho++] = 0x04;
+    hcode[ho++] = 0xF6; hcode[ho++] = 0x40; hcode[ho++] = 0x04; hcode[ho++] = 0x06;
+    hcode[ho++] = 0x74; hcode[ho++] = 0x06;
+    hcode[ho++] = 0xB8; uint32_t one = 1; std::memcpy(hcode + ho, &one, 4); ho += 4;
+    hcode[ho++] = 0xC3;
+    hcode[ho++] = 0x56;
+    hcode[ho++] = 0x8B; hcode[ho++] = 0x74; hcode[ho++] = 0x24; hcode[ho++] = 0x0C;
+    hcode[ho++] = 0x6A; hcode[ho++] = 0x00;
+    hcode[ho++] = 0x50;
+    hcode[ho++] = 0x6A; hcode[ho++] = 0x00;
+    hcode[ho++] = 0x56;
+    hcode[ho++] = 0xB8; std::memcpy(hcode + ho, &unwind32, 4); ho += 4;
+    hcode[ho++] = 0xFF; hcode[ho++] = 0xD0;
+    hcode[ho++] = 0x8B; hcode[ho++] = 0x66; hcode[ho++] = 0x08;
+    hcode[ho++] = 0x8B; hcode[ho++] = 0x6E; hcode[ho++] = 0x0C;
+    hcode[ho++] = 0xFF; hcode[ho++] = 0x66; hcode[ho++] = 0x10;
+    std::memcpy(page + 0x400, hcode, ho);
+
+    uint32_t outer32_va = base32 + 0x500u;
+    uint8_t ocode[128]{};
+    size_t oo = 0;
+    uint32_t zero = 0, bmagic = 0x13572468u, cxx_exc = 0xE06D7363u, tag = 0x77770000u;
+    ocode[oo++] = 0x55; ocode[oo++] = 0x89; ocode[oo++] = 0xE5;
+    ocode[oo++] = 0x53; ocode[oo++] = 0x56;
+    ocode[oo++] = 0xBB; std::memcpy(ocode + oo, &bmagic, 4); oo += 4;
+    ocode[oo++] = 0x83; ocode[oo++] = 0xEC; ocode[oo++] = 0x14;
+    ocode[oo++] = 0x64; ocode[oo++] = 0xA1; std::memcpy(ocode + oo, &zero, 4); oo += 4;
+    ocode[oo++] = 0x89; ocode[oo++] = 0x04; ocode[oo++] = 0x24;
+    ocode[oo++] = 0xC7; ocode[oo++] = 0x44; ocode[oo++] = 0x24; ocode[oo++] = 0x04;
+    std::memcpy(ocode + oo, &handler32_va, 4); oo += 4;
+    ocode[oo++] = 0x89; ocode[oo++] = 0x64; ocode[oo++] = 0x24; ocode[oo++] = 0x08;
+    ocode[oo++] = 0x89; ocode[oo++] = 0x6C; ocode[oo++] = 0x24; ocode[oo++] = 0x0C;
+    size_t catch_imm_pos = oo + 4;
+    ocode[oo++] = 0xC7; ocode[oo++] = 0x44; ocode[oo++] = 0x24; ocode[oo++] = 0x10; oo += 4;
+    ocode[oo++] = 0x64; ocode[oo++] = 0x89; ocode[oo++] = 0x25; std::memcpy(ocode + oo, &zero, 4); oo += 4;
+    ocode[oo++] = 0x6A; ocode[oo++] = 0x00; ocode[oo++] = 0x6A; ocode[oo++] = 0x00; ocode[oo++] = 0x6A; ocode[oo++] = 0x01;
+    ocode[oo++] = 0x68; std::memcpy(ocode + oo, &cxx_exc, 4); oo += 4;
+    ocode[oo++] = 0xB8; std::memcpy(ocode + oo, &raise32, 4); oo += 4;
+    ocode[oo++] = 0xFF; ocode[oo++] = 0xD0;
+    ocode[oo++] = 0x31; ocode[oo++] = 0xC0; ocode[oo++] = 0xC9; ocode[oo++] = 0xC3;
+
+    uint32_t catch_va = outer32_va + static_cast<uint32_t>(oo);
+    std::memcpy(ocode + catch_imm_pos, &catch_va, 4);
+    ocode[oo++] = 0x8B; ocode[oo++] = 0x04; ocode[oo++] = 0x24;
+    ocode[oo++] = 0x64; ocode[oo++] = 0xA3; std::memcpy(ocode + oo, &zero, 4); oo += 4;
+    ocode[oo++] = 0x31; ocode[oo++] = 0xC0;
+    ocode[oo++] = 0x81; ocode[oo++] = 0xFB; std::memcpy(ocode + oo, &bmagic, 4); oo += 4;
+    ocode[oo++] = 0x75; ocode[oo++] = 0x08;
+    ocode[oo++] = 0x8B; ocode[oo++] = 0x45; ocode[oo++] = 0x08;
+    ocode[oo++] = 0x05; std::memcpy(ocode + oo, &tag, 4); oo += 4;
+    ocode[oo++] = 0x8B; ocode[oo++] = 0x75; ocode[oo++] = 0xF8;
+    ocode[oo++] = 0x8B; ocode[oo++] = 0x5D; ocode[oo++] = 0xFC;
+    ocode[oo++] = 0x89; ocode[oo++] = 0xEC; ocode[oo++] = 0x5D; ocode[oo++] = 0xC3;
+    std::memcpy(page + 0x500, ocode, oo);
+
+    uint32_t loop32_va = base32 + 0x600u;
+    uint8_t lcode[64]{};
+    size_t lo = 0;
+    lcode[lo++] = 0x56;
+    lcode[lo++] = 0x8B; lcode[lo++] = 0x74; lcode[lo++] = 0x24; lcode[lo++] = 0x08;
+    size_t ltop = lo;
+    lcode[lo++] = 0x56;
+    lcode[lo++] = 0xB8; std::memcpy(lcode + lo, &outer32_va, 4); lo += 4;
+    lcode[lo++] = 0xFF; lcode[lo++] = 0xD0;
+    lcode[lo++] = 0x83; lcode[lo++] = 0xC4; lcode[lo++] = 0x04;
+    lcode[lo++] = 0x29; lcode[lo++] = 0xF0;
+    lcode[lo++] = 0x3D; std::memcpy(lcode + lo, &tag, 4); lo += 4;
+    lcode[lo++] = 0x75; lcode[lo++] = 0x05;
+    lcode[lo++] = 0x4E;
+    lcode[lo++] = 0x75; lcode[lo] = static_cast<uint8_t>(static_cast<int8_t>(static_cast<int>(ltop) - static_cast<int>(lo + 1))); ++lo;
+    lcode[lo++] = 0x5E; lcode[lo++] = 0xC3;
+    lcode[lo++] = 0x31; lcode[lo++] = 0xC0; lcode[lo++] = 0x5E; lcode[lo++] = 0xC3;
+    std::memcpy(page + 0x600, lcode, lo);
+    be.flush_code_range(base32 + 0x400u, 0x300u);
+
+    uint32_t in_frame_iters = 1500u;
+    if (be.call_guest32(loop32_va, &in_frame_iters, 1, /*is_cdecl=*/true) != 0x77770000u) {
+      report("[FAIL] PE32 [10] 1500x in-frame non-local 32-bit SEH unwinds failed\n");
+      return false;
+    }
+    report("[PASS] PE32 [10] 1500x in-frame non-local 32-bit SEH C++ catch unwinds (O(1) stack)\n");
+  }
+
+  // [11] PE32 VirtualAlloc + SMC FlushInstructionCache + VirtualFree(0, MEM_RELEASE)
+  {
+    uint32_t va_alloc = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "VirtualAlloc", 0, false, false)));
+    uint32_t va_flush = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "FlushInstructionCache", 0, false, false)));
+    uint32_t va_free = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+        win32::resolve_wow32_import("kernel32.dll", "VirtualFree", 0, false, false)));
+
+    uint32_t alloc_args[4] = {0, 4096, 0x3000u, 0x40u};
+    uint32_t dyn32 = be.call_guest32(va_alloc, alloc_args, 4, /*is_cdecl=*/false);
+    if (!dyn32 || dyn32 >= 0x7E000000u) return false;
+    auto* dynp = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(dyn32));
+    const uint8_t v1[] = {0xB8, 11, 0, 0, 0, 0xC3};
+    std::memcpy(dynp, v1, sizeof(v1));
+    uint32_t flush_args[3] = {0xFFFFFFFFu, dyn32, 64};
+    be.call_guest32(va_flush, flush_args, 3, /*is_cdecl=*/false);
+    uint32_t r1 = be.call_guest32(dyn32, nullptr, 0, /*is_cdecl=*/true);
+
+    const uint8_t v2[] = {0xB8, 88, 0, 0, 0, 0xC3};
+    std::memcpy(dynp, v2, sizeof(v2));
+    be.call_guest32(va_flush, flush_args, 3, /*is_cdecl=*/false);
+    uint32_t r2 = be.call_guest32(dyn32, nullptr, 0, /*is_cdecl=*/true);
+
+    uint32_t free_args[3] = {dyn32, 0, 0x8000u};
+    uint32_t freed = be.call_guest32(va_free, free_args, 3, /*is_cdecl=*/false);
+    if (r1 != 11u || r2 != 88u || !freed) {
+      report("[FAIL] PE32 [11] SMC FlushInstructionCache + VirtualFree(0, MEM_RELEASE)\n");
+      return false;
+    }
+    report("[PASS] PE32 [11] SMC FlushInstructionCache + VirtualFree(0, MEM_RELEASE)\n");
+  }
+
+  // [12] Unified Kernel + Per-Thread HWND Queues + Cross-Thread SendMessageW + MsgWait(INFINITE)
+  {
+    auto imp32 = [&](const char* dll, const char* fn) -> uint32_t {
+      return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+          win32::resolve_wow32_import(dll, fn, 0, false, false)));
+    };
+    uint32_t fn_regcls   = imp32("user32.dll",   "RegisterClassW");
+    uint32_t fn_cwnd     = imp32("user32.dll",   "CreateWindowExW");
+    uint32_t fn_getmsg   = imp32("user32.dll",   "GetMessageW");
+    uint32_t fn_peekmsg  = imp32("user32.dll",   "PeekMessageW");
+    uint32_t fn_dispmsg  = imp32("user32.dll",   "DispatchMessageW");
+    uint32_t fn_sendmsg  = imp32("user32.dll",   "SendMessageW");
+    uint32_t fn_postmsg  = imp32("user32.dll",   "PostMessageW");
+    uint32_t fn_postquit = imp32("user32.dll",   "PostQuitMessage");
+    uint32_t fn_getwtid  = imp32("user32.dll",   "GetWindowThreadProcessId");
+    uint32_t fn_msgwait  = imp32("user32.dll",   "MsgWaitForMultipleObjects");
+    uint32_t fn_cthread  = imp32("kernel32.dll", "CreateThread");
+    uint32_t fn_cevent   = imp32("kernel32.dll", "CreateEventW");
+    uint32_t fn_setevent = imp32("kernel32.dll", "SetEvent");
+    uint32_t fn_wait1    = imp32("kernel32.dll", "WaitForSingleObject");
+    uint32_t fn_close    = imp32("kernel32.dll", "CloseHandle");
+
+    uint32_t wndproc32_va = base32 + 0x800u;
+    uint8_t wp_code[64]{};
+    size_t wo = 0;
+    uint32_t m_8007 = 0x8007u, m_8099 = 0x8099u, fs24 = 0x24u, one = 1u;
+    wp_code[wo++] = 0x8B; wp_code[wo++] = 0x44; wp_code[wo++] = 0x24; wp_code[wo++] = 0x08;
+    wp_code[wo++] = 0x3D; std::memcpy(wp_code + wo, &m_8007, 4); wo += 4;
+    wp_code[wo++] = 0x75; wp_code[wo++] = 0x11;
+    wp_code[wo++] = 0x64; wp_code[wo++] = 0xA1; std::memcpy(wp_code + wo, &fs24, 4); wo += 4;
+    wp_code[wo++] = 0x03; wp_code[wo++] = 0x44; wp_code[wo++] = 0x24; wp_code[wo++] = 0x0C;
+    wp_code[wo++] = 0x03; wp_code[wo++] = 0x44; wp_code[wo++] = 0x24; wp_code[wo++] = 0x10;
+    wp_code[wo++] = 0xC2; wp_code[wo++] = 0x10; wp_code[wo++] = 0x00;
+    wp_code[wo++] = 0x3D; std::memcpy(wp_code + wo, &m_8099, 4); wo += 4;
+    wp_code[wo++] = 0x75; wp_code[wo++] = 0x0B;
+    wp_code[wo++] = 0x6A; wp_code[wo++] = 0x00;
+    wp_code[wo++] = 0xB8; std::memcpy(wp_code + wo, &fn_postquit, 4); wo += 4;
+    wp_code[wo++] = 0xFF; wp_code[wo++] = 0xD0;
+    wp_code[wo++] = 0x31; wp_code[wo++] = 0xC0;
+    wp_code[wo++] = 0xC2; wp_code[wo++] = 0x10; wp_code[wo++] = 0x00;
+    wp_code[wo++] = 0xB8; std::memcpy(wp_code + wo, &one, 4); wo += 4;
+    wp_code[wo++] = 0xC2; wp_code[wo++] = 0x10; wp_code[wo++] = 0x00;
+    std::memcpy(page + 0x800, wp_code, wo);
+
+    uint32_t data32 = base32 + 0xA00u;
+    uint8_t* dp = page + 0xA00;
+    std::memset(dp, 0, 0x200);
+    const char16_t cls_name[] = u"tvpqueuewindow";
+    std::memcpy(dp + 0x30, cls_name, sizeof(cls_name));
+    auto* wc32 = reinterpret_cast<uint32_t*>(dp);
+    wc32[1] = wndproc32_va;
+    wc32[9] = data32 + 0x30u;
+    uint32_t reg_arg = data32;
+    be.call_guest32(fn_regcls, &reg_arg, 1, /*is_cdecl=*/false);
+
+    uint32_t cev_args[4] = {0, 1, 0, 0};
+    uint32_t ready_ev32 = be.call_guest32(fn_cevent, cev_args, 4, /*is_cdecl=*/false);
+    *reinterpret_cast<uint32_t*>(dp + 0x64) = ready_ev32;
+
+    uint32_t cw_args[12] = {0, data32 + 0x30u, 0, 0, 0, 0, 10, 10, 0, 0, 0, 0};
+    uint32_t main_hwnd = be.call_guest32(fn_cwnd, cw_args, 12, /*is_cdecl=*/false);
+
+    uint32_t worker32_va = base32 + 0x900u;
+    uint8_t wk[128]{};
+    size_t ko = 0;
+    wk[ko++] = 0x55; wk[ko++] = 0x89; wk[ko++] = 0xE5; wk[ko++] = 0x56;
+    wk[ko++] = 0x83; wk[ko++] = 0xEC; wk[ko++] = 0x24;
+    wk[ko++] = 0x8B; wk[ko++] = 0x75; wk[ko++] = 0x08;
+    for (int i = 0; i < 4; ++i) { wk[ko++] = 0x6A; wk[ko++] = 0x00; }
+    wk[ko++] = 0x6A; wk[ko++] = 0x0A; wk[ko++] = 0x6A; wk[ko++] = 0x0A;
+    for (int i = 0; i < 4; ++i) { wk[ko++] = 0x6A; wk[ko++] = 0x00; }
+    wk[ko++] = 0x8D; wk[ko++] = 0x46; wk[ko++] = 0x30; wk[ko++] = 0x50;
+    wk[ko++] = 0x6A; wk[ko++] = 0x00;
+    wk[ko++] = 0xB8; std::memcpy(wk + ko, &fn_cwnd, 4); ko += 4;
+    wk[ko++] = 0xFF; wk[ko++] = 0xD0;
+    wk[ko++] = 0x89; wk[ko++] = 0x46; wk[ko++] = 0x60;
+    wk[ko++] = 0xFF; wk[ko++] = 0x76; wk[ko++] = 0x64;
+    wk[ko++] = 0xB8; std::memcpy(wk + ko, &fn_setevent, 4); ko += 4;
+    wk[ko++] = 0xFF; wk[ko++] = 0xD0;
+    size_t mloop = ko;
+    wk[ko++] = 0x6A; wk[ko++] = 0x00; wk[ko++] = 0x6A; wk[ko++] = 0x00; wk[ko++] = 0x6A; wk[ko++] = 0x00;
+    wk[ko++] = 0x8D; wk[ko++] = 0x45; wk[ko++] = 0xDC; wk[ko++] = 0x50;
+    wk[ko++] = 0xB8; std::memcpy(wk + ko, &fn_getmsg, 4); ko += 4;
+    wk[ko++] = 0xFF; wk[ko++] = 0xD0;
+    wk[ko++] = 0x85; wk[ko++] = 0xC0;
+    wk[ko++] = 0x74; wk[ko++] = 0x0D;
+    wk[ko++] = 0x8D; wk[ko++] = 0x45; wk[ko++] = 0xDC; wk[ko++] = 0x50;
+    wk[ko++] = 0xB8; std::memcpy(wk + ko, &fn_dispmsg, 4); ko += 4;
+    wk[ko++] = 0xFF; wk[ko++] = 0xD0;
+    wk[ko++] = 0xEB; wk[ko] = static_cast<uint8_t>(static_cast<int8_t>(static_cast<int>(mloop) - static_cast<int>(ko + 1))); ++ko;
+    wk[ko++] = 0x8D; wk[ko++] = 0x65; wk[ko++] = 0xFC;
+    wk[ko++] = 0x5E; wk[ko++] = 0x5D;
+    wk[ko++] = 0xC2; wk[ko++] = 0x04; wk[ko++] = 0x00;
+    std::memcpy(page + 0x900, wk, ko);
+    be.flush_code_range(base32 + 0x800u, 0x400u);
+
+    uint32_t cth_args[6] = {0, 0, worker32_va, data32, 0, data32 + 0x68u};
+    uint32_t worker_h32 = be.call_guest32(fn_cthread, cth_args, 6, /*is_cdecl=*/false);
+    uint32_t w1_args[2] = {ready_ev32, 3000u};
+    be.call_guest32(fn_wait1, w1_args, 2, /*is_cdecl=*/false);
+
+    uint32_t worker_hwnd = *reinterpret_cast<uint32_t*>(dp + 0x60);
+    uint32_t worker_tid  = *reinterpret_cast<uint32_t*>(dp + 0x68);
+    uint32_t wt_args[2]  = {worker_hwnd, 0};
+    uint32_t got_wtid    = be.call_guest32(fn_getwtid, wt_args, 2, /*is_cdecl=*/false);
+
+    // Post to main_hwnd while worker is blocked in GetMessageW -> worker MUST NOT steal it!
+    uint32_t pm_args[4] = {main_hwnd, 0x8055u, 77u, 88u};
+    be.call_guest32(fn_postmsg, pm_args, 4, /*is_cdecl=*/false);
+    usleep(5000);
+    uint32_t pk_args[5] = {data32 + 0x80u, main_hwnd, 0, 0, 1u};
+    uint32_t got_main_msg = be.call_guest32(fn_peekmsg, pk_args, 5, /*is_cdecl=*/false);
+
+    // Cross-thread SendMessageW -> MUST execute on worker_tid (`FS:[0x24] == worker_tid`)!
+    uint32_t sm_args[4] = {worker_hwnd, 0x8007u, 123u, 456u};
+    uint32_t sm_res = be.call_guest32(fn_sendmsg, sm_args, 4, /*is_cdecl=*/false);
+
+    // MsgWaitForMultipleObjects(..., INFINITE) -> MUST wake immediately on SetEvent!
+    uint32_t cev2_args[4] = {0, 1, 0, 0};
+    uint32_t ev2_h32 = be.call_guest32(fn_cevent, cev2_args, 4, /*is_cdecl=*/false);
+    *reinterpret_cast<uint32_t*>(dp + 0x70) = ev2_h32;
+    std::thread sig_th([ev2_h32]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      kernel::set_event(win32::unwrap_h32(ev2_h32));
+    });
+    uint32_t mw_args[5] = {1u, data32 + 0x70u, 0u, 0xFFFFFFFFu /*INFINITE*/, 0x1CFFu};
+    uint32_t mw_res = be.call_guest32(fn_msgwait, mw_args, 5, /*is_cdecl=*/false);
+    sig_th.join();
+
+    // Verify WM_PAINT synthesis on BOTH PM_NOREMOVE (0) and PM_REMOVE (1), plus WM_SYSCOMMAND(SC_MAXIMIZE/SC_RESTORE)!
+    wm::show_window(main_hwnd, 5 /*SW_SHOW*/);
+    wm::invalidate_window(main_hwnd);
+    wm::UnifiedMsg pmsg_nr{}, pmsg_rm{};
+    bool paint_nr = wm::peek_message(&pmsg_nr, main_hwnd, 0x000Fu, 0x000Fu, 0u /*PM_NOREMOVE*/);
+    bool paint_rm = wm::peek_message(&pmsg_rm, main_hwnd, 0x000Fu, 0x000Fu, 1u /*PM_REMOVE*/);
+    wm::def_window_proc(main_hwnd, 0x0112u /*WM_SYSCOMMAND*/, 0xF030u /*SC_MAXIMIZE*/, 0);
+    bool zoomed_ok = wm::is_window_zoomed(main_hwnd);
+    wm::def_window_proc(main_hwnd, 0x0112u /*WM_SYSCOMMAND*/, 0xF120u /*SC_RESTORE*/, 0);
+    bool restored_ok = !wm::is_window_zoomed(main_hwnd);
+
+    // Shut down worker thread & wait on unified 32-bit thread handle!
+    uint32_t quit_args[4] = {worker_hwnd, 0x8099u, 0, 0};
+    be.call_guest32(fn_postmsg, quit_args, 4, /*is_cdecl=*/false);
+    uint32_t wth_args[2] = {worker_h32, 3000u};
+    uint32_t wth_res = be.call_guest32(fn_wait1, wth_args, 2, /*is_cdecl=*/false);
+    be.call_guest32(fn_close, &worker_h32, 1, /*is_cdecl=*/false);
+    wm::destroy_window(main_hwnd);
+
+    if (got_wtid != worker_tid || !got_main_msg ||
+        !paint_nr || !paint_rm || pmsg_nr.message != 0x000Fu || pmsg_rm.message != 0x000Fu ||
+        !zoomed_ok || !restored_ok ||
+        sm_res != (123u + 456u + worker_tid) || mw_res != 0u || wth_res != 0u) {
+      report("[FAIL] PE32 [12] Unified Kernel + Per-thread HWND queues + MsgWait(INFINITE)\n");
+      return false;
+    }
+    report("[PASS] PE32 [12] Unified Kernel + Per-thread HWND queues + MsgWait(INFINITE)\n");
+  }
+
+  munmap(page, 65536);
+  std::filesystem::remove_all(tmp_dir, ec);
+  return true;
+}
+
+} // namespace urn::tools
