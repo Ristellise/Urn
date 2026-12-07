@@ -76,10 +76,10 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
   }
 #endif
 
-  // 3. Explicit low-4GB address scan fallback (works on ARM64 too!)
+  // 3. Explicit low-2GB address scan fallback (works on ARM64 too!)
   std::lock_guard<std::mutex> lock(g_scan_mtx);
   for (int pass = 0; pass < 2; ++pass) {
-    uintptr_t addr = (pass == 0) ? g_scan_cursor : 0x10000000ULL;
+    uintptr_t addr = (pass == 0) ? g_scan_cursor : 0x04000000ULL;
     while (addr + map_sz <= kLow32Limit) {
 #ifdef MAP_FIXED_NOREPLACE
       void* p = mmap(reinterpret_cast<void*>(addr), map_sz, prot,
@@ -92,7 +92,7 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
       addr += 65536;
     }
   }
-  URN_ERROR("lowmem32", "Failed to allocate %zu bytes below 2GB!", map_sz);
+  URN_ERROR("lowmem32", "Failed to allocate %zu bytes below 2GB (errno=%d)!", map_sz, errno);
   return nullptr;
 }
 

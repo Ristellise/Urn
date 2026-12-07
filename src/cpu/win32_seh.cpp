@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <csignal>
 #include <cstring>
+#include <sys/mman.h>
 #include <ucontext.h>
 
 namespace urn::win32 {
@@ -57,6 +58,60 @@ uint32_t get_nested_handler32() {
     s_h = to32(resolve_wow32_import("ntdll.dll", "__urn_seh32_nested", 0, false, true));
   }
   return s_h;
+}
+
+uint32_t get_execute_handler2_32() {
+  static uint32_t s_fn = 0;
+  if (s_fn) return s_fn;
+  // Exact Windows x86 ntdll!ExecuteHandler2 trampoline (__stdcall, 6 args):
+  //   (ExceptionRecord, EstablisherFrame, ContextRecord, DispatcherContext, Handler, NestedHandler)
+  // Establishes a real 32-bit stack frame (EBP) where [ebp+0x08..0x14] hold the 4 SEH arguments,
+  // links NestedRegistration32 onto FS:[0] when NestedHandler != 0, calls Handler, and unlinks FS:[0].
+  static const uint8_t kCode[] = {
+    0x55,                                     // push ebp
+    0x89, 0xE5,                               // mov  ebp, esp
+    0x53,                                     // push ebx
+    0x56,                                     // push esi
+    0x57,                                     // push edi
+    0x8B, 0x55, 0x1C,                         // mov  edx, [ebp+0x1c]      ; NestedHandler
+    0x85, 0xD2,                               // test edx, edx
+    0x74, 0x12,                               // jz   +18 (.Lno_nested)
+    0xFF, 0x75, 0x0C,                         // push dword ptr [ebp+0x0c] ; EstablisherFrame
+    0x52,                                     // push edx                  ; NestedHandler
+    0x64, 0xFF, 0x35, 0x00, 0x00, 0x00, 0x00, // push dword ptr fs:[0]     ; Next
+    0x64, 0x89, 0x25, 0x00, 0x00, 0x00, 0x00, // mov  dword ptr fs:[0], esp
+    // .Lno_nested:
+    0xFF, 0x75, 0x14,                         // push dword ptr [ebp+0x14] ; DispatcherContext
+    0xFF, 0x75, 0x10,                         // push dword ptr [ebp+0x10] ; ContextRecord
+    0xFF, 0x75, 0x0C,                         // push dword ptr [ebp+0x0c] ; EstablisherFrame
+    0xFF, 0x75, 0x08,                         // push dword ptr [ebp+0x08] ; ExceptionRecord
+    0xFC,                                     // cld
+    0x8B, 0x4D, 0x18,                         // mov  ecx, [ebp+0x18]      ; Handler
+    0xFF, 0xD1,                               // call ecx
+    0x83, 0xC4, 0x10,                         // add  esp, 16
+    0x83, 0x7D, 0x1C, 0x00,                   // cmp  dword ptr [ebp+0x1c], 0
+    0x74, 0x16,                               // jz   +22 (.Ldone_unlink)
+    0x64, 0x3B, 0x25, 0x00, 0x00, 0x00, 0x00, // cmp  esp, dword ptr fs:[0]
+    0x75, 0x0A,                               // jne  +10 (.Lpop_nreg)
+    0x8B, 0x14, 0x24,                         // mov  edx, [esp]
+    0x64, 0x89, 0x15, 0x00, 0x00, 0x00, 0x00, // mov  dword ptr fs:[0], edx
+    // .Lpop_nreg:
+    0x83, 0xC4, 0x0C,                         // add  esp, 12
+    // .Ldone_unlink:
+    0x5F,                                     // pop  edi
+    0x5E,                                     // pop  esi
+    0x5B,                                     // pop  ebx
+    0x89, 0xEC,                               // mov  esp, ebp
+    0x5D,                                     // pop  ebp
+    0xC2, 0x18, 0x00,                         // ret  24
+  };
+  void* mem = alloc_low32_pages(4096, 0, PROT_READ | PROT_WRITE | PROT_EXEC);
+  if (mem) {
+    std::memcpy(mem, kCode, sizeof(kCode));
+    s_fn = to32(mem);
+    cpu::backend().flush_code_range(s_fn, sizeof(kCode));
+  }
+  return s_fn;
 }
 
 struct CONTEXT32 {
@@ -149,8 +204,10 @@ uint32_t w32_RtlUnwind(const uint32_t* a, cpu::Guest32Regs* regs) {
     uint32_t handler = reg->Handler;
     teb32->ExceptionList = next;
     if (handler && handler != 0xFFFFFFFFu) {
-      uint32_t hargs[4] = {exc_rec32, cur, to32(ctx), to32(disp)};
-      uint32_t ures = cpu::call_guest32(handler, hargs, 4, /*is_cdecl=*/true);
+      uint32_t eh2 = get_execute_handler2_32();
+      uint32_t hargs[6] = {exc_rec32, cur, to32(ctx), to32(disp), handler, 0u};
+      uint32_t ures = eh2 ? cpu::call_guest32(eh2, hargs, 6, /*is_cdecl=*/false)
+                          : cpu::call_guest32(handler, hargs, 4, /*is_cdecl=*/true);
       if (ures == 3 /*ExceptionCollidedUnwind*/ && disp[0] && disp[0] != 0xFFFFFFFFu) {
         teb32->ExceptionList = disp[0];
       }
@@ -182,26 +239,10 @@ uint32_t dispatch_seh32_record(EXCEPTION_RECORD32* rec, CONTEXT32* ctx, uint32_t
     uint32_t next = reg->Next;
     uint32_t handler = reg->Handler;
     if (handler && handler != 0xFFFFFFFFu) {
-      // Push ntdll's NestedHandler sentinel onto the 32-bit guest stack (inside [StackLimit, StackBase])
-      // and link it at FS:[0] before calling the frame handler!
-      auto* teb64 = cpu::current_teb();
-      uint32_t saved_esp32 = teb64->Wow32SavedEsp32 ? teb64->Wow32SavedEsp32 : regs->esp;
-      uint32_t nreg_addr = (saved_esp32 - 32u) & ~0xFu;
-      teb64->Wow32SavedEsp32 = nreg_addr;
-
-      auto* nreg = static_cast<NestedRegistration32*>(p32(nreg_addr));
-      nreg->Next = teb32->ExceptionList;
-      nreg->Handler = get_nested_handler32();
-      nreg->EstablisherFrame = frame;
-      teb32->ExceptionList = nreg_addr;
-
-      uint32_t hargs[4] = {to32(rec), frame, to32(ctx), to32(disp)};
-      uint32_t res = cpu::call_guest32(handler, hargs, 4, /*is_cdecl=*/true);
-
-      if (teb32->ExceptionList == nreg_addr) {
-        teb32->ExceptionList = nreg->Next;
-      }
-      teb64->Wow32SavedEsp32 = saved_esp32;
+      uint32_t eh2 = get_execute_handler2_32();
+      uint32_t hargs[6] = {to32(rec), frame, to32(ctx), to32(disp), handler, get_nested_handler32()};
+      uint32_t res = eh2 ? cpu::call_guest32(eh2, hargs, 6, /*is_cdecl=*/false)
+                         : cpu::call_guest32(handler, hargs, 4, /*is_cdecl=*/true);
 
       if (frame == nested_frame) {
         rec->ExceptionFlags &= ~0x10u; // clear EXCEPTION_NESTED_EXCEPTION
