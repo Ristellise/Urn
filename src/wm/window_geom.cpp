@@ -152,7 +152,7 @@ std::vector<OverlayWindowInfo> get_visible_overlay_windows() {
     if (!w || w == g_primary_win || !w->visible) continue;
     if (w->style & 0x40000000u /*WS_CHILD*/) continue;
     if (w->width < 16 || w->height < 16) continue;
-    if (w->class_lower == "tapplication" || w->class_lower == "tputilwindow") continue;
+    if (w->class_lower == "#32770") continue;
     out.push_back(compute_overlay_info_locked(w));
   }
   std::sort(out.begin(), out.end(), [](const OverlayWindowInfo& a, const OverlayWindowInfo& b) {
@@ -204,7 +204,7 @@ uint32_t hit_test_mouse_target(int32_t primary_rel_x, int32_t primary_rel_y,
     if (!w || w == g_primary_win || !w->visible || !w->enabled) continue;
     if (w->style & 0x40000000u /*WS_CHILD*/) continue;
     if (w->width < 32 || w->height < 32) continue;
-    if (w->class_lower == "tapplication" || w->class_lower == "tputilwindow") continue;
+    if (w->class_lower == "#32770") continue;
     ovs.push_back(compute_overlay_info_locked(w));
   }
   std::sort(ovs.begin(), ovs.end(), [](const OverlayWindowInfo& a, const OverlayWindowInfo& b) {

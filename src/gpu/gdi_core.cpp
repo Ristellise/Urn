@@ -451,23 +451,23 @@ bool is_window_dc32(uint32_t hdc, uint32_t* out_hwnd) {
 
 void flush_pending_gdi_present_impl() {
   if (!g_pending_dirty.exchange(false, std::memory_order_acq_rel)) return;
-  auto* win = wm::primary_sdl_window();
-  if (!win) return;
-
   uint32_t prim_hwnd = wm::primary_hwnd();
   auto overlays = wm::get_visible_overlay_windows();
 
   static std::vector<uint8_t> s_front;
   int32_t bw = 0, bh = 0;
+  uint32_t base_hwnd = prim_hwnd;
   {
     std::lock_guard<std::mutex> lock(g_present_mtx);
     const GdiWindowSurface* base = nullptr;
     if (auto it = g_win_surfaces.find(prim_hwnd); it != g_win_surfaces.end() && it->second.w > 0 && it->second.h > 0) {
       base = &it->second;
+      base_hwnd = prim_hwnd;
     } else {
       for (const auto& [hw, surf] : g_win_surfaces) {
         if (surf.w > 0 && surf.h > 0 && (!base || surf.w * surf.h > base->w * base->h)) {
           base = &surf;
+          base_hwnd = hw;
         }
       }
     }
@@ -501,6 +501,9 @@ void flush_pending_gdi_present_impl() {
     }
   }
   if (bw <= 0 || bh <= 0) return;
+
+  auto* win = wm::sdl_window_for_hwnd(base_hwnd);
+  if (!win) return;
 
 #ifndef __ANDROID__
   if ((SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) != 0) SDL_ShowWindow(win);

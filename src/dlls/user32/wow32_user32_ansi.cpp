@@ -303,12 +303,22 @@ void register_wow32_user32_ansi() {
   reg32_custom("user32.dll", "CreateMDIWindowW",        10, ua_Ret0);
   reg32_custom("user32.dll", "WinHelpA",                 4, ua_Ret1);
   reg32_custom("user32.dll", "LoadCursorFromFileA",      1, ua_NextHandle);
-  reg32_custom("user32.dll", "CheckDlgButton",           3, ua_Ret1);
-  reg32_custom("user32.dll", "CheckRadioButton",         4, ua_Ret1);
-  reg32_custom("user32.dll", "IsDlgButtonChecked",       2, ua_Ret0);
+  reg32_custom("user32.dll", "CheckDlgButton",           3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return wm::dlg_check_button(a[0], static_cast<int32_t>(a[1]), a[2]) ? 1u : 0u;
+  });
+  reg32_custom("user32.dll", "CheckRadioButton",         4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return wm::dlg_check_radio_button(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3])) ? 1u : 0u;
+  });
+  reg32_custom("user32.dll", "IsDlgButtonChecked",       2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return wm::dlg_is_button_checked(a[0], static_cast<int32_t>(a[1]));
+  });
   reg32_custom("user32.dll", "CreateDialogParamA",       5, ua_Ret0);
-  reg32_custom("user32.dll", "DialogBoxParamA",          5, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 2; });
-  reg32_custom("user32.dll", "SendDlgItemMessageA",      5, ua_Ret0);
+  reg32_custom("user32.dll", "DialogBoxParamA",          5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return static_cast<uint32_t>(wm::run_modal_dialog(a[2], a[3], static_cast<int32_t>(a[4]), true));
+  });
+  reg32_custom("user32.dll", "SendDlgItemMessageA",      5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return static_cast<uint32_t>(wm::dlg_send_item_message(a[0], static_cast<int32_t>(a[1]), a[2], a[3], static_cast<int32_t>(a[4])));
+  });
   reg32_custom("user32.dll", "WINNLSEnableIME",          2, ua_Ret1);
   reg32_custom("imm32.dll",  "ImmGetDefaultIMEWnd",      1, ua_Ret0);
   reg32_custom("wininet.dll","InternetAttemptConnect",   1, ua_Ret0);

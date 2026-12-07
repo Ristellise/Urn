@@ -257,7 +257,10 @@ uint32_t u32_CharPrevW(const uint32_t* a, cpu::Guest32Regs*) {
   return (a[1] > a[0]) ? (a[1] - 2u) : a[0];
 }
 uint32_t u32_SetWindowTextA(const uint32_t* a, cpu::Guest32Regs*) {
-  wm::set_window_text(a[0], a[1] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))) : "");
+  std::string s = a[1] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))) : "";
+  if (!wm::set_window_text(a[0], s) && !s.empty()) {
+    URN_INFO("user32", "DialogControl SetWindowTextA(hwnd=0x%x): %s", a[0], s.c_str());
+  }
   return 1;
 }
 uint32_t u32_LoadStringA(const uint32_t* a, cpu::Guest32Regs*) {
@@ -371,7 +374,6 @@ uint32_t u32_CreateIconIndirect(const uint32_t*, cpu::Guest32Regs*) {
 }
 uint32_t u32_GetCursor(const uint32_t*, cpu::Guest32Regs*)                   { return 0x00010001u; }
 uint32_t u32_RegisterDeviceNotificationW(const uint32_t*, cpu::Guest32Regs*) { return 0x00D00001u; }
-uint32_t u32_DialogBoxCancel(const uint32_t*, cpu::Guest32Regs*)             { return 2; }
 uint32_t u32_GetWindowTextLengthW(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(utf::utf8_to_utf16(wm::get_window_text(a[0])).size());
 }
@@ -558,15 +560,23 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "GetKeyboardType",            1, u32_GetKeyboardType);
   reg32_custom("user32.dll", "LoadStringA",                4, u32_LoadStringA);
   reg32_custom("user32.dll", "SetWindowTextA",             2, u32_SetWindowTextA);
-  reg32_custom("user32.dll", "DialogBoxIndirectParamA",    5, u32_DialogBoxCancel);
+  reg32_custom("user32.dll", "DialogBoxIndirectParamA",    5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return static_cast<uint32_t>(wm::run_modal_dialog(a[2], a[3], static_cast<int32_t>(a[4]), true));
+  });
   reg32_custom("user32.dll", "GetDlgItemTextA",            4, u32_GetDlgItemTextA);
   reg32_custom("user32.dll", "SetDlgItemTextA",            3, u32_SetDlgItemTextA);
 
   reg32_custom("user32.dll", "CreateDialogParamW",         5, u32_ret0);
   reg32_custom("user32.dll", "CreateDialogIndirectParamW", 5, u32_ret0);
-  reg32_custom("user32.dll", "DialogBoxParamW",            5, u32_DialogBoxCancel);
-  reg32_custom("user32.dll", "DialogBoxIndirectParamW",    5, u32_DialogBoxCancel);
-  reg32_custom("user32.dll", "EndDialog",                  2, u32_ret1);
+  reg32_custom("user32.dll", "DialogBoxParamW",            5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return static_cast<uint32_t>(wm::run_modal_dialog(a[2], a[3], static_cast<int32_t>(a[4]), true));
+  });
+  reg32_custom("user32.dll", "DialogBoxIndirectParamW",    5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return static_cast<uint32_t>(wm::run_modal_dialog(a[2], a[3], static_cast<int32_t>(a[4]), true));
+  });
+  reg32_custom("user32.dll", "EndDialog",                  2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return wm::end_modal_dialog(a[0], static_cast<int32_t>(a[1])) ? 1u : 0u;
+  });
   reg32_custom("user32.dll", "IsDialogMessageW",           2, u32_ret0);
   reg32_custom("user32.dll", "GetDialogBaseUnits",         0, u32_GetDialogBaseUnits);
   reg32_custom("user32.dll", "GetDlgCtrlID",               1, u32_GetDlgCtrlID);

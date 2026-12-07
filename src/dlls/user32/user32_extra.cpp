@@ -221,9 +221,15 @@ URN_MS_ABI int64_t u32_SendMessageTimeoutA(HWND hwnd, uint32_t msg, uint64_t wp,
   return 1;
 }
 
-URN_MS_ABI int64_t u32_DialogBoxParamW(HMODULE, LPCWSTR, HWND, void*, int64_t) { return 2; /* IDCANCEL */ }
-URN_MS_ABI BOOL    u32_EndDialog(HWND, int64_t) { return 1; }
-URN_MS_ABI int64_t u32_SendDlgItemMessageW(HWND, int32_t, uint32_t, uint64_t, int64_t) { return 0; }
+URN_MS_ABI int64_t u32_DialogBoxParamW(HMODULE, LPCWSTR, HWND parent, void* dlgproc, int64_t init) {
+  return wm::run_modal_dialog(wm::handle_to_hwnd(parent), reinterpret_cast<uint64_t>(dlgproc), init, false);
+}
+URN_MS_ABI BOOL    u32_EndDialog(HWND hdlg, int64_t res) {
+  return wm::end_modal_dialog(wm::handle_to_hwnd(hdlg), res) ? 1 : 0;
+}
+URN_MS_ABI int64_t u32_SendDlgItemMessageW(HWND hdlg, int32_t id, uint32_t msg, uint64_t wp, int64_t lp) {
+  return wm::dlg_send_item_message(wm::handle_to_hwnd(hdlg), id, msg, wp, lp);
+}
 URN_MS_ABI BOOL    u32_SetDlgItemTextW(HWND hwnd, int32_t id, LPCWSTR text) {
   std::lock_guard<std::mutex> lock(g_u32ex_mtx);
   uint64_t key = (reinterpret_cast<uintptr_t>(hwnd) << 16) ^ static_cast<uint32_t>(id);

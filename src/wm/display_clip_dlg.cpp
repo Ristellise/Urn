@@ -1,7 +1,11 @@
 #include "wm/wm_core.hpp"
+#include "cpu/exec_backend.hpp"
+#include "common/log.hpp"
 
 #include <SDL3/SDL.h>
 
+#include <mutex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -104,6 +108,182 @@ uint32_t get_sys_color(uint32_t idx) {
     0x00F0F0F0,
   };
   return (idx < 31u) ? kSysColors[idx] : 0x00FFFFFFu;
+}
+
+namespace {
+
+struct DlgCtrlState {
+  uint32_t check_state = 0;
+  int32_t  sel_index = 0;
+  int32_t  slider_pos = 0;
+  std::vector<int64_t> item_data;
+};
+
+struct ModalDialogState {
+  bool ended = false;
+  int64_t result = 1; // IDOK
+  uint32_t def_id = 1u; // DM_SETDEFID override (default IDOK)
+  std::unordered_map<int32_t, DlgCtrlState> ctrls;
+};
+
+std::mutex g_dlg_mtx;
+std::unordered_map<uint32_t, ModalDialogState*> g_dlgs;
+
+int64_t invoke_dlgproc(uint64_t dlgproc_va, bool is_32bit, uint32_t hdlg,
+                       uint32_t msg, uint64_t wp, int64_t lp) {
+  if (!dlgproc_va) return 0;
+  if (is_32bit) {
+    uint32_t args[4] = {hdlg, msg, static_cast<uint32_t>(wp), static_cast<uint32_t>(lp)};
+    return static_cast<int32_t>(cpu::backend().call_guest32(static_cast<uint32_t>(dlgproc_va), args, 4));
+  }
+  return static_cast<int64_t>(cpu::backend().call_guest64(
+      dlgproc_va, reinterpret_cast<uint64_t>(hwnd_to_handle(hdlg)), msg, wp, static_cast<uint64_t>(lp)));
+}
+
+} // namespace
+
+int64_t run_modal_dialog(uint32_t parent_hwnd, uint64_t dlgproc_va, int64_t init_param, bool is_32bit) {
+  WindowCreateSpec spec{};
+  spec.is_32bit = is_32bit;
+  spec.class_lower = "#32770";
+  spec.title_utf8 = "Dialog";
+  spec.parent_hwnd = parent_hwnd;
+  spec.width = 320;
+  spec.height = 200;
+  uint32_t hdlg = create_window(spec);
+
+  auto* st = new ModalDialogState{};
+  {
+    std::lock_guard<std::mutex> lk(g_dlg_mtx);
+    g_dlgs[hdlg] = st;
+  }
+
+  URN_INFO("wm", "DialogBoxParam(hdlg=0x%x, dlgproc=0x%llx, init=0x%llx) -> WM_INITDIALOG + IDOK",
+           hdlg, static_cast<unsigned long long>(dlgproc_va), static_cast<unsigned long long>(init_param));
+
+  if (dlgproc_va) {
+    invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0110u /*WM_INITDIALOG*/, 0, init_param);
+    bool ended = false;
+    uint32_t ok_id = 1u;
+    {
+      std::lock_guard<std::mutex> lk(g_dlg_mtx);
+      ended = st->ended;
+      ok_id = st->def_id;
+    }
+    if (!ended) {
+      invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0111u /*WM_COMMAND*/, ok_id, 0);
+      std::lock_guard<std::mutex> lk(g_dlg_mtx);
+      ended = st->ended;
+    }
+    if (!ended && ok_id != 1u) {
+      invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0111u /*WM_COMMAND*/, 1u /*IDOK*/, 0);
+    }
+  }
+
+  int64_t res = 1;
+  {
+    std::lock_guard<std::mutex> lk(g_dlg_mtx);
+    res = st->ended ? st->result : 1;
+    g_dlgs.erase(hdlg);
+  }
+  delete st;
+  destroy_window(hdlg);
+  return res;
+}
+
+bool end_modal_dialog(uint32_t hdlg, int64_t result) {
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  auto it = g_dlgs.find(hdlg);
+  if (it == g_dlgs.end()) return true;
+  it->second->ended = true;
+  it->second->result = result;
+  return true;
+}
+
+void dlg_set_def_id(uint32_t hdlg, uint32_t id) {
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  if (auto it = g_dlgs.find(hdlg); it != g_dlgs.end() && id != 0) {
+    it->second->def_id = id;
+  }
+}
+
+bool dlg_check_button(uint32_t hdlg, int32_t ctrl_id, uint32_t state) {
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  if (auto it = g_dlgs.find(hdlg); it != g_dlgs.end()) {
+    it->second->ctrls[ctrl_id].check_state = state;
+  }
+  return true;
+}
+
+bool dlg_check_radio_button(uint32_t hdlg, int32_t first_id, int32_t last_id, int32_t check_id) {
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  if (auto it = g_dlgs.find(hdlg); it != g_dlgs.end()) {
+    if (first_id <= last_id && (last_id - first_id) <= 256) {
+      for (int32_t id = first_id; id <= last_id; ++id) {
+        it->second->ctrls[id].check_state = (id == check_id) ? 1u : 0u;
+      }
+    } else {
+      it->second->ctrls[check_id].check_state = 1u;
+    }
+  }
+  return true;
+}
+
+uint32_t dlg_is_button_checked(uint32_t hdlg, int32_t ctrl_id) {
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  if (auto it = g_dlgs.find(hdlg); it != g_dlgs.end()) {
+    if (auto cit = it->second->ctrls.find(ctrl_id); cit != it->second->ctrls.end()) {
+      return cit->second.check_state;
+    }
+  }
+  return 0u;
+}
+
+int64_t dlg_send_item_message(uint32_t hdlg, int32_t ctrl_id, uint32_t msg, uint64_t wp, int64_t lp) {
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  auto it = g_dlgs.find(hdlg);
+  if (it == g_dlgs.end()) return 0;
+  auto& c = it->second->ctrls[ctrl_id];
+  switch (msg) {
+    case 0x00F0u /*BM_GETCHECK*/: return c.check_state;
+    case 0x00F1u /*BM_SETCHECK*/: c.check_state = static_cast<uint32_t>(wp); return 0;
+    case 0x0143u /*CB_ADDSTRING*/:
+    case 0x0180u /*LB_ADDSTRING*/:
+      c.item_data.push_back(0);
+      return static_cast<int64_t>(c.item_data.size() - 1);
+    case 0x014Au /*CB_INSERTSTRING*/: {
+      int32_t idx = static_cast<int32_t>(wp);
+      if (idx < 0 || static_cast<size_t>(idx) >= c.item_data.size()) {
+        c.item_data.push_back(0);
+        return static_cast<int64_t>(c.item_data.size() - 1);
+      }
+      c.item_data.insert(c.item_data.begin() + idx, 0);
+      return idx;
+    }
+    case 0x014Bu /*CB_RESETCONTENT*/:
+    case 0x0184u /*LB_RESETCONTENT*/:
+      c.item_data.clear(); c.sel_index = 0; return 0;
+    case 0x0146u /*CB_GETCOUNT*/:
+    case 0x018Bu /*LB_GETCOUNT*/:
+      return static_cast<int64_t>(c.item_data.size());
+    case 0x0147u /*CB_GETCURSEL*/:
+    case 0x0188u /*LB_GETCURSEL*/:
+      return c.sel_index;
+    case 0x014Eu /*CB_SETCURSEL*/:
+    case 0x0186u /*LB_SETCURSEL*/:
+      c.sel_index = static_cast<int32_t>(wp);
+      return c.sel_index;
+    case 0x0150u /*CB_GETITEMDATA*/:
+    case 0x0199u /*LB_GETITEMDATA*/:
+      return (wp < c.item_data.size()) ? c.item_data[wp] : 0;
+    case 0x0151u /*CB_SETITEMDATA*/:
+    case 0x019Au /*LB_SETITEMDATA*/:
+      if (wp < c.item_data.size()) c.item_data[wp] = lp;
+      return 0;
+    case 0x0400u /*TBM_GETPOS*/: return c.slider_pos;
+    case 0x0405u /*TBM_SETPOS*/: c.slider_pos = static_cast<int32_t>(lp); return 0;
+    default: return 0;
+  }
 }
 
 } // namespace urn::wm

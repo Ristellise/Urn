@@ -276,6 +276,16 @@ std::string VirtualFilesystem::to_win_path(const fs::path& host_path) const {
     return out;
   }
 
+  auto rel_overlay = fs::relative(abs, save_root / "_game_overlay", ec);
+  if (!ec && !rel_overlay.empty() && !rel_overlay.native().starts_with("..")) {
+    if (rel_overlay == ".") return "C:\\Game";
+    std::string out = "C:\\Game\\" + rel_overlay.string();
+    for (char& c : out) {
+      if (c == '/') c = '\\';
+    }
+    return out;
+  }
+
   auto rel_save = fs::relative(abs, save_root, ec);
   if (!ec && !rel_save.empty() && !rel_save.native().starts_with("..")) {
     std::string out = "C:\\Users\\urn\\" + rel_save.string();

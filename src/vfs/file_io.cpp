@@ -70,6 +70,12 @@ std::unordered_map<HANDLE, FileHandleObj*> g_files;
 std::unordered_map<HANDLE, FindHandleObj*> g_finds;
 
 bool wildcard_match(std::string_view pat, std::string_view str) {
+  // Windows DOS/FindFirstFile semantics: "*.*" matches all files & directories (even without a dot),
+  // and trailing ".*" matches names with no extension as well.
+  if (pat == "*" || pat == "*.*") return true;
+  if (pat.ends_with(".*") && str.find('.') == std::string_view::npos) {
+    pat.remove_suffix(2);
+  }
   size_t p = 0, s = 0, star = std::string_view::npos, match = 0;
   while (s < str.size()) {
     if (p < pat.size() && (pat[p] == '?' || pat[p] == str[s])) {

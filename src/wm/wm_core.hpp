@@ -155,4 +155,13 @@ int32_t        get_system_metric(int32_t idx);
 bool           query_enum_display_mode(uint32_t mode_num, uint32_t* out_w, uint32_t* out_h, uint32_t* out_hz);
 uint32_t       get_sys_color(uint32_t idx);
 
+// Modal Dialog & Dialog Control Host Core (`display_clip_dlg.cpp`)
+int64_t        run_modal_dialog(uint32_t parent_hwnd, uint64_t dlgproc_va, int64_t init_param, bool is_32bit);
+bool           end_modal_dialog(uint32_t hdlg, int64_t result);
+void           dlg_set_def_id(uint32_t hdlg, uint32_t id);
+bool           dlg_check_button(uint32_t hdlg, int32_t ctrl_id, uint32_t state);
+bool           dlg_check_radio_button(uint32_t hdlg, int32_t first_id, int32_t last_id, int32_t check_id);
+uint32_t       dlg_is_button_checked(uint32_t hdlg, int32_t ctrl_id);
+int64_t        dlg_send_item_message(uint32_t hdlg, int32_t ctrl_id, uint32_t msg, uint64_t wp, int64_t lp);
+
 } // namespace urn::wm

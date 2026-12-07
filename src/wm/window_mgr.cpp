@@ -213,16 +213,41 @@ int64_t invoke_wndproc(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
 
 namespace {
 
-bool is_primary_candidate_class(std::string_view cls, int32_t w, int32_t h) {
-  if (cls == "tvpmainwindow" || cls == "ttvpwindowform" || cls.find("unity") != std::string_view::npos) {
-    return true;
+bool is_top_level_presentable(const WindowObj* obj) {
+  return obj && ((obj->style & 0x40000000u /*WS_CHILD*/) == 0) &&
+         obj->class_lower != "#32770";
+}
+
+void attach_primary_sdl_window_locked(WindowObj* obj) {
+  if (!obj) return;
+  if (g_primary_win && g_primary_win != obj && g_primary_win->sdl_win) {
+    obj->sdl_win = g_primary_win->sdl_win;
+    g_primary_win->sdl_win = nullptr;
+  } else if (!obj->sdl_win) {
+    int init_w = (obj->width >= 160 && obj->height >= 120) ? obj->width : 1280;
+    int init_h = (obj->width >= 160 && obj->height >= 120) ? obj->height : 720;
+    SDL_WindowFlags wf = SDL_WINDOW_VULKAN;
+#ifdef __ANDROID__
+    wf |= SDL_WINDOW_FULLSCREEN;
+#else
+    if (!obj->visible) wf |= SDL_WINDOW_HIDDEN;
+    if (obj->style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
+#endif
+    obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
+    if (obj->sdl_win) {
+#ifndef __ANDROID__
+      if (!obj->is_32bit) SDL_StartTextInput(obj->sdl_win);
+#endif
+      win32::apply_main_exe_window_icon(obj->sdl_win);
+    }
   }
-  if (w < 160 || h < 120) return false;
-  return cls.find("application") == std::string_view::npos &&
-         cls.find("queuewindow") == std::string_view::npos &&
-         cls.find("timerwindow") == std::string_view::npos &&
-         cls.find("utilwindow")  == std::string_view::npos &&
-         cls != "ttvpmainform";
+  if (obj->sdl_win) {
+    SDL_SetWindowTitle(obj->sdl_win, obj->title.c_str());
+    if (obj->width >= 160 && obj->height >= 120) {
+      apply_window_geometry_locked(obj, obj->width, obj->height, true);
+    }
+  }
+  g_primary_win = obj;
 }
 
 bool is_effectively_visible_locked(const WindowObj* obj) {
@@ -274,30 +299,11 @@ uint32_t create_window(const WindowCreateSpec& spec) {
     }
     g_windows[obj->hwnd] = obj;
 
-    bool eligible_primary = !g_primary_win && ((spec.style & 0x40000000u) == 0) &&
-                            is_primary_candidate_class(obj->class_lower, w, h);
+    bool eligible_primary = !g_primary_win && obj->visible &&
+                            is_top_level_presentable(obj) && w >= 160 && h >= 120;
 
     if (eligible_primary) {
-      int init_w = (w >= 160 && h >= 120) ? w : 1280;
-      int init_h = (w >= 160 && h >= 120) ? h : 720;
-      SDL_WindowFlags wf = SDL_WINDOW_VULKAN;
-#ifdef __ANDROID__
-      wf |= SDL_WINDOW_FULLSCREEN;
-#else
-      if (!obj->visible) wf |= SDL_WINDOW_HIDDEN;
-      if (spec.style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
-#endif
-      obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
-      if (obj->sdl_win) {
-#ifndef __ANDROID__
-        if (!spec.is_32bit) SDL_StartTextInput(obj->sdl_win);
-#endif
-        win32::apply_main_exe_window_icon(obj->sdl_win);
-        if (w >= 160 && h >= 120) {
-          apply_window_geometry_locked(obj, w, h, true);
-        }
-      }
-      g_primary_win = obj;
+      attach_primary_sdl_window_locked(obj);
       URN_INFO("user32", "CreateWindowEx class='%s' title='%s' %dx%d style=0x%08x hwnd=0x%x (primary SDL=%p)",
                obj->class_lower.c_str(), obj->title.c_str(), obj->width, obj->height,
                obj->style, obj->hwnd, static_cast<void*>(obj->sdl_win));
@@ -371,25 +377,10 @@ bool show_window(uint32_t hwnd, int32_t cmd) {
       return true;
     }
 
-    if (obj != g_primary_win && ((obj->style & 0x40000000u) == 0) &&
+    if (obj != g_primary_win && is_top_level_presentable(obj) &&
         (!g_primary_win || !g_primary_win->visible) &&
-        is_primary_candidate_class(obj->class_lower, obj->width, obj->height)) {
-      if (g_primary_win && g_primary_win->sdl_win) {
-        obj->sdl_win = g_primary_win->sdl_win;
-        g_primary_win->sdl_win = nullptr;
-      } else if (!obj->sdl_win) {
-        int iw = (obj->width >= 160 && obj->height >= 120) ? obj->width : 1280;
-        int ih = (obj->width >= 160 && obj->height >= 120) ? obj->height : 720;
-        obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), iw, ih, SDL_WINDOW_VULKAN);
-        if (obj->sdl_win) win32::apply_main_exe_window_icon(obj->sdl_win);
-      }
-      if (obj->sdl_win) {
-        SDL_SetWindowTitle(obj->sdl_win, obj->title.c_str());
-        if (obj->width >= 160 && obj->height >= 120) {
-          apply_window_geometry_locked(obj, obj->width, obj->height, true);
-        }
-      }
-      g_primary_win = obj;
+        obj->width >= 160 && obj->height >= 120) {
+      attach_primary_sdl_window_locked(obj);
       is_prim = true;
     }
 
@@ -547,6 +538,11 @@ bool set_window_pos(uint32_t hwnd, int32_t x, int32_t y, int32_t cx, int32_t cy,
       obj->visible = true;
       obj->z_order = ++g_z_counter;
       obj->needs_paint = true;
+      if (obj != g_primary_win && is_top_level_presentable(obj) &&
+          (!g_primary_win || !g_primary_win->visible) &&
+          (obj->width >= 160 || cx >= 160) && (obj->height >= 120 || cy >= 120)) {
+        attach_primary_sdl_window_locked(obj);
+      }
       if (obj->sdl_win) SDL_ShowWindow(obj->sdl_win);
       notify = true;
       dirty_scene = true;
@@ -746,8 +742,12 @@ SDL_Window* primary_sdl_window() {
 }
 SDL_Window* sdl_window_for_hwnd(uint32_t hwnd) {
   std::lock_guard<std::mutex> lk(g_wm_mtx);
-  if (auto it = g_windows.find(hwnd); it != g_windows.end() && it->second->sdl_win) {
-    return it->second->sdl_win;
+  if (auto it = g_windows.find(hwnd); it != g_windows.end()) {
+    if (it->second->sdl_win) return it->second->sdl_win;
+    if (!g_primary_win && is_top_level_presentable(it->second)) {
+      attach_primary_sdl_window_locked(it->second);
+      return it->second->sdl_win;
+    }
   }
   return g_primary_win ? g_primary_win->sdl_win : nullptr;
 }
@@ -826,6 +826,9 @@ int64_t def_window_proc(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t /*lp*/
       if (sc == 0xF060u /*SC_CLOSE*/)    { invoke_wndproc(hwnd, 0x0010u, 0, 0); return 0; }
       return 0;
     }
+    case 0x0401u /*DM_SETDEFID*/:
+      dlg_set_def_id(hwnd, static_cast<uint32_t>(wp & 0xFFFFu));
+      return 1;
     default:
       return 0;
   }
