@@ -498,7 +498,9 @@ thread_local DWORD t_thread_error_mode = 0;
 URN_MS_ABI void* k32_SetUnhandledExceptionFilter(void* fn) {
   return g_unhandled_exc_filter.exchange(fn);
 }
-URN_MS_ABI LONG  k32_UnhandledExceptionFilter(void* /*info*/) { return 0; }
+URN_MS_ABI LONG  k32_UnhandledExceptionFilter(void* /*info*/) {
+  return 1; // EXCEPTION_EXECUTE_HANDLER (never 0, which SEH handlers confuse with ExceptionContinueExecution)
+}
 
 URN_MS_ABI void k32_ExitProcess(DWORD code) {
   URN_INFO("proc", "ExitProcess(%u)", code);

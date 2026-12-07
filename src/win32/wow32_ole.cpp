@@ -580,6 +580,42 @@ uint32_t w32_VariantChangeTypeEx(const uint32_t* a, cpu::Guest32Regs* r) {
   return w32_VariantChangeType(va, r);
 }
 
+uint32_t w32_SysReAllocStringLen(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[0]) return 0;
+  uint32_t old = *static_cast<uint32_t*>(p32(a[0]));
+  uint32_t na[2] = {a[1], a[2]};
+  uint32_t nb = w32_SysAllocStringLen(na, r);
+  if (old) { uint32_t fa[1] = {old}; w32_SysFreeString(fa, r); }
+  *static_cast<uint32_t*>(p32(a[0])) = nb;
+  return nb ? 1u : 0u;
+}
+
+uint32_t w32_SafeArrayGetLBound(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[2]) return 0x80070057u;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  uint32_t dim = (a[1] > 0 && a[1] <= sa->cDims) ? (a[1] - 1) : 0;
+  *static_cast<int32_t*>(p32(a[2])) = sa->rgsabound[dim].lLbound;
+  return 0;
+}
+uint32_t w32_SafeArrayGetUBound(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[2]) return 0x80070057u;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  uint32_t dim = (a[1] > 0 && a[1] <= sa->cDims) ? (a[1] - 1) : 0;
+  *static_cast<int32_t*>(p32(a[2])) = sa->rgsabound[dim].lLbound + static_cast<int32_t>(sa->rgsabound[dim].cElements) - 1;
+  return 0;
+}
+uint32_t w32_SafeArrayPtrOfIndex(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || !a[2]) return 0x80070057u;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  int32_t idx = *static_cast<const int32_t*>(p32(a[1])) - sa->rgsabound[0].lLbound;
+  *static_cast<uint32_t*>(p32(a[2])) = sa->pvData32 + static_cast<uint32_t>(std::max(0, idx)) * sa->cbElements;
+  return 0;
+}
+uint32_t w32_GetErrorInfo(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 1; // S_FALSE
+}
+
 uint32_t w32_OleLoadPicture(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
   return 0x80004001u;
@@ -610,6 +646,7 @@ void register_wow32_ole() {
   };
   reg_oa32("SysAllocString",        "ord_2",   1, w32_SysAllocString);
   reg_oa32("SysAllocStringLen",     "ord_4",   2, w32_SysAllocStringLen);
+  reg_oa32("SysReAllocStringLen",   "ord_5",   3, w32_SysReAllocStringLen);
   reg_oa32("SysFreeString",         "ord_6",   1, w32_SysFreeString);
   reg_oa32("SysStringLen",          "ord_7",   1, w32_SysStringLen);
   reg_oa32("VariantInit",           "ord_8",   1, w32_VariantInit);
@@ -620,8 +657,12 @@ void register_wow32_ole() {
   reg_oa32("VariantChangeTypeEx",   "ord_147", 5, w32_VariantChangeTypeEx);
   reg_oa32("SafeArrayCreate",       "ord_15",  3, w32_SafeArrayCreate);
   reg_oa32("SafeArrayDestroy",      "ord_16",  1, w32_SafeArrayDestroy);
+  reg_oa32("SafeArrayGetUBound",    "ord_19",  3, w32_SafeArrayGetUBound);
+  reg_oa32("SafeArrayGetLBound",    "ord_20",  3, w32_SafeArrayGetLBound);
   reg_oa32("SafeArrayAccessData",   "ord_23",  2, w32_SafeArrayAccessData);
   reg_oa32("SafeArrayUnaccessData", "ord_24",  1, w32_SafeArrayUnaccessData);
+  reg_oa32("SafeArrayPtrOfIndex",   "ord_148", 3, w32_SafeArrayPtrOfIndex);
+  reg_oa32("GetErrorInfo",          "ord_200", 2, w32_GetErrorInfo);
   reg_oa32("SysStringByteLen",      "ord_149", 1, w32_SysStringByteLen);
   reg_oa32("LoadTypeLib",           "ord_161", 2, w32_out0_notimpl);
   reg_oa32("LoadRegTypeLib",        "ord_162", 5, w32_ole_notimpl);

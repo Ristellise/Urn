@@ -583,6 +583,40 @@ uint32_t gdi32_EnumFontsW(const uint32_t* a, cpu::Guest32Regs*) {
 
 } // namespace
 
+uint32_t gdi32_create_font_indirect_w_impl(const LOGFONTW32* lf) {
+  if (!lf) return 0;
+  void* tmp = low32_malloc(sizeof(LOGFONTW32));
+  if (!tmp) return 0;
+  std::memcpy(tmp, lf, sizeof(LOGFONTW32));
+  uint32_t a[1] = {to32(tmp)};
+  uint32_t h = gdi32_CreateFontIndirectW(a, nullptr);
+  low32_free(tmp);
+  return h;
+}
+uint32_t gdi32_get_text_metrics_w_impl(uint32_t hdc, TEXTMETRICW32* tm) {
+  if (!tm) return 0;
+  void* tmp = low32_calloc(1, sizeof(TEXTMETRICW32));
+  if (!tmp) return 0;
+  uint32_t a[2] = {hdc, to32(tmp)};
+  uint32_t r = gdi32_GetTextMetricsW(a, nullptr);
+  if (r) std::memcpy(tm, tmp, sizeof(TEXTMETRICW32));
+  low32_free(tmp);
+  return r;
+}
+uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t count, int32_t* out_wh) {
+  if (!out_wh) return 0;
+  size_t n = (count > 0 && s) ? static_cast<size_t>(count) : 0;
+  void* tmp_s = n ? low32_malloc((n + 1) * 2) : nullptr;
+  void* tmp_o = low32_calloc(2, 4);
+  if (tmp_s) { std::memcpy(tmp_s, s, n * 2); static_cast<char16_t*>(tmp_s)[n] = 0; }
+  uint32_t a[4] = {hdc, to32(tmp_s), static_cast<uint32_t>(count), to32(tmp_o)};
+  uint32_t r = gdi32_GetTextExtentPoint32W(a, nullptr);
+  if (tmp_o) std::memcpy(out_wh, tmp_o, 8);
+  low32_free(tmp_s);
+  low32_free(tmp_o);
+  return r;
+}
+
 void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "CreateFontIndirectW",     1, gdi32_CreateFontIndirectW);
   reg32_custom("gdi32.dll", "GetTextMetricsW",         2, gdi32_GetTextMetricsW);

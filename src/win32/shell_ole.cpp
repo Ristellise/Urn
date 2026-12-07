@@ -152,13 +152,30 @@ URN_MS_ABI LONG shell_SHGetFolderPathW(HANDLE /*hwnd*/, int32_t csidl, HANDLE /*
   if (!pszPath) return static_cast<LONG>(0x80070057u);
   std::string win_path = "C:\\Users\\urn\\AppData\\Local";
   int32_t id = csidl & 0xFF;
-  if (id == 0x05) win_path = "C:\\Users\\urn\\Documents";       // CSIDL_PERSONAL
-  else if (id == 0x14) win_path = "C:\\Windows\\Fonts";         // CSIDL_FONTS
+  if (id == 0x00 || id == 0x10) win_path = "C:\\Users\\urn\\Desktop";
+  else if (id == 0x05) win_path = "C:\\Users\\urn\\Documents";        // CSIDL_PERSONAL
+  else if (id == 0x14) win_path = "C:\\Windows\\Fonts";               // CSIDL_FONTS
   else if (id == 0x1A) win_path = "C:\\Users\\urn\\AppData\\Roaming"; // CSIDL_APPDATA
   else if (id == 0x1C) win_path = "C:\\Users\\urn\\AppData\\Local";   // CSIDL_LOCAL_APPDATA
+  else if (id == 0x23) win_path = "C:\\ProgramData";                  // CSIDL_COMMON_APPDATA
+  else if (id == 0x24) win_path = "C:\\Windows";                      // CSIDL_WINDOWS
+  else if (id == 0x25 || id == 0x29) win_path = "C:\\Windows\\System32"; // CSIDL_SYSTEM / X86
+  else if (id == 0x26 || id == 0x2A) win_path = "C:\\Program Files";  // CSIDL_PROGRAM_FILES
+  else if (id == 0x2B || id == 0x2C) win_path = "C:\\Program Files\\Common Files";
+  else if (id == 0x2E) win_path = "C:\\Users\\Public\\Documents";
   std::u16string w = utf::utf8_to_utf16(win_path);
   std::memcpy(pszPath, w.data(), w.size() * sizeof(char16_t));
   pszPath[w.size()] = 0;
+  return 0;
+}
+
+URN_MS_ABI LONG shell_SHGetFolderPathA(HANDLE hwnd, int32_t csidl, HANDLE tok, DWORD flags, LPSTR pszPath) {
+  if (!pszPath) return static_cast<LONG>(0x80070057u);
+  char16_t wbuf[260]{};
+  LONG hr = shell_SHGetFolderPathW(hwnd, csidl, tok, flags, wbuf);
+  if (hr != 0) return hr;
+  std::string u8 = utf::utf16_to_utf8(std::u16string_view(wbuf, w16len(wbuf)));
+  std::snprintf(pszPath, 260, "%s", u8.c_str());
   return 0;
 }
 
@@ -299,6 +316,7 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   &shell_CommandLineToArgvW);
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", &shell_SHGetKnownFolderPath);
   rt.register_api("shell32.dll", "SHGetFolderPathW",     &shell_SHGetFolderPathW);
+  rt.register_api("shell32.dll", "SHGetFolderPathA",     &shell_SHGetFolderPathA);
   rt.register_api("shell32.dll", "SHGetSpecialFolderLocation", &shell_SHGetSpecialFolderLocation);
   rt.register_api("shell32.dll", "SHGetPathFromIDListA", &shell_SHGetPathFromIDListA);
   rt.register_api("shell32.dll", "SHGetPathFromIDListW", &shell_SHGetPathFromIDListW);

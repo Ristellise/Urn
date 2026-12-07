@@ -15,7 +15,7 @@
 
 namespace urn::win32::gdi32_impl {
 
-enum class GdiObjKind : uint8_t { Bitmap, Font, Brush, Region };
+enum class GdiObjKind : uint8_t { Bitmap, Font, Brush, Pen, Palette, Region };
 
 struct GdiBitmap {
   int32_t width = 0;
@@ -46,9 +46,15 @@ struct GdiDC {
   uint32_t selected_bmp = 0;
   uint32_t selected_font = 0;
   uint32_t selected_brush = 0;
+  uint32_t selected_pen = 0;
   uint32_t text_color = 0x00FFFFFFu;
   uint32_t bk_color = 0x00000000u;
   int32_t  bk_mode = 1;
+  int32_t  rop2 = 13;
+  int32_t  stretch_mode = 1;
+  int32_t  cur_x = 0, cur_y = 0;
+  int32_t  org_x = 0, org_y = 0;
+  int32_t  vp_x = 0, vp_y = 0;
 };
 
 struct LOGFONTW32 {
@@ -83,5 +89,9 @@ GdiObj*     find_gdi_obj_locked(uint32_t handle);
 GdiDC*      find_gdi_dc_locked(uint32_t hdc);
 
 void register_wow32_gdi32_font();
+void register_wow32_gdi32_draw();
+uint32_t gdi32_create_font_indirect_w_impl(const LOGFONTW32* lf);
+uint32_t gdi32_get_text_metrics_w_impl(uint32_t hdc, TEXTMETRICW32* tm);
+uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t count, int32_t* out_wh);
 
 } // namespace urn::win32::gdi32_impl

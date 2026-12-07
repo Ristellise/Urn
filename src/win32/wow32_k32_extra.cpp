@@ -856,6 +856,105 @@ uint32_t w32_NtContinue(const uint32_t* a, cpu::Guest32Regs* regs) {
   }
   return regs->eax;
 }
+uint32_t w32_RtlInitUnicodeString(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* us = static_cast<UNICODE_STRING32*>(p32(a[0]));
+  if (a[1]) {
+    uint16_t b = static_cast<uint16_t>(w16len(static_cast<LPCWSTR>(p32(a[1]))) * 2);
+    us->Length = b; us->MaximumLength = b + 2; us->Buffer = a[1];
+  } else {
+    us->Length = us->MaximumLength = 0; us->Buffer = 0;
+  }
+  return 0;
+}
+uint32_t w32_RtlInitString(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* us = static_cast<UNICODE_STRING32*>(p32(a[0]));
+  if (a[1]) {
+    uint16_t b = static_cast<uint16_t>(std::strlen(static_cast<const char*>(p32(a[1]))));
+    us->Length = b; us->MaximumLength = b + 1; us->Buffer = a[1];
+  } else {
+    us->Length = us->MaximumLength = 0; us->Buffer = 0;
+  }
+  return 0;
+}
+uint32_t w32_ZwProtectVirtualMemory(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1] || !a[2]) return 0xC000000Du;
+  uint32_t addr = *static_cast<uint32_t*>(p32(a[1]));
+  uint32_t sz   = *static_cast<uint32_t*>(p32(a[2]));
+  const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  uintptr_t lo = static_cast<uintptr_t>(addr) & ~(ps - 1);
+  size_t ln = ((static_cast<uintptr_t>(addr) + sz - lo) + ps - 1) & ~(ps - 1);
+  int prot = PROT_READ | ((a[3] & 0xCCu) ? PROT_WRITE : 0) | ((a[3] & 0xF0u) ? PROT_EXEC : 0);
+  mprotect(reinterpret_cast<void*>(lo), ln, prot);
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0x40u;
+  return 0;
+}
+uint32_t w32_RtlFreeUnicodeString(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* us = static_cast<UNICODE_STRING32*>(p32(a[0]));
+  if (us->Buffer && low32_msize(p32(us->Buffer)) > 0) low32_free(p32(us->Buffer));
+  us->Length = us->MaximumLength = 0; us->Buffer = 0;
+  return 0;
+}
+uint32_t w32_RtlDosPathNameToNtPathName_U(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  const auto* src = static_cast<LPCWSTR>(p32(a[0]));
+  std::u16string s(src, w16len(src));
+  for (auto& c : s) { if (c == u'/') c = u'\\'; }
+  std::u16string nt = s.starts_with(u"\\??\\") ? s : (u"\\??\\" + s);
+  auto* buf = static_cast<char16_t*>(low32_malloc((nt.size() + 1) * 2));
+  if (!buf) return 0;
+  std::memcpy(buf, nt.data(), (nt.size() + 1) * 2);
+  auto* us = static_cast<UNICODE_STRING32*>(p32(a[1]));
+  us->Length        = static_cast<uint16_t>(nt.size() * 2);
+  us->MaximumLength = static_cast<uint16_t>((nt.size() + 1) * 2);
+  us->Buffer        = to32(buf);
+  if (a[2]) {
+    auto slash = nt.find_last_of(u'\\');
+    *static_cast<uint32_t*>(p32(a[2])) = (slash != std::u16string::npos && slash + 1 < nt.size())
+        ? (us->Buffer + static_cast<uint32_t>((slash + 1) * 2)) : 0u;
+  }
+  if (a[3]) std::memset(p32(a[3]), 0, 12);
+  return 1;
+}
+uint32_t w32_RtlFormatCurrentUserKeyPath(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0xC000000Du;
+  const char16_t kPath[] = u"\\Registry\\User\\S-1-5-21-0-0-0-1000";
+  size_t len = w16len(kPath);
+  auto* buf = static_cast<char16_t*>(low32_malloc((len + 1) * 2));
+  if (!buf) return 0xC0000017u;
+  std::memcpy(buf, kPath, (len + 1) * 2);
+  auto* us = static_cast<UNICODE_STRING32*>(p32(a[0]));
+  us->Length = static_cast<uint16_t>(len * 2);
+  us->MaximumLength = static_cast<uint16_t>((len + 1) * 2);
+  us->Buffer = to32(buf);
+  return 0;
+}
+uint32_t w32_LdrGetProcedureAddress(const uint32_t* a, cpu::Guest32Regs*) {
+  // NTSTATUS LdrGetProcedureAddress(HMODULE mod, ANSI_STRING* name, ULONG ord, void** out)
+  if (!a[3]) return 0xC000000Du;
+  *static_cast<uint32_t*>(p32(a[3])) = 0;
+  auto* mod = Runtime::instance().find_module_by_handle(p32(a[0]));
+  if (!mod) return 0xC0000135u;
+  bool by_ord = (a[1] == 0);
+  std::string sym;
+  if (!by_ord) {
+    auto* as = static_cast<const UNICODE_STRING32*>(p32(a[1]));
+    if (as->Buffer && as->Length > 0) sym.assign(static_cast<const char*>(p32(as->Buffer)), as->Length);
+  }
+  void* res = mod->is_synthetic
+      ? resolve_wow32_import(mod->name_lower, sym, static_cast<uint16_t>(a[2]), by_ord, false)
+      : Runtime::instance().get_proc_address(mod, sym, static_cast<uint16_t>(a[2]), by_ord, false);
+  if (!res) {
+    URN_INFO("proc32", "LdrGetProcedureAddress(%s, '%s') -> NOT_FOUND",
+             mod->name.c_str(), by_ord ? ("ord_" + std::to_string(a[2])).c_str() : sym.c_str());
+    return 0xC0000139u; // STATUS_ENTRYPOINT_NOT_FOUND
+  }
+  *static_cast<uint32_t*>(p32(a[3])) = to32(res);
+  return 0;
+}
+uint32_t w32_NtNotFound(const uint32_t*, cpu::Guest32Regs*) { return 0xC0000034u; }
 uint32_t w32_NtNoop0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
 } // namespace
@@ -955,9 +1054,13 @@ void register_wow32_k32_sweep() {
   reg32_custom("ntdll.dll",    "NtOpenFile",                    6, w32_NtOpenFile);
   reg32_custom("ntdll.dll",    "ZwOpenFile",                    6, w32_NtOpenFile);
   reg32_custom("ntdll.dll",    "NtReadFile",                    9, w32_NtReadFile);
+  reg32_custom("ntdll.dll",    "ZwReadFile",                    9, w32_NtReadFile);
   reg32_custom("ntdll.dll",    "NtClose",                       1, w32_NtClose);
+  reg32_custom("ntdll.dll",    "ZwClose",                       1, w32_NtClose);
   reg32_custom("ntdll.dll",    "NtQueryInformationFile",        5, w32_NtQueryInformationFile);
+  reg32_custom("ntdll.dll",    "ZwQueryInformationFile",        5, w32_NtQueryInformationFile);
   reg32_custom("ntdll.dll",    "NtSetInformationFile",          5, w32_NtSetInformationFile);
+  reg32_custom("ntdll.dll",    "ZwSetInformationFile",          5, w32_NtSetInformationFile);
   reg32_custom("ntdll.dll",    "NtQuerySystemInformation",      4, w32_NtQuerySystemInformation);
   reg32_custom("ntdll.dll",    "ZwQuerySystemInformation",      4, w32_NtQuerySystemInformation);
   reg32_custom("ntdll.dll",    "NtAllocateVirtualMemory",       6, w32_NtAllocateVirtualMemory);
@@ -967,8 +1070,22 @@ void register_wow32_k32_sweep() {
   reg32_custom("ntdll.dll",    "NtMapViewOfSection",           10, w32_NtMapViewOfSection);
   reg32_custom("ntdll.dll",    "ZwMapViewOfSection",           10, w32_NtMapViewOfSection);
   reg32_custom("ntdll.dll",    "NtUnmapViewOfSection",          2, w32_NtUnmapViewOfSection);
+  reg32_custom("ntdll.dll",    "ZwUnmapViewOfSection",          2, w32_NtUnmapViewOfSection);
+  reg32_custom("ntdll.dll",    "NtOpenSection",                 3, w32_NtNotFound);
+  reg32_custom("ntdll.dll",    "ZwOpenSection",                 3, w32_NtNotFound);
+  reg32_custom("ntdll.dll",    "NtCreateSection",               7, w32_NtNotFound);
+  reg32_custom("ntdll.dll",    "ZwCreateSection",               7, w32_NtNotFound);
   reg32_custom("ntdll.dll",    "NtContinue",                    2, w32_NtContinue);
   reg32_custom("ntdll.dll",    "NtRaiseException",              3, w32_NtNoop0);
+  reg32_custom("ntdll.dll",    "RtlInitUnicodeString",          2, w32_RtlInitUnicodeString);
+  reg32_custom("ntdll.dll",    "RtlInitString",                 2, w32_RtlInitString);
+  reg32_custom("ntdll.dll",    "RtlFreeUnicodeString",          1, w32_RtlFreeUnicodeString);
+  reg32_custom("ntdll.dll",    "RtlDosPathNameToNtPathName_U",  4, w32_RtlDosPathNameToNtPathName_U);
+  reg32_custom("ntdll.dll",    "RtlFormatCurrentUserKeyPath",   1, w32_RtlFormatCurrentUserKeyPath);
+  reg32_custom("ntdll.dll",    "LdrGetProcedureAddress",        4, w32_LdrGetProcedureAddress);
+  reg32_custom("ntdll.dll",    "ZwProtectVirtualMemory",        5, w32_ZwProtectVirtualMemory);
+  reg32_custom("ntdll.dll",    "NtProtectVirtualMemory",        5, w32_ZwProtectVirtualMemory);
+  reg32_custom("kernel32.dll", "DebugBreak",                    0, w32_NtNoop0);
 }
 
 } // namespace urn::win32

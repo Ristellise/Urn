@@ -286,6 +286,75 @@ uint32_t fs_GetWindowsDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
   std::memcpy(p32(a[0]), kWin, sizeof(kWin));
   return sizeof(kWin) - 1;
 }
+uint32_t fs_GetFullPathNameA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::string s(static_cast<const char*>(p32(a[0])));
+  if (s.size() < 2 || s[1] != ':') {
+    std::string cwd = Runtime::instance().vfs.current_win_dir();
+    if (!cwd.empty() && cwd.back() != '\\') cwd.push_back('\\');
+    s = cwd + s;
+  }
+  for (char& c : s) { if (c == '/') c = '\\'; }
+  if (!a[2] || a[1] <= s.size()) return static_cast<uint32_t>(s.size() + 1);
+  auto* dst = static_cast<char*>(p32(a[2]));
+  std::memcpy(dst, s.data(), s.size() + 1);
+  if (a[3]) {
+    auto slash = s.find_last_of('\\');
+    *static_cast<uint32_t*>(p32(a[3])) = a[2] + static_cast<uint32_t>(slash == std::string::npos ? 0 : slash + 1);
+  }
+  return static_cast<uint32_t>(s.size());
+}
+uint32_t fs_GetFileAttributesExA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[2]) return 0;
+  std::u16string wp = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR, DWORD, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetFileAttributesExW"));
+  return fn ? static_cast<uint32_t>(fn(wp.c_str(), a[1], p32(a[2]))) : 0u;
+}
+uint32_t fs_SetCurrentDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::u16string wp = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  using Fn = BOOL (URN_MS_ABI *)(LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetCurrentDirectoryW"));
+  return fn ? static_cast<uint32_t>(fn(wp.c_str())) : 1u;
+}
+uint32_t fs_GetTempFileNameA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[3]) return 0;
+  static std::atomic<uint32_t> s_seq{1};
+  uint32_t id = a[2] ? a[2] : s_seq.fetch_add(1);
+  std::string dir = a[0] ? std::string(static_cast<const char*>(p32(a[0]))) : "C:\\Temp\\";
+  if (!dir.empty() && dir.back() != '\\') dir.push_back('\\');
+  std::string pfx = a[1] ? std::string(static_cast<const char*>(p32(a[1]))).substr(0, 3) : "tmp";
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%s%04X.TMP", pfx.c_str(), id & 0xFFFFu);
+  std::string full = dir + buf;
+  std::strncpy(static_cast<char*>(p32(a[3])), full.c_str(), 259);
+  return id;
+}
+uint32_t fs_GetLogicalDriveStringsW(const uint32_t* a, cpu::Guest32Regs*) {
+  const char16_t drv[] = u"C:\\\0";
+  if (!a[1] || a[0] < 5) return 5;
+  std::memcpy(p32(a[1]), drv, 10);
+  return 4;
+}
+uint32_t fs_GetComputerNameA(const uint32_t* a, cpu::Guest32Regs*) {
+  const char nm[] = "URN-PC";
+  if (!a[1]) return 0;
+  auto* sz = static_cast<uint32_t*>(p32(a[1]));
+  if (!a[0] || *sz < sizeof(nm)) { *sz = sizeof(nm); return 0; }
+  std::memcpy(p32(a[0]), nm, sizeof(nm));
+  *sz = sizeof(nm) - 1;
+  return 1;
+}
+uint32_t fs_MakeSureDirectoryPathExists(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::string p(static_cast<const char*>(p32(a[0])));
+  auto hp = Runtime::instance().vfs.to_host_path(p, true);
+  std::error_code ec;
+  std::filesystem::create_directories(hp.parent_path(), ec);
+  return 1;
+}
+uint32_t fs_PathMatchSpecW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t fs_GetDriveTypeA(const uint32_t*, cpu::Guest32Regs*) { return 3u; /*DRIVE_FIXED*/ }
 uint32_t fs_GetVolumeInformationA(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1] && a[2] > 0) std::strncpy(static_cast<char*>(p32(a[1])), "System", a[2] - 1);
@@ -338,6 +407,16 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "GetSystemDirectoryW",        2, fs_GetSystemDirectoryW);
   reg32_custom("kernel32.dll", "GetWindowsDirectoryW",       2, fs_GetWindowsDirectoryW);
   reg32_custom("kernel32.dll", "GetWindowsDirectoryA",       2, fs_GetWindowsDirectoryA);
+  reg32_fwd("kernel32.dll",    "GetSystemDirectoryA",        2);
+  reg32_fwd("kernel32.dll",    "GetComputerNameW",           2);
+  reg32_custom("kernel32.dll", "GetComputerNameA",           2, fs_GetComputerNameA);
+  reg32_custom("kernel32.dll", "GetFullPathNameA",           4, fs_GetFullPathNameA);
+  reg32_custom("kernel32.dll", "GetFileAttributesExA",       3, fs_GetFileAttributesExA);
+  reg32_custom("kernel32.dll", "SetFileAttributesA",         2, fs_Ret1);
+  reg32_custom("kernel32.dll", "SetCurrentDirectoryA",       1, fs_SetCurrentDirectoryA);
+  reg32_custom("kernel32.dll", "GetTempFileNameA",           4, fs_GetTempFileNameA);
+  reg32_custom("kernel32.dll", "GetLogicalDriveStringsW",    2, fs_GetLogicalDriveStringsW);
+  reg32_custom("kernel32.dll", "QueryDosDeviceW",            3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; });
   reg32_custom("kernel32.dll", "GetDriveTypeA",              1, fs_GetDriveTypeA);
   reg32_custom("kernel32.dll", "GetVolumeInformationA",      8, fs_GetVolumeInformationA);
   reg32_custom("kernel32.dll", "GetDiskFreeSpaceA",          5, fs_GetDiskFreeSpaceA);
@@ -389,6 +468,8 @@ void register_wow32_k32_fs() {
   reg32_custom("shlwapi.dll", "PathFileExistsW",             1, fs_PathFileExistsW);
   reg32_custom("shlwapi.dll", "PathIsDirectoryW",            1, fs_PathIsDirectoryW);
   reg32_custom("shlwapi.dll", "PathFindFileNameW",           1, fs_PathFindFileNameW);
+  reg32_custom("shlwapi.dll", "PathMatchSpecW",              2, fs_PathMatchSpecW);
+  reg32_custom("imagehlp.dll","MakeSureDirectoryPathExists", 1, fs_MakeSureDirectoryPathExists);
   reg32_custom("mpr.dll",     "WNetGetUniversalNameW",       4, fs_WNetNoShare);
   reg32_custom("version.dll", "GetFileVersionInfoSizeW",     2, fs_GetFileVersionInfoSizeW);
   reg32_custom("version.dll", "GetFileVersionInfoW",        4, fs_GetFileVersionInfoW);

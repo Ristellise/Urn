@@ -285,6 +285,32 @@ uint32_t w32_KiUserExceptionDispatcher(const uint32_t* a, cpu::Guest32Regs* regs
   auto* rec = static_cast<EXCEPTION_RECORD32*>(p32(a[0]));
   auto* ctx = static_cast<CONTEXT32*>(p32(a[1]));
   if (!rec || !ctx) std::_Exit(44);
+  thread_local uint32_t t_last_eip = 0;
+  thread_local uint32_t t_last_fault = 0;
+  thread_local uint32_t t_same_count = 0;
+  uint32_t fault = (rec->NumberParameters >= 2) ? rec->ExceptionInformation[1] : 0;
+  if (rec->ExceptionAddress == t_last_eip && fault == t_last_fault) {
+    if (++t_same_count >= 16) {
+      URN_ERROR("seh32", "Repeated unrecovered 32-bit fault 0x%08x at %s (FaultAddr=0x%08x)",
+                rec->ExceptionCode, Runtime::instance().format_guest_address(rec->ExceptionAddress).c_str(), fault);
+      crash::CrashContext cctx;
+      cctx.kind = "REPEATED_WIN32_FAULT";
+      char sbuf[160];
+      std::snprintf(sbuf, sizeof(sbuf), "ExceptionCode=0x%08x at %s (FaultAddr=0x%08x)",
+                    rec->ExceptionCode, Runtime::instance().format_guest_address(rec->ExceptionAddress).c_str(), fault);
+      cctx.summary = sbuf;
+      cctx.regs.valid = true;
+      cctx.regs.rip = rec->ExceptionAddress; cctx.regs.rsp = ctx->Esp; cctx.regs.rbp = ctx->Ebp;
+      cctx.regs.rax = ctx->Eax; cctx.regs.rbx = ctx->Ebx; cctx.regs.rcx = ctx->Ecx; cctx.regs.rdx = ctx->Edx;
+      cctx.regs.rsi = ctx->Esi; cctx.regs.rdi = ctx->Edi; cctx.regs.fault_addr = fault;
+      crash::write_crash_report(cctx);
+      std::_Exit(44);
+    }
+  } else {
+    t_last_eip = rec->ExceptionAddress;
+    t_last_fault = fault;
+    t_same_count = 1;
+  }
   auto* scratch = next_unwind_scratch32();
   return dispatch_seh32_record(rec, ctx, scratch->disp, regs);
 }

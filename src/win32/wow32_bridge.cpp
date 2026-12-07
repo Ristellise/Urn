@@ -94,6 +94,7 @@ std::string normalize_w32_dll(std::string_view dll_lower) {
     return "kernel32.dll";
   }
   if (dll_lower == "wsock32.dll") return "ws2_32.dll";
+  if (dll_lower == "shfolder.dll") return "shell32.dll";
   return std::string(dll_lower);
 }
 

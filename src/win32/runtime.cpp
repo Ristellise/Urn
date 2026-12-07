@@ -203,6 +203,9 @@ std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   if (s == "wsock32.dll") {
     return "ws2_32.dll";
   }
+  if (s == "shfolder.dll") {
+    return "shell32.dll";
+  }
   return s;
 }
 

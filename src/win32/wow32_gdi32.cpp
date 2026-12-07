@@ -432,6 +432,7 @@ bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
 
 void register_wow32_gdi32() {
   gdi32_impl::register_wow32_gdi32_font();
+  gdi32_impl::register_wow32_gdi32_draw();
   reg32_custom("gdi32.dll", "CreateCompatibleDC",      1, gdi32_CreateCompatibleDC);
   reg32_custom("gdi32.dll", "DeleteDC",                1, gdi32_DeleteDC);
   reg32_custom("gdi32.dll", "GetDeviceCaps",           2, gdi32_GetDeviceCaps);

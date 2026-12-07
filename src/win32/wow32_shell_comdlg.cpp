@@ -153,7 +153,10 @@ uint32_t sh32_DupIcon(const uint32_t*, cpu::Guest32Regs*) {
 } // namespace
 
 void register_wow32_shell_comdlg() {
-  reg32_custom("shell32.dll",  "ShellExecuteExW",      1, sh32_ShellExecuteExW);
+  reg32_custom("shell32.dll",  "ShellExecuteExW",         1, sh32_ShellExecuteExW);
+  reg32_custom("shell32.dll",  "ShellExecuteA",           6, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 33; });
+  reg32_custom("shell32.dll",  "ExtractAssociatedIconW",  3, sh32_DupIcon);
+  reg32_custom("shell32.dll",  "ExtractAssociatedIconA",  3, sh32_DupIcon);
   reg32_custom("shell32.dll",  "DragQueryFileW",       4, sh32_Ret0);
   reg32_custom("shell32.dll",  "DragFinish",           1, sh32_Ret0);
   reg32_custom("shell32.dll",  "ExtractIconW",         3, sh32_Ret0);

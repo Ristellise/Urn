@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace urn::win32 {
@@ -254,6 +255,125 @@ uint32_t ms_RegCloseKey(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] < 0x80000000u) release_h32(a[0]);
   return 0;
 }
+uint32_t ms_RegFlushKey(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t ms_OpenToken(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0x00700001u;
+  return 1;
+}
+uint32_t ms_OpenThreadToken(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0x00700002u;
+  return 1;
+}
+uint32_t ms_AllocateAndInitializeSid(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[10]) *static_cast<uint32_t*>(p32(a[10])) = to32(low32_calloc(1, 32));
+  return 1;
+}
+uint32_t ms_FreeSid(const uint32_t* a, cpu::Guest32Regs*) { low32_free(p32(a[0])); return 0; }
+uint32_t ms_Ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t ms_Ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t ms_GlobalReAlloc(const uint32_t* a, cpu::Guest32Regs*) {
+  return to32(low32_realloc(p32(a[0]), a[1]));
+}
+uint32_t ms_GetStringTypeExA(const uint32_t* a, cpu::Guest32Regs* r) { return ms_GetStringTypeA(a, r); }
+uint32_t ms_GetStringTypeExW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(DWORD, LPCWSTR, int32_t, WORD*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetStringTypeW"));
+  return fn ? static_cast<uint32_t>(fn(a[1], static_cast<LPCWSTR>(p32(a[2])), static_cast<int32_t>(a[3]), static_cast<WORD*>(p32(a[4])))) : 1u;
+}
+uint32_t ms_GetDateFormatA(const uint32_t* a, cpu::Guest32Regs*) {
+  const char d[] = "2026/01/01";
+  if (!a[4] || static_cast<int32_t>(a[5]) == 0) return sizeof(d);
+  uint32_t c = static_cast<uint32_t>(std::min<size_t>(sizeof(d) - 1, a[5] - 1));
+  std::memcpy(p32(a[4]), d, c);
+  static_cast<char*>(p32(a[4]))[c] = '\0';
+  return c + 1;
+}
+
+uint32_t ms_CreateToolhelp32Snapshot(const uint32_t*, cpu::Guest32Regs*) {
+  return 0x00005010u;
+}
+uint32_t ms_Process32First(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* p = static_cast<uint8_t*>(p32(a[1]));
+  uint32_t sz = *reinterpret_cast<uint32_t*>(p);
+  if (sz < 296) return 0;
+  std::memset(p + 4, 0, 292);
+  uint32_t pid = static_cast<uint32_t>(getpid()), cnt = 1;
+  std::memcpy(p + 8,  &pid, 4);
+  std::memcpy(p + 20, &cnt, 4);
+  auto* m = Runtime::instance().main_module();
+  std::string nm = m ? m->name : "game.exe";
+  std::strncpy(reinterpret_cast<char*>(p + 36), nm.c_str(), 259);
+  return 1;
+}
+uint32_t ms_Process32FirstW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* p = static_cast<uint8_t*>(p32(a[1]));
+  uint32_t sz = *reinterpret_cast<uint32_t*>(p);
+  if (sz < 556) return 0;
+  std::memset(p + 4, 0, 552);
+  uint32_t pid = static_cast<uint32_t>(getpid()), cnt = 1;
+  std::memcpy(p + 8,  &pid, 4);
+  std::memcpy(p + 20, &cnt, 4);
+  auto* m = Runtime::instance().main_module();
+  std::u16string w = utf::utf8_to_utf16(m ? m->name : "game.exe");
+  size_t c = std::min<size_t>(259, w.size());
+  std::memcpy(p + 36, w.data(), c * 2);
+  return 1;
+}
+uint32_t ms_Module32First(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* p = static_cast<uint8_t*>(p32(a[1]));
+  uint32_t sz = *reinterpret_cast<uint32_t*>(p);
+  auto* m = Runtime::instance().main_module();
+  if (sz < 548 || !m) return 0;
+  std::memset(p + 4, 0, 544);
+  uint32_t pid = static_cast<uint32_t>(getpid()), base32 = to32(m->base), msz = static_cast<uint32_t>(m->mapped_size);
+  std::memcpy(p + 8,  &pid,    4);
+  std::memcpy(p + 20, &base32, 4);
+  std::memcpy(p + 24, &msz,    4);
+  std::memcpy(p + 28, &base32, 4);
+  std::strncpy(reinterpret_cast<char*>(p + 32),  m->name.c_str(),     255);
+  std::strncpy(reinterpret_cast<char*>(p + 288), m->win_path.c_str(), 259);
+  return 1;
+}
+uint32_t ms_Module32FirstW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* p = static_cast<uint8_t*>(p32(a[1]));
+  uint32_t sz = *reinterpret_cast<uint32_t*>(p);
+  auto* m = Runtime::instance().main_module();
+  if (sz < 1064 || !m) return 0;
+  std::memset(p + 4, 0, 1060);
+  uint32_t pid = static_cast<uint32_t>(getpid()), base32 = to32(m->base), msz = static_cast<uint32_t>(m->mapped_size);
+  std::memcpy(p + 8,  &pid,    4);
+  std::memcpy(p + 20, &base32, 4);
+  std::memcpy(p + 24, &msz,    4);
+  std::memcpy(p + 28, &base32, 4);
+  std::u16string wn = utf::utf8_to_utf16(m->name), wp = utf::utf8_to_utf16(m->win_path);
+  std::memcpy(p + 32,  wn.data(), std::min<size_t>(255, wn.size()) * 2);
+  std::memcpy(p + 544, wp.data(), std::min<size_t>(259, wp.size()) * 2);
+  return 1;
+}
+uint32_t ms_Thread32First(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  auto* p = static_cast<uint32_t*>(p32(a[1]));
+  if (p[0] < 28) return 0;
+  p[1] = 0; p[2] = static_cast<uint32_t>(getpid()); p[3] = static_cast<uint32_t>(getpid()); p[4] = 8; p[5] = 0; p[6] = 0;
+  return 1;
+}
+uint32_t ms_NoMoreFiles(const uint32_t*, cpu::Guest32Regs*) {
+  cpu::set_last_error(18 /*ERROR_NO_MORE_FILES*/);
+  return 0;
+}
+uint32_t ms_CheckRemoteDebuggerPresent(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 1;
+}
+uint32_t ms_CreateActCtxW(const uint32_t*, cpu::Guest32Regs*) { return 0x00005020u; }
+uint32_t ms_ActivateActCtx(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1;
+  return 1;
+}
 
 uint32_t ms_CryptAcquireContextW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) *static_cast<uint32_t*>(p32(a[0])) = 0x00C87001u;
@@ -454,6 +574,16 @@ void register_wow32_k32_misc() {
   reg32_custom("advapi32.dll", "RegEnumValueW",           8, ms_RegNoMoreItems);
   reg32_custom("advapi32.dll", "RegEnumValueA",           8, ms_RegNoMoreItems);
   reg32_custom("advapi32.dll", "RegCloseKey",             1, ms_RegCloseKey);
+  reg32_custom("advapi32.dll", "RegFlushKey",             1, ms_RegFlushKey);
+  reg32_custom("advapi32.dll", "OpenProcessToken",        3, ms_OpenToken);
+  reg32_custom("advapi32.dll", "OpenThreadToken",         4, ms_OpenThreadToken);
+  reg32_fwd("advapi32.dll",    "GetTokenInformation",     5);
+  reg32_custom("advapi32.dll", "AllocateAndInitializeSid",11, ms_AllocateAndInitializeSid);
+  reg32_custom("advapi32.dll", "EqualSid",                2, ms_Ret0);
+  reg32_custom("advapi32.dll", "FreeSid",                 1, ms_FreeSid);
+  reg32_custom("advapi32.dll", "OpenSCManagerA",          3, ms_Ret0);
+  reg32_custom("advapi32.dll", "EnumServicesStatusW",     8, ms_Ret0);
+  reg32_custom("advapi32.dll", "CloseServiceHandle",      1, ms_Ret1);
   reg32_custom("advapi32.dll", "CryptAcquireContextW",    5, ms_CryptAcquireContextW);
   reg32_custom("advapi32.dll", "CryptAcquireContextA",    5, ms_CryptAcquireContextW);
   reg32_custom("advapi32.dll", "CryptReleaseContext",     2, ms_CryptReleaseContext);
@@ -472,6 +602,43 @@ void register_wow32_k32_misc() {
   reg32_fwd("kernel32.dll",    "WritePrivateProfileStringA", 4);
   reg32_fwd("kernel32.dll",    "AllocConsole",               0);
   reg32_fwd("kernel32.dll",    "FreeConsole",                0);
+  reg32_custom("kernel32.dll", "GlobalReAlloc",              3, ms_GlobalReAlloc);
+  reg32_custom("kernel32.dll", "GetStringTypeExA",           5, ms_GetStringTypeExA);
+  reg32_custom("kernel32.dll", "GetStringTypeExW",           5, ms_GetStringTypeExW);
+  reg32_custom("kernel32.dll", "GetDateFormatA",             6, ms_GetDateFormatA);
+  reg32_custom("kernel32.dll", "IsBadStringPtrA",            2, ms_Ret0);
+  reg32_custom("kernel32.dll", "IsBadStringPtrW",            2, ms_Ret0);
+  reg32_custom("kernel32.dll", "FreeResource",               1, ms_Ret0);
+  reg32_custom("kernel32.dll", "VirtualLock",                2, ms_Ret1);
+  reg32_custom("kernel32.dll", "VirtualUnlock",              2, ms_Ret1);
+  reg32_custom("kernel32.dll", "TerminateThread",            2, ms_Ret1);
+  reg32_custom("kernel32.dll", "PostQueuedCompletionStatus", 4, ms_Ret1);
+  reg32_custom("kernel32.dll", "GlobalFindAtomA",            1, ms_Ret0);
+  reg32_custom("kernel32.dll", "OpenEventA",                 3, ms_Ret0);
+  reg32_custom("kernel32.dll", "OpenFileMappingW",           3, ms_Ret0);
+  reg32_custom("kernel32.dll", "OpenThread",                 3, ms_Ret0);
+  reg32_custom("kernel32.dll", "CreateToolhelp32Snapshot",   2, ms_CreateToolhelp32Snapshot);
+  reg32_custom("kernel32.dll", "Process32First",             2, ms_Process32First);
+  reg32_custom("kernel32.dll", "Process32Next",              2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Process32FirstW",            2, ms_Process32FirstW);
+  reg32_custom("kernel32.dll", "Process32NextW",             2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Module32First",              2, ms_Module32First);
+  reg32_custom("kernel32.dll", "Module32Next",               2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Module32FirstW",             2, ms_Module32FirstW);
+  reg32_custom("kernel32.dll", "Module32NextW",              2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Thread32First",              2, ms_Thread32First);
+  reg32_custom("kernel32.dll", "Thread32Next",               2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Heap32ListFirst",            2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Heap32ListNext",             2, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Heap32First",                3, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Heap32Next",                 1, ms_NoMoreFiles);
+  reg32_custom("kernel32.dll", "Toolhelp32ReadProcessMemory",5, ms_Ret0);
+  reg32_custom("kernel32.dll", "CheckRemoteDebuggerPresent", 2, ms_CheckRemoteDebuggerPresent);
+  reg32_fwd("kernel32.dll",    "GetErrorMode",               0);
+  reg32_custom("kernel32.dll", "CreateActCtxW",              1, ms_CreateActCtxW);
+  reg32_custom("kernel32.dll", "ActivateActCtx",             2, ms_ActivateActCtx);
+  reg32_custom("kernel32.dll", "DeactivateActCtx",           2, ms_Ret1);
+  reg32_custom("kernel32.dll", "ReleaseActCtx",              1, ms_Ret0);
 
   reg32_custom("shell32.dll",  "CommandLineToArgvW",      2, ms_CommandLineToArgvW);
   reg32_custom("shell32.dll",  "SHGetKnownFolderPath",    4, ms_SHGetKnownFolderPath);
@@ -480,6 +647,7 @@ void register_wow32_k32_misc() {
   reg32_custom("shell32.dll",  "SHGetPathFromIDListW",    2, ms_SHGetPathFromIDListW);
   reg32_custom("shell32.dll",  "DragAcceptFiles",         2, ms_DragAcceptFiles);
   reg32_fwd("shell32.dll",     "SHGetFolderPathW",        5);
+  reg32_fwd("shell32.dll",     "SHGetFolderPathA",        5);
   reg32_fwd("shell32.dll",     "ShellExecuteW",           6);
 
   reg32_custom("ole32.dll",    "CoTaskMemAlloc",          1, ms_CoTaskMemAlloc);

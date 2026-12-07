@@ -17,6 +17,7 @@
 namespace urn::win32 {
 
 void register_wow32_shell_comdlg();
+void register_wow32_user32_ansi();
 
 namespace {
 
@@ -473,6 +474,7 @@ uint32_t u32_wsprintfA(const uint32_t* a, cpu::Guest32Regs* r) {
 
 void register_wow32_user32_extra() {
   register_wow32_shell_comdlg();
+  register_wow32_user32_ansi();
   reg32_custom("user32.dll", "OpenClipboard",              1, u32_OpenClipboard);
   reg32_custom("user32.dll", "CloseClipboard",             0, u32_CloseClipboard);
   reg32_custom("user32.dll", "EmptyClipboard",             0, u32_EmptyClipboard);
