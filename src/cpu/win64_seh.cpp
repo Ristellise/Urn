@@ -3,7 +3,7 @@
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
-#include "win32/win32_types.hpp"
+#include "runtime/win32_types.hpp"
 
 #include <algorithm>
 #include <cstdlib>

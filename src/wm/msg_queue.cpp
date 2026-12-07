@@ -2,7 +2,7 @@
 #include "kernel/object_table.hpp"
 
 #include "cpu/exec_backend.hpp"
-#include "win32/input_sdl.hpp"
+#include "input/input_sdl.hpp"
 #include "common/utf.hpp"
 
 #include <SDL3/SDL.h>

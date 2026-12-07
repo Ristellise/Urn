@@ -1,6 +1,6 @@
 #include "gpu/wow32_d2d1_internal.hpp"
 #include "wm/wm_core.hpp"
-#include "win32/user32_win.hpp"
+#include "dlls/user32/user32_win.hpp"
 #include "tools/tas_driver.hpp"
 #include "gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"

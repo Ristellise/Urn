@@ -1,5 +1,5 @@
 #include "pe/pe_loader.hpp"
-#include "win32/lowmem32.hpp"
+#include "runtime/lowmem32.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 

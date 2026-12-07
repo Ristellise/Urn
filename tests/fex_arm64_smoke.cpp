@@ -2,8 +2,8 @@
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win64_ctx.hpp"
-#include "win32/lowmem32.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/runtime.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 

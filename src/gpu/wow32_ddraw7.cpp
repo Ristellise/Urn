@@ -1,5 +1,5 @@
-#include "win32/wow32_bridge.hpp"
-#include "win32/lowmem32.hpp"
+#include "runtime/wow32_bridge.hpp"
+#include "runtime/lowmem32.hpp"
 #include "wm/wm_core.hpp"
 #include "gpu/dxvk_bridge.hpp"
 #include "tools/tas_driver.hpp"

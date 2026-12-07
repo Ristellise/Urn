@@ -2,7 +2,7 @@
 #include "kernel/object_table.hpp"
 
 #include "cpu/exec_backend.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/runtime.hpp"
 
 #include <condition_variable>
 #include <cstring>

@@ -3,9 +3,9 @@
 #include "cpu/win64_ctx.hpp"
 #include "kernel/object_table.hpp"
 #include "wm/wm_core.hpp"
-#include "win32/lowmem32.hpp"
-#include "win32/runtime.hpp"
-#include "win32/wow32_bridge.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 
 #include <chrono>
 #include <cstdint>

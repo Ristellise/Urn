@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DXVK_INC = ROOT / "out/dxvk-native/include/dxvk"
-OUT_CPP = ROOT / "src/gpu/dxvk_vtables_gen.cpp"
+OUT_CPP = ROOT / "src/generated/dxvk_vtables_gen.cpp"
 
 HEADERS = [
     "dxgi.h", "dxgi1_2.h", "dxgi1_3.h", "dxgi1_4.h", "dxgi1_5.h", "dxgi1_6.h",
@@ -123,7 +123,7 @@ def emit():
     out.append("#include \"gpu/dxvk_bridge.hpp\"")
     out.append("#include \"gpu/dxvk_capture.hpp\"")
     out.append("#include \"tools/tas_driver.hpp\"")
-    out.append("#include \"win32/user32_win.hpp\"")
+    out.append("#include \"dlls/user32/user32_win.hpp\"")
     out.append("#include \"common/log.hpp\"")
     out.append("#include \"common/perf_stats.hpp\"")
     out.append("#include <atomic>")

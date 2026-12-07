@@ -1,0 +1,486 @@
+#include "dlls/user32/user32_win.hpp"
+#include "wm/wm_core.hpp"
+#include "input/input_sdl.hpp"
+#include "wm/sdl_icon_cursor.hpp"
+#include "cpu/exec_backend.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
+
+#include <SDL3/SDL.h>
+
+#include <cstring>
+#include <string>
+
+namespace urn::win32 {
+
+namespace {
+
+const HANDLE kPrimaryMonitor = reinterpret_cast<HANDLE>(0x00010001ULL);
+
+struct RECT { int32_t left, top, right, bottom; };
+struct POINT { int32_t x, y; };
+
+struct WNDCLASSEXW {
+  uint32_t cbSize, style;
+  void* lpfnWndProc;
+  int32_t cbClsExtra, cbWndExtra;
+  HANDLE hInstance, hIcon, hCursor, hbrBackground;
+  LPCWSTR lpszMenuName, lpszClassName;
+  HANDLE hIconSm;
+};
+
+struct MSG64 {
+  HANDLE hwnd;
+  DWORD message, pad0;
+  uint64_t wParam;
+  int64_t lParam;
+  DWORD time;
+  POINT pt;
+  DWORD lPrivate;
+};
+
+struct MONITORINFOEXW {
+  DWORD cbSize;
+  RECT rcMonitor, rcWork;
+  DWORD dwFlags;
+  char16_t szDevice[32];
+};
+
+struct MONITORINFOEXA {
+  DWORD cbSize;
+  RECT rcMonitor, rcWork;
+  DWORD dwFlags;
+  char szDevice[32];
+};
+
+uint32_t hw32(HANDLE h) { return wm::handle_to_hwnd(h); }
+HANDLE   hw64(uint32_t id) { return wm::hwnd_to_handle(id); }
+
+URN_MS_ABI int32_t u32_GetSystemMetrics(int32_t idx) { return wm::get_system_metric(idx); }
+
+URN_MS_ABI WORD u32_RegisterClassExW(const WNDCLASSEXW* wc) {
+  if (!wc || !wc->lpszClassName) return 0;
+  std::string cname = utf::ascii_lower(
+      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
+}
+
+URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR name, HANDLE) {
+  if (!name) return 1;
+  std::string cname = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  return wm::unregister_window_class(cname) ? 1 : 1;
+}
+
+URN_MS_ABI int64_t u32_DefWindowProcW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
+  return wm::def_window_proc(hw32(hwnd), msg, wp, lp);
+}
+
+URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title, DWORD style,
+                                      int32_t x, int32_t y, int32_t w, int32_t h,
+                                      HANDLE parent, HANDLE menu, HANDLE inst, LPVOID param) {
+  wm::WindowCreateSpec spec{};
+  spec.is_32bit = false;
+  spec.ex_style = ex_style;
+  if (reinterpret_cast<uintptr_t>(cls) != 0 && reinterpret_cast<uintptr_t>(cls) < 0x10000ULL) {
+    spec.class_lower = wm::resolve_atom_class_name(static_cast<uint16_t>(reinterpret_cast<uintptr_t>(cls)));
+  } else if (cls) {
+    spec.class_lower = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(cls, w16len(cls))));
+  }
+  spec.title_utf8 = title ? utf::utf16_to_utf8(std::u16string_view(title, w16len(title))) : "Urn";
+  spec.style = style;
+  spec.x = x; spec.y = y; spec.width = w; spec.height = h;
+  spec.parent_hwnd  = hw32(parent);
+  spec.menu         = reinterpret_cast<uint64_t>(menu);
+  spec.hinstance    = reinterpret_cast<uint64_t>(inst);
+  spec.create_param = reinterpret_cast<uint64_t>(param);
+  return hw64(wm::create_window(spec));
+}
+
+URN_MS_ABI BOOL u32_DestroyWindow(HANDLE h)          { return wm::destroy_window(hw32(h)) ? 1 : 1; }
+URN_MS_ABI BOOL u32_ShowWindow(HANDLE h, int32_t c)  { return wm::show_window(hw32(h), c) ? 1 : 1; }
+URN_MS_ABI BOOL u32_UpdateWindow(HANDLE)             { return 1; }
+URN_MS_ABI BOOL u32_IsWindow(HANDLE h)               { return wm::is_window(hw32(h)) ? 1 : 0; }
+URN_MS_ABI BOOL u32_IsWindowVisible(HANDLE h)        { return wm::is_window_visible(hw32(h)) ? 1 : 0; }
+URN_MS_ABI BOOL u32_IsIconic(HANDLE h)               { return wm::is_window_iconic(hw32(h)) ? 1 : 0; }
+URN_MS_ABI BOOL u32_SetForegroundWindow(HANDLE h)    { wm::set_focus_hwnd(hw32(h)); return 1; }
+URN_MS_ABI HANDLE u32_GetForegroundWindow()          { return hw64(wm::get_focus_hwnd()); }
+URN_MS_ABI HANDLE u32_GetActiveWindow()              { return hw64(wm::get_focus_hwnd()); }
+URN_MS_ABI HANDLE u32_GetFocus()                     { return hw64(wm::get_focus_hwnd()); }
+URN_MS_ABI HANDLE u32_SetFocus(HANDLE h)             { return hw64(wm::set_focus_hwnd(hw32(h))); }
+
+URN_MS_ABI BOOL u32_GetClientRect(HANDLE hwnd, RECT* rc) {
+  if (!rc) return 0;
+  int32_t w = 1280, h = 720;
+  wm::get_client_rect(hw32(hwnd), &w, &h);
+  *rc = RECT{0, 0, w, h};
+  return 1;
+}
+URN_MS_ABI BOOL u32_GetWindowRect(HANDLE h, RECT* rc) { return u32_GetClientRect(h, rc); }
+URN_MS_ABI BOOL u32_AdjustWindowRectEx(RECT*, DWORD, BOOL, DWORD) { return 1; }
+
+URN_MS_ABI BOOL u32_SetWindowPos(HANDLE h, HANDLE, int32_t, int32_t, int32_t cx, int32_t cy, DWORD flags) {
+  wm::set_window_pos(hw32(h), cx, cy, flags);
+  return 1;
+}
+URN_MS_ABI int64_t u32_GetWindowLongPtrW(HANDLE h, int32_t idx) {
+  return wm::get_window_long_ptr(hw32(h), idx);
+}
+URN_MS_ABI int64_t u32_SetWindowLongPtrW(HANDLE h, int32_t idx, int64_t val) {
+  return wm::set_window_long_ptr(hw32(h), idx, val);
+}
+
+URN_MS_ABI BOOL u32_EnumDisplayMonitors(HANDLE, const RECT*, void* cb, int64_t lParam) {
+  if (!cb) return 1;
+  auto dm = wm::query_display_metrics();
+  RECT rc{dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb),
+                              reinterpret_cast<uint64_t>(kPrimaryMonitor), 0,
+                              reinterpret_cast<uint64_t>(&rc), static_cast<uint64_t>(lParam));
+  return 1;
+}
+URN_MS_ABI HANDLE u32_MonitorFromWindow(HANDLE, DWORD)    { return kPrimaryMonitor; }
+URN_MS_ABI HANDLE u32_MonitorFromPoint(POINT, DWORD)      { return kPrimaryMonitor; }
+URN_MS_ABI HANDLE u32_MonitorFromRect(const RECT*, DWORD) { return kPrimaryMonitor; }
+
+URN_MS_ABI BOOL u32_GetMonitorInfoA(HANDLE, MONITORINFOEXA* info) {
+  if (!info) return 0;
+  auto dm = wm::query_display_metrics();
+  info->rcMonitor = {dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
+  info->rcWork    = {dm.work_x, dm.work_y, dm.work_x + dm.work_w, dm.work_y + dm.work_h};
+  info->dwFlags   = 1;
+  if (info->cbSize >= sizeof(MONITORINFOEXA)) std::strcpy(info->szDevice, "\\\\.\\DISPLAY1");
+  return 1;
+}
+URN_MS_ABI BOOL u32_GetMonitorInfoW(HANDLE, MONITORINFOEXW* info) {
+  if (!info) return 0;
+  auto dm = wm::query_display_metrics();
+  info->rcMonitor = {dm.mon_x, dm.mon_y, dm.mon_x + dm.mon_w, dm.mon_y + dm.mon_h};
+  info->rcWork    = {dm.work_x, dm.work_y, dm.work_x + dm.work_w, dm.work_y + dm.work_h};
+  info->dwFlags   = 1;
+  if (info->cbSize >= sizeof(MONITORINFOEXW)) {
+    const char16_t dev[] = u"\\\\.\\DISPLAY1";
+    std::memcpy(info->szDevice, dev, sizeof(dev));
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_EnumDisplaySettingsA(LPCSTR, DWORD mode_num, void* devmode) {
+  if (!devmode) return 0;
+  uint32_t w = 0, h = 0, hz = 60, bpp = 32;
+  if (!wm::query_enum_display_mode(mode_num, &w, &h, &hz)) return 0;
+  auto* b = static_cast<uint8_t*>(devmode);
+  std::memcpy(b + 104, &bpp, 4); std::memcpy(b + 108, &w, 4);
+  std::memcpy(b + 112, &h, 4);   std::memcpy(b + 120, &hz, 4);
+  return 1;
+}
+URN_MS_ABI BOOL u32_EnumDisplaySettingsW(LPCWSTR, DWORD mode_num, void* devmode) {
+  if (!devmode) return 0;
+  uint32_t w = 0, h = 0, hz = 60, bpp = 32;
+  if (!wm::query_enum_display_mode(mode_num, &w, &h, &hz)) return 0;
+  auto* b = static_cast<uint8_t*>(devmode);
+  std::memcpy(b + 168, &bpp, 4); std::memcpy(b + 172, &w, 4);
+  std::memcpy(b + 176, &h, 4);   std::memcpy(b + 184, &hz, 4);
+  return 1;
+}
+URN_MS_ABI BOOL u32_EnumDisplaySettingsExW(LPCWSTR d, DWORD m, void* dm, DWORD) {
+  return u32_EnumDisplaySettingsW(d, m, dm);
+}
+
+void to_msg64(const wm::UnifiedMsg& u, MSG64* out) {
+  if (!out) return;
+  out->hwnd = hw64(u.hwnd);
+  out->message = u.message;
+  out->pad0 = 0;
+  out->wParam = u.wParam;
+  out->lParam = u.lParam;
+  out->time = u.time;
+  out->pt = {u.pt_x, u.pt_y};
+  out->lPrivate = 0;
+}
+
+URN_MS_ABI BOOL u32_PeekMessageW(MSG64* msg, HANDLE hwnd, DWORD fmin, DWORD fmax, DWORD rem) {
+  wm::UnifiedMsg um{};
+  if (!wm::peek_message(&um, hw32(hwnd), fmin, fmax, rem)) return 0;
+  to_msg64(um, msg);
+  return 1;
+}
+URN_MS_ABI BOOL u32_GetMessageW(MSG64* msg, HANDLE hwnd, DWORD fmin, DWORD fmax) {
+  wm::UnifiedMsg um{};
+  bool cont = wm::get_message(&um, hw32(hwnd), fmin, fmax);
+  to_msg64(um, msg);
+  return cont ? 1 : 0;
+}
+URN_MS_ABI BOOL u32_TranslateMessage(const MSG64*) { return 1; }
+URN_MS_ABI int64_t u32_DispatchMessageW(const MSG64* msg) {
+  if (!msg) return 0;
+  wm::UnifiedMsg um{hw32(msg->hwnd), msg->message, msg->wParam, msg->lParam, msg->time, msg->pt.x, msg->pt.y};
+  return wm::dispatch_message(um, /*is_32bit_caller=*/false);
+}
+
+URN_MS_ABI HANDLE u32_LoadCursorW(HANDLE, LPCWSTR name) {
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(
+      load_system_cursor_handle(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(name)))));
+}
+URN_MS_ABI HANDLE u32_LoadCursorA(HANDLE, LPCSTR name) {
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(
+      load_system_cursor_handle(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(name)))));
+}
+URN_MS_ABI HANDLE u32_LoadIconW(HANDLE, LPCWSTR) { return reinterpret_cast<HANDLE>(0x3002); }
+URN_MS_ABI HANDLE u32_LoadIconA(HANDLE, LPCSTR)  { return reinterpret_cast<HANDLE>(0x3002); }
+URN_MS_ABI HANDLE u32_LoadImageW(HANDLE, LPCWSTR, DWORD, int32_t, int32_t, DWORD) { return reinterpret_cast<HANDLE>(0x3003); }
+URN_MS_ABI HANDLE u32_SetCursor(HANDLE h) {
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(
+      apply_cursor_handle(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)))));
+}
+URN_MS_ABI int32_t u32_ShowCursor(BOOL bShow)   { return wm::show_cursor(bShow != 0); }
+URN_MS_ABI HANDLE u32_GetDC(HANDLE)             { return reinterpret_cast<HANDLE>(0xDC01); }
+URN_MS_ABI int32_t u32_ReleaseDC(HANDLE, HANDLE){ return 1; }
+URN_MS_ABI HANDLE u32_GetDesktopWindow()        { return reinterpret_cast<HANDLE>(0xDE50); }
+
+URN_MS_ABI BOOL u32_SetWindowTextW(HANDLE hwnd, LPCWSTR title) {
+  if (!title) return 1;
+  wm::set_window_text(hw32(hwnd), utf::utf16_to_utf8(std::u16string_view(title, w16len(title))));
+  return 1;
+}
+URN_MS_ABI DWORD u32_GetWindowThreadProcessId(HANDLE hwnd, DWORD* pid_out) {
+  if (pid_out) *pid_out = static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueProcess);
+  return wm::get_window_owner_tid(hw32(hwnd));
+}
+
+URN_MS_ABI int64_t u32_SendMessageW(HANDLE h, DWORD m, uint64_t wp, int64_t lp) {
+  return wm::send_message(hw32(h), m, wp, lp);
+}
+URN_MS_ABI BOOL u32_PostMessageW(HANDLE h, DWORD m, uint64_t wp, int64_t lp) {
+  wm::post_message(hw32(h), m, wp, lp);
+  if (m == 0x0010u || m == 0x0012u) wm::arm_exit_watchdog(0);
+  return 1;
+}
+URN_MS_ABI void u32_PostQuitMessage(int32_t code) {
+  wm::post_quit_message(code);
+  wm::arm_exit_watchdog(code);
+}
+URN_MS_ABI ULONG_PTR u32_SetTimer(HANDLE h, ULONG_PTR id, DWORD ms, void* cb) {
+  return wm::set_timer(hw32(h), id, ms, reinterpret_cast<uint64_t>(cb), /*is_32bit=*/false);
+}
+URN_MS_ABI BOOL u32_KillTimer(HANDLE h, ULONG_PTR id) {
+  return wm::kill_timer(hw32(h), id) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL u32_ClipCursor(const RECT* rc) {
+  wm::clip_cursor(rc ? &rc->left : nullptr);
+  return 1;
+}
+URN_MS_ABI HANDLE u32_SetCapture(HANDLE h)  { return hw64(wm::set_capture_hwnd(hw32(h))); }
+URN_MS_ABI BOOL u32_ReleaseCapture()        { wm::release_capture_hwnd(); return 1; }
+URN_MS_ABI HANDLE u32_GetParent(HANDLE h)   { return hw64(wm::get_parent(hw32(h))); }
+URN_MS_ABI HANDLE u32_GetAncestor(HANDLE h, DWORD) { return h; }
+URN_MS_ABI BOOL u32_IsChild(HANDLE p, HANDLE c)    { return wm::is_child(hw32(p), hw32(c)) ? 1 : 0; }
+URN_MS_ABI BOOL u32_EnableWindow(HANDLE h, BOOL e) { return wm::enable_window(hw32(h), e != 0) ? 1 : 0; }
+URN_MS_ABI BOOL u32_InvalidateRect(HANDLE, const RECT*, BOOL) { return 1; }
+URN_MS_ABI BOOL u32_RedrawWindow(HANDLE, const RECT*, HANDLE, DWORD) { return 1; }
+URN_MS_ABI BOOL u32_MoveWindow(HANDLE h, int32_t x, int32_t y, int32_t w, int32_t hgt, BOOL) {
+  return u32_SetWindowPos(h, nullptr, x, y, w, hgt, 0);
+}
+URN_MS_ABI BOOL u32_GetWindowPlacement(HANDLE h, void* wp) {
+  return wm::get_window_placement(hw32(h), static_cast<uint32_t*>(wp)) ? 1 : 0;
+}
+URN_MS_ABI BOOL u32_SetWindowPlacement(HANDLE h, const void* wp) {
+  return wm::set_window_placement(hw32(h), static_cast<const uint32_t*>(wp)) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL u32_RegisterTouchWindow(HANDLE, ULONG) { return 1; }
+URN_MS_ABI BOOL u32_UnregisterTouchWindow(HANDLE)      { return 1; }
+URN_MS_ABI DWORD u32_GetMessagePos() {
+  auto& inp = live_input();
+  return static_cast<DWORD>((static_cast<uint32_t>(inp.mouse_x) & 0xFFFFu) |
+                            ((static_cast<uint32_t>(inp.mouse_y) & 0xFFFFu) << 16));
+}
+URN_MS_ABI LONG u32_GetMessageTime()        { return static_cast<LONG>(SDL_GetTicks()); }
+URN_MS_ABI int64_t u32_GetMessageExtraInfo(){ return 0; }
+URN_MS_ABI DWORD u32_GetDpiForWindow(HANDLE){ return 96; }
+URN_MS_ABI int32_t u32_GetSystemMetricsForDpi(int32_t i, DWORD) { return wm::get_system_metric(i); }
+URN_MS_ABI BOOL u32_AdjustWindowRectExForDpi(RECT*, DWORD, BOOL, DWORD, DWORD) { return 1; }
+URN_MS_ABI BOOL u32_EnableNonClientDpiScaling(HANDLE) { return 1; }
+URN_MS_ABI BOOL u32_SystemParametersInfoForDpi(DWORD action, DWORD, void* pvParam, DWORD, DWORD) {
+  if (action == 0x0030u /*SPI_GETWORKAREA*/ && pvParam) {
+    auto dm = wm::query_display_metrics();
+    *static_cast<RECT*>(pvParam) = RECT{dm.work_x, dm.work_y, dm.work_x + dm.work_w, dm.work_y + dm.work_h};
+    return 1;
+  }
+  return 0;
+}
+URN_MS_ABI BOOL u32_WaitMessage() { wm::wait_message(); return 1; }
+URN_MS_ABI BOOL u32_SetWindowDisplayAffinity(HANDLE, DWORD) { return 1; }
+URN_MS_ABI HANDLE gdi_GetStockObject(int32_t) { return reinterpret_cast<HANDLE>(0x6D01); }
+URN_MS_ABI BOOL u32_GetCursorPos(POINT* pt) {
+  if (pt) { pt->x = live_input().mouse_x; pt->y = live_input().mouse_y; }
+  return 1;
+}
+URN_MS_ABI BOOL u32_SetCursorPos(int32_t x, int32_t y) {
+  live_input().mouse_x = x; live_input().mouse_y = y;
+  return 1;
+}
+URN_MS_ABI BOOL u32_ScreenToClient(HANDLE, POINT*) { return 1; }
+URN_MS_ABI BOOL u32_ClientToScreen(HANDLE, POINT*) { return 1; }
+URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD a, DWORD u, void* p, DWORD f) {
+  return u32_SystemParametersInfoForDpi(a, u, p, f, 96);
+}
+URN_MS_ABI int32_t gdi_GetDeviceCaps(HANDLE, int32_t idx) {
+  if (idx == 88 || idx == 90) return 96;
+  if (idx == 116) return wm::query_display_metrics().hz;
+  return 32;
+}
+URN_MS_ABI int32_t u32_MessageBoxW(HANDLE, LPCWSTR text, LPCWSTR cap, DWORD) {
+  std::string t = text ? utf::utf16_to_utf8(std::u16string_view(text, w16len(text))) : "";
+  std::string c = cap  ? utf::utf16_to_utf8(std::u16string_view(cap, w16len(cap))) : "";
+  URN_WARN("msgbox", "[%s] %s", c.c_str(), t.c_str());
+  return 1;
+}
+
+struct MSGBOXPARAMSW_U {
+  uint32_t cbSize, pad0;
+  HANDLE hwndOwner, hInstance;
+  LPCWSTR lpszText, lpszCaption;
+  DWORD dwStyle;
+};
+URN_MS_ABI int32_t u32_MessageBoxIndirectW(const MSGBOXPARAMSW_U* p) {
+  return p ? u32_MessageBoxW(p->hwndOwner, p->lpszText, p->lpszCaption, p->dwStyle) : 1;
+}
+
+URN_MS_ABI BOOL u32_AdjustWindowRect(RECT* rc, DWORD, BOOL) { return rc ? 1 : 0; }
+
+struct WINDOWINFO_U {
+  DWORD cbSize;
+  RECT rcWindow, rcClient;
+  DWORD dwStyle, dwExStyle, dwWindowStatus;
+  uint32_t cxWindowBorders, cyWindowBorders;
+  WORD atomWindowType, wCreatorVersion;
+};
+URN_MS_ABI BOOL u32_GetWindowInfo(HANDLE hwnd, WINDOWINFO_U* pwi) {
+  if (!pwi) return 0;
+  std::memset(pwi, 0, sizeof(*pwi));
+  pwi->cbSize = sizeof(*pwi);
+  int32_t w = 1280, h = 720;
+  wm::get_client_rect(hw32(hwnd), &w, &h);
+  pwi->rcWindow = {0, 0, w, h};
+  pwi->rcClient = {0, 0, w, h};
+  pwi->dwStyle = static_cast<DWORD>(wm::get_window_long_ptr(hw32(hwnd), -16));
+  pwi->dwWindowStatus = 1;
+  return 1;
+}
+
+} // namespace
+
+SDL_Window* get_sdl_window_for_hwnd(HANDLE hwnd) { return wm::sdl_window_for_hwnd(hw32(hwnd)); }
+HANDLE      get_primary_hwnd()                   { return hw64(wm::primary_hwnd()); }
+void        notify_swapchain_size(int32_t w, int32_t h) { wm::notify_swapchain_size(w, h); }
+void        inject_mouse_move(int32_t x, int32_t y)     { wm::inject_tas_mouse_move(x, y); }
+void        inject_mouse_button(int b, bool down)       { wm::inject_tas_mouse_button(b, down); }
+void        inject_key(uint8_t vk, bool down)           { wm::inject_tas_key(vk, down); }
+bool        is_relative_mouse_mode()                    { return wm::is_relative_mouse_active(); }
+
+void register_user32_apis(Runtime& rt) {
+  auto reg = [&](const char* name, auto fn) { rt.register_api("user32.dll", name, fn); };
+  reg("GetSystemMetrics",          &u32_GetSystemMetrics);
+  reg("RegisterClassExW",          &u32_RegisterClassExW);
+  reg("UnregisterClassW",          &u32_UnregisterClassW);
+  reg("DefWindowProcW",            &u32_DefWindowProcW);
+  reg("CreateWindowExW",           &u32_CreateWindowExW);
+  reg("DestroyWindow",             &u32_DestroyWindow);
+  reg("ShowWindow",                &u32_ShowWindow);
+  reg("UpdateWindow",              &u32_UpdateWindow);
+  reg("IsWindow",                  &u32_IsWindow);
+  reg("IsWindowVisible",           &u32_IsWindowVisible);
+  reg("IsIconic",                  &u32_IsIconic);
+  reg("SetForegroundWindow",       &u32_SetForegroundWindow);
+  reg("GetForegroundWindow",       &u32_GetForegroundWindow);
+  reg("GetActiveWindow",           &u32_GetActiveWindow);
+  reg("GetFocus",                  &u32_GetFocus);
+  reg("SetFocus",                  &u32_SetFocus);
+  reg("GetClientRect",             &u32_GetClientRect);
+  reg("GetWindowRect",             &u32_GetWindowRect);
+  reg("AdjustWindowRectEx",        &u32_AdjustWindowRectEx);
+  reg("SetWindowPos",              &u32_SetWindowPos);
+  reg("GetWindowLongPtrW",         &u32_GetWindowLongPtrW);
+  reg("SetWindowLongPtrW",         &u32_SetWindowLongPtrW);
+  reg("GetWindowLongPtrA",         &u32_GetWindowLongPtrW);
+  reg("SetWindowLongPtrA",         &u32_SetWindowLongPtrW);
+  reg("GetWindowLongW",            &u32_GetWindowLongPtrW);
+  reg("SetWindowLongW",            &u32_SetWindowLongPtrW);
+  reg("GetWindowLongA",            &u32_GetWindowLongPtrW);
+  reg("SetWindowLongA",            &u32_SetWindowLongPtrW);
+  reg("EnumDisplayMonitors",       &u32_EnumDisplayMonitors);
+  reg("MonitorFromWindow",         &u32_MonitorFromWindow);
+  reg("MonitorFromPoint",          &u32_MonitorFromPoint);
+  reg("MonitorFromRect",           &u32_MonitorFromRect);
+  reg("GetMonitorInfoW",           &u32_GetMonitorInfoW);
+  reg("GetMonitorInfoA",           &u32_GetMonitorInfoA);
+  reg("EnumDisplaySettingsW",      &u32_EnumDisplaySettingsW);
+  reg("EnumDisplaySettingsExW",    &u32_EnumDisplaySettingsExW);
+  reg("EnumDisplaySettingsA",      &u32_EnumDisplaySettingsA);
+  reg("PeekMessageW",              &u32_PeekMessageW);
+  reg("PeekMessageA",              &u32_PeekMessageW);
+  reg("GetMessageW",               &u32_GetMessageW);
+  reg("GetMessageA",               &u32_GetMessageW);
+  reg("TranslateMessage",          &u32_TranslateMessage);
+  reg("DispatchMessageW",          &u32_DispatchMessageW);
+  reg("DispatchMessageA",          &u32_DispatchMessageW);
+  reg("SendMessageA",              &u32_SendMessageW);
+  reg("PostMessageA",              &u32_PostMessageW);
+  reg("LoadCursorW",               &u32_LoadCursorW);
+  reg("LoadCursorA",               &u32_LoadCursorA);
+  reg("LoadIconW",                 &u32_LoadIconW);
+  reg("LoadIconA",                 &u32_LoadIconA);
+  reg("LoadImageW",                &u32_LoadImageW);
+  reg("SetCursor",                 &u32_SetCursor);
+  reg("ShowCursor",                &u32_ShowCursor);
+  reg("GetDC",                     &u32_GetDC);
+  reg("ReleaseDC",                 &u32_ReleaseDC);
+  reg("GetDesktopWindow",          &u32_GetDesktopWindow);
+  reg("SetWindowTextW",            &u32_SetWindowTextW);
+  reg("GetWindowThreadProcessId",  &u32_GetWindowThreadProcessId);
+  reg("SendMessageW",              &u32_SendMessageW);
+  reg("PostMessageW",              &u32_PostMessageW);
+  reg("PostQuitMessage",           &u32_PostQuitMessage);
+  reg("SetTimer",                  &u32_SetTimer);
+  reg("KillTimer",                 &u32_KillTimer);
+  reg("ClipCursor",                &u32_ClipCursor);
+  reg("SetCapture",                &u32_SetCapture);
+  reg("ReleaseCapture",            &u32_ReleaseCapture);
+  reg("SetWindowDisplayAffinity",  &u32_SetWindowDisplayAffinity);
+  reg("GetParent",                 &u32_GetParent);
+  reg("GetAncestor",               &u32_GetAncestor);
+  reg("IsChild",                   &u32_IsChild);
+  reg("EnableWindow",              &u32_EnableWindow);
+  reg("InvalidateRect",            &u32_InvalidateRect);
+  reg("RedrawWindow",              &u32_RedrawWindow);
+  reg("MoveWindow",                &u32_MoveWindow);
+  reg("GetWindowPlacement",        &u32_GetWindowPlacement);
+  reg("SetWindowPlacement",        &u32_SetWindowPlacement);
+  reg("RegisterTouchWindow",       &u32_RegisterTouchWindow);
+  reg("UnregisterTouchWindow",     &u32_UnregisterTouchWindow);
+  reg("GetMessagePos",             &u32_GetMessagePos);
+  reg("GetMessageTime",            &u32_GetMessageTime);
+  reg("GetMessageExtraInfo",       &u32_GetMessageExtraInfo);
+  reg("WaitMessage",               &u32_WaitMessage);
+  reg("GetDpiForWindow",           &u32_GetDpiForWindow);
+  reg("GetSystemMetricsForDpi",    &u32_GetSystemMetricsForDpi);
+  reg("AdjustWindowRectExForDpi",  &u32_AdjustWindowRectExForDpi);
+  reg("EnableNonClientDpiScaling", &u32_EnableNonClientDpiScaling);
+  reg("SystemParametersInfoForDpi",&u32_SystemParametersInfoForDpi);
+  reg("GetCursorPos",              &u32_GetCursorPos);
+  reg("SetCursorPos",              &u32_SetCursorPos);
+  reg("ScreenToClient",            &u32_ScreenToClient);
+  reg("ClientToScreen",            &u32_ClientToScreen);
+  reg("SystemParametersInfoW",     &u32_SystemParametersInfoW);
+  reg("MessageBoxW",               &u32_MessageBoxW);
+  reg("MessageBoxIndirectW",       &u32_MessageBoxIndirectW);
+  reg("AdjustWindowRect",          &u32_AdjustWindowRect);
+  reg("GetWindowInfo",             &u32_GetWindowInfo);
+  rt.register_soft_stub("user32.dll", "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);
+  rt.register_soft_stub("user32.dll", "SetProcessDPIAware",            StubBehavior::ReturnOne);
+  rt.register_api("gdi32.dll", "GetDeviceCaps",  &gdi_GetDeviceCaps);
+  rt.register_api("gdi32.dll", "GetStockObject", &gdi_GetStockObject);
+}
+
+} // namespace urn::win32

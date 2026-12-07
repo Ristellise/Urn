@@ -2,7 +2,7 @@
 #include "cpu/exec_backend.hpp"
 
 #include "common/log.hpp"
-#include "win32/win32_types.hpp"
+#include "runtime/win32_types.hpp"
 
 #include <SDL3/SDL.h>
 

@@ -7,8 +7,8 @@
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
 #include "tools/self_test.hpp"
-#include "win32/input_sdl.hpp"
-#include "win32/runtime.hpp"
+#include "input/input_sdl.hpp"
+#include "runtime/runtime.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>

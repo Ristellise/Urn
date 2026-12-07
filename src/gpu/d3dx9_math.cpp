@@ -1,6 +1,6 @@
-#include "win32/wow32_bridge.hpp"
-#include "win32/win32_types.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
+#include "runtime/win32_types.hpp"
+#include "runtime/runtime.hpp"
 
 #include <cmath>
 #include <cstring>

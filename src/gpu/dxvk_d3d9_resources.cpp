@@ -1,5 +1,5 @@
 #include "gpu/d3d9_internal.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/runtime.hpp"
 #include "common/log.hpp"
 
 #include <algorithm>

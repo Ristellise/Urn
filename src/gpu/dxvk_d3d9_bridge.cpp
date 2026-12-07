@@ -1,6 +1,6 @@
 #include "gpu/d3d9_internal.hpp"
-#include "win32/runtime.hpp"
-#include "win32/user32_win.hpp"
+#include "runtime/runtime.hpp"
+#include "dlls/user32/user32_win.hpp"
 #include "gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"

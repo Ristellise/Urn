@@ -1,7 +1,7 @@
 #pragma once
 
-#include "win32/wow32_bridge.hpp"
-#include "win32/lowmem32.hpp"
+#include "runtime/wow32_bridge.hpp"
+#include "runtime/lowmem32.hpp"
 
 #include <SDL3/SDL.h>
 #include <atomic>

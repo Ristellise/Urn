@@ -1,7 +1,7 @@
 #include "cpu/exec_backend.hpp"
 #include "cpu/fex_arm64_signals.hpp"
 #include "cpu/win32_thunk.hpp"
-#include "win32/lowmem32.hpp"
+#include "runtime/lowmem32.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 

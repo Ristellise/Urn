@@ -1,8 +1,8 @@
 #include "wm/wm_core.hpp"
 #include "kernel/object_table.hpp"
 
-#include "win32/input_sdl.hpp"
-#include "win32/sdl_icon_cursor.hpp"
+#include "input/input_sdl.hpp"
+#include "wm/sdl_icon_cursor.hpp"
 #include "common/utf.hpp"
 
 #include <SDL3/SDL.h>

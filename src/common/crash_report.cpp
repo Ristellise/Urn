@@ -1,7 +1,7 @@
 #include "common/crash_report.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "cpu/win64_seh.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/runtime.hpp"
 
 #include <algorithm>
 #include <cstdio>

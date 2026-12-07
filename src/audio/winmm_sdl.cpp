@@ -1,6 +1,6 @@
-#include "win32/win32_types.hpp"
-#include "win32/wow32_bridge.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
+#include "runtime/runtime.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
@@ -469,9 +469,27 @@ uint32_t w32_joyGetPosEx(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+URN_MS_ABI DWORD mm_timeGetTime() {
+  struct timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<DWORD>(ts.tv_sec * 1000ULL + ts.tv_nsec / 1000000ULL);
+}
+URN_MS_ABI DWORD mm_timeBeginPeriod(DWORD) { return 0; }
+URN_MS_ABI DWORD mm_timeEndPeriod(DWORD)   { return 0; }
+
+uint32_t w32_timeGetDevCaps(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || a[1] < 8) return 11u;
+  auto* caps = static_cast<uint32_t*>(p32(a[0]));
+  caps[0] = 1; caps[1] = 1000000;
+  return 0;
+}
+
 } // namespace
 
 void register_winmm_sdl(Runtime& rt) {
+  rt.register_api("winmm.dll", "timeGetTime",             &mm_timeGetTime);
+  rt.register_api("winmm.dll", "timeBeginPeriod",         &mm_timeBeginPeriod);
+  rt.register_api("winmm.dll", "timeEndPeriod",           &mm_timeEndPeriod);
   rt.register_api("winmm.dll", "waveOutGetNumDevs",       &mm_waveOutGetNumDevs);
   rt.register_api("winmm.dll", "waveOutGetDevCapsA",      &mm_waveOutGetDevCapsA);
   rt.register_api("winmm.dll", "waveOutGetDevCapsW",      &mm_waveOutGetDevCapsW);
@@ -492,6 +510,7 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api("winmm.dll", "waveInAddBuffer",         &mm_waveInAddBuffer);
   rt.register_api("winmm.dll", "waveInStart",             &mm_waveInStart);
   rt.register_api("winmm.dll", "waveInReset",             &mm_waveInReset);
+  rt.register_soft_stub("dsound.dll", "DirectSoundCreate", StubBehavior::ReturnZero);
 }
 
 uint32_t w32_joyGetPos(const uint32_t* a, cpu::Guest32Regs*) {
@@ -505,6 +524,7 @@ uint32_t w32_joyGetPos(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 void register_wow32_winmm_extra() {
+  reg32_custom("winmm.dll", "timeGetDevCaps", 2, w32_timeGetDevCaps);
   reg32_custom("winmm.dll", "timeSetEvent",   5, w32_timeSetEvent);
   reg32_custom("winmm.dll", "timeKillEvent",  1, w32_timeKillEvent);
   reg32_custom("winmm.dll", "mmioOpenW",      3, w32_mmioOpenW);

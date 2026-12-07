@@ -1,0 +1,345 @@
+#include "runtime/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <ctime>
+#include <linux/futex.h>
+#include <mutex>
+#include <shared_mutex>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <unordered_map>
+
+namespace urn::win32 {
+
+namespace {
+
+struct alignas(8) RtlCritSecDebug {
+  uint16_t Type = 0;
+  uint16_t CreatorBackTraceIndex = 0;
+  uint32_t pad0 = 0;
+  CRITICAL_SECTION* CriticalSection = nullptr;
+  void* ProcessLocksFlink = nullptr;
+  void* ProcessLocksBlink = nullptr;
+  uint32_t EntryCount = 0;
+  uint32_t ContentionCount = 0;
+  uint64_t Spare[4]{};
+};
+
+struct CsState {
+  std::recursive_mutex mtx;
+  RtlCritSecDebug debug_info;
+};
+
+std::mutex g_cs_map_mtx;
+std::unordered_map<CRITICAL_SECTION*, CsState*> g_cs_map;
+
+CsState* get_or_create_cs_state(CRITICAL_SECTION* cs) {
+  std::lock_guard<std::mutex> lock(g_cs_map_mtx);
+  auto it = g_cs_map.find(cs);
+  if (it != g_cs_map.end()) return it->second;
+  auto* st = new CsState();
+  st->debug_info.CriticalSection = cs;
+  g_cs_map[cs] = st;
+  return st;
+}
+
+std::recursive_mutex* get_or_create_cs_mutex(CRITICAL_SECTION* cs) {
+  return &get_or_create_cs_state(cs)->mtx;
+}
+
+URN_MS_ABI void k32_InitializeCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  std::memset(cs, 0, sizeof(CRITICAL_SECTION));
+  cs->LockCount = -1;
+  auto* st = get_or_create_cs_state(cs);
+  cs->DebugInfo = &st->debug_info;
+}
+
+URN_MS_ABI BOOL k32_InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION* cs, DWORD spin) {
+  k32_InitializeCriticalSection(cs);
+  if (cs) cs->SpinCount = spin;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_InitializeCriticalSectionEx(CRITICAL_SECTION* cs, DWORD spin, DWORD) {
+  return k32_InitializeCriticalSectionAndSpinCount(cs, spin);
+}
+
+URN_MS_ABI void k32_EnterCriticalSection(CRITICAL_SECTION* cs) {
+  if (cs) get_or_create_cs_state(cs)->mtx.lock();
+}
+
+URN_MS_ABI BOOL k32_TryEnterCriticalSection(CRITICAL_SECTION* cs) {
+  return (cs && get_or_create_cs_state(cs)->mtx.try_lock()) ? 1 : 0;
+}
+
+URN_MS_ABI void k32_LeaveCriticalSection(CRITICAL_SECTION* cs) {
+  if (cs) get_or_create_cs_state(cs)->mtx.unlock();
+}
+
+URN_MS_ABI void k32_DeleteCriticalSection(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  std::lock_guard<std::mutex> lock(g_cs_map_mtx);
+  if (auto it = g_cs_map.find(cs); it != g_cs_map.end()) {
+    delete it->second;
+    g_cs_map.erase(it);
+  }
+  cs->DebugInfo = nullptr;
+}
+
+std::mutex g_srw_map_mtx;
+std::unordered_map<void*, std::shared_mutex*> g_srw_map;
+
+std::shared_mutex* get_or_create_srw(void* srw) {
+  std::lock_guard<std::mutex> lock(g_srw_map_mtx);
+  auto it = g_srw_map.find(srw);
+  if (it != g_srw_map.end()) return it->second;
+  auto* m = new std::shared_mutex();
+  g_srw_map[srw] = m;
+  return m;
+}
+
+URN_MS_ABI void k32_InitializeSRWLock(void* srw) {
+  if (!srw) return;
+  std::memset(srw, 0, sizeof(void*));
+  get_or_create_srw(srw);
+}
+
+URN_MS_ABI void k32_AcquireSRWLockExclusive(void* srw)    { get_or_create_srw(srw)->lock(); }
+URN_MS_ABI void k32_ReleaseSRWLockExclusive(void* srw)    { get_or_create_srw(srw)->unlock(); }
+URN_MS_ABI void k32_AcquireSRWLockShared(void* srw)       { get_or_create_srw(srw)->lock_shared(); }
+URN_MS_ABI void k32_ReleaseSRWLockShared(void* srw)       { get_or_create_srw(srw)->unlock_shared(); }
+URN_MS_ABI BYTE k32_TryAcquireSRWLockExclusive(void* srw) { return get_or_create_srw(srw)->try_lock() ? 1 : 0; }
+URN_MS_ABI BYTE k32_TryAcquireSRWLockShared(void* srw)    { return get_or_create_srw(srw)->try_lock_shared() ? 1 : 0; }
+
+std::mutex g_init_once_mtx;
+std::condition_variable g_init_once_cv;
+
+URN_MS_ABI BOOL k32_InitOnceExecuteOnce(uint64_t* init_once, void* init_fn, void* param, void** ctx) {
+  if (!init_once) return 0;
+  std::atomic_ref<uint64_t> state(*init_once);
+  uint64_t cur = state.load(std::memory_order_acquire);
+  if ((cur & 3ULL) == 2ULL) {
+    if (ctx) *ctx = reinterpret_cast<void*>(cur & ~3ULL);
+    return 1;
+  }
+
+  {
+    std::unique_lock<std::mutex> lock(g_init_once_mtx);
+    for (;;) {
+      cur = state.load(std::memory_order_acquire);
+      if ((cur & 3ULL) == 2ULL) {
+        if (ctx) *ctx = reinterpret_cast<void*>(cur & ~3ULL);
+        return 1;
+      }
+      if ((cur & 3ULL) == 0ULL) {
+        state.store(1ULL, std::memory_order_release);
+        break;
+      }
+      g_init_once_cv.wait(lock);
+    }
+  }
+
+  void* out_ctx = nullptr;
+  BOOL ok = init_fn ? static_cast<BOOL>(cpu::backend().call_guest64(
+                          reinterpret_cast<uint64_t>(init_fn),
+                          reinterpret_cast<uint64_t>(init_once),
+                          reinterpret_cast<uint64_t>(param),
+                          reinterpret_cast<uint64_t>(&out_ctx)))
+                    : 1;
+  {
+    std::lock_guard<std::mutex> lock(g_init_once_mtx);
+    if (ok) {
+      state.store((reinterpret_cast<uint64_t>(out_ctx) & ~3ULL) | 2ULL, std::memory_order_release);
+      if (ctx) *ctx = out_ctx;
+    } else {
+      state.store(0ULL, std::memory_order_release);
+    }
+  }
+  g_init_once_cv.notify_all();
+  return ok;
+}
+
+std::mutex g_cv_map_mtx;
+std::unordered_map<void*, std::condition_variable_any*> g_cv_map;
+
+std::condition_variable_any* get_or_create_cv(void* cv) {
+  std::lock_guard<std::mutex> lock(g_cv_map_mtx);
+  auto it = g_cv_map.find(cv);
+  if (it != g_cv_map.end()) return it->second;
+  auto* c = new std::condition_variable_any();
+  g_cv_map[cv] = c;
+  return c;
+}
+
+URN_MS_ABI void k32_InitializeConditionVariable(void* cv) {
+  if (!cv) return;
+  std::memset(cv, 0, sizeof(void*));
+  get_or_create_cv(cv);
+}
+URN_MS_ABI void k32_WakeConditionVariable(void* cv)    { if (cv) get_or_create_cv(cv)->notify_one(); }
+URN_MS_ABI void k32_WakeAllConditionVariable(void* cv) { if (cv) get_or_create_cv(cv)->notify_all(); }
+
+URN_MS_ABI BOOL k32_SleepConditionVariableCS(void* cv, CRITICAL_SECTION* cs, DWORD ms) {
+  if (!cv || !cs) return 0;
+  auto* c = get_or_create_cv(cv);
+  auto* m = get_or_create_cs_mutex(cs);
+  std::unique_lock<std::recursive_mutex> lk(*m, std::adopt_lock);
+  bool ok = true;
+  if (ms == 0xFFFFFFFFu) c->wait(lk);
+  else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+    cpu::set_last_error(kErrorTimeout);
+    ok = false;
+  }
+  lk.release();
+  return ok ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_SleepConditionVariableSRW(void* cv, void* srw, DWORD ms, ULONG flags) {
+  if (!cv || !srw) return 0;
+  auto* c = get_or_create_cv(cv);
+  auto* m = get_or_create_srw(srw);
+  bool ok = true;
+  if (flags & 1) {
+    std::shared_lock<std::shared_mutex> lk(*m, std::adopt_lock);
+    if (ms == 0xFFFFFFFFu) c->wait(lk);
+    else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+      cpu::set_last_error(kErrorTimeout);
+      ok = false;
+    }
+    lk.release();
+  } else {
+    std::unique_lock<std::shared_mutex> lk(*m, std::adopt_lock);
+    if (ms == 0xFFFFFFFFu) c->wait(lk);
+    else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+      cpu::set_last_error(kErrorTimeout);
+      ok = false;
+    }
+    lk.release();
+  }
+  return ok ? 1 : 0;
+}
+
+constexpr size_t kWaitBuckets = 256;
+struct WaitBucket {
+  std::mutex mtx;
+  std::condition_variable cv;
+};
+WaitBucket g_wait_buckets[kWaitBuckets];
+
+WaitBucket& wait_bucket_for(const volatile void* addr) {
+  return g_wait_buckets[(reinterpret_cast<uintptr_t>(addr) >> 4) & (kWaitBuckets - 1)];
+}
+
+URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWORD timeout_ms) {
+  if (!addr || !cmp || (sz != 1 && sz != 2 && sz != 4 && sz != 8)) {
+    cpu::set_last_error(kErrorInvalidParameter);
+    return 0;
+  }
+  if (sz == 4 && (reinterpret_cast<uintptr_t>(addr) & 3u) == 0) {
+    uint32_t expected = 0;
+    std::memcpy(&expected, cmp, 4);
+    struct timespec ts{};
+    struct timespec* tsp = nullptr;
+    if (timeout_ms != 0xFFFFFFFFu) {
+      ts.tv_sec  = timeout_ms / 1000u;
+      ts.tv_nsec = static_cast<long>(timeout_ms % 1000u) * 1000000L;
+      tsp = &ts;
+    }
+    long r = syscall(SYS_futex, const_cast<void*>(addr), FUTEX_WAIT_PRIVATE, expected, tsp, nullptr, 0);
+    if (r == -1 && errno == ETIMEDOUT) {
+      cpu::set_last_error(kErrorTimeout);
+      return 0;
+    }
+    return 1;
+  }
+  auto& b = wait_bucket_for(addr);
+  std::unique_lock<std::mutex> lock(b.mtx);
+  auto equals = [&]() { return std::memcmp(const_cast<const void*>(addr), cmp, sz) == 0; };
+  if (!equals()) return 1;
+  if (timeout_ms == 0xFFFFFFFFu) {
+    b.cv.wait(lock);
+    return 1;
+  }
+  auto st = b.cv.wait_for(lock, std::chrono::milliseconds(timeout_ms));
+  if (st == std::cv_status::timeout && equals()) {
+    cpu::set_last_error(kErrorTimeout);
+    return 0;
+  }
+  return 1;
+}
+
+URN_MS_ABI void k32_WakeByAddressSingle(void* addr) {
+  if (!addr) return;
+  if ((reinterpret_cast<uintptr_t>(addr) & 3u) == 0) {
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  }
+  auto& b = wait_bucket_for(addr);
+  std::lock_guard<std::mutex> lock(b.mtx);
+  b.cv.notify_all();
+}
+
+URN_MS_ABI void k32_WakeByAddressAll(void* addr) {
+  if (!addr) return;
+  if ((reinterpret_cast<uintptr_t>(addr) & 3u) == 0) {
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+  }
+  auto& b = wait_bucket_for(addr);
+  std::lock_guard<std::mutex> lock(b.mtx);
+  b.cv.notify_all();
+}
+
+} // namespace
+
+bool sleep_cv_on_recursive_mutex(void* cv, std::recursive_mutex* m, DWORD ms) {
+  if (!cv || !m) return false;
+  auto* c = get_or_create_cv(cv);
+  std::unique_lock<std::recursive_mutex> lk(*m, std::adopt_lock);
+  bool ok = true;
+  if (ms == 0xFFFFFFFFu) c->wait(lk);
+  else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
+    cpu::set_last_error(kErrorTimeout);
+    ok = false;
+  }
+  lk.release();
+  return ok;
+}
+
+void init_srw_or_cv_map_entry(void* ptr, bool is_cv) {
+  if (!ptr) return;
+  if (is_cv) get_or_create_cv(ptr);
+  else get_or_create_srw(ptr);
+}
+
+void register_k32_cs_srw(Runtime& rt) {
+  URN_REG_K32(rt, "InitializeCriticalSection",             k32_InitializeCriticalSection);
+  URN_REG_K32(rt, "InitializeCriticalSectionAndSpinCount", k32_InitializeCriticalSectionAndSpinCount);
+  URN_REG_K32(rt, "InitializeCriticalSectionEx",           k32_InitializeCriticalSectionEx);
+  URN_REG_K32(rt, "EnterCriticalSection",                  k32_EnterCriticalSection);
+  URN_REG_K32(rt, "TryEnterCriticalSection",               k32_TryEnterCriticalSection);
+  URN_REG_K32(rt, "LeaveCriticalSection",                  k32_LeaveCriticalSection);
+  URN_REG_K32(rt, "DeleteCriticalSection",                 k32_DeleteCriticalSection);
+  URN_REG_K32(rt, "InitializeSRWLock",                     k32_InitializeSRWLock);
+  URN_REG_K32(rt, "AcquireSRWLockExclusive",               k32_AcquireSRWLockExclusive);
+  URN_REG_K32(rt, "ReleaseSRWLockExclusive",               k32_ReleaseSRWLockExclusive);
+  URN_REG_K32(rt, "AcquireSRWLockShared",                  k32_AcquireSRWLockShared);
+  URN_REG_K32(rt, "ReleaseSRWLockShared",                  k32_ReleaseSRWLockShared);
+  URN_REG_K32(rt, "TryAcquireSRWLockExclusive",            k32_TryAcquireSRWLockExclusive);
+  URN_REG_K32(rt, "TryAcquireSRWLockShared",               k32_TryAcquireSRWLockShared);
+  URN_REG_K32(rt, "InitOnceExecuteOnce",                   k32_InitOnceExecuteOnce);
+  URN_REG_K32(rt, "InitializeConditionVariable",           k32_InitializeConditionVariable);
+  URN_REG_K32(rt, "WakeConditionVariable",                 k32_WakeConditionVariable);
+  URN_REG_K32(rt, "WakeAllConditionVariable",              k32_WakeAllConditionVariable);
+  URN_REG_K32(rt, "SleepConditionVariableCS",              k32_SleepConditionVariableCS);
+  URN_REG_K32(rt, "SleepConditionVariableSRW",             k32_SleepConditionVariableSRW);
+  URN_REG_K32(rt, "WaitOnAddress",                         k32_WaitOnAddress);
+  URN_REG_K32(rt, "WakeByAddressSingle",                   k32_WakeByAddressSingle);
+  URN_REG_K32(rt, "WakeByAddressAll",                      k32_WakeByAddressAll);
+}
+
+} // namespace urn::win32

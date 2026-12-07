@@ -120,13 +120,27 @@ Urn/
     ├── common/              # Logging, UTF-8/UTF-16/CP932 conversion, crash reports, perf
     ├── cpu/                 # ExecutionBackend (native x86_64 & FEX arm64), SEH64/32, thunks
     ├── pe/                  # PE32/PE64 parser, section mapper, relocations, .tls, .pdata
+    ├── runtime/             # Runtime module loader, lowmem32, wow32_bridge, win32_types
     ├── kernel/              # Unified 32-bit-safe ObjectTable, wait bus, ThreadMgr
-    ├── wm/                  # Unified WindowMgr, per-thread MsgQueue, SDL3 input/event pump
+    ├── wm/                  # Unified WindowMgr, per-thread MsgQueue, SDL3 pump, icons/cursors
+    ├── input/               # Unified live_input, scancode/VK/RawInput ring & touch injection
     ├── vfs/                 # Case-insensitive VFS, _game_overlay COW, SFNT font aliasing
-    ├── gpu/                 # DXVK-Native D3D11/DXGI/D3D9, D2D1, DDraw7, PNG/MP4 capture
-    ├── audio/               # WASAPI, pooled DirectSound, XAudio2 & WinMM -> SDL3
+    ├── audio/               # WASAPI, pooled DirectSound, XAudio2, WinMM & FFmpeg ACM -> SDL3
     ├── video/               # Media Foundation (64/32) & DirectShow -> FFmpeg
-    ├── win32/               # Runtime loader, lowmem32, wow32_bridge & Windows DLL adapters
+    ├── gpu/                 # DXVK-Native D3D11/DXGI/D3D9, D2D1, DDraw7, PNG/MP4 capture
+    ├── generated/           # Auto-generated 89-interface DXVK COM vtables (dxvk_vtables_gen.cpp)
+    ├── dlls/                # Thin PE64 + PE32 Windows DLL surfaces grouped by domain:
+    │   ├── ntdll/           #   ntdll.dll (64/32) + guest-hooked ZwOpenFile VFS bridge
+    │   ├── kernel32/        #   kernel32.dll / kernelbase.dll (64/32)
+    │   ├── advapi_crypt/    #   advapi32.dll (64/32), crypt32.dll, bcrypt.dll (OpenSSL)
+    │   ├── user32/          #   user32.dll (64/32/ANSI), imm32.dll, dwmapi.dll
+    │   ├── gdi32/           #   gdi32.dll, msvfw32.dll DrawDib, opengl32.dll WGL
+    │   ├── gdiplus/         #   gdiplus.dll (Cairo 1.18)
+    │   ├── input/           #   dinput8.dll (unified 64/32), xinput (64/32), hid/setupapi
+    │   ├── shell_ole/       #   shell32, shlwapi, ole32, oleaut32, comdlg32, comctl32
+    │   ├── net/             #   ws2_32/wsock32 (64/32), iphlpapi, winhttp/wininet/secur32
+    │   ├── sys/             #   version.dll, dbghelp.dll, imagehlp.dll (64/32)
+    │   └── steam/           #   steam_api / SteamCondenser
     ├── scanner/             # JoiPlay-style engine/metadata/icon auto-detector
     ├── redist/              # On-demand redistributable helper
     ├── android/             # JNI bridge (liburn_android.so)
@@ -143,4 +157,5 @@ Urn/
 - [x] **Milestone 4 — Unified Host Kernel & Window Manager:** Consolidated PE64 and PE32 synchronization, threads, `HWND`s, and per-thread message queues onto `src/kernel/` and `src/wm/` verified by 12 automated torture suites (`--self-test`).
 - [x] **Milestone 5 — Pluggable `FEX-Core` ARM64 Backend:** `urn::cpu::ExecutionBackend` (`NativeX86_64Backend` + `FexArm64Backend`) with compile-time C++20 Win64/Win32 marshalers and TSO atomics.
 - [x] **Milestone 6 — Android (`arm64-v8a`) APK (`△` Experimental):** NDK cross-build + Gradle APK (`moe.shinon71.urn`) with `/sdcard/UrnGames/` scanner, landscape `UrnGameActivity`, Turnip/Adreno Vulkan WSI, and virtual touch controls.
-- [ ] **Milestone 7 — Domain-Grouped `src/dlls/` Layout & Broader Engine Polish:** Reorganize `src/win32/` into per-DLL domain folders (`src/runtime/`, `src/dlls/<family>/`) following the One-Core + Thin 64/32 Adapter pattern, and harden Android device compatibility (`△` $\rightarrow$ `◯`).
+- [x] **Milestone 7 — Domain-Grouped `src/dlls/` Layout & Core Unification:** Reorganized `src/win32/` into `src/runtime/`, `src/input/`, `src/generated/`, and per-DLL `src/dlls/<domain>/` folders with unified 64/32 `dinput8`, `advapi32`, `ntdll`, and `input_core` layers.
+- [ ] **Milestone 8 — Broader Engine & Android Device Hardening:** Promote Android device compatibility (`△` $\rightarrow$ `◯`) and continue expanding VN/Unity plugin coverage.

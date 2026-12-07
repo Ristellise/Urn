@@ -1,6 +1,6 @@
-#include "win32/wow32_bridge.hpp"
-#include "win32/lowmem32.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/runtime.hpp"
 #include "common/log.hpp"
 
 #include <SDL3/SDL.h>

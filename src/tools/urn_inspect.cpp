@@ -2,8 +2,8 @@
 #include "common/utf.hpp"
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
-#include "win32/runtime.hpp"
-#include "win32/wow32_bridge.hpp"
+#include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 
 #include <cctype>
 #include <cstdio>

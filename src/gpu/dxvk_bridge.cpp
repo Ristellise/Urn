@@ -1,6 +1,6 @@
 #include "gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
-#include "win32/user32_win.hpp"
+#include "dlls/user32/user32_win.hpp"
 
 #include <chrono>
 #include <cstdlib>

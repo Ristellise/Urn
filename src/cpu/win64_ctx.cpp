@@ -3,7 +3,7 @@
 #include "cpu/win32_ctx.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
-#include "win32/runtime.hpp"
+#include "runtime/runtime.hpp"
 
 #include <atomic>
 #include <csignal>

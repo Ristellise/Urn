@@ -2,8 +2,8 @@
 #include "kernel/object_table.hpp"
 
 #include "cpu/exec_backend.hpp"
-#include "win32/lowmem32.hpp"
-#include "win32/sdl_icon_cursor.hpp"
+#include "runtime/lowmem32.hpp"
+#include "wm/sdl_icon_cursor.hpp"
 #include "common/log.hpp"
 
 #define SDL_MAIN_HANDLED

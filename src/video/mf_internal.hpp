@@ -1,6 +1,6 @@
 #pragma once
 
-#include "win32/win32_types.hpp"
+#include "runtime/win32_types.hpp"
 
 #include <atomic>
 #include <cstdint>

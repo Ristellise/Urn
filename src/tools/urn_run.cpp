@@ -9,8 +9,8 @@
 #include "scanner/game_scanner.hpp"
 #include "tools/self_test.hpp"
 #include "tools/tas_driver.hpp"
-#include "win32/runtime.hpp"
-#include "win32/steam_condenser.hpp"
+#include "runtime/runtime.hpp"
+#include "dlls/steam/steam_condenser.hpp"
 
 #include <cstdio>
 #include <cstdlib>

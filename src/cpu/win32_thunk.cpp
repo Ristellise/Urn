@@ -2,7 +2,7 @@
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
-#include "win32/lowmem32.hpp"
+#include "runtime/lowmem32.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 
@@ -22,7 +22,7 @@ constexpr size_t kThunkStride     = 32;
 std::mutex g_thunk_mtx;
 uint8_t* g_bridge = nullptr;
 size_t g_thunk_used = kThunkStartOff;
-uint32_t g_ret_stub32 = 0;
+[[maybe_unused]] uint32_t g_ret_stub32 = 0;
 uint32_t g_thunk_stub32 = 0;
 Thunk32HandlerFn g_handler = nullptr;
 
