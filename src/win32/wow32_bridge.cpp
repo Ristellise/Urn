@@ -1057,6 +1057,28 @@ void* resolve_wow32_import(std::string_view dll_lower,
   return reinterpret_cast<void*>(static_cast<uintptr_t>(stub32));
 }
 
+uint32_t invoke_wow32_user32_w(std::string_view fn_name, const uint32_t* args, cpu::Guest32Regs* regs) {
+  Reg32Spec spec{};
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    auto it = g_specs.find(make_key("user32.dll", fn_name));
+    if (it != g_specs.end()) {
+      spec = it->second;
+      found = true;
+    }
+  }
+  if (!found) {
+    URN_WARN("wow32", "invoke_wow32_user32_w: unhandled user32.dll!%.*s",
+             static_cast<int>(fn_name.size()), fn_name.data());
+    return 0;
+  }
+  if (spec.custom_fn) return spec.custom_fn(args, regs);
+  void* host_fn = Runtime::instance().get_host_proc_address("user32.dll", std::string(fn_name).c_str());
+  if (!host_fn) return 0;
+  return static_cast<uint32_t>(call_host64_ms_abi(host_fn, args, spec.nargs));
+}
+
 bool run_pe32_module_entry(uint8_t* base, bool is_dll, uint32_t entry_rva, uint32_t tls_callbacks_va) {
   uint32_t base32 = to32(base);
   if (tls_callbacks_va != 0) {

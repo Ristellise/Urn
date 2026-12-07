@@ -15,7 +15,7 @@ namespace {
 
 uint32_t alloc_w16_from_a(uint32_t p) {
   if (p < 0x10000u) return p;
-  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(p)));
+  std::u16string w = utf::ansi_to_utf16(static_cast<const char*>(p32(p)));
   void* m = low32_malloc((w.size() + 1) * 2);
   if (m) std::memcpy(m, w.data(), (w.size() + 1) * 2);
   return to32(m);

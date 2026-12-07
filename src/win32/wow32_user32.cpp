@@ -373,23 +373,6 @@ void  post_wow32_message(uint32_t hwnd, uint32_t msg, uint32_t wp, int32_t lp) {
 void  post_wow32_thread_message(uint32_t tid, uint32_t msg, uint32_t wp, int32_t lp) { wm::post_thread_message(tid, msg, wp, lp); }
 bool  has_wow32_queued_messages() { return wm::has_queued_messages(); }
 
-uint32_t invoke_wow32_user32_w(std::string_view fn_name, const uint32_t* args, cpu::Guest32Regs* regs) {
-  if (fn_name == "RegisterClassExW") return u32_32_RegisterClassExW(args, regs);
-  if (fn_name == "UnregisterClassW") return u32_32_UnregisterClassW(args, regs);
-  if (fn_name == "CreateWindowExW")  return u32_32_CreateWindowExW(args, regs);
-  if (fn_name == "DefWindowProcW")   return u32_32_DefWindowProcW(args, regs);
-  if (fn_name == "GetWindowLongW")   return u32_32_GetWindowLongW(args, regs);
-  if (fn_name == "SetWindowLongW")   return u32_32_SetWindowLongW(args, regs);
-  if (fn_name == "SendMessageW")     return u32_32_SendMessageW(args, regs);
-  if (fn_name == "PeekMessageW")     return u32_32_PeekMessageW(args, regs);
-  if (fn_name == "LoadIconW")        return u32_32_LoadIconW(args, regs);
-  if (fn_name == "FindWindowW")      return u32_32_FindWindowW(args, regs);
-  if (fn_name == "GetPropW")         return u32_32_GetPropW(args, regs);
-  if (fn_name == "SetPropW")         return u32_32_SetPropW(args, regs);
-  if (fn_name == "GetSysColor")      return u32_32_GetSysColor(args, regs);
-  return 0;
-}
-
 void register_wow32_user32() {
   register_wow32_user32_rect_menu();
   reg32_custom("user32.dll", "RegisterClassExW",           1, u32_32_RegisterClassExW);
