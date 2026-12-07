@@ -289,6 +289,11 @@ void register_wow32_k32_str_nls() {
   reg32_fwd("kernel32.dll",    "GetPrivateProfileIntA",      4);
   reg32_fwd("kernel32.dll",    "WritePrivateProfileStringW", 4);
   reg32_fwd("kernel32.dll",    "WritePrivateProfileStringA", 4);
+  reg32_fwd("kernel32.dll",    "GetConsoleProcessList",      2);
+  reg32_fwd("kernel32.dll",    "GetConsoleTitleW",           2);
+  reg32_fwd("kernel32.dll",    "GetConsoleTitleA",           2);
+  reg32_fwd("kernel32.dll",    "SetConsoleTitleW",           1);
+  reg32_fwd("kernel32.dll",    "SetConsoleTitleA",           1);
   reg32_fwd("kernel32.dll",    "AllocConsole",               0);
   reg32_fwd("kernel32.dll",    "FreeConsole",                0);
   reg32_custom("kernel32.dll", "GlobalReAlloc",              3, ms_GlobalReAlloc);

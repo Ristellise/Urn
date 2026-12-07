@@ -62,6 +62,28 @@ URN_MS_ABI BOOL k32_PeekNamedPipe(HANDLE h, void* buf, DWORD sz, DWORD* read_out
   return fd >= 0 ? 1 : 0;
 }
 
+URN_MS_ABI DWORD k32_GetConsoleProcessList(DWORD* pids, DWORD count) {
+  if (pids && count >= 1) pids[0] = static_cast<DWORD>(::getpid());
+  return 1u;
+}
+URN_MS_ABI DWORD k32_GetConsoleTitleW(LPWSTR buf, DWORD nsize) {
+  if (!buf || nsize == 0) return 0;
+  const char16_t kTitle[] = u"Urn";
+  DWORD n = std::min<DWORD>(nsize - 1, 3u);
+  std::memcpy(buf, kTitle, n * sizeof(char16_t));
+  buf[n] = 0;
+  return n;
+}
+URN_MS_ABI DWORD k32_GetConsoleTitleA(LPSTR buf, DWORD nsize) {
+  if (!buf || nsize == 0) return 0;
+  DWORD n = std::min<DWORD>(nsize - 1, 3u);
+  std::memcpy(buf, "Urn", n);
+  buf[n] = '\0';
+  return n;
+}
+URN_MS_ABI BOOL k32_SetConsoleTitleW(LPCWSTR) { return 1; }
+URN_MS_ABI BOOL k32_SetConsoleTitleA(LPCSTR)  { return 1; }
+
 URN_MS_ABI BOOL k32_ReadConsoleW(HANDLE /*h*/, void* /*buf*/, DWORD /*n*/, DWORD* read_out, void*) {
   if (read_out) *read_out = 0;
   return 0;
@@ -456,6 +478,11 @@ void register_k32_atom_ini_io(Runtime& rt) {
   URN_REG_K32(rt, "CancelIoEx",                     k32_CancelIoEx);
   URN_REG_K32(rt, "GetOverlappedResult",            k32_GetOverlappedResult);
   URN_REG_K32(rt, "PeekNamedPipe",                  k32_PeekNamedPipe);
+  URN_REG_K32(rt, "GetConsoleProcessList",          k32_GetConsoleProcessList);
+  URN_REG_K32(rt, "GetConsoleTitleW",               k32_GetConsoleTitleW);
+  URN_REG_K32(rt, "GetConsoleTitleA",               k32_GetConsoleTitleA);
+  URN_REG_K32(rt, "SetConsoleTitleW",               k32_SetConsoleTitleW);
+  URN_REG_K32(rt, "SetConsoleTitleA",               k32_SetConsoleTitleA);
   URN_REG_K32(rt, "ReadConsoleW",                   k32_ReadConsoleW);
   URN_REG_K32(rt, "GetConsoleCP",                   k32_GetConsoleCP);
   URN_REG_K32(rt, "SetConsoleCtrlHandler",          k32_SetConsoleCtrlHandler);
