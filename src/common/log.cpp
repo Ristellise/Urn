@@ -9,19 +9,29 @@
 
 namespace urn::log {
 
+std::atomic<uint8_t> g_level_raw{static_cast<uint8_t>(Level::Info)};
+std::atomic<bool>    g_trace_all{false};
+
 namespace {
-Level g_level = Level::Info;
 std::mutex g_log_mutex;
 FILE* g_log_file = nullptr;
 const auto g_start_time = std::chrono::steady_clock::now();
 } // namespace
 
 void set_level(Level lvl) {
-  g_level = lvl;
+  g_level_raw.store(static_cast<uint8_t>(lvl), std::memory_order_relaxed);
+  if (const char* env_all = std::getenv("URN_TRACE_ALL"); env_all && env_all[0] == '1') {
+    g_trace_all.store(true, std::memory_order_relaxed);
+  }
 }
 
 Level get_level() {
-  return g_level;
+  return static_cast<Level>(g_level_raw.load(std::memory_order_relaxed));
+}
+
+void set_trace_all(bool all) {
+  g_trace_all.store(all, std::memory_order_relaxed);
+  if (all) set_level(Level::Trace);
 }
 
 void open_log_file(const std::filesystem::path& path) {
@@ -39,7 +49,7 @@ void open_log_file(const std::filesystem::path& path) {
 }
 
 void vprint(Level lvl, const char* tag, const char* fmt, ...) {
-  if (static_cast<uint8_t>(lvl) < static_cast<uint8_t>(g_level)) {
+  if (static_cast<uint8_t>(lvl) < g_level_raw.load(std::memory_order_relaxed)) {
     return;
   }
 

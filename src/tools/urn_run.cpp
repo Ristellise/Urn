@@ -102,6 +102,8 @@ int main(int argc, char** argv) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
       urn::log::set_level(urn::log::Level::Trace);
+    } else if (arg == "--trace-all") {
+      urn::log::set_trace_all(true);
     } else if (arg == "--skip-inspect") {
       skip_inspect = true;
     } else if (arg == "--self-test") {

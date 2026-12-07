@@ -29,11 +29,27 @@ struct Thunk32Entry {
   std::string func_name;
   uint32_t pop_bytes = 0; // __stdcall stack cleanup bytes (nargs * 4)
   bool returns_64 = false;
+  bool quiet_trace = false;
   Custom32Fn custom_fn = nullptr;
   void* host64_fn = nullptr; // direct 64-bit URN_MS_ABI forwarder
   uint32_t nargs = 0;
   uint32_t stub_addr = 0;
 };
+
+bool is_noisy_crt_or_poll_api(std::string_view fn) {
+  return fn == "TlsGetValue" || fn == "TlsSetValue" ||
+         fn == "FlsGetValue" || fn == "FlsSetValue" ||
+         fn == "GetLastError" || fn == "SetLastError" ||
+         fn == "RtlGetLastWin32Error" || fn == "RtlSetLastWin32Error" ||
+         fn == "EnterCriticalSection" || fn == "LeaveCriticalSection" ||
+         fn == "TryEnterCriticalSection" ||
+         fn == "RtlEnterCriticalSection" || fn == "RtlLeaveCriticalSection" ||
+         fn == "EncodePointer" || fn == "DecodePointer" ||
+         fn == "RtlEncodePointer" || fn == "RtlDecodePointer" ||
+         fn.starts_with("Interlocked") ||
+         fn == "QueryPerformanceCounter" || fn == "QueryPerformanceFrequency" ||
+         fn == "GetTickCount" || fn == "GetTickCount64" || fn == "timeGetTime";
+}
 
 std::mutex g_w32_mtx;
 std::vector<Thunk32Entry> g_thunks;
@@ -571,9 +587,11 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
   }
 
   const uint32_t* args = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(regs->esp + 8));
-  URN_TRACE("wow32", "%s!%s(0x%x, 0x%x, 0x%x) from %s",
-            entry.dll_name.c_str(), entry.func_name.c_str(), args[0], args[1], args[2],
-            Runtime::instance().format_guest_address(regs->eip).c_str());
+  if (urn::log::is_trace_enabled() && (!entry.quiet_trace || urn::log::is_trace_all())) [[unlikely]] {
+    URN_TRACE("wow32", "%s!%s(0x%x, 0x%x, 0x%x) from %s",
+              entry.dll_name.c_str(), entry.func_name.c_str(), args[0], args[1], args[2],
+              Runtime::instance().format_guest_address(regs->eip).c_str());
+  }
 
   if (entry.custom_fn) {
     regs->esp += 8 + entry.pop_bytes;
@@ -1045,11 +1063,12 @@ void* resolve_wow32_import(std::string_view dll_lower,
   uint32_t stub32 = cpu::backend().alloc_host32_thunk(id);
 
   Thunk32Entry ent;
-  ent.dll_name   = ndll;
-  ent.func_name  = sym;
-  ent.pop_bytes  = spec.nargs * 4;
-  ent.returns_64 = spec.returns_64;
-  ent.custom_fn  = spec.custom_fn;
+  ent.dll_name    = ndll;
+  ent.func_name   = sym;
+  ent.pop_bytes   = spec.nargs * 4;
+  ent.returns_64  = spec.returns_64;
+  ent.quiet_trace = is_noisy_crt_or_poll_api(sym);
+  ent.custom_fn   = spec.custom_fn;
   ent.host64_fn  = host64;
   ent.nargs      = spec.nargs;
   ent.stub_addr  = stub32;
