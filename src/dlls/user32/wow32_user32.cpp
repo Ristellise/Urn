@@ -18,6 +18,8 @@ namespace urn::win32 {
 
 void register_wow32_user32_rect_menu();
 
+void flush_pending_gdi_present();
+
 namespace {
 
 struct WNDCLASSEXW32 {
@@ -123,7 +125,21 @@ uint32_t u32_32_DestroyWindow(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t u32_32_GetWindowTextW(const uint32_t* a, cpu::Guest32Regs*);
+
 uint32_t u32_32_DefWindowProcW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1] == 0x000Cu /*WM_SETTEXT*/) {
+    auto* ws = a[3] ? static_cast<LPCWSTR>(p32(a[3])) : nullptr;
+    wm::set_window_text(a[0], ws ? utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))) : "");
+    return 1;
+  }
+  if (a[1] == 0x000Du /*WM_GETTEXT*/) {
+    uint32_t ga[3] = {a[0], a[3], a[2]};
+    return u32_32_GetWindowTextW(ga, nullptr);
+  }
+  if (a[1] == 0x000Eu /*WM_GETTEXTLENGTH*/) {
+    return static_cast<uint32_t>(utf::utf8_to_utf16(wm::get_window_text(a[0])).size());
+  }
   return static_cast<uint32_t>(wm::def_window_proc(a[0], a[1], a[2], static_cast<int32_t>(a[3])));
 }
 
@@ -326,7 +342,10 @@ uint32_t u32_32_BeginPaint(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 0x00DC0001u;
 }
-uint32_t u32_32_EndPaint(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t u32_32_EndPaint(const uint32_t*, cpu::Guest32Regs*) {
+  flush_pending_gdi_present();
+  return 1;
+}
 
 uint32_t u32_32_SetTimer(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(wm::set_timer(a[0], a[1], a[2], a[3], /*is_32bit=*/true));

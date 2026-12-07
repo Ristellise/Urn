@@ -277,18 +277,28 @@ void flush_pending_gdi_present_impl() {
   auto* win = wm::primary_sdl_window();
   if (!win) return;
 
-  std::vector<uint8_t> frame;
+  static std::vector<uint8_t> s_front;
   int32_t bw = 0, bh = 0;
   {
     std::lock_guard<std::mutex> lock(g_present_mtx);
     bw = g_pending_w;
     bh = g_pending_h;
-    frame = g_pending_bgra;
+    s_front.resize(g_pending_bgra.size());
+    if (!g_pending_bgra.empty()) {
+      std::memcpy(s_front.data(), g_pending_bgra.data(), g_pending_bgra.size());
+    }
   }
-  if (bw <= 0 || bh <= 0 || frame.size() < static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4) return;
+  if (bw <= 0 || bh <= 0 || s_front.size() < static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4) return;
+
+#ifndef __ANDROID__
+  if ((SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) != 0) SDL_ShowWindow(win);
+#endif
 
   SDL_Renderer* s_ren = SDL_GetRenderer(win);
-  if (!s_ren) s_ren = SDL_CreateRenderer(win, nullptr);
+  if (!s_ren) {
+    s_ren = SDL_CreateRenderer(win, nullptr);
+    if (s_ren && !tas::is_active()) SDL_SetRenderVSync(s_ren, 1);
+  }
   if (!s_ren) return;
 
   static SDL_Renderer* s_tex_ren = nullptr;
@@ -305,7 +315,7 @@ void flush_pending_gdi_present_impl() {
   }
   if (!s_tex) return;
 
-  SDL_UpdateTexture(s_tex, nullptr, frame.data(), bw * 4);
+  SDL_UpdateTexture(s_tex, nullptr, s_front.data(), bw * 4);
   SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
   SDL_RenderClear(s_ren);
   SDL_RenderTexture(s_ren, s_tex, nullptr, nullptr);
@@ -334,6 +344,7 @@ void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, i
                                   int32_t w, int32_t h, bool bottom_up, int32_t start_scan = 0, int32_t avail_lines = 0) {
   if (!bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
   if (avail_lines <= 0) avail_lines = bh;
+  bool flush_now = false;
   {
     std::lock_guard<std::mutex> lock(g_present_mtx);
     bool is_full_frame = (dst_x == 0 && dst_y == 0 && w == bw && h == bh && bh >= 120);
@@ -376,13 +387,17 @@ void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, i
       uint8_t*       dst_p = g_pending_bgra.data() + (static_cast<size_t>(dy) * g_pending_w + dx0) * 4;
       std::memcpy(dst_p, src_p, static_cast<size_t>(cw) * 4);
     }
+    flush_now = is_full_frame;
   }
   g_pending_dirty.store(true, std::memory_order_release);
 
+  // Only present synchronously on a single-call full-frame blit; partial/strip updates
+  // (e.g. Kirikiri 2's 120x 8-pixel strips per frame) coalesce in RAM and present atomically
+  // once at EndPaint / GdiFlush / message-pump boundary!
   uint32_t cur_tid = static_cast<uint32_t>(syscall(SYS_gettid));
   uint32_t main_tid = wm::get_window_owner_tid(wm::primary_hwnd());
   if (main_tid == 0 || cur_tid == main_tid) {
-    flush_pending_gdi_present_impl();
+    if (flush_now) flush_pending_gdi_present_impl();
   } else {
     wm::wake_sdl_event_loop();
   }
@@ -475,7 +490,13 @@ uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
   return a[8];
 }
 
-uint32_t gdi32_GdiFlush(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t gdi32_GdiFlush(const uint32_t*, cpu::Guest32Regs*) {
+  uint32_t cur_tid = static_cast<uint32_t>(syscall(SYS_gettid));
+  uint32_t main_tid = wm::get_window_owner_tid(wm::primary_hwnd());
+  if (main_tid == 0 || cur_tid == main_tid) flush_pending_gdi_present_impl();
+  else wm::wake_sdl_event_loop();
+  return 1;
+}
 uint32_t vfw_DrawDibOpen(const uint32_t*, cpu::Guest32Regs*) { return 0x00D1B001u; }
 uint32_t vfw_DrawDibClose(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {

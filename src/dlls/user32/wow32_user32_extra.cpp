@@ -155,7 +155,24 @@ uint32_t u32_CreateWindowExA(const uint32_t* a, cpu::Guest32Regs* r) {
   return hw;
 }
 
-uint32_t u32_DefWindowProcA(const uint32_t* a, cpu::Guest32Regs* r)  { return invoke_wow32_user32_w("DefWindowProcW", a, r); }
+uint32_t u32_DefWindowProcA(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (a[1] == 0x000Cu /*WM_SETTEXT*/) {
+    wm::set_window_text(a[0], a[3] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[3]))) : "");
+    return 1;
+  }
+  if (a[1] == 0x000Du /*WM_GETTEXT*/) {
+    if (!a[3] || static_cast<int32_t>(a[2]) <= 0 || !wm::is_window(a[0])) return 0;
+    std::string s = wm::get_window_text(a[0]);
+    int32_t copy = std::min<int32_t>(static_cast<int32_t>(a[2]) - 1, static_cast<int32_t>(s.size()));
+    if (copy > 0) std::memcpy(p32(a[3]), s.data(), static_cast<size_t>(copy));
+    static_cast<char*>(p32(a[3]))[copy] = '\0';
+    return static_cast<uint32_t>(copy);
+  }
+  if (a[1] == 0x000Eu /*WM_GETTEXTLENGTH*/) {
+    return static_cast<uint32_t>(wm::get_window_text(a[0]).size());
+  }
+  return invoke_wow32_user32_w("DefWindowProcW", a, r);
+}
 uint32_t u32_GetWindowLongA(const uint32_t* a, cpu::Guest32Regs* r)  { return invoke_wow32_user32_w("GetWindowLongW", a, r); }
 uint32_t u32_SetWindowLongA(const uint32_t* a, cpu::Guest32Regs* r)  { return invoke_wow32_user32_w("SetWindowLongW", a, r); }
 uint32_t u32_PeekMessageA(const uint32_t* a, cpu::Guest32Regs* r)    { return invoke_wow32_user32_w("PeekMessageW", a, r); }

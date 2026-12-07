@@ -294,6 +294,7 @@ uint32_t create_window(const WindowCreateSpec& spec) {
 #ifdef __ANDROID__
       wf |= SDL_WINDOW_FULLSCREEN;
 #else
+      if (!obj->visible) wf |= SDL_WINDOW_HIDDEN;
       if (spec.style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
 #endif
       obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
@@ -523,7 +524,7 @@ bool is_window_zoomed(uint32_t hwnd) {
 bool set_window_pos(uint32_t hwnd, int32_t cx, int32_t cy, uint32_t flags) {
   bool notify = false;
   bool send_wm_size = false;
-  bool is32 = false;
+  [[maybe_unused]] bool is32 = false;
   int32_t new_w = 0, new_h = 0;
   {
     std::lock_guard<std::mutex> lk(g_wm_mtx);

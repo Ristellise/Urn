@@ -89,7 +89,7 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
         return p;
       }
 #endif
-      addr += std::max<size_t>(65536, map_sz);
+      addr += 65536;
     }
   }
   URN_ERROR("lowmem32", "Failed to allocate %zu bytes below 2GB!", map_sz);
