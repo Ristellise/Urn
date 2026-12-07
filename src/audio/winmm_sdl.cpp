@@ -1,5 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "runtime/wow32_bridge.hpp"
+#include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
@@ -348,6 +349,18 @@ uint32_t w32_mmioOpenW(const uint32_t* a, cpu::Guest32Regs*) {
   return h;
 }
 
+uint32_t w32_mmioOpenA(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[0]) return w32_mmioOpenW(a, r);
+  std::u16string w = utf::ansi_to_utf16(static_cast<const char*>(p32(a[0])));
+  void* mem = low32_malloc((w.size() + 1) * 2);
+  if (!mem) return 0;
+  std::memcpy(mem, w.data(), (w.size() + 1) * 2);
+  uint32_t wa[3] = {to32(mem), a[1], a[2]};
+  uint32_t h = w32_mmioOpenW(wa, r);
+  low32_free(mem);
+  return h;
+}
+
 uint32_t w32_mmioClose(const uint32_t* a, cpu::Guest32Regs*) {
   MmioObj32* m = nullptr;
   {
@@ -528,6 +541,7 @@ void register_wow32_winmm_extra() {
   reg32_custom("winmm.dll", "timeSetEvent",   5, w32_timeSetEvent);
   reg32_custom("winmm.dll", "timeKillEvent",  1, w32_timeKillEvent);
   reg32_custom("winmm.dll", "mmioOpenW",      3, w32_mmioOpenW);
+  reg32_custom("winmm.dll", "mmioOpenA",      3, w32_mmioOpenA);
   reg32_custom("winmm.dll", "mmioClose",      2, w32_mmioClose);
   reg32_custom("winmm.dll", "mmioRead",       3, w32_mmioRead);
   reg32_custom("winmm.dll", "mmioSeek",       3, w32_mmioSeek);

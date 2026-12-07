@@ -88,6 +88,76 @@ uint32_t w32_select(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(rc);
 }
 
+uint32_t w32_getservbyname(const uint32_t* a, cpu::Guest32Regs*) {
+  const char* name  = a[0] ? static_cast<const char*>(p32(a[0])) : nullptr;
+  const char* proto = a[1] ? static_cast<const char*>(p32(a[1])) : nullptr;
+  struct servent* se = name ? ::getservbyname(name, proto) : nullptr;
+  if (!se) return 0;
+  struct SERVENT32 { uint32_t s_name, s_aliases; int16_t s_port; int16_t pad; uint32_t s_proto; };
+  struct ServentBuf32 { SERVENT32 se; uint32_t alias_null; char name[64]; char proto[16]; };
+  thread_local ServentBuf32* t_se = nullptr;
+  if (!t_se) t_se = static_cast<ServentBuf32*>(low32_calloc(1, sizeof(ServentBuf32)));
+  std::memset(t_se, 0, sizeof(*t_se));
+  std::strncpy(t_se->name,  se->s_name  ? se->s_name  : "", sizeof(t_se->name) - 1);
+  std::strncpy(t_se->proto, se->s_proto ? se->s_proto : "", sizeof(t_se->proto) - 1);
+  t_se->se.s_name    = to32(t_se->name);
+  t_se->se.s_aliases = to32(&t_se->alias_null);
+  t_se->se.s_port    = static_cast<int16_t>(se->s_port);
+  t_se->se.s_proto   = to32(t_se->proto);
+  return to32(&t_se->se);
+}
+
+uint32_t w32_getservbyport(const uint32_t* a, cpu::Guest32Regs*) {
+  const char* proto = a[1] ? static_cast<const char*>(p32(a[1])) : nullptr;
+  struct servent* se = ::getservbyport(static_cast<int>(a[0]), proto);
+  if (!se) return 0;
+  struct SERVENT32 { uint32_t s_name, s_aliases; int16_t s_port; int16_t pad; uint32_t s_proto; };
+  struct ServentBuf32 { SERVENT32 se; uint32_t alias_null; char name[64]; char proto[16]; };
+  thread_local ServentBuf32* t_se = nullptr;
+  if (!t_se) t_se = static_cast<ServentBuf32*>(low32_calloc(1, sizeof(ServentBuf32)));
+  std::memset(t_se, 0, sizeof(*t_se));
+  std::strncpy(t_se->name,  se->s_name  ? se->s_name  : "", sizeof(t_se->name) - 1);
+  std::strncpy(t_se->proto, se->s_proto ? se->s_proto : "", sizeof(t_se->proto) - 1);
+  t_se->se.s_name    = to32(t_se->name);
+  t_se->se.s_aliases = to32(&t_se->alias_null);
+  t_se->se.s_port    = static_cast<int16_t>(se->s_port);
+  t_se->se.s_proto   = to32(t_se->proto);
+  return to32(&t_se->se);
+}
+
+uint32_t w32_getprotobyname(const uint32_t* a, cpu::Guest32Regs*) {
+  const char* name = a[0] ? static_cast<const char*>(p32(a[0])) : nullptr;
+  struct protoent* pe = name ? ::getprotobyname(name) : nullptr;
+  if (!pe) return 0;
+  struct PROTOENT32 { uint32_t p_name, p_aliases; int16_t p_proto; int16_t pad; };
+  struct ProtoBuf32 { PROTOENT32 pe; uint32_t alias_null; char name[32]; };
+  thread_local ProtoBuf32* t_pe = nullptr;
+  if (!t_pe) t_pe = static_cast<ProtoBuf32*>(low32_calloc(1, sizeof(ProtoBuf32)));
+  std::memset(t_pe, 0, sizeof(*t_pe));
+  std::strncpy(t_pe->name, pe->p_name ? pe->p_name : "", sizeof(t_pe->name) - 1);
+  t_pe->pe.p_name    = to32(t_pe->name);
+  t_pe->pe.p_aliases = to32(&t_pe->alias_null);
+  t_pe->pe.p_proto   = static_cast<int16_t>(pe->p_proto);
+  return to32(&t_pe->pe);
+}
+
+uint32_t w32_getprotobynumber(const uint32_t* a, cpu::Guest32Regs*) {
+  struct protoent* pe = ::getprotobynumber(static_cast<int>(a[0]));
+  if (!pe) return 0;
+  struct PROTOENT32 { uint32_t p_name, p_aliases; int16_t p_proto; int16_t pad; };
+  struct ProtoBuf32 { PROTOENT32 pe; uint32_t alias_null; char name[32]; };
+  thread_local ProtoBuf32* t_pe = nullptr;
+  if (!t_pe) t_pe = static_cast<ProtoBuf32*>(low32_calloc(1, sizeof(ProtoBuf32)));
+  std::memset(t_pe, 0, sizeof(*t_pe));
+  std::strncpy(t_pe->name, pe->p_name ? pe->p_name : "", sizeof(t_pe->name) - 1);
+  t_pe->pe.p_name    = to32(t_pe->name);
+  t_pe->pe.p_aliases = to32(&t_pe->alias_null);
+  t_pe->pe.p_proto   = static_cast<int16_t>(pe->p_proto);
+  return to32(&t_pe->pe);
+}
+
+uint32_t w32_gethostbyaddr(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+
 uint32_t w32_WSAFDIsSet(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   const auto* s32 = static_cast<const FD_SET32*>(p32(a[1]));
@@ -220,7 +290,12 @@ void register_wow32_ws2() {
   reg_ws("setsockopt",      "ord_21",  5);
   reg_ws("shutdown",        "ord_22",  2);
   reg_ws("socket",          "ord_23",  3);
-  reg_ws_c("gethostbyname", "ord_52",  1, w32_gethostbyname);
+  reg_ws_c("gethostbyaddr",    "ord_51", 3, w32_gethostbyaddr);
+  reg_ws_c("gethostbyname",    "ord_52", 1, w32_gethostbyname);
+  reg_ws_c("getprotobyname",   "ord_53", 1, w32_getprotobyname);
+  reg_ws_c("getprotobynumber", "ord_54", 1, w32_getprotobynumber);
+  reg_ws_c("getservbyname",    "ord_55", 2, w32_getservbyname);
+  reg_ws_c("getservbyport",    "ord_56", 2, w32_getservbyport);
   reg_ws("gethostname",     "ord_57",  2);
   reg_ws("WSAGetLastError", "ord_111", 0);
   reg_ws("WSASetLastError", "ord_112", 1);

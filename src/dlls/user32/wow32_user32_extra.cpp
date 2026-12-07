@@ -176,6 +176,7 @@ uint32_t u32_DefWindowProcA(const uint32_t* a, cpu::Guest32Regs* r) {
 uint32_t u32_GetWindowLongA(const uint32_t* a, cpu::Guest32Regs* r)  { return invoke_wow32_user32_w("GetWindowLongW", a, r); }
 uint32_t u32_SetWindowLongA(const uint32_t* a, cpu::Guest32Regs* r)  { return invoke_wow32_user32_w("SetWindowLongW", a, r); }
 uint32_t u32_PeekMessageA(const uint32_t* a, cpu::Guest32Regs* r)    { return invoke_wow32_user32_w("PeekMessageW", a, r); }
+uint32_t u32_GetMessageA(const uint32_t* a, cpu::Guest32Regs* r)     { return invoke_wow32_user32_w("GetMessageW", a, r); }
 uint32_t u32_SendMessageA(const uint32_t* a, cpu::Guest32Regs* r) {
   if (a[1] == 0x000Cu /*WM_SETTEXT*/ && a[3]) {
     uint32_t tw = alloc_temp_w16_from_ansi(a[3]);
@@ -511,6 +512,7 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "SetWindowLongA",             3, u32_SetWindowLongA);
   reg32_custom("user32.dll", "SendMessageA",               4, u32_SendMessageA);
   reg32_custom("user32.dll", "PeekMessageA",               5, u32_PeekMessageA);
+  reg32_custom("user32.dll", "GetMessageA",                4, u32_GetMessageA);
   reg32_custom("user32.dll", "MessageBoxA",                4, u32_MessageBoxA);
   reg32_custom("user32.dll", "LoadIconA",                  2, u32_LoadIconA);
   reg32_fwd("user32.dll",    "MapVirtualKeyA",             2);
