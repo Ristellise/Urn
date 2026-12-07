@@ -1,89 +1,85 @@
 # ⚱️ Urn
 
-**Urn** is a Wine-free, zero-container Windows game runner targeting **Linux (`x86_64`)** for rapid development and **Android (`arm64-v8a`)** for JoiPlay-style "point at a game folder and play" execution—starting with **Unity (IL2CPP & Mono)** and designed to expand cleanly to **Visual Novel (VN) engines**.
+**Urn** runs Windows games directly on **Linux (`x86_64`)** and **Android (`arm64-v8a`)** without Wine, Proton, or containers.
 
-Instead of emulating a full Windows NT operating system (`wineserver`, registry hives, prefixes, WoW64, and undocumented flags), Urn loads Windows PE64 images directly into user space, maps virtual paths in memory to the game directory and an isolated save folder, and bridges Win32/COM calls straight to **DXVK-Native (Vulkan)** and **SDL3**.
+Give it an unmodified Windows game folder and play—similar to JoiPlay, focused on **64-bit Unity** games and **32-bit Visual Novels**.
 
 ---
 
-## General Support
+## Why Urn?
+
+- **Zero setup, no Wine prefixes:** No `wineserver`, bottle setup, or gigabytes of system files. Point Urn at a game folder and launch.
+- **Your game folder stays untouched:** Game files are treated as read-only. Saves, settings, and logs are stored separately so your original folder stays clean.
+- **Native speed:** Graphics, audio, video, fonts, and input go straight to native Linux/Android libraries (**Vulkan / DXVK-Native**, **SDL3**, **FFmpeg**, **FreeType2**, **Cairo**, and **OpenSSL**).
+- **Built-in gamepad, keyboard, mouse & touch support:** Plug-and-play controllers (inspired by [InputFusion](https://github.com/xan105/InputFusion)), Japanese text/titlebar support, and customizable on-screen controls on Android.
+
+---
+
+## Compatibility
 
 | Target / Engine | Status | Notes |
 |---|:---:|---|
-| **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — D3D11/DXGI via DXVK-Native, WASAPI audio, Media Foundation video, XInput + RawInput gamepads, keyboard/mouse, native plugins (Live2D, Obi, BepInEx Doorstop), persistent saves & `PlayerPrefs`. |
-| **Visual Novels (32-bit KirikiriZ / KAG)** | **△** | Support varies wildly depending on engine version and third-party plugins — includes hybrid PE32 execution, Direct2D (SDL3), Direct3D 9 (DXVK-Native) + D3DX9, FreeType2 GDI32, Cairo GDI+, DirectSound, DirectShow/FFmpeg, and copy-on-write save overlay. |
-| **Other 32-bit Engines / Custom DRM** | **△** | Experimental — generic PE32 loader, DirectDraw 7, WinMM (`mmio*` + `joy*`), `msacm32` (FFmpeg), OpenGL WGL, and OpenSSL crypto are in place, but engine-specific quirks or custom packers may still hit missing APIs. |
-| **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Detected by scanner (`Game.ini` + `RGSS*.dll`), but stock `RGSS` runtimes are wrapped in Enigma Protector and are out of scope in favor of native RGSS runners. |
-| **Android (`arm64-v8a`)** | **△** | Support varies wildly depending on engine, plugins, and mobile Vulkan driver behavior — includes FEX-Core ARM64 JIT, native ARM64 DXVK-Native Vulkan, SDL3 AAudio, touch presets, and a Jetpack Compose JoiPlay-style launcher (`android/`). |
+| **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — DirectX 11 graphics, audio, video playback, controllers, keyboard/mouse, saves, and common native plugins (Live2D, BepInEx, etc.). |
+| **Visual Novels (32-bit KirikiriZ / EAGLS / etc.)** | **△** | Partial — many titles boot and play with audio, Japanese text, and saves, though plugin-heavy games or custom native UI dialogs may hit rough edges. |
+| **Other 32-bit Windows Games** | **△** | Experimental — DirectX 9, DirectDraw, GDI/GDI+, OpenGL, and bundled single-file executables work in several engines, but mileage varies. |
+| **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Out of scope — Urn detects them, but stock `RGSS` games are better served by dedicated native RPG Maker runners. |
+| **Android (`arm64-v8a`)** | **△** | Experimental — includes a JoiPlay-style folder launcher, touch overlay, and ARM64 CPU translation; compatibility depends heavily on the game and mobile GPU driver. |
 
-*Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not yet supported*
-
----
-
-## Current Status (Linux `x86_64`)
-
-- **PE64 & Hybrid PE32 Loaders:** Maps PE32+ (64-bit) and PE32 (32-bit x86 via `CS=0x23 <-> CS=0x33` compat thunks, `SYS_modify_ldt` `FS:` TEB32, and `< 2 GB` `lowmem32` allocator) executables and DLLs in one 64-bit process, with base relocations, static `.tls`, TLS callbacks, `DllMain`, and dynamic `LoadLibrary` routing.
-- **Win64 & Win32 SEH + BoehmGC:** Native `.pdata`/`.xdata` table-based unwinding (`RtlVirtualUnwind`, `RtlUnwindEx`, `STATUS_UNWIND_CONSOLIDATE`) for 64-bit MSVC/IL2CPP, `FS:[0]` SEH chains for 32-bit x86, and `pthread_sigqueue` thread suspension + `CONTEXT` snapshots for BoehmGC.
-- **Graphics & 2D (DXVK-Native, SDL3, Cairo, FreeType2, WGL):**
-  - **D3D11 / DXGI:** Auto-generated 89-interface `ms_abi` $\leftrightarrow$ SysV COM bridge to `libdxvk_d3d11.so` / `libdxvk_dxgi.so` with SDL3 Vulkan WSI and configurable frame pacing (`URN_FPS`, default 60).
-  - **D3D9 & D3DX9:** 32-bit & 64-bit `d3d9.dll` bridge to `libdxvk_d3d9.so` plus `d3dx9_{43,42,36}.dll` math.
-  - **Direct2D, GDI32 & GDI+:** SDL3 hardware-accelerated 2D `d2d1.dll`, FreeType2 GDI32 with Win32 `OS/2` metrics & localized SFNT font matching, full Cairo `gdiplus.dll`, and `SDL_GL` WGL.
-- **Audio & Video (SDL3 + FFmpeg):** WASAPI (`IAudioClient`), DirectSound DMA ring buffer, WinMM `waveOut`/`timeSetEvent`, 64-bit & 32-bit Media Foundation (`IMFSourceReader`), and 32-bit DirectShow (`CLSID_FilterGraph` + `quartz.dll`) powered by FFmpeg.
-- **Display, Windowing & Input (SDL3):** Live SDL3 display metrics (`GetSystemMetrics`, `GetMonitorInfo`, `EnumDisplaySettings`), real borderless-fullscreen transitions, `WS_THICKFRAME` resize locking, clipboard & native file dialogs, mouse/keyboard (`WM_INPUT` `RAWKEYBOARD` + full PS/2 Set-1 `GetKeyNameTextW`), and XInput + RawInput HID (`IG_00..03`) gamepad hotplug via `SDL_Gamepad` (inspired by [InputFusion](https://github.com/xan105/InputFusion)).
-- **Virtual Filesystem, Registry, Networking & Crypto:** Read-only game folders with copy-on-write `_game_overlay/`, persistent `HKCU` virtual registry (`registry.bin`), `ws2_32` POSIX sockets, `iphlpapi`, OpenSSL `libcrypto` (`crypt32` / `bcrypt`), and zero-copyright SFNT TrueType font aliasing.
-- **Diagnostics, Capture & TAS Automation:** Detailed crash reports (`<save_root>/crashes/crash_*.txt`), built-in `--record <out.mp4>` capture, backbuffer PNG screenshots, `--tas` input scripting, and `urn-inspect` PE64/PE32 import auditing.
+*Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not supported*
 
 ---
 
-## Building on Linux
+## Quick Start (Linux)
 
-### Prerequisites
-- `clang` / `clang++` (C++20), `meson`, `ninja`, `python3`, `pkg-config`
-- `sdl3`, `vulkan`, `ffmpeg` (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`), `openssl` (`libcrypto`), `freetype2`, and `cairo` development headers & libraries
+### 1. Install Dependencies
+You need `clang` (C++20), `meson`, `ninja`, `python3`, `pkg-config`, and development packages for:
+`sdl3`, `vulkan`, `ffmpeg`, `openssl`, `freetype2`, and `cairo` (plus optional `libcurl` and `libzip`).
 
-### 1. Initialize Submodules & Build DXVK-Native
+### 2. Build
 ```bash
 git submodule update --init --recursive --depth 1
 ./scripts/build-dxvk.sh
+
+CC=clang CXX=clang++ meson setup build
+ninja -C build
 ```
 
-### 2. Configure & Compile Urn
+### 3. Play a Game
 ```bash
-CC=clang CXX=clang++ meson setup build
-meson compile -C build
+./build/urn-run /path/to/your/game
 ```
+
+By default, saves, configs, and logs are kept under `/tmp/urn_saves/<GameName>/` (override anytime with `--save-dir /path/to/saves`).
 
 ---
 
-## Usage
+## Useful Options
 
-### Inspect a Windows Game Folder
-Detects the engine (Unity IL2CPP/Mono, Kirikiri, Artemis, CatSystem2, or generic PE), Unity version, save-folder mapping, executable icon, and external Win32 import surface:
 ```bash
-./build/urn-inspect /path/to/game_folder [--extract-icon out.ico] [--list-imports] [--check-missing] [--scan-dynamic]
-```
+# Override where saves & settings are stored
+./build/urn-run /path/to/game --save-dir ~/Games/Saves/MyGame
 
-### Run a Game
-```bash
-./build/urn-run /path/to/game_folder
-```
+# Cap frame rate (default is 60; use 0 for uncapped)
+URN_FPS=120 ./build/urn-run /path/to/game
 
-### Environment Variables & Debug Options
-- `URN_FPS=60` — Target FPS cap (default `60`; set `0` for uncapped).
-- `URN_CRASH_DIR=/path/to/dir` — Override crash report output directory (defaults to `<save_root>/crashes/`).
-- `--trace` — Enable verbose VFS / SEH / loader tracing.
-- `--tas "<commands>"` or `--tas script.tas` — Automate virtual mouse/keyboard input and backbuffer PNG screenshots:
-  ```bash
-  ./build/urn-run /path/to/game --tas "wait 120; shot frame.png; move 960 540; click left; wait 60; shot after.png; quit"
-  ```
+# Record gameplay video to MP4
+./build/urn-run /path/to/game --record gameplay.mp4
+
+# Inspect a game folder (detect engine, extract icon, or check API coverage)
+./build/urn-inspect /path/to/game
+python3 tools/pe_probe.py -s /path/to/game
+```
 
 ---
 
 ## Documentation
-- **`ARCHITECTURE.md`** — Full technical architecture, ABI boundaries, and Android ARM64 / VN roadmap.
-- **`AGENTS.md`** — Development conventions and test-driven iteration workflow.
+
+- **[`tech-mumbo.md`](tech-mumbo.md)** — All the low-level Windows PE, ABI, SEH, DirectX/SDL3/FFmpeg forwarding, and FEX-Core ARM64 details.
+- **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — System design, directory layout, and project roadmap.
+- **[`AGENTS.md`](AGENTS.md)** — Contributor & coding guidelines.
 
 ---
 
 ## License
-Urn is licensed under the **MIT License** — see [`LICENSE`](LICENSE) for details. Third-party submodules under `third_party/` retain their respective upstream licenses.
+
+Urn is released under the **[MIT License](LICENSE)**. Third-party submodules under `third_party/` retain their upstream licenses.

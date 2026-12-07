@@ -1,7 +1,8 @@
 # AGENTS.md
 
 > **Documentation map:**
-> - **`README.md`** — project overview, support matrix (`◯`/`△`/`✕`), build instructions, and CLI usage
+> - **`README.md`** — user-friendly overview, compatibility table (`◯`/`△`/`✕`), quick start, and CLI usage
+> - **`tech-mumbo.md`** — detailed PE64/PE32, SEH, DirectX/SDL3/FFmpeg/OpenSSL forwarding, and FEX-Core ARM64 breakdown
 > - **`ARCHITECTURE.md`** — Urn 3-layer architecture, unified PE64/PE32 design, and milestone roadmap
 > - **`docs/abi-and-runtime.md`** — PE64/PE32 memory layout, TEB/PEB, SEH, `< 2 GB` `lowmem32`, lock hierarchy, and VFS
 > - **`docs/subsystems.md`** — real OS forwarding map (DXVK-Native, SDL3, FreeType2, Cairo, FFmpeg, OpenSSL)
