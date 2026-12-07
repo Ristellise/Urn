@@ -269,6 +269,57 @@ uint32_t ms_AllocateAndInitializeSid(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 uint32_t ms_FreeSid(const uint32_t* a, cpu::Guest32Regs*) { low32_free(p32(a[0])); return 0; }
+uint32_t ms_ConvertSidToStringSidA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  const char kSid[] = "S-1-5-21-0-0-0-1000";
+  auto* p = static_cast<char*>(low32_malloc(sizeof(kSid)));
+  if (!p) return 0;
+  std::memcpy(p, kSid, sizeof(kSid));
+  *static_cast<uint32_t*>(p32(a[1])) = to32(p);
+  return 1;
+}
+uint32_t ms_ConvertSidToStringSidW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  const char16_t kSid[] = u"S-1-5-21-0-0-0-1000";
+  auto* p = static_cast<char16_t*>(low32_malloc(sizeof(kSid)));
+  if (!p) return 0;
+  std::memcpy(p, kSid, sizeof(kSid));
+  *static_cast<uint32_t*>(p32(a[1])) = to32(p);
+  return 1;
+}
+uint32_t ms_LookupAccountNameA(const uint32_t* a, cpu::Guest32Regs*) {
+  // BOOL LookupAccountNameA(sys, acct, Sid, cbSid, Domain, cchDomain, peUse)
+  if (a[3]) {
+    auto* cbs = static_cast<uint32_t*>(p32(a[3]));
+    if (!a[2] || *cbs < 16) {
+      *cbs = 16;
+      if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 8;
+      cpu::set_last_error(122 /*ERROR_INSUFFICIENT_BUFFER*/);
+      return 0;
+    }
+    std::memset(p32(a[2]), 0, 16);
+    static_cast<uint8_t*>(p32(a[2]))[0] = 1; // SID revision 1
+    *cbs = 16;
+  }
+  if (a[4] && a[5] && *static_cast<uint32_t*>(p32(a[5])) >= 7) {
+    std::strcpy(static_cast<char*>(p32(a[4])), "URN-PC");
+    *static_cast<uint32_t*>(p32(a[5])) = 6;
+  }
+  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = 1; // SidTypeUser
+  return 1;
+}
+uint32_t ms_LookupAccountSidA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2] && a[3] && *static_cast<uint32_t*>(p32(a[3])) >= 4) {
+    std::strcpy(static_cast<char*>(p32(a[2])), "urn");
+    *static_cast<uint32_t*>(p32(a[3])) = 3;
+  }
+  if (a[4] && a[5] && *static_cast<uint32_t*>(p32(a[5])) >= 7) {
+    std::strcpy(static_cast<char*>(p32(a[4])), "URN-PC");
+    *static_cast<uint32_t*>(p32(a[5])) = 6;
+  }
+  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = 1;
+  return 1;
+}
 uint32_t ms_Ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t ms_Ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t ms_GlobalReAlloc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -581,6 +632,19 @@ void register_wow32_k32_misc() {
   reg32_custom("advapi32.dll", "AllocateAndInitializeSid",11, ms_AllocateAndInitializeSid);
   reg32_custom("advapi32.dll", "EqualSid",                2, ms_Ret0);
   reg32_custom("advapi32.dll", "FreeSid",                 1, ms_FreeSid);
+  reg32_custom("advapi32.dll", "ConvertSidToStringSidA",  2, ms_ConvertSidToStringSidA);
+  reg32_custom("advapi32.dll", "ConvertSidToStringSidW",  2, ms_ConvertSidToStringSidW);
+  reg32_custom("advapi32.dll", "LookupAccountNameA",      7, ms_LookupAccountNameA);
+  reg32_custom("advapi32.dll", "LookupAccountNameW",      7, ms_LookupAccountNameA);
+  reg32_custom("advapi32.dll", "LookupAccountSidA",       7, ms_LookupAccountSidA);
+  reg32_custom("advapi32.dll", "LookupAccountSidW",       7, ms_LookupAccountSidA);
+  reg32_custom("advapi32.dll", "RegDeleteKeyA",           2, ms_RegFlushKey);
+  reg32_custom("advapi32.dll", "GetFileSecurityA",        5, ms_Ret0);
+  reg32_custom("advapi32.dll", "GetFileSecurityW",        5, ms_Ret0);
+  reg32_custom("advapi32.dll", "SetFileSecurityA",        3, ms_Ret1);
+  reg32_custom("advapi32.dll", "SetFileSecurityW",        3, ms_Ret1);
+  reg32_custom("advapi32.dll", "GetSecurityDescriptorDacl", 4, ms_Ret1);
+  reg32_custom("advapi32.dll", "SetEntriesInAclA",        4, ms_RegFlushKey);
   reg32_custom("advapi32.dll", "OpenSCManagerA",          3, ms_Ret0);
   reg32_custom("advapi32.dll", "EnumServicesStatusW",     8, ms_Ret0);
   reg32_custom("advapi32.dll", "CloseServiceHandle",      1, ms_Ret1);

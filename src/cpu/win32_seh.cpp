@@ -169,9 +169,10 @@ uint32_t dispatch_seh32_record(EXCEPTION_RECORD32* rec, CONTEXT32* ctx, uint32_t
   if (!teb32) std::_Exit(44);
   uint32_t code = rec->ExceptionCode;
 
-  URN_TRACE("seh32", "DispatchSEH32(0x%08x, flags=0x%x, addr=%s, FS:[0]=0x%08x)",
+  URN_TRACE("seh32", "DispatchSEH32(0x%08x, flags=0x%x, addr=%s, fault=0x%08x, FS:[0]=0x%08x)",
             code, rec->ExceptionFlags,
             Runtime::instance().format_guest_address(rec->ExceptionAddress).c_str(),
+            rec->NumberParameters >= 2 ? rec->ExceptionInformation[1] : 0u,
             teb32->ExceptionList);
 
   uint32_t frame = teb32->ExceptionList;

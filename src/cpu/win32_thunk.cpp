@@ -17,7 +17,7 @@ namespace {
 constexpr size_t kBridgeArenaSize = 512 * 1024; // 512 KB (first 256 KB thunks, upper 256 KB PE32 export dir)
 constexpr size_t kThunkLimitOff   = 256 * 1024;
 constexpr size_t kThunkStartOff   = 0x300;
-constexpr size_t kThunkStride     = 16;
+constexpr size_t kThunkStride     = 32;
 
 std::mutex g_thunk_mtx;
 uint8_t* g_bridge = nullptr;
@@ -301,23 +301,26 @@ uint32_t alloc_win32_thunk_trampoline(uint32_t thunk_id) {
     std::abort();
   }
   uint8_t* slot = g_bridge + g_thunk_used;
-  uint32_t slot_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slot));
   g_thunk_used += kThunkStride;
 
-  // 13-byte position-independent 32-bit trampoline:
-  //   B8 <g_thunk_stub32:32> mov eax, g_thunk_stub32
-  //   68 <thunk_id:32>       push imm32
-  //   FF E0                  jmp eax
-  //   C3                     ret
-  slot[0] = 0xB8;
-  std::memcpy(slot + 1, &g_thunk_stub32, 4);
-  slot[5] = 0x68;
-  std::memcpy(slot + 6, &thunk_id, 4);
-  slot[10] = 0xFF;
-  slot[11] = 0xE0;
-  slot[12] = 0xC3;
+  // Standard Microsoft hot-patchable 32-bit Win32 prologue (5-byte NOP pad before entry,
+  // followed by `mov edi, edi; push ebp; mov ebp, esp; pop ebp`) so Detours/MinHook/EVB
+  // inline API hooks can safely detour any Win32 API entry point.
+  std::memset(slot, 0x90, 8);
+  uint8_t* entry = slot + 8;
+  uint32_t entry_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(entry));
+  entry[0] = 0x8B; entry[1] = 0xFF; // mov edi, edi
+  entry[2] = 0x55;                  // push ebp
+  entry[3] = 0x8B; entry[4] = 0xEC; // mov ebp, esp
+  entry[5] = 0x5D;                  // pop ebp
+  entry[6] = 0xB8;                  // mov eax, g_thunk_stub32
+  std::memcpy(entry + 7, &g_thunk_stub32, 4);
+  entry[11] = 0x68;                 // push thunk_id
+  std::memcpy(entry + 12, &thunk_id, 4);
+  entry[16] = 0xFF; entry[17] = 0xE0; // jmp eax
+  entry[18] = 0xC3;                   // ret
 
-  return slot_addr;
+  return entry_addr;
 }
 
 uint32_t call_guest32(uint32_t fn32,

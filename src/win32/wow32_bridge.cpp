@@ -400,6 +400,9 @@ uint32_t w32_GetProcAddress(const uint32_t* a, cpu::Guest32Regs*) {
     URN_INFO("proc32", "GetProcAddress(%s, '%s') -> NULL",
              mod->name.c_str(), by_ord ? ("ord_" + std::to_string(ord)).c_str() : fn_name.c_str());
     cpu::set_last_error(kErrorProcNotFound);
+  } else {
+    URN_TRACE("proc32", "GetProcAddress(%s, '%s') -> 0x%08x",
+              mod->name.c_str(), by_ord ? ("ord_" + std::to_string(ord)).c_str() : fn_name.c_str(), to32(thk));
   }
   return to32(thk);
 }
@@ -714,15 +717,20 @@ void build_pe32_dll_export_image(Runtime& rt, std::string_view dll_lower,
   uint32_t next_local_rva = 0x300u;
   auto wrap_local_stub = [&](std::string_view sym_key, uint32_t stub_va) -> uint32_t {
     if (stub_va < base32 || stub_va >= base32 + arena_sz) {
-      if (next_local_rva + 8u <= exp_rva) {
-        uint8_t* s = base + next_local_rva;
-        s[0] = 0xB8;
-        std::memcpy(s + 1, &stub_va, 4);
-        s[5] = 0xFF;
-        s[6] = 0xE0;
-        s[7] = 0xC3;
-        stub_va = base32 + next_local_rva;
-        next_local_rva += 8u;
+      if (next_local_rva + 24u <= exp_rva) {
+        uint8_t* slot = base + next_local_rva;
+        std::memset(slot, 0x90, 8);
+        uint8_t* s = slot + 8;
+        s[0] = 0x8B; s[1] = 0xFF; // mov edi, edi
+        s[2] = 0x55;              // push ebp
+        s[3] = 0x8B; s[4] = 0xEC; // mov ebp, esp
+        s[5] = 0x5D;              // pop ebp
+        s[6] = 0xB8;              // mov eax, stub_va
+        std::memcpy(s + 7, &stub_va, 4);
+        s[11] = 0xFF; s[12] = 0xE0; // jmp eax
+        s[13] = 0xC3;               // ret
+        stub_va = base32 + next_local_rva + 8u;
+        next_local_rva += 24u;
         std::string key = make_key(dll_lower, sym_key);
         std::lock_guard<std::mutex> lock(g_w32_mtx);
         if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
@@ -824,9 +832,9 @@ void populate_kernel32_pe32_exports(Runtime& rt) {
   uintptr_t hint = 0x72000000ULL;
   for (const auto& dll : all_dlls) {
     auto* img = static_cast<uint8_t*>(
-        alloc_low32_aligned_64k(0x10000, hint, PROT_READ | PROT_WRITE | PROT_EXEC));
+        alloc_low32_aligned_64k(0x20000, hint, PROT_READ | PROT_WRITE | PROT_EXEC));
     hint += 0x40000ULL;
-    if (img) build_pe32_dll_export_image(rt, dll, img, 0x10000, 0x4000);
+    if (img) build_pe32_dll_export_image(rt, dll, img, 0x20000, 0x10000);
   }
 }
 

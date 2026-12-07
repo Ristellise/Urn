@@ -277,6 +277,7 @@ URN_MS_ABI HMODULE k32_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE /*hFile*/, D
   if (!lpLibFileName) return nullptr;
   std::string name = utf::utf16_to_utf8(std::u16string_view(lpLibFileName, w16len(lpLibFileName)));
   auto* m = Runtime::instance().load_module(name, true);
+  URN_TRACE("loader", "LoadLibraryExW('%s') -> %p", name.c_str(), m ? m->base : nullptr);
   return m ? m->base : nullptr;
 }
 
@@ -287,6 +288,7 @@ URN_MS_ABI HMODULE k32_LoadLibraryW(LPCWSTR lpLibFileName) {
 URN_MS_ABI HMODULE k32_LoadLibraryA(LPCSTR lpLibFileName) {
   if (!lpLibFileName) return nullptr;
   auto* m = Runtime::instance().load_module(lpLibFileName, true);
+  URN_TRACE("loader", "LoadLibraryA('%s') -> %p", lpLibFileName, m ? m->base : nullptr);
   return m ? m->base : nullptr;
 }
 
