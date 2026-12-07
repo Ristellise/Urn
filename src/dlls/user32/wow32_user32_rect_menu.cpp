@@ -193,7 +193,8 @@ uint32_t m_EnumDisplaySettingsA(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t m_BeginDeferWindowPos(const uint32_t*, cpu::Guest32Regs*) { return 0x0D9F0001u; }
 uint32_t m_DeferWindowPos(const uint32_t* a, cpu::Guest32Regs*) {
   // HDWP DeferWindowPos(HDWP hWinPosInfo, HWND hWnd, HWND hWndInsertAfter, int x, int y, int cx, int cy, UINT uFlags)
-  wm::set_window_pos(a[1], static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]), a[7]);
+  wm::set_window_pos(a[1], static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]),
+                     static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]), a[7]);
   return a[0] ? a[0] : 0x0D9F0001u;
 }
 uint32_t m_GetUpdateRect(const uint32_t* a, cpu::Guest32Regs*) {

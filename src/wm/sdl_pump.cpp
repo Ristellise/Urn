@@ -79,7 +79,6 @@ void pump_sdl_and_virtual_inputs_for_primary() {
   auto& inp = win32::live_input();
   SDL_Window* win = primary_sdl_window();
   uint32_t hwnd = primary_hwnd();
-  uint32_t mouse_hwnd = primary_mouse_target_hwnd();
 
   SDL_Event ev{};
   while (SDL_PollEvent(&ev)) {
@@ -100,7 +99,9 @@ void pump_sdl_and_virtual_inputs_for_primary() {
         auto [x, y] = map_sdl_coords(win, ev, ev.motion.x, ev.motion.y);
         inp.mouse_x = x;
         inp.mouse_y = y;
-        post_message(mouse_hwnd ? mouse_hwnd : hwnd, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(x, y));
+        int32_t cx = x, cy = y;
+        uint32_t target = hit_test_mouse_target(x, y, &cx, &cy);
+        if (target) post_message(target, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(cx, cy));
         int64_t rseq = win32::push_raw_mouse_event(
             static_cast<int32_t>(ev.motion.xrel), static_cast<int32_t>(ev.motion.yrel), 0, 0);
         post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, rseq);
@@ -126,7 +127,9 @@ void pump_sdl_and_virtual_inputs_for_primary() {
           if (down) inp.keys[vk] |= 0x80u;
           else      inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
         }
-        if (wm) post_message(mouse_hwnd ? mouse_hwnd : hwnd, wm, mouse_wparam(inp), pack_xy(x, y));
+        int32_t cx = x, cy = y;
+        uint32_t target = hit_test_mouse_target(x, y, &cx, &cy);
+        if (wm && target) post_message(target, wm, mouse_wparam(inp), pack_xy(cx, cy));
         if (raw_bf) post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, raw_bf, 0));
         // Yield back to guest message loop on button transitions so quick touchscreen taps
         // (`DOWN` + `UP` within <16ms) are never collapsed before `GetAsyncKeyState(VK_LBUTTON)` runs!
@@ -187,7 +190,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
             int pw = ev.window.data1, ph = ev.window.data2;
             SDL_GetWindowSizeInPixels(win, &pw, &ph);
             if (pw >= 160 && ph >= 120) {
-              set_window_pos(hwnd, pw, ph, 0);
+              set_window_pos(hwnd, 0, 0, pw, ph, 0x0002u /*SWP_NOMOVE*/);
               post_message(hwnd, 0x0005u /*WM_SIZE*/, 0, pack_xy(pw, ph));
               post_message(hwnd, 0x0232u /*WM_EXITSIZEMOVE*/, 0, 0);
             }
@@ -239,14 +242,18 @@ void pump_sdl_and_virtual_inputs_for_primary() {
         uint16_t bf = (iv.a == 1) ? (iv.pressed ? 0x0001u : 0x0002u)
                     : (iv.a == 2) ? (iv.pressed ? 0x0004u : 0x0008u)
                                   : (iv.pressed ? 0x0010u : 0x0020u);
-        post_message(hwnd, wm, mouse_wparam(inp), pack_xy(inp.mouse_x, inp.mouse_y));
+        int32_t cx = inp.mouse_x, cy = inp.mouse_y;
+        uint32_t target = hit_test_mouse_target(inp.mouse_x, inp.mouse_y, &cx, &cy);
+        if (target) post_message(target, wm, mouse_wparam(inp), pack_xy(cx, cy));
         post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, bf, 0));
         if (!s_vq.empty()) kernel::notify_wait_bus();
         return;
       } else if (iv.kind == win32::VirtualInputEvent::MouseDelta) {
         inp.mouse_x = std::clamp(inp.mouse_x + iv.a, 0, std::max(1, tw - 1));
         inp.mouse_y = std::clamp(inp.mouse_y + iv.b, 0, std::max(1, th - 1));
-        post_message(hwnd, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(inp.mouse_x, inp.mouse_y));
+        int32_t cx = inp.mouse_x, cy = inp.mouse_y;
+        uint32_t target = hit_test_mouse_target(inp.mouse_x, inp.mouse_y, &cx, &cy);
+        if (target) post_message(target, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(cx, cy));
         post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(iv.a, iv.b, 0, 0));
       } else if (iv.kind == win32::VirtualInputEvent::MouseWheel) {
         uint64_t wp = (static_cast<uint64_t>(static_cast<uint16_t>(iv.a)) << 16) | mouse_wparam(inp);
@@ -261,8 +268,9 @@ void inject_tas_mouse_move(int32_t x, int32_t y) {
   auto& inp = win32::live_input();
   inp.mouse_x = x;
   inp.mouse_y = y;
-  if (uint32_t hwnd = primary_hwnd()) {
-    post_message(hwnd, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(x, y));
+  int32_t cx = x, cy = y;
+  if (uint32_t target = hit_test_mouse_target(x, y, &cx, &cy)) {
+    post_message(target, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(cx, cy));
   }
 }
 

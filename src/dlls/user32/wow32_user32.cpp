@@ -19,6 +19,7 @@ namespace urn::win32 {
 void register_wow32_user32_rect_menu();
 
 void flush_pending_gdi_present();
+uint32_t make_window_dc32(uint32_t hwnd);
 
 namespace {
 
@@ -232,12 +233,22 @@ uint32_t u32_32_GetClientRect(const uint32_t* a, cpu::Guest32Regs*) {
   *r = RECT32{0, 0, w, h};
   return 1;
 }
+uint32_t u32_32_GetWindowRect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* r = static_cast<RECT32*>(p32(a[1]));
+  if (!r) return 0;
+  int32_t l = 0, t = 0, rr = 1280, b = 720;
+  wm::get_window_rect(a[0], &l, &t, &rr, &b);
+  *r = RECT32{l, t, rr, b};
+  return 1;
+}
 uint32_t u32_32_SetWindowPos(const uint32_t* a, cpu::Guest32Regs*) {
-  wm::set_window_pos(a[0], static_cast<int32_t>(a[4]), static_cast<int32_t>(a[5]), a[6]);
+  wm::set_window_pos(a[0], static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]),
+                     static_cast<int32_t>(a[4]), static_cast<int32_t>(a[5]), a[6]);
   return 1;
 }
 uint32_t u32_32_MoveWindow(const uint32_t* a, cpu::Guest32Regs*) {
-  wm::set_window_pos(a[0], static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), 0);
+  wm::set_window_pos(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
+                     static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), 0);
   return 1;
 }
 uint32_t u32_32_SetWindowTextW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -278,19 +289,55 @@ uint32_t u32_32_GetKeyboardState(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t u32_32_GetCursorPos(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) {
+    int32_t px = 0, py = 0;
+    wm::get_window_screen_origin(wm::primary_hwnd(), &px, &py);
     auto* pt = static_cast<int32_t*>(p32(a[0]));
-    pt[0] = live_input().mouse_x;
-    pt[1] = live_input().mouse_y;
+    pt[0] = px + live_input().mouse_x;
+    pt[1] = py + live_input().mouse_y;
   }
   return 1;
 }
 uint32_t u32_32_SetCursorPos(const uint32_t* a, cpu::Guest32Regs*) {
-  live_input().mouse_x = static_cast<int32_t>(a[0]);
-  live_input().mouse_y = static_cast<int32_t>(a[1]);
+  int32_t px = 0, py = 0;
+  wm::get_window_screen_origin(wm::primary_hwnd(), &px, &py);
+  live_input().mouse_x = static_cast<int32_t>(a[0]) - px;
+  live_input().mouse_y = static_cast<int32_t>(a[1]) - py;
   if (auto* w = wm::primary_sdl_window()) {
     SDL_WarpMouseInWindow(w, static_cast<float>(live_input().mouse_x), static_cast<float>(live_input().mouse_y));
   }
   return 1;
+}
+uint32_t u32_32_ScreenToClient(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  int32_t ox = 0, oy = 0;
+  wm::get_window_screen_origin(a[0], &ox, &oy);
+  auto* pt = static_cast<int32_t*>(p32(a[1]));
+  pt[0] -= ox;
+  pt[1] -= oy;
+  return 1;
+}
+uint32_t u32_32_ClientToScreen(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  int32_t ox = 0, oy = 0;
+  wm::get_window_screen_origin(a[0], &ox, &oy);
+  auto* pt = static_cast<int32_t*>(p32(a[1]));
+  pt[0] += ox;
+  pt[1] += oy;
+  return 1;
+}
+uint32_t u32_32_MapWindowPoints(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2] || a[3] == 0) return 0;
+  int32_t fx = 0, fy = 0, tx = 0, ty = 0;
+  if (a[0]) wm::get_window_screen_origin(a[0], &fx, &fy);
+  if (a[1]) wm::get_window_screen_origin(a[1], &tx, &ty);
+  int32_t dx = fx - tx, dy = fy - ty;
+  auto* pts = static_cast<int32_t*>(p32(a[2]));
+  for (uint32_t i = 0; i < a[3]; ++i) {
+    pts[i * 2 + 0] += dx;
+    pts[i * 2 + 1] += dy;
+  }
+  return (static_cast<uint32_t>(static_cast<int16_t>(dx)) & 0xFFFFu) |
+         ((static_cast<uint32_t>(static_cast<int16_t>(dy)) & 0xFFFFu) << 16);
 }
 
 uint32_t u32_32_LoadCursorW(const uint32_t* a, cpu::Guest32Regs*) { return load_system_cursor_handle(a[1]); }
@@ -298,7 +345,7 @@ uint32_t u32_32_LoadIconW(const uint32_t*, cpu::Guest32Regs*)     { return 0x000
 uint32_t u32_32_LoadImageW(const uint32_t*, cpu::Guest32Regs*)    { return 0x00003003u; }
 uint32_t u32_32_SetCursor(const uint32_t* a, cpu::Guest32Regs*)   { return apply_cursor_handle(a[0]); }
 uint32_t u32_32_ShowCursor(const uint32_t* a, cpu::Guest32Regs*)  { return static_cast<uint32_t>(wm::show_cursor(a[0] != 0)); }
-uint32_t u32_32_GetDC(const uint32_t*, cpu::Guest32Regs*)         { return 0x00DC0001u; }
+uint32_t u32_32_GetDC(const uint32_t* a, cpu::Guest32Regs*)       { return make_window_dc32(a[0]); }
 uint32_t u32_32_ReleaseDC(const uint32_t*, cpu::Guest32Regs*)     { return 1; }
 uint32_t u32_32_GetDesktopWindow(const uint32_t*, cpu::Guest32Regs*) { return 0x0000DE50u; }
 
@@ -315,7 +362,12 @@ uint32_t u32_32_BringWindowToTop(const uint32_t* a, cpu::Guest32Regs*){ wm::set_
 uint32_t u32_32_GetCapture(const uint32_t*, cpu::Guest32Regs*)        { return wm::get_capture_hwnd(); }
 uint32_t u32_32_SetCapture(const uint32_t* a, cpu::Guest32Regs*)      { return wm::set_capture_hwnd(a[0]); }
 uint32_t u32_32_ReleaseCapture(const uint32_t*, cpu::Guest32Regs*)    { wm::release_capture_hwnd(); return 1; }
-uint32_t u32_32_WindowFromPoint(const uint32_t*, cpu::Guest32Regs*)   { return wm::primary_mouse_target_hwnd(); }
+uint32_t u32_32_WindowFromPoint(const uint32_t* a, cpu::Guest32Regs*) {
+  int32_t px = 0, py = 0;
+  wm::get_window_screen_origin(wm::primary_hwnd(), &px, &py);
+  return wm::hit_test_mouse_target(static_cast<int32_t>(a[0]) - px,
+                                   static_cast<int32_t>(a[1]) - py, nullptr, nullptr);
+}
 uint32_t u32_32_GetParent(const uint32_t* a, cpu::Guest32Regs*)       { return wm::get_parent(a[0]); }
 uint32_t u32_32_GetWindow(const uint32_t*, cpu::Guest32Regs*)         { return 0; }
 uint32_t u32_32_GetLastActivePopup(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
@@ -328,19 +380,20 @@ uint32_t u32_32_RedrawWindow(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 uint32_t u32_32_BeginPaint(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t hdc = make_window_dc32(a[0]);
   if (a[1]) {
     auto* ps = static_cast<uint32_t*>(p32(a[1]));
     std::memset(ps, 0, 64);
     int32_t w = 1280, h = 720;
     wm::get_client_rect(a[0], &w, &h);
-    ps[0] = 0x00DC0001u; // hdc
-    ps[1] = 1u;          // fErase
-    ps[2] = 0u;          // rcPaint.left
-    ps[3] = 0u;          // rcPaint.top
+    ps[0] = hdc; // hdc
+    ps[1] = 1u;  // fErase
+    ps[2] = 0u;  // rcPaint.left
+    ps[3] = 0u;  // rcPaint.top
     ps[4] = static_cast<uint32_t>(std::max(1, w)); // rcPaint.right
     ps[5] = static_cast<uint32_t>(std::max(1, h)); // rcPaint.bottom
   }
-  return 0x00DC0001u;
+  return hdc;
 }
 uint32_t u32_32_EndPaint(const uint32_t*, cpu::Guest32Regs*) {
   flush_pending_gdi_present();
@@ -431,7 +484,7 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "GetWindowLongW",             2, u32_32_GetWindowLongW);
   reg32_custom("user32.dll", "SetWindowLongW",             3, u32_32_SetWindowLongW);
   reg32_custom("user32.dll", "GetClientRect",              2, u32_32_GetClientRect);
-  reg32_custom("user32.dll", "GetWindowRect",              2, u32_32_GetClientRect);
+  reg32_custom("user32.dll", "GetWindowRect",              2, u32_32_GetWindowRect);
   reg32_custom("user32.dll", "SetWindowPos",               7, u32_32_SetWindowPos);
   reg32_custom("user32.dll", "MoveWindow",                 6, u32_32_MoveWindow);
   reg32_custom("user32.dll", "SetWindowTextW",             2, u32_32_SetWindowTextW);
@@ -445,8 +498,8 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "GetKeyboardState",           1, u32_32_GetKeyboardState);
   reg32_custom("user32.dll", "GetCursorPos",               1, u32_32_GetCursorPos);
   reg32_custom("user32.dll", "SetCursorPos",               2, u32_32_SetCursorPos);
-  reg32_custom("user32.dll", "ScreenToClient",             2, u32_32_Ret1);
-  reg32_custom("user32.dll", "ClientToScreen",             2, u32_32_Ret1);
+  reg32_custom("user32.dll", "ScreenToClient",             2, u32_32_ScreenToClient);
+  reg32_custom("user32.dll", "ClientToScreen",             2, u32_32_ClientToScreen);
   reg32_custom("user32.dll", "GetDC",                      1, u32_32_GetDC);
   reg32_custom("user32.dll", "GetWindowDC",                1, u32_32_GetDC);
   reg32_custom("user32.dll", "ReleaseDC",                  2, u32_32_ReleaseDC);
@@ -473,7 +526,7 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "SetCapture",                 1, u32_32_SetCapture);
   reg32_custom("user32.dll", "ReleaseCapture",             0, u32_32_ReleaseCapture);
   reg32_custom("user32.dll", "WindowFromPoint",            2, u32_32_WindowFromPoint);
-  reg32_custom("user32.dll", "MapWindowPoints",            4, u32_32_Ret0);
+  reg32_custom("user32.dll", "MapWindowPoints",            4, u32_32_MapWindowPoints);
   reg32_custom("user32.dll", "GetParent",                  1, u32_32_GetParent);
   reg32_custom("user32.dll", "GetWindow",                  2, u32_32_GetWindow);
   reg32_custom("user32.dll", "GetLastActivePopup",         1, u32_32_GetLastActivePopup);

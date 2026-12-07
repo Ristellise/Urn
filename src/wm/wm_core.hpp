@@ -4,10 +4,18 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct SDL_Window;
 
 namespace urn::wm {
+
+struct OverlayWindowInfo {
+  uint32_t hwnd = 0;
+  int32_t rel_x = 0, rel_y = 0;
+  int32_t width = 0, height = 0;
+  uint64_t z_order = 0;
+};
 
 struct DisplayMetrics {
   int32_t mon_x = 0, mon_y = 0, mon_w = 1920, mon_h = 1080;
@@ -67,11 +75,18 @@ bool        is_window_enabled(uint32_t hwnd);
 bool        enable_window(uint32_t hwnd, bool enable);
 bool        is_window_iconic(uint32_t hwnd);
 bool        is_window_zoomed(uint32_t hwnd);
-bool        set_window_pos(uint32_t hwnd, int32_t cx, int32_t cy, uint32_t flags);
+bool        set_window_pos(uint32_t hwnd, int32_t x, int32_t y, int32_t cx, int32_t cy, uint32_t flags);
 bool        set_window_text(uint32_t hwnd, const std::string& utf8_title);
 std::string get_window_text(uint32_t hwnd);
 std::string get_window_class_name(uint32_t hwnd);
 bool        get_client_rect(uint32_t hwnd, int32_t* out_w, int32_t* out_h);
+bool        get_window_rect(uint32_t hwnd, int32_t* out_l, int32_t* out_t, int32_t* out_r, int32_t* out_b);
+bool        get_window_screen_origin(uint32_t hwnd, int32_t* out_x, int32_t* out_y);
+uint32_t    root_toplevel_hwnd(uint32_t hwnd);
+void        get_child_offset_in_toplevel(uint32_t hwnd, int32_t* out_dx, int32_t* out_dy);
+std::vector<OverlayWindowInfo> get_visible_overlay_windows();
+uint32_t    hit_test_mouse_target(int32_t primary_rel_x, int32_t primary_rel_y,
+                                  int32_t* out_client_x, int32_t* out_client_y);
 int64_t     get_window_long_ptr(uint32_t hwnd, int32_t idx);
 int64_t     set_window_long_ptr(uint32_t hwnd, int32_t idx, int64_t val);
 uint32_t    get_window_owner_tid(uint32_t hwnd);

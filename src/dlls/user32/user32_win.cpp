@@ -115,11 +115,15 @@ URN_MS_ABI BOOL u32_GetClientRect(HANDLE hwnd, RECT* rc) {
   *rc = RECT{0, 0, w, h};
   return 1;
 }
-URN_MS_ABI BOOL u32_GetWindowRect(HANDLE h, RECT* rc) { return u32_GetClientRect(h, rc); }
+URN_MS_ABI BOOL u32_GetWindowRect(HANDLE h, RECT* rc) {
+  if (!rc) return 0;
+  wm::get_window_rect(hw32(h), &rc->left, &rc->top, &rc->right, &rc->bottom);
+  return 1;
+}
 URN_MS_ABI BOOL u32_AdjustWindowRectEx(RECT*, DWORD, BOOL, DWORD) { return 1; }
 
-URN_MS_ABI BOOL u32_SetWindowPos(HANDLE h, HANDLE, int32_t, int32_t, int32_t cx, int32_t cy, DWORD flags) {
-  wm::set_window_pos(hw32(h), cx, cy, flags);
+URN_MS_ABI BOOL u32_SetWindowPos(HANDLE h, HANDLE, int32_t x, int32_t y, int32_t cx, int32_t cy, DWORD flags) {
+  wm::set_window_pos(hw32(h), x, y, cx, cy, flags);
   return 1;
 }
 URN_MS_ABI int64_t u32_GetWindowLongPtrW(HANDLE h, int32_t idx) {
@@ -320,8 +324,22 @@ URN_MS_ABI BOOL u32_SetCursorPos(int32_t x, int32_t y) {
   live_input().mouse_x = x; live_input().mouse_y = y;
   return 1;
 }
-URN_MS_ABI BOOL u32_ScreenToClient(HANDLE, POINT*) { return 1; }
-URN_MS_ABI BOOL u32_ClientToScreen(HANDLE, POINT*) { return 1; }
+URN_MS_ABI BOOL u32_ScreenToClient(HANDLE h, POINT* pt) {
+  if (!pt) return 0;
+  int32_t ox = 0, oy = 0;
+  wm::get_window_screen_origin(hw32(h), &ox, &oy);
+  pt->x -= ox;
+  pt->y -= oy;
+  return 1;
+}
+URN_MS_ABI BOOL u32_ClientToScreen(HANDLE h, POINT* pt) {
+  if (!pt) return 0;
+  int32_t ox = 0, oy = 0;
+  wm::get_window_screen_origin(hw32(h), &ox, &oy);
+  pt->x += ox;
+  pt->y += oy;
+  return 1;
+}
 URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD a, DWORD u, void* p, DWORD f) {
   return u32_SystemParametersInfoForDpi(a, u, p, f, 96);
 }
