@@ -264,27 +264,6 @@ uint32_t w32_QueryDepthSList(const uint32_t* a, cpu::Guest32Regs*) {
   return a[0] ? (static_cast<const uint32_t*>(p32(a[0]))[1] & 0xFFFFu) : 0u;
 }
 
-std::mutex g_atoms32_mtx;
-std::unordered_map<std::string, uint16_t> g_atoms32;
-uint16_t g_next_atom32_k = 0xC001;
-
-uint32_t w32_GlobalAddAtomW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  std::string s = utf::ascii_lower(utf::utf16_to_utf8(
-      std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))));
-  std::lock_guard<std::mutex> lock(g_atoms32_mtx);
-  if (auto it = g_atoms32.find(s); it != g_atoms32.end()) return it->second;
-  uint16_t id = g_next_atom32_k++;
-  g_atoms32[s] = id;
-  return id;
-}
-uint32_t w32_GlobalDeleteAtom(const uint32_t* a, cpu::Guest32Regs*) {
-  uint16_t id = static_cast<uint16_t>(a[0] & 0xFFFFu);
-  std::lock_guard<std::mutex> lock(g_atoms32_mtx);
-  std::erase_if(g_atoms32, [&](const auto& kv) { return kv.second == id; });
-  return 0;
-}
-
 uint32_t w32_GetProcessHeaps(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] >= 1 && a[1]) *static_cast<uint32_t*>(p32(a[1])) = cpu::get_process_peb32()->ProcessHeap;
   return 1;
@@ -386,8 +365,28 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "InterlockedPopEntrySList", 1, w32_InterlockedPopEntrySList);
   reg32_custom("kernel32.dll", "InterlockedFlushSList",    1, w32_InterlockedFlushSList);
   reg32_custom("kernel32.dll", "QueryDepthSList",          1, w32_QueryDepthSList);
-  reg32_custom("kernel32.dll", "GlobalAddAtomW",           1, w32_GlobalAddAtomW);
-  reg32_custom("kernel32.dll", "GlobalDeleteAtom",         1, w32_GlobalDeleteAtom);
+  reg32_fwd("kernel32.dll",    "AddAtomA",                 1);
+  reg32_fwd("kernel32.dll",    "AddAtomW",                 1);
+  reg32_fwd("kernel32.dll",    "FindAtomA",                1);
+  reg32_fwd("kernel32.dll",    "FindAtomW",                1);
+  reg32_fwd("kernel32.dll",    "GetAtomNameA",             3);
+  reg32_fwd("kernel32.dll",    "GetAtomNameW",             3);
+  reg32_fwd("kernel32.dll",    "DeleteAtom",               1);
+  reg32_fwd("kernel32.dll",    "GlobalAddAtomA",           1);
+  reg32_fwd("kernel32.dll",    "GlobalAddAtomW",           1);
+  reg32_fwd("kernel32.dll",    "GlobalFindAtomA",          1);
+  reg32_fwd("kernel32.dll",    "GlobalFindAtomW",          1);
+  reg32_fwd("kernel32.dll",    "GlobalGetAtomNameA",       3);
+  reg32_fwd("kernel32.dll",    "GlobalGetAtomNameW",       3);
+  reg32_fwd("kernel32.dll",    "GlobalDeleteAtom",         1);
+  reg32_fwd("kernel32.dll",    "GetLogicalDrives",         0);
+  reg32_fwd("kernel32.dll",    "SignalObjectAndWait",      4);
+  reg32_fwd("kernel32.dll",    "GetSystemDefaultLangID",   0);
+  reg32_fwd("kernel32.dll",    "GetUserDefaultLangID",     0);
+  reg32_fwd("kernel32.dll",    "GetProfileStringA",        5);
+  reg32_fwd("kernel32.dll",    "GetShortPathNameA",        3);
+  reg32_fwd("kernel32.dll",    "GetLongPathNameA",         3);
+  reg32_fwd("kernel32.dll",    "WinExec",                  2);
   reg32_custom("kernel32.dll", "GetProcessHeaps",          2, w32_GetProcessHeaps);
   reg32_custom("kernel32.dll", "HeapValidate",             3, w32_HeapValidate);
   reg32_custom("kernel32.dll", "HeapCompact",              2, w32_HeapCompact);

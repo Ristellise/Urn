@@ -1,7 +1,10 @@
 #include "kernel/object_table.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
 
 namespace urn::kernel {
@@ -348,6 +351,85 @@ uint32_t wait_multiple(uint32_t count, void* const* handles, bool wait_all, uint
     }
     wait_on_bus_until(seq, wake_at);
   }
+}
+
+namespace {
+
+struct AtomEntry {
+  uint16_t id = 0;
+  std::string orig_name;
+};
+
+std::mutex g_atom_mtx;
+uint16_t g_next_atom_id = 0xC001u;
+std::unordered_map<std::string, AtomEntry> g_atoms_by_low;
+std::unordered_map<uint16_t, std::string>  g_atoms_by_id;
+
+std::string lower_atom_key(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  return out;
+}
+
+bool parse_int_atom(std::string_view s, uint16_t* out_id) {
+  if (s.size() < 2 || s[0] != '#') return false;
+  uint32_t v = 0;
+  for (size_t i = 1; i < s.size(); ++i) {
+    if (s[i] < '0' || s[i] > '9') return false;
+    v = v * 10u + static_cast<uint32_t>(s[i] - '0');
+    if (v >= 0xC000u) return false;
+  }
+  if (v == 0) return false;
+  *out_id = static_cast<uint16_t>(v);
+  return true;
+}
+
+} // namespace
+
+uint16_t add_atom(std::string_view name) {
+  if (name.empty()) return 0;
+  uint16_t int_id = 0;
+  if (parse_int_atom(name, &int_id)) return int_id;
+
+  std::string key = lower_atom_key(name);
+  std::lock_guard<std::mutex> lk(g_atom_mtx);
+  if (auto it = g_atoms_by_low.find(key); it != g_atoms_by_low.end()) {
+    return it->second.id;
+  }
+  uint16_t id = g_next_atom_id++;
+  if (g_next_atom_id == 0) g_next_atom_id = 0xC001u;
+  g_atoms_by_low[key] = AtomEntry{id, std::string(name)};
+  g_atoms_by_id[id]   = std::string(name);
+  return id;
+}
+
+uint16_t find_atom(std::string_view name) {
+  if (name.empty()) return 0;
+  uint16_t int_id = 0;
+  if (parse_int_atom(name, &int_id)) return int_id;
+
+  std::string key = lower_atom_key(name);
+  std::lock_guard<std::mutex> lk(g_atom_mtx);
+  auto it = g_atoms_by_low.find(key);
+  return (it != g_atoms_by_low.end()) ? it->second.id : 0u;
+}
+
+std::string get_atom_name(uint16_t atom) {
+  if (atom == 0) return {};
+  if (atom < 0xC000u) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%u", static_cast<unsigned>(atom));
+    return buf;
+  }
+  std::lock_guard<std::mutex> lk(g_atom_mtx);
+  auto it = g_atoms_by_id.find(atom);
+  return (it != g_atoms_by_id.end()) ? it->second : std::string{};
+}
+
+void delete_atom(uint16_t /*atom*/) {
+  // Keep string atoms persistent across DLL unload/reload so MinGW shared-ptr atoms remain valid.
 }
 
 } // namespace urn::kernel

@@ -299,7 +299,7 @@ uint32_t u32_32_BringWindowToTop(const uint32_t* a, cpu::Guest32Regs*){ wm::set_
 uint32_t u32_32_GetCapture(const uint32_t*, cpu::Guest32Regs*)        { return wm::get_capture_hwnd(); }
 uint32_t u32_32_SetCapture(const uint32_t* a, cpu::Guest32Regs*)      { return wm::set_capture_hwnd(a[0]); }
 uint32_t u32_32_ReleaseCapture(const uint32_t*, cpu::Guest32Regs*)    { wm::release_capture_hwnd(); return 1; }
-uint32_t u32_32_WindowFromPoint(const uint32_t*, cpu::Guest32Regs*)   { return wm::primary_hwnd(); }
+uint32_t u32_32_WindowFromPoint(const uint32_t*, cpu::Guest32Regs*)   { return wm::primary_mouse_target_hwnd(); }
 uint32_t u32_32_GetParent(const uint32_t* a, cpu::Guest32Regs*)       { return wm::get_parent(a[0]); }
 uint32_t u32_32_GetWindow(const uint32_t*, cpu::Guest32Regs*)         { return 0; }
 uint32_t u32_32_GetLastActivePopup(const uint32_t* a, cpu::Guest32Regs*) { return a[0]; }
@@ -312,7 +312,18 @@ uint32_t u32_32_RedrawWindow(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 uint32_t u32_32_BeginPaint(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) std::memset(p32(a[1]), 0, 64);
+  if (a[1]) {
+    auto* ps = static_cast<uint32_t*>(p32(a[1]));
+    std::memset(ps, 0, 64);
+    int32_t w = 1280, h = 720;
+    wm::get_client_rect(a[0], &w, &h);
+    ps[0] = 0x00DC0001u; // hdc
+    ps[1] = 1u;          // fErase
+    ps[2] = 0u;          // rcPaint.left
+    ps[3] = 0u;          // rcPaint.top
+    ps[4] = static_cast<uint32_t>(std::max(1, w)); // rcPaint.right
+    ps[5] = static_cast<uint32_t>(std::max(1, h)); // rcPaint.bottom
+  }
   return 0x00DC0001u;
 }
 uint32_t u32_32_EndPaint(const uint32_t*, cpu::Guest32Regs*) { return 1; }

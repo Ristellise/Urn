@@ -200,13 +200,6 @@ uint32_t sh32_SHGetKnownFolderPath(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t sh32_SHGetSpecialFolderPathW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 0;
-  using Fn = LONG (URN_MS_ABI *)(HANDLE, int32_t, HANDLE, DWORD, LPWSTR);
-  auto fn = reinterpret_cast<Fn>(dll_host64("shell32.dll", "SHGetFolderPathW"));
-  return (fn && fn(nullptr, static_cast<int32_t>(a[2]), nullptr, 0, static_cast<LPWSTR>(p32(a[1]))) == 0) ? 1u : 0u;
-}
-
 uint32_t sh32_SHGetSpecialFolderLocation(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[2]) return 0x80070057u;
   auto* idl = static_cast<uint32_t*>(low32_calloc(2, sizeof(uint32_t)));
@@ -229,7 +222,8 @@ uint32_t sh32_SHGetPathFromIDListW(const uint32_t* a, cpu::Guest32Regs*) {
 void register_wow32_shell_comdlg() {
   reg32_custom("shell32.dll",  "CommandLineToArgvW",         2, sh32_CommandLineToArgvW);
   reg32_custom("shell32.dll",  "SHGetKnownFolderPath",       4, sh32_SHGetKnownFolderPath);
-  reg32_custom("shell32.dll",  "SHGetSpecialFolderPathW",    4, sh32_SHGetSpecialFolderPathW);
+  reg32_fwd("shell32.dll",     "SHGetSpecialFolderPathW",    4);
+  reg32_fwd("shell32.dll",     "SHGetSpecialFolderPathA",    4);
   reg32_custom("shell32.dll",  "SHGetSpecialFolderLocation", 3, sh32_SHGetSpecialFolderLocation);
   reg32_custom("shell32.dll",  "SHGetPathFromIDListW",       2, sh32_SHGetPathFromIDListW);
   reg32_custom("shell32.dll",  "DragAcceptFiles",            2, sh32_Ret0);
@@ -241,6 +235,7 @@ void register_wow32_shell_comdlg() {
   reg32_custom("shell32.dll",  "ExtractAssociatedIconW",  3, sh32_DupIcon);
   reg32_custom("shell32.dll",  "ExtractAssociatedIconA",  3, sh32_DupIcon);
   reg32_custom("shell32.dll",  "DragQueryFileW",       4, sh32_Ret0);
+  reg32_custom("shell32.dll",  "DragQueryFileA",       4, sh32_Ret0);
   reg32_custom("shell32.dll",  "DragFinish",           1, sh32_Ret0);
   reg32_custom("shell32.dll",  "ExtractIconW",         3, sh32_Ret0);
   reg32_custom("shell32.dll",  "DuplicateIcon",        2, sh32_DupIcon);
@@ -253,6 +248,7 @@ void register_wow32_shell_comdlg() {
   reg32_custom("comdlg32.dll", "GetSaveFileNameW",     1, cdlg_GetSaveFileNameW);
   reg32_custom("comdlg32.dll", "CommDlgExtendedError", 0, cdlg_CommDlgExtendedError);
 
+  reg32_custom("comctl32.dll", "ImageList_GetIcon",    3, sh32_DupIcon);
   reg32_custom("comctl32.dll", "PropertySheetW",       1, sh32_Ret0);
   reg32_custom("comctl32.dll", "PropertySheetA",       1, sh32_Ret0);
   reg32_custom("comctl32.dll", "InitCommonControls",   0, sh32_Ret0);

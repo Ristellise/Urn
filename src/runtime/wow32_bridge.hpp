@@ -17,6 +17,7 @@ using Custom32Fn = uint32_t (*)(const uint32_t* args, cpu::Guest32Regs* regs);
 // Helpers for modular wow32_*.cpp domain registrars:
 void reg32_custom(std::string_view dll, std::string_view fn, uint32_t nargs, Custom32Fn impl);
 void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64 = false);
+void reg32_data(std::string_view dll, std::string_view fn, uint32_t data_va32);
 void* dll_host64(std::string_view dll_lower, const char* name);
 
 // 32-bit <-> 64-bit HANDLE table (bridges 64-bit host HANDLEs safely into 32-bit guest values)
@@ -53,6 +54,7 @@ void register_wow32_dshow();
 void register_wow32_mf();
 void register_wow32_ws2();
 void register_wow32_version_dbghelp();
+void register_wow32_msvcrt();
 void register_wow32_seh();
 bool try_read_guest_hooked_nt_file32(std::string_view win_path, std::vector<uint8_t>* out_bytes);
 void bind_wow32_ki_dispatcher_thunk();

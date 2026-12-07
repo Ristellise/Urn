@@ -86,6 +86,7 @@ bool        set_prop(uint32_t hwnd, const std::string& key, uint64_t val);
 uint64_t    remove_prop(uint32_t hwnd, const std::string& key);
 
 uint32_t    primary_hwnd();
+uint32_t    primary_mouse_target_hwnd();
 SDL_Window* primary_sdl_window();
 SDL_Window* sdl_window_for_hwnd(uint32_t hwnd);
 void        notify_swapchain_size(int32_t w, int32_t h);

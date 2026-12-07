@@ -223,11 +223,41 @@ int64_t invoke_wndproc(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
       proc, reinterpret_cast<uint64_t>(hwnd_to_handle(hwnd)), msg, wp, static_cast<uint64_t>(lp)));
 }
 
+namespace {
+
+bool is_primary_candidate_class(std::string_view cls, int32_t w, int32_t h) {
+  if (cls == "tvpmainwindow" || cls == "ttvpwindowform" || cls.find("unity") != std::string_view::npos) {
+    return true;
+  }
+  if (w < 160 || h < 120) return false;
+  return cls.find("application") == std::string_view::npos &&
+         cls.find("queuewindow") == std::string_view::npos &&
+         cls.find("timerwindow") == std::string_view::npos &&
+         cls.find("utilwindow")  == std::string_view::npos &&
+         cls != "ttvpmainform";
+}
+
+bool is_effectively_visible_locked(const WindowObj* obj) {
+  const WindowObj* cur = obj;
+  for (int depth = 0; cur && depth < 16; ++depth) {
+    if (!cur->visible) return false;
+    // Only WS_CHILD (0x40000000) windows inherit parent visibility;
+    // owned top-level popup/overlapped windows (e.g. VCL TForms owned by hidden TApplication) do not!
+    if ((cur->style & 0x40000000u) == 0 || cur->parent_hwnd == 0) return true;
+    auto pit = g_windows.find(cur->parent_hwnd);
+    if (pit == g_windows.end()) return false;
+    cur = pit->second;
+  }
+  return false;
+}
+
+} // namespace
+
 uint32_t create_window(const WindowCreateSpec& spec) {
   ensure_sdl_video();
   const int32_t kUseDef = static_cast<int32_t>(0x80000000u);
-  int32_t w = (spec.width > 0 && spec.width != kUseDef && spec.width < 16384) ? spec.width : 1280;
-  int32_t h = (spec.height > 0 && spec.height != kUseDef && spec.height < 16384) ? spec.height : 720;
+  int32_t w = (spec.width == kUseDef || spec.width < 0 || spec.width >= 16384) ? 1280 : spec.width;
+  int32_t h = (spec.height == kUseDef || spec.height < 0 || spec.height >= 16384) ? 720 : spec.height;
 
   auto* obj = new WindowObj();
   obj->owner_tid   = current_win_tid();
@@ -237,6 +267,8 @@ uint32_t create_window(const WindowCreateSpec& spec) {
   obj->title       = spec.title_utf8.empty() ? "Urn" : spec.title_utf8;
   obj->style       = spec.style;
   obj->ex_style    = spec.ex_style;
+  obj->visible     = (spec.style & 0x10000000u) != 0;
+  obj->needs_paint = obj->visible;
   obj->x           = (spec.x == kUseDef) ? 0 : spec.x;
   obj->y           = (spec.y == kUseDef) ? 0 : spec.y;
   obj->width       = w;
@@ -252,13 +284,8 @@ uint32_t create_window(const WindowCreateSpec& spec) {
     }
     g_windows[obj->hwnd] = obj;
 
-    bool eligible_primary = !g_primary_win && spec.parent_hwnd == 0 &&
-        (obj->class_lower == "tvpmainwindow" ||
-         obj->class_lower.find("unity") != std::string::npos ||
-         (w >= 160 && h >= 120 &&
-          obj->class_lower.find("application") == std::string::npos &&
-          obj->class_lower.find("queuewindow") == std::string::npos &&
-          obj->class_lower.find("timerwindow") == std::string::npos));
+    bool eligible_primary = !g_primary_win && ((spec.style & 0x40000000u) == 0) &&
+                            is_primary_candidate_class(obj->class_lower, w, h);
 
     if (eligible_primary) {
       int init_w = (w >= 160 && h >= 120) ? w : 1280;
@@ -351,6 +378,28 @@ bool show_window(uint32_t hwnd, int32_t cmd) {
       return true;
     }
 
+    if (obj != g_primary_win && ((obj->style & 0x40000000u) == 0) &&
+        (!g_primary_win || !g_primary_win->visible) &&
+        is_primary_candidate_class(obj->class_lower, obj->width, obj->height)) {
+      if (g_primary_win && g_primary_win->sdl_win) {
+        obj->sdl_win = g_primary_win->sdl_win;
+        g_primary_win->sdl_win = nullptr;
+      } else if (!obj->sdl_win) {
+        int iw = (obj->width >= 160 && obj->height >= 120) ? obj->width : 1280;
+        int ih = (obj->width >= 160 && obj->height >= 120) ? obj->height : 720;
+        obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), iw, ih, SDL_WINDOW_VULKAN);
+        if (obj->sdl_win) win32::apply_main_exe_window_icon(obj->sdl_win);
+      }
+      if (obj->sdl_win) {
+        SDL_SetWindowTitle(obj->sdl_win, obj->title.c_str());
+        if (obj->width >= 160 && obj->height >= 120) {
+          apply_window_geometry_locked(obj, obj->width, obj->height, true);
+        }
+      }
+      g_primary_win = obj;
+      is_prim = true;
+    }
+
     obj->visible = true;
     becoming_vis = !was_vis;
     obj->needs_paint = true;
@@ -441,7 +490,7 @@ bool is_window(uint32_t hwnd) {
 bool is_window_visible(uint32_t hwnd) {
   std::lock_guard<std::mutex> lk(g_wm_mtx);
   auto it = g_windows.find(hwnd);
-  return it != g_windows.end() && it->second->visible;
+  return it != g_windows.end() && is_effectively_visible_locked(it->second);
 }
 bool is_window_enabled(uint32_t hwnd) {
   std::lock_guard<std::mutex> lk(g_wm_mtx);
@@ -472,36 +521,64 @@ bool is_window_zoomed(uint32_t hwnd) {
 }
 
 bool set_window_pos(uint32_t hwnd, int32_t cx, int32_t cy, uint32_t flags) {
-  std::lock_guard<std::mutex> lk(g_wm_mtx);
-  auto it = g_windows.find(hwnd);
-  if (it == g_windows.end()) return false;
-  bool has_size = !(flags & 0x0001u) && cx > 0 && cy > 0;
-  if (it->second == g_primary_win) {
-    URN_TRACE("user32", "SetWindowPos(hwnd=0x%x, cx=%d, cy=%d, flags=0x%x, has_size=%d)",
-              hwnd, cx, cy, flags, has_size ? 1 : 0);
-  }
+  bool notify = false;
+  bool send_wm_size = false;
+  bool is32 = false;
+  int32_t new_w = 0, new_h = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_wm_mtx);
+    auto it = g_windows.find(hwnd);
+    if (it == g_windows.end()) return false;
+    WindowObj* obj = it->second;
+    is32 = obj->is_32bit;
+    bool has_size = !(flags & 0x0001u /*SWP_NOSIZE*/) && cx > 0 && cy > 0;
+    if (obj == g_primary_win) {
+      URN_TRACE("user32", "SetWindowPos(hwnd=0x%x, cx=%d, cy=%d, flags=0x%x, has_size=%d)",
+                hwnd, cx, cy, flags, has_size ? 1 : 0);
+    }
+    if (flags & 0x0040u /*SWP_SHOWWINDOW*/) {
+      obj->visible = true;
+      obj->needs_paint = true;
+      if (obj->sdl_win) SDL_ShowWindow(obj->sdl_win);
+      notify = true;
+    } else if (flags & 0x0080u /*SWP_HIDEWINDOW*/) {
+      obj->visible = false;
+      if (obj->sdl_win) SDL_HideWindow(obj->sdl_win);
+    }
 #ifndef __ANDROID__
-  if (has_size) {
-    it->second->width = cx;
-    it->second->height = cy;
-    if (!it->second->zoomed && cx >= 160 && cy >= 120) {
-      it->second->normal_w = cx;
-      it->second->normal_h = cy;
+    if (has_size) {
+      if (obj->width != cx || obj->height != cy) {
+        send_wm_size = is32;
+      }
+      obj->width = cx;
+      obj->height = cy;
+      if (!obj->zoomed && cx >= 160 && cy >= 120) {
+        obj->normal_w = cx;
+        obj->normal_h = cy;
+      }
     }
-  }
 #else
-  if (has_size && it->second->is_32bit) {
-    it->second->width = cx;
-    it->second->height = cy;
-    if (!it->second->zoomed && cx >= 160 && cy >= 120) {
-      it->second->normal_w = cx;
-      it->second->normal_h = cy;
+    if (has_size && obj->is_32bit) {
+      if (obj->width != cx || obj->height != cy) send_wm_size = true;
+      obj->width = cx;
+      obj->height = cy;
+      if (!obj->zoomed && cx >= 160 && cy >= 120) {
+        obj->normal_w = cx;
+        obj->normal_h = cy;
+      }
+    }
+#endif
+    new_w = obj->width;
+    new_h = obj->height;
+    if (!obj->zoomed || has_size) {
+      apply_window_geometry_locked(obj, cx, cy, has_size);
     }
   }
-#endif
-  if (!it->second->zoomed || has_size) {
-    apply_window_geometry_locked(it->second, cx, cy, has_size);
+  if (send_wm_size) {
+    invoke_wndproc(hwnd, 0x0005u /*WM_SIZE*/, 0,
+                   (static_cast<uint32_t>(new_w) & 0xFFFFu) | ((static_cast<uint32_t>(new_h) & 0xFFFFu) << 16));
   }
+  if (notify) kernel::notify_wait_bus();
   return true;
 }
 
@@ -677,6 +754,25 @@ SDL_Window* sdl_window_for_hwnd(uint32_t hwnd) {
   return g_primary_win ? g_primary_win->sdl_win : nullptr;
 }
 
+uint32_t primary_mouse_target_hwnd() {
+  std::lock_guard<std::mutex> lk(g_wm_mtx);
+  if (g_capture_hwnd) return g_capture_hwnd;
+  if (!g_primary_win) return 0;
+  uint32_t best = g_primary_win->hwnd;
+  for (int depth = 0; depth < 8; ++depth) {
+    uint32_t child_found = 0;
+    for (const auto& [hw, w] : g_windows) {
+      if (w && w->parent_hwnd == best && (w->style & 0x40000000u /*WS_CHILD*/) &&
+          w->visible && w->enabled && w->width >= 64 && w->height >= 64) {
+        child_found = hw;
+      }
+    }
+    if (!child_found) break;
+    best = child_found;
+  }
+  return best;
+}
+
 void notify_swapchain_size(int32_t w, int32_t h) {
   if (w <= 0 || h <= 0) return;
   std::lock_guard<std::mutex> lk(g_wm_mtx);
@@ -821,7 +917,7 @@ bool peek_paint_needed(uint32_t caller_tid, uint32_t filter_hwnd, bool consume, 
   for (auto& [hw, w] : g_windows) {
     if (w && w->owner_tid == caller_tid &&
         (filter_hwnd == 0 || filter_hwnd == hw) &&
-        w->visible && w->needs_paint) {
+        w->needs_paint && is_effectively_visible_locked(w)) {
       if (consume) w->needs_paint = false;
       if (out_hwnd) *out_hwnd = hw;
       return true;
@@ -836,7 +932,7 @@ void invalidate_window(uint32_t hwnd) {
     std::lock_guard<std::mutex> lk(g_wm_mtx);
     if (auto it = g_windows.find(hwnd); it != g_windows.end()) {
       it->second->needs_paint = true;
-      woke = it->second->visible;
+      woke = is_effectively_visible_locked(it->second);
     }
   }
   if (woke) kernel::notify_wait_bus();

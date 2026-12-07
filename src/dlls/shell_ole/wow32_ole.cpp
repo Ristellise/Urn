@@ -662,6 +662,7 @@ void register_wow32_ole() {
   reg32_custom("ole32.dll", "CoGetContextToken",     1, w32_CoGetContextToken);
   reg32_fwd("ole32.dll",    "CoGetApartmentType",    2);
   reg32_fwd("ole32.dll",    "CoCreateGuid",          1);
+  reg32_fwd("ole32.dll",    "IsEqualGUID",           2);
   reg32_custom("ole32.dll", "CreateStreamOnHGlobal", 3, w32_CreateStreamOnHGlobal);
   reg32_custom("ole32.dll", "GetHGlobalFromStream",  2, w32_GetHGlobalFromStream);
   reg32_custom("ole32.dll", "OleInitialize",         1, w32_ole_ok0);

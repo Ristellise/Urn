@@ -223,6 +223,14 @@ URN_MS_ABI BOOL shell_SHGetPathFromIDListW(const void* raw_pidl, LPWSTR pszPath)
   return 1;
 }
 
+URN_MS_ABI BOOL shell_SHGetSpecialFolderPathW(HANDLE hwnd, LPWSTR pszPath, int32_t csidl, BOOL /*fCreate*/) {
+  return (shell_SHGetFolderPathW(hwnd, csidl, nullptr, 0, pszPath) == 0) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL shell_SHGetSpecialFolderPathA(HANDLE hwnd, LPSTR pszPath, int32_t csidl, BOOL /*fCreate*/) {
+  return (shell_SHGetFolderPathA(hwnd, csidl, nullptr, 0, pszPath) == 0) ? 1 : 0;
+}
+
 bool open_shell_target(const std::string& target, const std::string& params) {
   std::string raw = target;
   std::string low = utf::ascii_lower(raw);
@@ -394,6 +402,8 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", &shell_SHGetKnownFolderPath);
   rt.register_api("shell32.dll", "SHGetFolderPathW",     &shell_SHGetFolderPathW);
   rt.register_api("shell32.dll", "SHGetFolderPathA",     &shell_SHGetFolderPathA);
+  rt.register_api("shell32.dll", "SHGetSpecialFolderPathW", &shell_SHGetSpecialFolderPathW);
+  rt.register_api("shell32.dll", "SHGetSpecialFolderPathA", &shell_SHGetSpecialFolderPathA);
   rt.register_api("shell32.dll", "SHGetSpecialFolderLocation", &shell_SHGetSpecialFolderLocation);
   rt.register_api("shell32.dll", "SHGetPathFromIDListA", &shell_SHGetPathFromIDListA);
   rt.register_api("shell32.dll", "SHGetPathFromIDListW", &shell_SHGetPathFromIDListW);

@@ -199,6 +199,7 @@ urn_core_sources = files(
   'src/dlls/net/iphlpapi_posix.cpp',
   'src/dlls/net/net_extra.cpp',
   'src/dlls/sys/version_dbghelp.cpp',
+  'src/dlls/sys/wow32_msvcrt.cpp',
   'src/dlls/steam/steam_condenser.cpp',
   'src/dlls/steam/steam_interfaces.cpp',
 

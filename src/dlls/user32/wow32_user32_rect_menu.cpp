@@ -173,6 +173,34 @@ uint32_t m_EnumDisplaySettingsW(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t m_EnumDisplaySettingsA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0;
+  uint32_t w = 0, h = 0, hz = 60, bpp = 32;
+  if (!wm::query_enum_display_mode(a[1], &w, &h, &hz)) return 0;
+  auto* dm = static_cast<uint8_t*>(p32(a[2]));
+  uint16_t sz = 156;
+  std::memset(dm, 0, sz);
+  std::memcpy(dm + 36,  &sz, 2);
+  uint32_t fields = 0x001C0000u | 0x00400000u;
+  std::memcpy(dm + 40,  &fields, 4);
+  std::memcpy(dm + 104, &bpp, 4);
+  std::memcpy(dm + 108, &w, 4);
+  std::memcpy(dm + 112, &h, 4);
+  std::memcpy(dm + 120, &hz, 4);
+  return 1;
+}
+
+uint32_t m_BeginDeferWindowPos(const uint32_t*, cpu::Guest32Regs*) { return 0x0D9F0001u; }
+uint32_t m_DeferWindowPos(const uint32_t* a, cpu::Guest32Regs*) {
+  // HDWP DeferWindowPos(HDWP hWinPosInfo, HWND hWnd, HWND hWndInsertAfter, int x, int y, int cx, int cy, UINT uFlags)
+  wm::set_window_pos(a[1], static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]), a[7]);
+  return a[0] ? a[0] : 0x0D9F0001u;
+}
+uint32_t m_GetUpdateRect(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) std::memset(p32(a[1]), 0, 16);
+  return 0;
+}
+
 uint32_t m_SystemParametersInfoW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] == 0x0030u /*SPI_GETWORKAREA*/ && a[2]) {
     auto dm = wm::query_display_metrics();
@@ -231,6 +259,16 @@ void register_wow32_user32_rect_menu() {
   reg32_custom("user32.dll", "GetMonitorInfoW",          2, m_GetMonitorInfoW);
   reg32_custom("user32.dll", "EnumDisplayMonitors",      4, m_EnumDisplayMonitors);
   reg32_custom("user32.dll", "EnumDisplaySettingsW",     3, m_EnumDisplaySettingsW);
+  reg32_custom("user32.dll", "EnumDisplaySettingsA",     3, m_EnumDisplaySettingsA);
+  reg32_custom("user32.dll", "ChangeDisplaySettingsA",   2, m_Ret0);
+  reg32_custom("user32.dll", "BeginDeferWindowPos",      1, m_BeginDeferWindowPos);
+  reg32_custom("user32.dll", "DeferWindowPos",           8, m_DeferWindowPos);
+  reg32_custom("user32.dll", "EndDeferWindowPos",        1, m_Ret1);
+  reg32_custom("user32.dll", "GetUpdateRect",            3, m_GetUpdateRect);
+  reg32_custom("user32.dll", "DrawFocusRect",            2, m_Ret1);
+  reg32_custom("user32.dll", "InvertRect",               2, m_Ret1);
+  reg32_custom("user32.dll", "ScrollWindowEx",           8, m_Ret1);
+  reg32_custom("user32.dll", "EnumClipboardFormats",     1, m_Ret0);
   reg32_custom("user32.dll", "SystemParametersInfoW",    4, m_SystemParametersInfoW);
   reg32_custom("user32.dll", "GetMenu",                  1, m_GetMenu);
   reg32_custom("user32.dll", "SetMenu",                  2, m_SetMenu);

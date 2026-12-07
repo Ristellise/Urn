@@ -330,18 +330,51 @@ void flush_pending_gdi_present_impl() {
 }
 
 void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, int32_t stride,
-                                  int32_t /*src_x*/, int32_t /*src_y*/, int32_t /*dst_x*/, int32_t /*dst_y*/,
-                                  int32_t w, int32_t h, bool bottom_up) {
+                                  int32_t src_x, int32_t top_src_y, int32_t dst_x, int32_t dst_y,
+                                  int32_t w, int32_t h, bool bottom_up, int32_t start_scan = 0, int32_t avail_lines = 0) {
   if (!bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
+  if (avail_lines <= 0) avail_lines = bh;
   {
     std::lock_guard<std::mutex> lock(g_present_mtx);
-    g_pending_w = bw;
-    g_pending_h = bh;
-    g_pending_bgra.resize(static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4);
-    int32_t row_bytes = std::min(bw * 4, stride);
-    for (int32_t y = 0; y < bh; ++y) {
-      const uint8_t* src_row = bottom_up ? (bits + (bh - 1 - y) * stride) : (bits + y * stride);
-      std::memcpy(g_pending_bgra.data() + y * bw * 4, src_row, static_cast<size_t>(row_bytes));
+    bool is_full_frame = (dst_x == 0 && dst_y == 0 && w == bw && h == bh && bh >= 120);
+    int32_t target_w = g_pending_w;
+    int32_t target_h = g_pending_h;
+    if (is_full_frame || target_w <= 0 || target_h <= 0) {
+      int32_t cw = 0, ch = 0;
+      wm::get_client_rect(wm::primary_mouse_target_hwnd(), &cw, &ch);
+      target_w = is_full_frame ? bw : std::max({cw, dst_x + w, bw});
+      target_h = is_full_frame ? bh : std::max({ch, dst_y + h, bh});
+    } else {
+      target_w = std::max(target_w, dst_x + w);
+      target_h = std::max(target_h, dst_y + h);
+    }
+    if (target_w != g_pending_w || target_h != g_pending_h) {
+      std::vector<uint8_t> resized(static_cast<size_t>(target_w) * static_cast<size_t>(target_h) * 4, 0);
+      int32_t copy_w = std::min(g_pending_w, target_w);
+      int32_t copy_h = std::min(g_pending_h, target_h);
+      for (int32_t y = 0; y < copy_h; ++y) {
+        std::memcpy(resized.data() + static_cast<size_t>(y) * target_w * 4,
+                    g_pending_bgra.data() + static_cast<size_t>(y) * g_pending_w * 4,
+                    static_cast<size_t>(copy_w) * 4);
+      }
+      g_pending_bgra.swap(resized);
+      g_pending_w = target_w;
+      g_pending_h = target_h;
+    }
+
+    for (int32_t row = 0; row < h; ++row) {
+      int32_t dy = dst_y + row;
+      if (dy < 0 || dy >= g_pending_h) continue;
+      int32_t sy_idx = bottom_up ? ((bh - 1 - (top_src_y + row)) - start_scan) : (top_src_y + row);
+      if (sy_idx < 0 || sy_idx >= avail_lines) continue;
+      int32_t dx0 = dst_x, sx0 = src_x, cw = w;
+      if (dx0 < 0) { sx0 -= dx0; cw += dx0; dx0 = 0; }
+      if (sx0 < 0) { dx0 -= sx0; cw += sx0; sx0 = 0; }
+      cw = std::min({cw, g_pending_w - dx0, bw - sx0});
+      if (cw <= 0) continue;
+      const uint8_t* src_p = bits + static_cast<size_t>(sy_idx) * stride + sx0 * 4;
+      uint8_t*       dst_p = g_pending_bgra.data() + (static_cast<size_t>(dy) * g_pending_w + dx0) * 4;
+      std::memcpy(dst_p, src_p, static_cast<size_t>(cw) * 4);
     }
   }
   g_pending_dirty.store(true, std::memory_order_release);
@@ -368,7 +401,7 @@ uint32_t gdi32_BitBlt(const uint32_t* a, cpu::Guest32Regs*) {
   const auto& sb = so->bmp;
 
   if (hdc_dst == 0x00DC0001u) {
-    present_bgra32_to_sdl_window(sb.bits, sb.width, sb.height, sb.stride, sx, sy, dx, dy, w, h, false);
+    present_bgra32_to_sdl_window(sb.bits, sb.width, sb.height, sb.stride, sx, sy, dx, dy, w, h, sb.bottom_up);
     return 1;
   }
   if (auto* ddc = find_gdi_dc_locked(hdc_dst); ddc && ddc->selected_bmp) {
@@ -406,7 +439,7 @@ uint32_t gdi32_StretchBlt(const uint32_t* a, cpu::Guest32Regs*) {
     present_bgra32_to_sdl_window(sb.bits, sb.width, sb.height, sb.stride,
                                  static_cast<int32_t>(a[6]), static_cast<int32_t>(a[7]),
                                  static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                                 static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), false);
+                                 static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), sb.bottom_up);
   }
   return 1;
 }
@@ -415,10 +448,14 @@ uint32_t gdi32_SetDIBitsToDevice(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] == 0x00DC0001u && a[9] && a[10]) {
     const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
     int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+    int32_t h = static_cast<int32_t>(a[4]);
+    int32_t src_y = static_cast<int32_t>(a[6]);
+    int32_t top_src_y = (raw_h > 0) ? (bh - src_y - h) : src_y;
     present_bgra32_to_sdl_window(static_cast<const uint8_t*>(p32(a[9])), bw, bh, bw * 4,
-                                 static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]),
+                                 static_cast<int32_t>(a[5]), top_src_y,
                                  static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                                 static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), raw_h > 0);
+                                 static_cast<int32_t>(a[3]), h,
+                                 raw_h > 0, static_cast<int32_t>(a[7]), static_cast<int32_t>(a[8]));
   }
   return a[8];
 }
@@ -427,10 +464,13 @@ uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0] == 0x00DC0001u && a[9] && a[10]) {
     const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
     int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+    int32_t sh = static_cast<int32_t>(a[8]);
+    int32_t src_y = static_cast<int32_t>(a[6]);
+    int32_t top_src_y = (raw_h > 0) ? (bh - src_y - sh) : src_y;
     present_bgra32_to_sdl_window(static_cast<const uint8_t*>(p32(a[9])), bw, bh, bw * 4,
-                                 static_cast<int32_t>(a[5]), static_cast<int32_t>(a[6]),
+                                 static_cast<int32_t>(a[5]), top_src_y,
                                  static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                                 static_cast<int32_t>(a[7]), static_cast<int32_t>(a[8]), raw_h > 0);
+                                 static_cast<int32_t>(a[7]), sh, raw_h > 0);
   }
   return a[8];
 }

@@ -87,4 +87,10 @@ bool     set_waitable_timer(const void* handle, const int64_t* due_100ns);
 uint32_t wait_single(const void* handle, uint32_t timeout_ms);
 uint32_t wait_multiple(uint32_t count, void* const* handles, bool wait_all, uint32_t timeout_ms);
 
+// Unified case-insensitive / case-preserving Win32 Atom Table (Local & Global):
+uint16_t    add_atom(std::string_view name);
+uint16_t    find_atom(std::string_view name);
+std::string get_atom_name(uint16_t atom);
+void        delete_atom(uint16_t atom);
+
 } // namespace urn::kernel

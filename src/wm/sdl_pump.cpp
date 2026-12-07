@@ -79,6 +79,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
   auto& inp = win32::live_input();
   SDL_Window* win = primary_sdl_window();
   uint32_t hwnd = primary_hwnd();
+  uint32_t mouse_hwnd = primary_mouse_target_hwnd();
 
   SDL_Event ev{};
   while (SDL_PollEvent(&ev)) {
@@ -99,7 +100,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
         auto [x, y] = map_sdl_coords(win, ev, ev.motion.x, ev.motion.y);
         inp.mouse_x = x;
         inp.mouse_y = y;
-        post_message(hwnd, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(x, y));
+        post_message(mouse_hwnd ? mouse_hwnd : hwnd, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(x, y));
         int64_t rseq = win32::push_raw_mouse_event(
             static_cast<int32_t>(ev.motion.xrel), static_cast<int32_t>(ev.motion.yrel), 0, 0);
         post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, rseq);
@@ -125,7 +126,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
           if (down) inp.keys[vk] |= 0x80u;
           else      inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
         }
-        if (wm) post_message(hwnd, wm, mouse_wparam(inp), pack_xy(x, y));
+        if (wm) post_message(mouse_hwnd ? mouse_hwnd : hwnd, wm, mouse_wparam(inp), pack_xy(x, y));
         if (raw_bf) post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, raw_bf, 0));
         // Yield back to guest message loop on button transitions so quick touchscreen taps
         // (`DOWN` + `UP` within <16ms) are never collapsed before `GetAsyncKeyState(VK_LBUTTON)` runs!

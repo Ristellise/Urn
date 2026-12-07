@@ -90,6 +90,7 @@ struct Reg32Spec {
   uint32_t nargs = 0;
   bool returns_64 = false;
   Custom32Fn custom_fn = nullptr;
+  uint32_t data_va32 = 0;
 };
 std::unordered_map<std::string, Reg32Spec> g_specs;
 
@@ -679,7 +680,11 @@ void reg32_custom(std::string_view dll, std::string_view fn, uint32_t nargs, Cus
 }
 
 void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64) {
-  g_specs[make_key(dll, fn)] = Reg32Spec{nargs, ret64, nullptr};
+  g_specs[make_key(dll, fn)] = Reg32Spec{nargs, ret64, nullptr, 0};
+}
+
+void reg32_data(std::string_view dll, std::string_view fn, uint32_t data_va32) {
+  g_specs[make_key(dll, fn)] = Reg32Spec{0, false, nullptr, data_va32};
 }
 
 void build_pe32_dll_export_image(Runtime& rt, std::string_view dll_lower,
@@ -1014,6 +1019,7 @@ void init_wow32_bridge(Runtime& rt) {
   register_wow32_mf();
   register_wow32_ws2();
   register_wow32_version_dbghelp();
+  register_wow32_msvcrt();
   register_wow32_seh();
   }
 
@@ -1046,6 +1052,9 @@ void* resolve_wow32_import(std::string_view dll_lower,
 
   if (!has_spec && !allow_stub) {
     return nullptr;
+  }
+  if (has_spec && spec.data_va32 != 0) {
+    return p32(spec.data_va32);
   }
 
   // Resolve host64 symbol OUTSIDE g_w32_mtx to preserve strict lock order (Runtime::mtx_ -> g_w32_mtx).

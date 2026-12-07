@@ -277,9 +277,15 @@ URN_MS_ABI int32_t oa_SafeArrayGetVartype(const SAFEARRAY64* sa, uint16_t* pvt) 
   return 0;
 }
 
+URN_MS_ABI BOOL ole_IsEqualGUID(const void* g1, const void* g2) {
+  if (!g1 || !g2) return (g1 == g2) ? 1 : 0;
+  return (std::memcmp(g1, g2, 16) == 0) ? 1 : 0;
+}
+
 } // namespace
 
 void register_oleaut_com(Runtime& rt) {
+  rt.register_api("ole32.dll", "IsEqualGUID",                   &ole_IsEqualGUID);
   rt.register_api("ole32.dll", "StringFromGUID2",               &ole_StringFromGUID2);
   rt.register_api("ole32.dll", "PropVariantCopy",               &ole_PropVariantCopy);
   rt.register_api("ole32.dll", "CoSetProxyBlanket",             &ole_CoSetProxyBlanket);

@@ -1,5 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "cpu/exec_backend.hpp"
+#include "kernel/object_table.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "common/log.hpp"
@@ -912,6 +913,76 @@ URN_MS_ABI BOOL k32_WritePrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR va
 URN_MS_ABI BOOL k32_AllocConsole() { return 1; }
 URN_MS_ABI BOOL k32_FreeConsole()  { return 1; }
 
+uint16_t atom_from_ptr_a(LPCSTR s) {
+  auto v = reinterpret_cast<uintptr_t>(s);
+  if (v == 0) return 0;
+  if (v < 0x10000ULL) return static_cast<uint16_t>(v);
+  return kernel::add_atom(s);
+}
+uint16_t atom_from_ptr_w(LPCWSTR s) {
+  auto v = reinterpret_cast<uintptr_t>(s);
+  if (v == 0) return 0;
+  if (v < 0x10000ULL) return static_cast<uint16_t>(v);
+  return kernel::add_atom(utf::utf16_to_utf8(std::u16string_view(s, w16len(s))));
+}
+
+URN_MS_ABI WORD k32_AddAtomA(LPCSTR s)  { return atom_from_ptr_a(s); }
+URN_MS_ABI WORD k32_AddAtomW(LPCWSTR s) { return atom_from_ptr_w(s); }
+URN_MS_ABI WORD k32_FindAtomA(LPCSTR s) {
+  auto v = reinterpret_cast<uintptr_t>(s);
+  if (v == 0) return 0;
+  if (v < 0x10000ULL) return static_cast<uint16_t>(v);
+  uint16_t a = kernel::find_atom(s);
+  if (!a) cpu::set_last_error(kErrorFileNotFound);
+  return a;
+}
+URN_MS_ABI WORD k32_FindAtomW(LPCWSTR s) {
+  auto v = reinterpret_cast<uintptr_t>(s);
+  if (v == 0) return 0;
+  if (v < 0x10000ULL) return static_cast<uint16_t>(v);
+  uint16_t a = kernel::find_atom(utf::utf16_to_utf8(std::u16string_view(s, w16len(s))));
+  if (!a) cpu::set_last_error(kErrorFileNotFound);
+  return a;
+}
+URN_MS_ABI DWORD k32_GetAtomNameA(WORD atom, LPSTR buf, int32_t size) {
+  if (!buf || size <= 0) return 0;
+  std::string s = kernel::get_atom_name(atom);
+  if (s.empty()) { cpu::set_last_error(kErrorInvalidHandle); return 0; }
+  size_t n = std::min<size_t>(s.size(), static_cast<size_t>(size - 1));
+  std::memcpy(buf, s.data(), n);
+  buf[n] = '\0';
+  return static_cast<DWORD>(n);
+}
+URN_MS_ABI DWORD k32_GetAtomNameW(WORD atom, LPWSTR buf, int32_t size) {
+  if (!buf || size <= 0) return 0;
+  std::string s = kernel::get_atom_name(atom);
+  if (s.empty()) { cpu::set_last_error(kErrorInvalidHandle); return 0; }
+  std::u16string w = utf::utf8_to_utf16(s);
+  size_t n = std::min<size_t>(w.size(), static_cast<size_t>(size - 1));
+  std::memcpy(buf, w.data(), n * sizeof(char16_t));
+  buf[n] = 0;
+  return static_cast<DWORD>(n);
+}
+URN_MS_ABI WORD k32_DeleteAtom(WORD a) { kernel::delete_atom(a); return 0; }
+
+URN_MS_ABI WORD  k32_GetSystemDefaultLangID() { return 0x0411u; }
+URN_MS_ABI WORD  k32_GetUserDefaultLangID()   { return 0x0411u; }
+URN_MS_ABI DWORD k32_GetProfileStringA(LPCSTR app, LPCSTR key, LPCSTR def, LPSTR out, DWORD size) {
+  return k32_GetPrivateProfileStringA(app, key, def, out, size, "win.ini");
+}
+URN_MS_ABI DWORD k32_GetShortPathNameA(LPCSTR src, LPSTR dst, DWORD cch) {
+  if (!src) return 0;
+  size_t n = std::strlen(src);
+  if (!dst || cch <= n) return static_cast<DWORD>(n + 1);
+  std::memcpy(dst, src, n + 1);
+  return static_cast<DWORD>(n);
+}
+URN_MS_ABI DWORD k32_WinExec(LPCSTR, DWORD) { return 33u; }
+URN_MS_ABI BOOL  k32_CreateProcessA(LPCSTR, LPSTR, void*, void*, BOOL, DWORD, void*, LPCSTR, void*, void*) {
+  cpu::set_last_error(kErrorFileNotFound);
+  return 0;
+}
+
 } // namespace
 
 void register_k32_extra(Runtime& rt) {
@@ -975,6 +1046,27 @@ void register_k32_extra(Runtime& rt) {
   URN_REG_K32(rt, "WritePrivateProfileStringA",     k32_WritePrivateProfileStringA);
   URN_REG_K32(rt, "AllocConsole",                   k32_AllocConsole);
   URN_REG_K32(rt, "FreeConsole",                    k32_FreeConsole);
+  URN_REG_K32(rt, "AddAtomA",                       k32_AddAtomA);
+  URN_REG_K32(rt, "AddAtomW",                       k32_AddAtomW);
+  URN_REG_K32(rt, "FindAtomA",                      k32_FindAtomA);
+  URN_REG_K32(rt, "FindAtomW",                      k32_FindAtomW);
+  URN_REG_K32(rt, "GetAtomNameA",                   k32_GetAtomNameA);
+  URN_REG_K32(rt, "GetAtomNameW",                   k32_GetAtomNameW);
+  URN_REG_K32(rt, "DeleteAtom",                     k32_DeleteAtom);
+  URN_REG_K32(rt, "GlobalAddAtomA",                 k32_AddAtomA);
+  URN_REG_K32(rt, "GlobalAddAtomW",                 k32_AddAtomW);
+  URN_REG_K32(rt, "GlobalFindAtomA",                k32_FindAtomA);
+  URN_REG_K32(rt, "GlobalFindAtomW",                k32_FindAtomW);
+  URN_REG_K32(rt, "GlobalGetAtomNameA",             k32_GetAtomNameA);
+  URN_REG_K32(rt, "GlobalGetAtomNameW",             k32_GetAtomNameW);
+  URN_REG_K32(rt, "GlobalDeleteAtom",               k32_DeleteAtom);
+  URN_REG_K32(rt, "GetSystemDefaultLangID",         k32_GetSystemDefaultLangID);
+  URN_REG_K32(rt, "GetUserDefaultLangID",           k32_GetUserDefaultLangID);
+  URN_REG_K32(rt, "GetProfileStringA",              k32_GetProfileStringA);
+  URN_REG_K32(rt, "GetShortPathNameA",              k32_GetShortPathNameA);
+  URN_REG_K32(rt, "GetLongPathNameA",               k32_GetShortPathNameA);
+  URN_REG_K32(rt, "WinExec",                        k32_WinExec);
+  URN_REG_K32(rt, "CreateProcessA",                 k32_CreateProcessA);
 }
 
 } // namespace urn::win32

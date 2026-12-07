@@ -302,7 +302,6 @@ void register_wow32_k32_str_nls() {
   reg32_custom("kernel32.dll", "VirtualUnlock",              2, ms_Ret1);
   reg32_custom("kernel32.dll", "TerminateThread",            2, ms_Ret1);
   reg32_custom("kernel32.dll", "PostQueuedCompletionStatus", 4, ms_Ret1);
-  reg32_custom("kernel32.dll", "GlobalFindAtomA",            1, ms_Ret0);
   reg32_custom("kernel32.dll", "OpenFileMappingW",           3, ms_Ret0);
   reg32_custom("kernel32.dll", "OpenThread",                 3, ms_Ret0);
   reg32_custom("kernel32.dll", "CreateToolhelp32Snapshot",   2, ms_CreateToolhelp32Snapshot);

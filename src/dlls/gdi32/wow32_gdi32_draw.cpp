@@ -257,6 +257,27 @@ uint32_t g_PatBlt(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t g_GetROP2(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  if (auto* dc = find_gdi_dc_locked(a[0])) return static_cast<uint32_t>(dc->rop2);
+  return 13u; // R2_COPYPEN
+}
+uint32_t g_CreateDC(const uint32_t*, cpu::Guest32Regs*) {
+  // Return display screen DC (0x00DC0001) so GetDeviceCaps / font enumeration work directly.
+  return 0x00DC0001u;
+}
+uint32_t g_CreatePen(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  auto* obj = new GdiObj{};
+  obj->kind = GdiObjKind::Pen;
+  obj->brush_color = a[2];
+  return alloc_gdi_obj(obj);
+}
+uint32_t g_GetRgnBox(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) std::memset(p32(a[1]), 0, 16);
+  return 1u; // NULLREGION
+}
+
 uint32_t g_Ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t g_Ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t g_Ret2(const uint32_t*, cpu::Guest32Regs*) { return 2; }
@@ -269,8 +290,13 @@ void register_wow32_gdi32_draw() {
   reg32_custom("gdi32.dll", "CreateFontIndirectA",          1, g_CreateFontIndirectA);
   reg32_custom("gdi32.dll", "GetTextMetricsA",              2, g_GetTextMetricsA);
   reg32_custom("gdi32.dll", "GetTextExtentPoint32A",        4, g_GetTextExtentPoint32A);
+  reg32_custom("gdi32.dll", "GetTextExtentPointA",          4, g_GetTextExtentPoint32A);
   reg32_custom("gdi32.dll", "GetObjectA",                   3, g_GetObjectA);
-  reg32_custom("gdi32.dll", "ExtTextOutA",                  8, g_Ret1);
+  reg32_custom("gdi32.dll", "CreateDCA",                    4, g_CreateDC);
+  reg32_custom("gdi32.dll", "CreateDCW",                    4, g_CreateDC);
+  reg32_custom("gdi32.dll", "CreateICA",                    4, g_CreateDC);
+  reg32_custom("gdi32.dll", "CreateICW",                    4, g_CreateDC);
+  reg32_custom("gdi32.dll", "CreatePen",                    3, g_CreatePen);
   reg32_custom("gdi32.dll", "CreateBrushIndirect",          1, g_CreateBrushIndirect);
   reg32_custom("gdi32.dll", "CreatePenIndirect",            1, g_CreatePenIndirect);
   reg32_custom("gdi32.dll", "CreatePalette",                1, g_CreatePalette);
@@ -300,6 +326,15 @@ void register_wow32_gdi32_draw() {
   reg32_custom("gdi32.dll", "Ellipse",                      5, g_Ret1);
   reg32_custom("gdi32.dll", "Polyline",                     3, g_Ret1);
   reg32_custom("gdi32.dll", "SetROP2",                      2, g_SetROP2);
+  reg32_custom("gdi32.dll", "GetROP2",                      1, g_GetROP2);
+  reg32_custom("gdi32.dll", "GetRgnBox",                    2, g_GetRgnBox);
+  reg32_custom("gdi32.dll", "SetMapMode",                   2, g_Ret1);
+  reg32_custom("gdi32.dll", "SetAbortProc",                 2, g_Ret1);
+  reg32_custom("gdi32.dll", "StartDocA",                    2, g_Ret1);
+  reg32_custom("gdi32.dll", "StartDocW",                    2, g_Ret1);
+  reg32_custom("gdi32.dll", "StartPage",                    1, g_Ret1);
+  reg32_custom("gdi32.dll", "EndPage",                      1, g_Ret1);
+  reg32_custom("gdi32.dll", "EndDoc",                       1, g_Ret1);
   reg32_custom("gdi32.dll", "SetStretchBltMode",            2, g_SetStretchBltMode);
   reg32_custom("gdi32.dll", "SetBrushOrgEx",                4, g_SetOrgEx);
   reg32_custom("gdi32.dll", "GetBrushOrgEx",                2, g_GetPointZero);

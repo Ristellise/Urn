@@ -199,6 +199,47 @@ uint32_t w32_SearchPathW(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(w.size());
 }
 
+uint32_t w32_SearchPathA(const uint32_t* a, cpu::Guest32Regs*) {
+  // DWORD SearchPathA(LPCSTR lpPath, LPCSTR lpFileName, LPCSTR lpExt, DWORD nBufLen, LPSTR lpBuffer, LPSTR* lpFilePart)
+  if (!a[1]) return 0;
+  std::string base = a[0] ? std::string(static_cast<const char*>(p32(a[0]))) : Runtime::instance().vfs.current_win_dir();
+  if (!base.empty() && base.back() != '\\' && base.back() != '/') base.push_back('\\');
+  std::string fn(static_cast<const char*>(p32(a[1])));
+  if (a[2] && fn.find('.') == std::string::npos) fn += static_cast<const char*>(p32(a[2]));
+  std::string cand = (fn.find(':') != std::string::npos || fn.starts_with("\\")) ? fn : (base + fn);
+  std::error_code ec;
+  if (!fs::exists(Runtime::instance().vfs.to_host_path(cand, false), ec)) {
+    cpu::set_last_error(kErrorFileNotFound);
+    return 0;
+  }
+  if (!a[4] || a[3] <= cand.size()) return static_cast<uint32_t>(cand.size() + 1);
+  auto* dst = static_cast<char*>(p32(a[4]));
+  std::memcpy(dst, cand.data(), cand.size() + 1);
+  if (a[5]) {
+    size_t sl = cand.find_last_of("\\/");
+    *static_cast<uint32_t*>(p32(a[5])) = to32(dst + (sl == std::string::npos ? 0 : sl + 1));
+  }
+  return static_cast<uint32_t>(cand.size());
+}
+
+uint32_t w32_CreateProcessA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t app_w = 0, cmd_w = 0, cwd_w = 0;
+  auto alloc_w = [](uint32_t p) -> uint32_t {
+    if (!p) return 0;
+    std::u16string w = utf::ansi_to_utf16(static_cast<const char*>(p32(p)));
+    void* m = low32_malloc((w.size() + 1) * 2);
+    if (m) std::memcpy(m, w.data(), (w.size() + 1) * 2);
+    return to32(m);
+  };
+  app_w = alloc_w(a[0]); cmd_w = alloc_w(a[1]); cwd_w = alloc_w(a[7]);
+  uint32_t wa[10] = {app_w, cmd_w, a[2], a[3], a[4], a[5], a[6], cwd_w, a[8], a[9]};
+  uint32_t res = w32_CreateProcessW(wa, r);
+  if (app_w) low32_free(p32(app_w));
+  if (cmd_w) low32_free(p32(cmd_w));
+  if (cwd_w) low32_free(p32(cwd_w));
+  return res;
+}
+
 uint32_t w32_DeviceIoControl(const uint32_t*, cpu::Guest32Regs*) {
   cpu::set_last_error(1 /*ERROR_INVALID_FUNCTION*/);
   return 0;
@@ -351,18 +392,6 @@ uint32_t w32_HeapWalk(const uint32_t*, cpu::Guest32Regs*) {
 
 uint32_t w32_IsBadPtr(const uint32_t* a, cpu::Guest32Regs*) {
   return (a[0] == 0) ? 1u : 0u;
-}
-
-uint32_t w32_GlobalAddAtomA(const uint32_t* a, cpu::Guest32Regs*) {
-  static std::mutex s_mtx;
-  static std::unordered_map<std::string, uint16_t> s_atoms;
-  static uint16_t s_next = 0xC001u;
-  if (!a[0]) return 0;
-  std::string s(static_cast<const char*>(p32(a[0])));
-  std::lock_guard<std::mutex> lock(s_mtx);
-  auto [it, ins] = s_atoms.emplace(s, s_next);
-  if (ins) ++s_next;
-  return it->second;
 }
 
 uint32_t w32_WaitForSingleObjectEx(const uint32_t* a, cpu::Guest32Regs*) {
@@ -618,6 +647,7 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "CreatePipe",                    4, w32_CreatePipe);
   reg32_custom("kernel32.dll", "PeekNamedPipe",                 6, w32_PeekNamedPipe);
   reg32_custom("kernel32.dll", "CreateProcessW",               10, w32_CreateProcessW);
+  reg32_custom("kernel32.dll", "CreateProcessA",               10, w32_CreateProcessA);
   reg32_custom("kernel32.dll", "GetExitCodeThread",             2, w32_GetExitCodeThread);
   reg32_custom("kernel32.dll", "FatalAppExitA",                 2, w32_FatalAppExitA);
   reg32_custom("kernel32.dll", "FindFirstFileExW",              6, w32_FindFirstFileExW);
@@ -625,6 +655,7 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "FindFirstFileExA",              6, w32_FindFirstFileExA);
   reg32_custom("kernel32.dll", "FindNextFileA",                 2, w32_FindNextFileA);
   reg32_custom("kernel32.dll", "SearchPathW",                   6, w32_SearchPathW);
+  reg32_custom("kernel32.dll", "SearchPathA",                   6, w32_SearchPathA);
   reg32_custom("kernel32.dll", "DeviceIoControl",               8, w32_DeviceIoControl);
   reg32_custom("kernel32.dll", "SetEnvironmentVariableA",       2, w32_SetEnvironmentVariableA);
   reg32_custom("kernel32.dll", "EnumSystemLocalesA",            2, w32_EnumSystemLocalesA);
@@ -640,7 +671,6 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "HeapWalk",                      2, w32_HeapWalk);
   reg32_custom("kernel32.dll", "IsBadCodePtr",                  1, w32_IsBadPtr);
   reg32_custom("kernel32.dll", "IsBadWritePtr",                 2, w32_IsBadPtr);
-  reg32_custom("kernel32.dll", "GlobalAddAtomA",                1, w32_GlobalAddAtomA);
   reg32_custom("kernel32.dll", "WaitForSingleObjectEx",         3, w32_WaitForSingleObjectEx);
   reg32_custom("kernel32.dll", "InitializeSRWLock",              1, w32_InitializeSRWLock);
   reg32_fwd("kernel32.dll",    "AcquireSRWLockExclusive",        1);
