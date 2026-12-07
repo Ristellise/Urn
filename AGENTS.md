@@ -2,7 +2,7 @@
 
 > **Documentation map:**
 > - **`README.md`** — project overview, support matrix (`◯`/`△`/`✕`), build instructions, and CLI usage
-> - **`ARCHITECTURE.md`** — Urn architecture, PE64/PE32/Win32/DXVK design, and milestone roadmap
+> - **`ARCHITECTURE.md`** — Urn 3-layer architecture, unified PE64/PE32 design, and milestone roadmap
 > - **`docs/abi-and-runtime.md`** — PE64/PE32 memory layout, TEB/PEB, SEH, `< 2 GB` `lowmem32`, lock hierarchy, and VFS
 > - **`docs/subsystems.md`** — real OS forwarding map (DXVK-Native, SDL3, FreeType2, Cairo, FFmpeg, OpenSSL)
 > - **`docs/fex-android-design.md`** — `urn::cpu::ExecutionBackend`, FEX-Core ARM64 bridge, and Android NDK architecture
@@ -10,19 +10,25 @@
 
 ## Engineering Principles
 - **Real OS forwarding everywhere:** Forward Win32, COM, DirectX, GDI/GDI+, Audio, Input, Networking, and Crypto APIs directly to their real Linux/Android counterparts (POSIX, SDL3, DXVK-Native, FreeType2, Cairo, FFmpeg, OpenSSL `libcrypto`) with faithful Win32 semantics, real state tracking, and accurate `GetLastError` / `SetLastError` / `HRESULT` behavior.
-- **Small, modular files:** Organize shims cleanly by domain (`k32_mem.cpp`, `k32_sync.cpp`, `k32_tls.cpp`, `k32_proc.cpp`, `k32_file.cpp`, `k32_fs_extra.cpp`, `k32_gc_ctx.cpp`, `k32_str.cpp`, `ntdll_fs.cpp`, `crypt32_openssl.cpp`, `wow32_k32.cpp`, `wow32_user32.cpp`, `wow32_gdi32.cpp`, `wow32_gdiplus.cpp`, `dsound_sdl.cpp`, etc.), keeping each file concise (~200–350 lines).
-- **Evidence-driven iteration:** Run `./build/urn-run <game_dir>`, read the exact session log (`<save_root>/urn_latest.log`) and crash report (`<save_root>/crashes/crash_*.txt`), implement the true Win32 behavior, rebuild (`meson compile -C build`), and verify live output visually via `--tas` backbuffer PNG captures (`read` the PNG).
-- **Clean Guest ABI & Memory Boundaries:**
-  - Mark every 64-bit guest-callable function `URN_MS_ABI` (`__attribute__((ms_abi))` on `x86_64`, empty on `arm64` where FEX host thunks marshal Win64 registers).
+- **One Host Core, Thin 64/32 & A/W ABI Adapters:**
+  1. **Implement behavior once in the ABI-neutral Host Core (`src/kernel/`, `src/wm/`, `src/vfs/`, `src/audio/`, `src/video/`, `src/gpu/`):** Write state machines, handle tables, synchronization, window/message queues, input state, VFS resolution, and native library calls once in portable C++20 using host types and 32-bit-safe handle IDs (`ObjectTable`, integer `HWND`s).
+  2. **Expose thin 64-bit & 32-bit DLL adapters side-by-side:** Whenever adding or fixing a Win32/COM API, wire both PE64 (`URN_MS_ABI` wrapper) and PE32 (`reg32_fwd` when scalar/handle-compatible; `reg32_custom` only when pointer-sized struct fields or `< 2 GB` `lowmem32` COM vtables differ) onto the **exact same** host core function—unless the DLL itself is legacy 32-bit-only (e.g. `ddraw.dll`, `msvfw32.dll`).
+  3. **Convert ANSI (`*A`) at the outer boundary:** Decode guest ANSI strings once at the `*A` entry point via `utf::ansi_to_utf8` / `utf::ansi_to_utf16` (UTF-8 passthrough + CP932 Shift-JIS aware) and delegate immediately to the shared Wide/UTF-8 implementation.
+- **Small, domain-grouped files:** Organize files by OS subsystem or Windows DLL domain (~200–500 lines per hand-written `.cpp` file), placing new APIs in their true domain module rather than generic `extra` or `misc` catch-alls, and keeping generated code isolated from hand-written sources.
+- **Evidence-driven iteration:** Triage unknown binaries with `python3 tools/pe_probe.py` and `./build/urn-inspect`, run `./build/urn-run <game_dir>`, read `<save_root>/urn_latest.log` and `<save_root>/crashes/crash_*.txt`, implement the true Win32 behavior, rebuild, run `--self-test`, and verify live output visually via `--tas` backbuffer PNG captures (`read` the PNG).
+- **Clean Guest ABI, Hot-Patchable Stubs & Memory Boundaries:**
+  - Mark every 64-bit guest-callable function `URN_MS_ABI` (`__attribute__((ms_abi))` on `x86_64`, empty on `arm64` where FEX compile-time C++20 marshalers bridge Win64 registers).
+  - Emit hot-patchable RWX guest-visible API trampolines on both Win64 and Win32 so guest inline API hookers (MinHook, Detours, VFS bundlers) detour OS exports cleanly without patching host `.text`.
   - Use `char16_t*` (`LPCWSTR` / `LPWSTR`) for all guest UTF-16 strings (distinct from 4-byte host `wchar_t*`).
-  - Keep every 32-bit PE32 image, stack, heap allocation, handle, and COM proxy strictly below 2 GB via `lowmem32` / `wrap_h32`.
+  - Keep every 32-bit PE32 image, stack, heap allocation, `VirtualAlloc` region (64 KB-aligned when `lpAddress == NULL`), handle, and COM proxy strictly below 2 GB via `lowmem32` / `wrap_h32`.
   - Verify new 32-bit `stdcall` argument counts and struct layouts against `/usr/include/wine/windows` (`clang -target i686-pc-windows-gnu`), and preserve real `/proc/self/maps` page protections + x86 `OptIn` DEP in `VirtualProtect` and PE32 section mapping.
 - **Concurrency & Lock Ordering:**
-  - Preserve strict lock hierarchy (`Runtime::mtx_` -> `g_w32_mtx`).
-  - Release loader/runtime mutexes before invoking guest code (`DllMain`, TLS callbacks, `WNDPROC`, `Enum*` callbacks) or waiting on newly spawned guest threads.
+  - Preserve strict lock hierarchy (`Runtime::mtx_` -> `g_w32_mtx`; `SDL_AudioDevice` lock -> `DSoundBufObj::mtx`).
+  - Release loader, runtime, message-queue, and audio-buffer mutexes before invoking guest code (`DllMain`, TLS callbacks, `WNDPROC`, `InitOnceExecuteOnce`, `Enum*`, guest-hooked `ntdll!ZwOpenFile`), calling SDL audio stream bind APIs, or waiting on newly spawned guest threads.
+  - Perform all SDL3 window/renderer presentation on the primary thread (marshal worker-thread GDI/`DrawDib` frames through the primary SDL pump).
 - **Host-Architecture Portability (Linux `x86_64` & Android `arm64-v8a`):**
-  - Keep all x86/x86_64 host-CPU mechanics (`ARCH_SET_GS`, `SYS_modify_ldt`, `CS=0x23 <-> CS=0x33`, inline x86 assembly, `ucontext_t` register decoding) strictly inside `src/cpu/` behind `urn::cpu::ExecutionBackend`.
-  - Keep `src/win32/`, `src/gpu/`, `src/audio/`, `src/video/`, and `src/vfs/` portable C++20 across both `x86_64` Linux and `arm64-v8a` Android.
+  - Keep all host-CPU mechanics (`ARCH_SET_GS`, `SYS_modify_ldt`, `CS=0x23 <-> CS=0x33`, inline x86 assembly, `FEX-Core` JIT/thunks, `ucontext_t` register decoding) strictly inside `src/cpu/` behind `urn::cpu::ExecutionBackend`.
+  - Keep all OS core, DLL shim, graphics, audio, video, and VFS code portable C++20 across both `x86_64` Linux and `arm64-v8a` Android (guarding non-Bionic headers such as `<iconv.h>` with `#ifndef __ANDROID__`).
   - Query live monitor bounds, usable work area, and display modes from SDL3 (`SDL_GetPrimaryDisplay`, `SDL_GetCurrentDisplayMode`, `SDL_GetDisplayUsableBounds`) rather than hardcoding desktop dimensions.
 - **Read-Only Game Directories & Privacy:**
   - Keep `.tmp/` game directories strictly read-only by routing all saves, configs, registry, and game-folder writes to `<save_root>` (`_game_overlay/`).
@@ -34,16 +40,26 @@
 # Build DXVK-Native (one-time)
 ./scripts/build-dxvk.sh
 
-# Configure & build Urn (Clang C++20 + Meson)
+# Configure & build Urn on Linux x86_64 (Clang C++20 + Meson)
 CC=clang CXX=clang++ meson setup build
-meson compile -C build
+ninja -C build
+
+# Run all 12 PE64 + PE32 runtime & CPU backend self-test suites
+DXVK_LOG_LEVEL=none ./build/urn-run --self-test
+
+# Cross-compile Android arm64-v8a native core & package APK
+ninja -C build-android
+./scripts/build-android-apk.sh
 
 # Regenerate DXGI/D3D11 COM bridge after editing scripts/gen_dxvk_bridge.py
 python3 scripts/gen_dxvk_bridge.py
 
-# Inspect any Windows Unity / VN game folder (static, delay-load, and dynamic imports)
+# Triage PE32/PE64 architecture, subsystems, entropy & commercial packers/protectors
+python3 tools/pe_probe.py -s -r <game_dir_or_exe>
+
+# Inspect static, delay-load, and dynamic imports (+ extract icon)
 ./build/urn-inspect <game_dir> [--check-missing] [--scan-dynamic] [--extract-icon out.ico]
 
 # Run a game (with optional trace, MP4 capture, or TAS script)
-./build/urn-run <game_dir> [--trace] [--record /tmp/out.mp4] [--tas "wait 120; shot /tmp/out.png; quit"]
+SDL_AUDIODRIVER=dummy ./build/urn-run <game_dir> [--trace] [--record /tmp/out.mp4] [--tas "wait 120; shot /tmp/out.png; quit"]
 ```
