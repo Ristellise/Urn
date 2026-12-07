@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace urn::win32 {
@@ -168,8 +169,15 @@ URN_MS_ABI LONG ntdll_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE /*Event*/, 
     dh->cursor = 0;
     dh->scanned = true;
     std::error_code ec;
-    for (const auto& e : fs::directory_iterator(dh->host_path, ec)) {
-      dh->entries.push_back(e.path());
+    auto& vfs = Runtime::instance().vfs;
+    std::vector<fs::path> dirs = vfs.to_host_dirs(vfs.to_win_path(dh->host_path));
+    if (dirs.empty()) dirs.push_back(dh->host_path);
+    std::unordered_set<std::string> seen;
+    for (const auto& d : dirs) {
+      for (const auto& e : fs::directory_iterator(d, ec)) {
+        std::string low = utf::ascii_lower(e.path().filename().string());
+        if (seen.insert(low).second) dh->entries.push_back(e.path());
+      }
     }
   }
 
