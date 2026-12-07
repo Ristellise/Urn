@@ -536,15 +536,126 @@ uint32_t w32_joyGetPos(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+uint32_t w32_mmioDescend(const uint32_t* a, cpu::Guest32Regs*) {
+  // MMRESULT mmioDescend(HMMIO hmmio, LPMMCKINFO pmmcki, const MMCKINFO* pmmckiParent, UINT fuDescend)
+  if (!a[1]) return 256u;
+  auto* ck = static_cast<uint32_t*>(p32(a[1]));
+  uint32_t want_id = ck[0];
+  uint32_t want_type = ck[2];
+  uint32_t flags = a[3];
+  std::lock_guard<std::mutex> lock(g_mmio_mtx);
+  auto it = g_mmio_objs.find(a[0]);
+  if (it == g_mmio_objs.end()) return 256u;
+  auto* m = it->second;
+  auto read_u32 = [&](uint32_t* out) -> bool {
+    if (m->mem_ptr) {
+      if (m->mem_pos + 4 > m->mem_len) return false;
+      std::memcpy(out, m->mem_ptr + m->mem_pos, 4);
+      m->mem_pos += 4;
+      return true;
+    }
+    return ::read(m->fd, out, 4) == 4;
+  };
+  auto cur_pos = [&]() -> int64_t {
+    return m->mem_ptr ? static_cast<int64_t>(m->mem_pos) : static_cast<int64_t>(::lseek(m->fd, 0, SEEK_CUR));
+  };
+  auto seek_to = [&](int64_t p) {
+    if (m->mem_ptr) m->mem_pos = static_cast<size_t>(std::clamp<int64_t>(p, 0, static_cast<int64_t>(m->mem_len)));
+    else ::lseek(m->fd, static_cast<off_t>(p), SEEK_SET);
+  };
+  int64_t limit = INT64_MAX;
+  if (a[2]) {
+    const auto* par = static_cast<const uint32_t*>(p32(a[2]));
+    limit = static_cast<int64_t>(par[3]) + static_cast<int64_t>(par[1]);
+  }
+  while (cur_pos() + 8 <= limit) {
+    uint32_t id = 0, sz = 0;
+    if (!read_u32(&id) || !read_u32(&sz)) return 265u; // MMIOERR_CHUNKNOTFOUND
+    uint32_t data_off = static_cast<uint32_t>(cur_pos());
+    uint32_t fcc = 0;
+    bool is_riff_or_list = (id == 0x46464952u /*RIFF*/ || id == 0x5453494Cu /*LIST*/);
+    if (is_riff_or_list) {
+      if (!read_u32(&fcc)) return 265u;
+    }
+    bool match = true;
+    if ((flags & 0x10u /*MMIO_FINDCHUNK*/) && id != want_id) match = false;
+    if ((flags & 0x20u /*MMIO_FINDRIFF*/) && (id != 0x46464952u || (want_type && fcc != want_type))) match = false;
+    if ((flags & 0x40u /*MMIO_FINDLIST*/) && (id != 0x5453494Cu || (want_type && fcc != want_type))) match = false;
+    if (match) {
+      ck[0] = id; ck[1] = sz; ck[2] = fcc; ck[3] = data_off; ck[4] = 0;
+      return 0; // MMSYSERR_NOERROR
+    }
+    seek_to(static_cast<int64_t>(data_off) + static_cast<int64_t>((sz + 1u) & ~1u));
+  }
+  return 265u;
+}
+
+uint32_t w32_mmioAscend(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0;
+  const auto* ck = static_cast<const uint32_t*>(p32(a[1]));
+  int64_t end_pos = static_cast<int64_t>(ck[3]) + static_cast<int64_t>((ck[1] + 1u) & ~1u);
+  std::lock_guard<std::mutex> lock(g_mmio_mtx);
+  auto it = g_mmio_objs.find(a[0]);
+  if (it == g_mmio_objs.end()) return 256u;
+  if (it->second->mem_ptr) {
+    it->second->mem_pos = static_cast<size_t>(std::clamp<int64_t>(end_pos, 0, static_cast<int64_t>(it->second->mem_len)));
+  } else {
+    ::lseek(it->second->fd, static_cast<off_t>(end_pos), SEEK_SET);
+  }
+  return 0;
+}
+
+uint32_t w32_mmioStringToFOURCCA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  const char* s = static_cast<const char*>(p32(a[0]));
+  uint8_t b[4] = {' ', ' ', ' ', ' '};
+  for (int i = 0; i < 4 && s[i]; ++i) {
+    char c = s[i];
+    if ((a[1] & 0x10u /*MMIO_TOUPPER*/) && c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
+    b[i] = static_cast<uint8_t>(c);
+  }
+  return static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
+         (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
+}
+
+uint32_t w32_mmRet0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t w32_mmRetErr(const uint32_t*, cpu::Guest32Regs*) { return 1u; /*MMSYSERR_ERROR*/ }
+
 void register_wow32_winmm_extra() {
-  reg32_custom("winmm.dll", "timeGetDevCaps", 2, w32_timeGetDevCaps);
-  reg32_custom("winmm.dll", "timeSetEvent",   5, w32_timeSetEvent);
-  reg32_custom("winmm.dll", "timeKillEvent",  1, w32_timeKillEvent);
-  reg32_custom("winmm.dll", "mmioOpenW",      3, w32_mmioOpenW);
-  reg32_custom("winmm.dll", "mmioOpenA",      3, w32_mmioOpenA);
-  reg32_custom("winmm.dll", "mmioClose",      2, w32_mmioClose);
-  reg32_custom("winmm.dll", "mmioRead",       3, w32_mmioRead);
-  reg32_custom("winmm.dll", "mmioSeek",       3, w32_mmioSeek);
+  reg32_custom("winmm.dll", "timeGetDevCaps",    2, w32_timeGetDevCaps);
+  reg32_custom("winmm.dll", "timeSetEvent",      5, w32_timeSetEvent);
+  reg32_custom("winmm.dll", "timeKillEvent",     1, w32_timeKillEvent);
+  reg32_custom("winmm.dll", "mmioOpenW",         3, w32_mmioOpenW);
+  reg32_custom("winmm.dll", "mmioOpenA",         3, w32_mmioOpenA);
+  reg32_custom("winmm.dll", "mmioClose",         2, w32_mmioClose);
+  reg32_custom("winmm.dll", "mmioRead",          3, w32_mmioRead);
+  reg32_custom("winmm.dll", "mmioSeek",          3, w32_mmioSeek);
+  reg32_custom("winmm.dll", "mmioDescend",       4, w32_mmioDescend);
+  reg32_custom("winmm.dll", "mmioAscend",        3, w32_mmioAscend);
+  reg32_custom("winmm.dll", "mmioStringToFOURCCA", 2, w32_mmioStringToFOURCCA);
+  reg32_fwd("winmm.dll",    "waveOutGetNumDevs", 0);
+  reg32_fwd("winmm.dll",    "waveOutGetDevCapsA", 3);
+  reg32_fwd("winmm.dll",    "waveOutGetDevCapsW", 3);
+  reg32_fwd("winmm.dll",    "waveInGetNumDevs",  0);
+  reg32_fwd("winmm.dll",    "waveInGetDevCapsA", 3);
+  reg32_fwd("winmm.dll",    "waveInGetDevCapsW", 3);
+  reg32_custom("winmm.dll", "mciSendCommandA",   4, w32_mmRet0);
+  reg32_custom("winmm.dll", "mciSendCommandW",   4, w32_mmRet0);
+  reg32_custom("winmm.dll", "mciSendStringA",    4, w32_mmRet0);
+  reg32_custom("winmm.dll", "mciSendStringW",    4, w32_mmRet0);
+  reg32_custom("winmm.dll", "mixerGetNumDevs",   0, w32_mmRet0);
+  reg32_custom("winmm.dll", "mixerOpen",         5, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerClose",        1, w32_mmRet0);
+  reg32_custom("winmm.dll", "mixerGetID",        3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetDevCapsA",  3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetDevCapsW",  3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetLineInfoA", 3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetLineInfoW", 3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetLineControlsA", 3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetLineControlsW", 3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetControlDetailsA", 3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerGetControlDetailsW", 3, w32_mmRetErr);
+  reg32_custom("winmm.dll", "mixerSetControlDetails",  3, w32_mmRetErr);
   reg32_custom("winmm.dll", "joyGetNumDevs",  0, w32_joyGetNumDevs);
   reg32_custom("winmm.dll", "joyGetDevCapsW", 3, w32_joyGetDevCapsW);
   reg32_custom("winmm.dll", "joyGetDevCapsA", 3, w32_joyGetDevCapsW);

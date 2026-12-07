@@ -251,9 +251,34 @@ void register_wow32_user32_rect_menu() {
   reg32_custom("user32.dll", "LoadStringW",              4, m_LoadStringW);
   reg32_custom("user32.dll", "GetKeyNameTextW",          3, m_GetKeyNameTextW);
   reg32_custom("user32.dll", "LoadAcceleratorsW",        2, m_Accel10);
+  reg32_custom("user32.dll", "LoadAcceleratorsA",        2, m_Accel10);
   reg32_custom("user32.dll", "CreateAcceleratorTableW",  2, m_Accel11);
   reg32_custom("user32.dll", "DestroyAcceleratorTable",  1, m_Ret1);
   reg32_custom("user32.dll", "TranslateAcceleratorW",    3, m_Ret0);
+  reg32_custom("user32.dll", "TranslateAcceleratorA",    3, m_Ret0);
+  reg32_custom("user32.dll", "LoadMenuA",                2, m_Menu);
+  reg32_custom("user32.dll", "AppendMenuA",              4, m_Ret1);
+  reg32_custom("user32.dll", "ModifyMenuA",              5, m_Ret1);
+  reg32_custom("user32.dll", "LoadImageA",               6, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0x00003003u; });
+  reg32_custom("user32.dll", "OpenIcon",                 1, m_Ret1);
+  reg32_custom("user32.dll", "ValidateRect",             2, m_Ret1);
+  reg32_custom("user32.dll", "ChangeDisplaySettingsExA", 5, m_Ret0);
+  reg32_custom("user32.dll", "ChangeDisplaySettingsExW", 5, m_Ret0);
+  reg32_custom("user32.dll", "SendMessageTimeoutA",      7, [](const uint32_t* a, cpu::Guest32Regs* r) -> uint32_t {
+    uint32_t res = invoke_wow32_user32_w("SendMessageA", a, r);
+    if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = res;
+    return 1u;
+  });
+  reg32_custom("user32.dll", "SendMessageTimeoutW",      7, [](const uint32_t* a, cpu::Guest32Regs* r) -> uint32_t {
+    uint32_t res = invoke_wow32_user32_w("SendMessageW", a, r);
+    if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = res;
+    return 1u;
+  });
+  reg32_custom("user32.dll", "RegisterTouchWindow",      2, m_Ret1);
+  reg32_custom("user32.dll", "UnregisterTouchWindow",    1, m_Ret1);
+  reg32_custom("user32.dll", "IsTouchWindow",            2, m_Ret0);
+  reg32_custom("user32.dll", "GetTouchInputInfo",        4, m_Ret0);
+  reg32_custom("user32.dll", "CloseTouchInputHandle",    1, m_Ret1);
   reg32_custom("user32.dll", "MonitorFromWindow",        2, m_MonitorFromWindow);
   reg32_custom("user32.dll", "MonitorFromRect",          2, m_MonitorFromWindow);
   reg32_custom("user32.dll", "MonitorFromPoint",         3, m_MonitorFromWindow);
@@ -313,7 +338,9 @@ void register_wow32_user32_rect_menu() {
   reg32_custom("imm32.dll",  "ImmGetConversionStatus",   3, m_Ret0);
   reg32_custom("imm32.dll",  "ImmSetConversionStatus",   3, m_Ret1);
   reg32_custom("imm32.dll",  "ImmSetCompositionFontW",   2, m_Ret1);
+  reg32_custom("imm32.dll",  "ImmSetCompositionFontA",   2, m_Ret1);
   reg32_custom("imm32.dll",  "ImmGetCompositionStringW", 4, m_Ret0);
+  reg32_custom("imm32.dll",  "ImmGetCompositionStringA", 4, m_Ret0);
   reg32_custom("imm32.dll",  "ImmIsIME",                 1, m_Ret0);
 }
 

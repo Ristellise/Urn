@@ -1,4 +1,5 @@
 #include "audio/xaudio2_sdl.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
 
 #include "common/log.hpp"
@@ -452,6 +453,42 @@ void register_xaudio2_apis(Runtime& rt) {
   for (const char* dll : {"xaudio2_9.dll", "xaudio2_9redist.dll", "xaudio2_8.dll"}) {
     rt.register_api(dll, "XAudio2Create", &xaudio2_Create);
     rt.register_api(dll, "XAudio2CreateWithVersionInfo", &xaudio2_Create);
+  }
+}
+
+void register_wow32_x3daudio() {
+  using namespace win32;
+  // X3DAudioInitialize(UINT32 SpeakerChannelMask, FLOAT32 SpeedOfSound, X3DAUDIO_HANDLE Instance) (__cdecl in x3daudio1_7!)
+  for (const char* dll : {"x3daudio1_7.dll", "x3daudio1_6.dll"}) {
+    reg32_custom(dll, "X3DAudioInitialize", 0, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[2]) {
+        std::memset(p32(a[2]), 0, 20);
+        *static_cast<uint32_t*>(p32(a[2])) = a[0] ? a[0] : 3u; // SPEAKER_STEREO
+      }
+      return 0;
+    });
+    // X3DAudioCalculate(Instance, pListener, pEmitter, Flags, pDSPSettings) (__cdecl!)
+    reg32_custom(dll, "X3DAudioCalculate", 0, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[4]) {
+        // X3DAUDIO_DSP_SETTINGS: [0]=pMatrixCoefficients, [1]=pDelayTimes, [2]=SrcChannelCount, [3]=DstChannelCount
+        auto* dsp = static_cast<uint32_t*>(p32(a[4]));
+        uint32_t src_ch = std::max<uint32_t>(1u, dsp[2]);
+        uint32_t dst_ch = std::max<uint32_t>(1u, dsp[3]);
+        if (dsp[0] && src_ch <= 8 && dst_ch <= 8) {
+          auto* mat = static_cast<float*>(p32(dsp[0]));
+          for (uint32_t i = 0; i < src_ch * dst_ch; ++i) mat[i] = 1.0f / static_cast<float>(src_ch);
+        }
+        float one = 1.0f;
+        std::memcpy(&dsp[8], &one, 4); // DopplerFactor = 1.0f
+      }
+      return 0;
+    });
+  }
+  for (const char* dll : {"xapofx1_5.dll", "xapofx1_4.dll"}) {
+    reg32_custom(dll, "CreateFX", 0, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+      return 0x80004002u; // E_NOINTERFACE
+    });
   }
 }
 

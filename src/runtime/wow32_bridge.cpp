@@ -1,4 +1,5 @@
 #include "runtime/wow32_bridge.hpp"
+#include "audio/xaudio2_sdl.hpp"
 #include "kernel/object_table.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
@@ -1009,6 +1010,7 @@ void init_wow32_bridge(Runtime& rt) {
   register_wow32_dinput();
   register_wow32_xinput();
   register_wow32_dsound();
+  audio::register_wow32_x3daudio();
   register_wow32_winmm_extra();
   register_wow32_msacm();
   register_wow32_ddraw7();

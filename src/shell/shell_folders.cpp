@@ -397,6 +397,15 @@ URN_MS_ABI LONG shlw_SHDeleteKeyW(HANDLE hkey, LPCWSTR subkey) {
 
 } // namespace
 
+URN_MS_ABI int32_t shell_SHCreateDirectoryExW(HANDLE, LPCWSTR path, void*) {
+  if (!path) return 87;
+  std::string p8 = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  auto hp = Runtime::instance().vfs.to_host_path(p8, true);
+  std::error_code ec;
+  std::filesystem::create_directories(hp, ec);
+  return ec ? 5 : 0;
+}
+
 void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   &shell_CommandLineToArgvW);
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", &shell_SHGetKnownFolderPath);
@@ -407,6 +416,7 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "SHGetSpecialFolderLocation", &shell_SHGetSpecialFolderLocation);
   rt.register_api("shell32.dll", "SHGetPathFromIDListA", &shell_SHGetPathFromIDListA);
   rt.register_api("shell32.dll", "SHGetPathFromIDListW", &shell_SHGetPathFromIDListW);
+  rt.register_api("shell32.dll", "SHCreateDirectoryExW", &shell_SHCreateDirectoryExW);
   rt.register_api("shell32.dll", "ShellExecuteW",        &shell_ShellExecuteW);
   rt.register_api("shell32.dll", "ShellExecuteA",        &shell_ShellExecuteA);
   rt.register_api("shell32.dll", "ShellExecuteExW",      &shell_ShellExecuteExW);

@@ -1,4 +1,6 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -685,6 +687,70 @@ URN_MS_ABI const char* ws2_inet_ntop(int32_t af, const void* src, char* dst, siz
 }
 
 } // namespace
+
+struct ADDRINFOA32 {
+  int32_t  ai_flags, ai_family, ai_socktype, ai_protocol;
+  uint32_t ai_addrlen, ai_canonname, ai_addr, ai_next;
+};
+
+uint32_t net_getaddrinfo32(const char* node, const char* serv, const void* hints32_raw, uint32_t* out_res32) {
+  if (!out_res32) return 10014u;
+  *out_res32 = 0;
+  struct addrinfo hints{};
+  struct addrinfo* phints = nullptr;
+  if (hints32_raw) {
+    const auto* h32 = static_cast<const ADDRINFOA32*>(hints32_raw);
+    hints.ai_flags    = h32->ai_flags;
+    hints.ai_family   = (h32->ai_family == 2) ? AF_INET : (h32->ai_family == 23) ? AF_INET6 : AF_UNSPEC;
+    hints.ai_socktype = h32->ai_socktype;
+    hints.ai_protocol = h32->ai_protocol;
+    phints = &hints;
+  }
+  struct addrinfo* res = nullptr;
+  if (::getaddrinfo(node, serv, phints, &res) != 0 || !res) return 11001u;
+  uint32_t head = 0, tail = 0;
+  for (struct addrinfo* cur = res; cur; cur = cur->ai_next) {
+    if (cur->ai_family != AF_INET && cur->ai_family != AF_INET6) continue;
+    auto* n = static_cast<ADDRINFOA32*>(low32_calloc(1, sizeof(ADDRINFOA32)));
+    if (!n) break;
+    n->ai_flags = cur->ai_flags;
+    n->ai_family = (cur->ai_family == AF_INET) ? 2 : 23;
+    n->ai_socktype = cur->ai_socktype;
+    n->ai_protocol = cur->ai_protocol;
+    if (cur->ai_addr && cur->ai_addrlen > 0) {
+      void* sa = low32_calloc(1, cur->ai_addrlen);
+      std::memcpy(sa, cur->ai_addr, cur->ai_addrlen);
+      uint16_t wf = static_cast<uint16_t>(n->ai_family);
+      std::memcpy(sa, &wf, 2);
+      n->ai_addr = to32(sa);
+      n->ai_addrlen = cur->ai_addrlen;
+    }
+    if (cur->ai_canonname) {
+      size_t cl = std::strlen(cur->ai_canonname) + 1;
+      void* cn = low32_malloc(cl);
+      std::memcpy(cn, cur->ai_canonname, cl);
+      n->ai_canonname = to32(cn);
+    }
+    uint32_t n32 = to32(n);
+    if (!head) head = n32;
+    else static_cast<ADDRINFOA32*>(p32(tail))->ai_next = n32;
+    tail = n32;
+  }
+  ::freeaddrinfo(res);
+  *out_res32 = head;
+  return head ? 0u : 11001u;
+}
+
+void net_freeaddrinfo32(uint32_t head32) {
+  while (head32) {
+    auto* n = static_cast<ADDRINFOA32*>(p32(head32));
+    uint32_t next = n->ai_next;
+    if (n->ai_addr)      low32_free(p32(n->ai_addr));
+    if (n->ai_canonname) low32_free(p32(n->ai_canonname));
+    low32_free(n);
+    head32 = next;
+  }
+}
 
 void register_ws2_apis(Runtime& rt) {
   auto reg = [&](const char* name, const char* ord, auto fn) {

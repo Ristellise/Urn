@@ -217,6 +217,31 @@ uint32_t sh32_SHGetPathFromIDListW(const uint32_t* a, cpu::Guest32Regs*) {
   return (fn && fn(nullptr, csidl, nullptr, 0, static_cast<LPWSTR>(p32(a[1]))) == 0) ? 1u : 0u;
 }
 
+uint32_t sh32_ShellExecuteExA(const uint32_t* a, cpu::Guest32Regs*) {
+  // SHELLEXECUTEINFOA32: [0]=cbSize, [1]=fMask, [2]=hwnd, [3]=lpVerb, [4]=lpFile, [5]=lpParams, [6]=lpDir, [7]=nShow, [8]=hInstApp
+  if (!a[0]) return 0;
+  auto* sei = static_cast<uint32_t*>(p32(a[0]));
+  using Fn = uint32_t (URN_MS_ABI*)(void*, const char*, const char*, const char*, const char*, int32_t);
+  auto fn = reinterpret_cast<Fn>(dll_host64("shell32.dll", "ShellExecuteA"));
+  uint32_t r = fn ? fn(p32(sei[2]), static_cast<const char*>(p32(sei[3])), static_cast<const char*>(p32(sei[4])),
+                       static_cast<const char*>(p32(sei[5])), static_cast<const char*>(p32(sei[6])),
+                       static_cast<int32_t>(sei[7])) : 33u;
+  sei[8] = r;
+  return r > 32u ? 1u : 0u;
+}
+uint32_t cdlg_GetFileTitleA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0xFFFFu;
+  const char* s = static_cast<const char*>(p32(a[0]));
+  const char* base = s;
+  for (const char* p = s; *p; ++p) if (*p == '\\' || *p == '/') base = p + 1;
+  uint32_t n = static_cast<uint32_t>(std::strlen(base));
+  if (!a[1] || a[2] == 0) return n + 1u;
+  uint32_t copy = std::min<uint32_t>(a[2] - 1u, n);
+  if (copy > 0) std::memcpy(p32(a[1]), base, copy);
+  static_cast<char*>(p32(a[1]))[copy] = '\0';
+  return 0u;
+}
+
 } // namespace
 
 void register_wow32_shell_comdlg() {
@@ -226,12 +251,18 @@ void register_wow32_shell_comdlg() {
   reg32_fwd("shell32.dll",     "SHGetSpecialFolderPathA",    4);
   reg32_custom("shell32.dll",  "SHGetSpecialFolderLocation", 3, sh32_SHGetSpecialFolderLocation);
   reg32_custom("shell32.dll",  "SHGetPathFromIDListW",       2, sh32_SHGetPathFromIDListW);
+  reg32_fwd("shell32.dll",     "SHCreateDirectoryExW",       3);
   reg32_custom("shell32.dll",  "DragAcceptFiles",            2, sh32_Ret0);
   reg32_fwd("shell32.dll",     "SHGetFolderPathW",           5);
   reg32_fwd("shell32.dll",     "SHGetFolderPathA",           5);
   reg32_fwd("shell32.dll",     "ShellExecuteW",              6);
   reg32_custom("shell32.dll",  "ShellExecuteExW",         1, sh32_ShellExecuteExW);
+  reg32_custom("shell32.dll",  "ShellExecuteExA",         1, sh32_ShellExecuteExA);
   reg32_fwd("shell32.dll",     "ShellExecuteA",           6);
+  reg32_custom("shell32.dll",  "FindExecutableA",         3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 2u; });
+  reg32_custom("shell32.dll",  "FindExecutableW",         3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 2u; });
+  reg32_custom("shell32.dll",  "Shell_NotifyIconA",       2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+  reg32_custom("shell32.dll",  "Shell_NotifyIconW",       2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
   reg32_custom("shell32.dll",  "ExtractAssociatedIconW",  3, sh32_DupIcon);
   reg32_custom("shell32.dll",  "ExtractAssociatedIconA",  3, sh32_DupIcon);
   reg32_custom("shell32.dll",  "DragQueryFileW",       4, sh32_Ret0);
@@ -245,10 +276,15 @@ void register_wow32_shell_comdlg() {
   reg32_custom("shell32.dll",  "SHBrowseForFolderW",   1, sh32_SHBrowseForFolderW);
 
   reg32_custom("comdlg32.dll", "GetOpenFileNameW",     1, cdlg_GetOpenFileNameW);
+  reg32_custom("comdlg32.dll", "GetOpenFileNameA",     1, sh32_Ret0);
   reg32_custom("comdlg32.dll", "GetSaveFileNameW",     1, cdlg_GetSaveFileNameW);
+  reg32_custom("comdlg32.dll", "GetSaveFileNameA",     1, sh32_Ret0);
+  reg32_custom("comdlg32.dll", "GetFileTitleA",        3, cdlg_GetFileTitleA);
   reg32_custom("comdlg32.dll", "CommDlgExtendedError", 0, cdlg_CommDlgExtendedError);
 
   reg32_custom("comctl32.dll", "ImageList_GetIcon",    3, sh32_DupIcon);
+  reg32_custom("comctl32.dll", "CreatePropertySheetPageA", 1, sh32_DupIcon);
+  reg32_custom("comctl32.dll", "CreatePropertySheetPageW", 1, sh32_DupIcon);
   reg32_custom("comctl32.dll", "PropertySheetW",       1, sh32_Ret0);
   reg32_custom("comctl32.dll", "PropertySheetA",       1, sh32_Ret0);
   reg32_custom("comctl32.dll", "InitCommonControls",   0, sh32_Ret0);

@@ -9,6 +9,9 @@
 
 namespace urn::win32 {
 
+uint32_t net_getaddrinfo32(const char* node, const char* serv, const void* hints32_raw, uint32_t* out_res32);
+void     net_freeaddrinfo32(uint32_t head32);
+
 namespace {
 
 #pragma pack(push, 4)
@@ -158,6 +161,17 @@ uint32_t w32_getprotobynumber(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_gethostbyaddr(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
+uint32_t w32_getaddrinfo(const uint32_t* a, cpu::Guest32Regs*) {
+  return net_getaddrinfo32(a[0] ? static_cast<const char*>(p32(a[0])) : nullptr,
+                           a[1] ? static_cast<const char*>(p32(a[1])) : nullptr,
+                           a[2] ? p32(a[2]) : nullptr,
+                           a[3] ? static_cast<uint32_t*>(p32(a[3])) : nullptr);
+}
+uint32_t w32_freeaddrinfo(const uint32_t* a, cpu::Guest32Regs*) {
+  net_freeaddrinfo32(a[0]);
+  return 0;
+}
+
 uint32_t w32_WSAFDIsSet(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   const auto* s32 = static_cast<const FD_SET32*>(p32(a[1]));
@@ -306,6 +320,8 @@ void register_wow32_ws2() {
   reg_ws_c("__WSAFDIsSet",  "ord_151", 2, w32_WSAFDIsSet);
   reg_ws("inet_pton",       nullptr,   3);
   reg_ws("inet_ntop",       nullptr,   4);
+  reg_ws_c("getaddrinfo",   nullptr,   4, w32_getaddrinfo);
+  reg_ws_c("freeaddrinfo",  nullptr,   1, w32_freeaddrinfo);
   reg_ws_c("WSASend",                nullptr, 7, w32_WSASend);
   reg_ws_c("WSASendTo",              nullptr, 9, w32_WSASendTo);
   reg_ws_c("WSARecv",                nullptr, 7, w32_WSARecv);

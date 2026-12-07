@@ -112,6 +112,7 @@ uint32_t w32_D3DXVec3Project(const uint32_t* a, cpu::Guest32Regs*) {
 
 void register_wow32_d3dx9() {
   for (const char* dll : {"d3dx9_43.dll", "d3dx9_42.dll", "d3dx9_36.dll"}) {
+    reg32_custom(dll, "D3DXCheckVersion",    2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
     reg32_custom(dll, "D3DXMatrixMultiply",  3, w32_D3DXMatrixMultiply);
     reg32_custom(dll, "D3DXMatrixTranspose", 2, w32_D3DXMatrixTranspose);
     reg32_custom(dll, "D3DXMatrixLookAtLH",  4, w32_D3DXMatrixLookAtLH);

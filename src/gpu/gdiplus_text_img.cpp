@@ -613,6 +613,8 @@ void register_gdiplus_text_img() {
   reg32_custom("gdiplus.dll", "GdipDrawImagePointsRect",                     12, gp_DrawImagePointsRect);
   reg32_custom("gdiplus.dll", "GdipLoadImageFromStream",                      2, gp_LoadImageFromStream);
   reg32_custom("gdiplus.dll", "GdipLoadImageFromStreamICM",                   2, gp_LoadImageFromStream);
+  reg32_custom("gdiplus.dll", "GdipCreateBitmapFromStream",                   2, gp_LoadImageFromStream);
+  reg32_custom("gdiplus.dll", "GdipCreateBitmapFromStreamICM",                2, gp_LoadImageFromStream);
   reg32_custom("gdiplus.dll", "GdipSaveImageToFile",                          4, gp_SaveImageToFile);
   reg32_custom("gdiplus.dll", "GdipGetImageEncodersSize",                     2, gp_GetImageEncodersSize);
   reg32_custom("gdiplus.dll", "GdipGetImageEncoders",                         3, gp_GetImageEncoders);

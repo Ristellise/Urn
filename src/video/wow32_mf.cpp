@@ -436,12 +436,126 @@ uint32_t w32_PropVariantToDouble(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+uint32_t w32_PropVariantToInt64(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0x80070057u;
+  const auto* pv = static_cast<const uint8_t*>(p32(a[0]));
+  uint16_t vt = 0;
+  std::memcpy(&vt, pv, 2);
+  int64_t val = 0;
+  switch (vt) {
+    case 20 /*VT_I8*/:   std::memcpy(&val, pv + 8, 8); break;
+    case 21 /*VT_UI8*/:  std::memcpy(&val, pv + 8, 8); break;
+    case 3  /*VT_I4*/:   { int32_t i = 0; std::memcpy(&i, pv + 8, 4); val = i; break; }
+    case 19 /*VT_UI4*/:  { uint32_t u = 0; std::memcpy(&u, pv + 8, 4); val = u; break; }
+    case 2  /*VT_I2*/:   { int16_t i = 0; std::memcpy(&i, pv + 8, 2); val = i; break; }
+    case 5  /*VT_R8*/:   { double d = 0; std::memcpy(&d, pv + 8, 8); val = static_cast<int64_t>(d); break; }
+    case 4  /*VT_R4*/:   { float f = 0; std::memcpy(&f, pv + 8, 4); val = static_cast<int64_t>(f); break; }
+    default: break;
+  }
+  std::memcpy(p32(a[1]), &val, 8);
+  return 0;
+}
+
+uint32_t w32_MFCreateMediaType(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t aa[2] = {a[0], 4};
+  return w32_MFCreateAttributes(aa, r);
+}
+
+struct MfMemBuf32 {
+  uint32_t vtbl;
+  std::atomic<uint32_t> ref{1};
+  uint32_t data32 = 0;
+  uint32_t cap = 0;
+  uint32_t cur = 0;
+};
+
+uint32_t mfb_Lock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* b = static_cast<MfMemBuf32*>(p32(a[0]));
+  if (!b || !a[1]) return 0x80070057u;
+  *static_cast<uint32_t*>(p32(a[1])) = b->data32;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = b->cap;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = b->cur;
+  return 0;
+}
+uint32_t mfb_GetCurrentLength(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* b = static_cast<MfMemBuf32*>(p32(a[0]));
+  if (!b || !a[1]) return 0x80070057u;
+  *static_cast<uint32_t*>(p32(a[1])) = b->cur;
+  return 0;
+}
+uint32_t mfb_SetCurrentLength(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* b = static_cast<MfMemBuf32*>(p32(a[0]));
+  if (!b) return 0x80070057u;
+  b->cur = std::min(a[1], b->cap);
+  return 0;
+}
+uint32_t mfb_GetMaxLength(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* b = static_cast<MfMemBuf32*>(p32(a[0]));
+  if (!b || !a[1]) return 0x80070057u;
+  *static_cast<uint32_t*>(p32(a[1])) = b->cap;
+  return 0;
+}
+uint32_t w32_MFCreateMemoryBuffer(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x80070057u;
+  static uint32_t s_vt = 0;
+  if (!s_vt) {
+    auto* v = static_cast<uint32_t*>(low32_calloc(8, 4));
+    auto thk = [](const char* n) { return to32(resolve_wow32_import("mfplat.dll", n, 0, false, true)); };
+    v[0] = thk("__mf_QI"); v[1] = thk("__mf_AddRef"); v[2] = thk("__mf_Release");
+    v[3] = thk("__mfb_Lock"); v[4] = thk("__mf_Ok");
+    v[5] = thk("__mfb_GetCurLen"); v[6] = thk("__mfb_SetCurLen"); v[7] = thk("__mfb_GetMaxLen");
+    s_vt = to32(v);
+  }
+  uint32_t cap = std::max<uint32_t>(a[0], 16u);
+  void* mem = low32_calloc(1, sizeof(MfMemBuf32));
+  auto* b = new (mem) MfMemBuf32{};
+  b->vtbl = s_vt;
+  b->cap = cap;
+  b->data32 = to32(low32_calloc(1, cap));
+  *static_cast<uint32_t*>(p32(a[1])) = to32(b);
+  return 0;
+}
+uint32_t w32_MFCreateSample(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t aa[2] = {a[0], 4};
+  return w32_MFCreateAttributes(aa, r);
+}
+uint32_t w32_MFCreateWaveFormatExFromMFMediaType(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x80070057u;
+  auto* wf = static_cast<uint8_t*>(low32_calloc(1, 18));
+  uint16_t tag = 1, ch = 2, align = 4, bits = 16;
+  uint32_t rate = 44100, avg = 176400;
+  std::memcpy(wf + 0, &tag, 2); std::memcpy(wf + 2, &ch, 2);
+  std::memcpy(wf + 4, &rate, 4); std::memcpy(wf + 8, &avg, 4);
+  std::memcpy(wf + 12, &align, 2); std::memcpy(wf + 14, &bits, 2);
+  *static_cast<uint32_t*>(p32(a[1])) = to32(wf);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 18u;
+  return 0;
+}
+uint32_t w32_MFTEnumEx(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
+  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0;
+  return 0;
+}
+uint32_t w32_MFCreateSourceReaderFromByteStream(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
+  return 0xC00D36C4u; // MF_E_UNSUPPORTED_BYTESTREAM_TYPE
+}
+
 } // namespace
 
 void register_wow32_mf() {
   reg32_custom("mfplat.dll",  "MFStartup",                          2, w32_MFStartup);
   reg32_custom("mfplat.dll",  "MFShutdown",                         0, w32_MFShutdown);
   reg32_custom("mfplat.dll",  "MFCreateAttributes",                 2, w32_MFCreateAttributes);
+  reg32_custom("mfplat.dll",  "MFCreateMediaType",                  1, w32_MFCreateMediaType);
+  reg32_custom("mfplat.dll",  "MFCreateMemoryBuffer",               2, w32_MFCreateMemoryBuffer);
+  reg32_custom("mfplat.dll",  "MFCreateSample",                     1, w32_MFCreateSample);
+  reg32_custom("mfplat.dll",  "MFCreateWaveFormatExFromMFMediaType",4, w32_MFCreateWaveFormatExFromMFMediaType);
+  reg32_custom("mfplat.dll",  "MFTEnumEx",                          6, w32_MFTEnumEx);
+  reg32_custom("mfplat.dll",  "__mfb_Lock",                         4, mfb_Lock);
+  reg32_custom("mfplat.dll",  "__mfb_GetCurLen",                    2, mfb_GetCurrentLength);
+  reg32_custom("mfplat.dll",  "__mfb_SetCurLen",                    2, mfb_SetCurrentLength);
+  reg32_custom("mfplat.dll",  "__mfb_GetMaxLen",                    2, mfb_GetMaxLength);
   reg32_custom("mfplat.dll",  "MFCreateAsyncResult",                4, w32_MFCreateAsyncResult);
   reg32_custom("mfplat.dll",  "MFCreateSourceResolver",             1, w32_MFCreateSourceResolver);
   reg32_custom("mfplat.dll",  "MFAllocateWorkQueue",                1, w32_MFAllocateWorkQueue);
@@ -450,6 +564,8 @@ void register_wow32_mf() {
   reg32_custom("mfplat.dll",  "MFInvokeCallback",                   1, w32_MFInvokeCallback);
   reg32_custom("mfplat.dll",  "MFFrameRateToAverageTimePerFrame",   3, w32_MFFrameRateToAverageTimePerFrame);
 
+  reg32_custom("mfreadwrite.dll", "MFCreateSourceReaderFromByteStream", 3, w32_MFCreateSourceReaderFromByteStream);
+
   reg32_custom("mf.dll",      "MFCreateMediaSession",               2, w32_MFCreateMediaSession);
   reg32_custom("mf.dll",      "MFCreateTopology",                   1, w32_MFCreateTopology);
   reg32_custom("mf.dll",      "MFCreateTopologyNode",               2, w32_MFCreateTopologyNode);
@@ -457,6 +573,7 @@ void register_wow32_mf() {
   reg32_custom("mf.dll",      "MFCreateVideoRendererActivate",      2, w32_MFCreateVideoRendererActivate);
 
   reg32_custom("propsys.dll", "PropVariantToDouble",                2, w32_PropVariantToDouble);
+  reg32_custom("propsys.dll", "PropVariantToInt64",                 2, w32_PropVariantToInt64);
 }
 
 } // namespace urn::win32

@@ -1,5 +1,8 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
+#include "cpu/win32_ctx.hpp"
+#include "cpu/win32_thunk.hpp"
 #include "kernel/object_table.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win64_ctx.hpp"
@@ -568,6 +571,74 @@ URN_MS_ABI LPVOID k32_GlobalLock(HANDLE h) { return h; }
 URN_MS_ABI BOOL   k32_GlobalUnlock(HANDLE /*h*/) { return 1; }
 
 } // namespace
+
+uint32_t create_timer_queue_timer_32(uint32_t cb32, uint32_t param32, uint32_t due_ms, uint32_t period_ms, uint32_t flags) {
+  if (!cb32) return 0;
+  auto* t = new TimerQueueTimerObj{};
+  t->due_ms = due_ms;
+  t->period_ms = period_ms;
+  bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
+  t->th = std::thread([t, cb32, param32, execute_once]() {
+    cpu::init_current_thread_teb32();
+    std::unique_lock<std::mutex> lock(t->mtx);
+    DWORD wait_ms = t->due_ms;
+    while (!t->cancelled.load()) {
+      if (t->cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] { return t->cancelled.load(); })) break;
+      lock.unlock();
+      uint32_t args[2] = {param32, 1u};
+      cpu::call_guest32(cb32, args, 2);
+      if (execute_once) break;
+      lock.lock();
+      wait_ms = t->period_ms;
+      if (wait_ms == 0) break;
+    }
+  });
+  return wrap_h32(t);
+}
+
+bool change_timer_queue_timer_32(uint32_t htimer32, uint32_t due_ms, uint32_t period_ms) {
+  return k32_ChangeTimerQueueTimer(nullptr, unwrap_h32(htimer32), due_ms, period_ms) != 0;
+}
+
+bool delete_timer_queue_timer_32(uint32_t htimer32, uint32_t comp_ev32) {
+  HANDLE ev = (comp_ev32 == 0xFFFFFFFFu) ? kInvalidHandle : (comp_ev32 ? unwrap_h32(comp_ev32) : nullptr);
+  return k32_DeleteTimerQueueTimer(nullptr, unwrap_h32(htimer32), ev) != 0;
+}
+
+uint32_t register_wait_32(uint32_t hobj32, uint32_t cb32, uint32_t ctx32, uint32_t timeout_ms, uint32_t flags) {
+  if (!cb32) return 0;
+  auto* w = new RegisteredWaitObj{};
+  bool once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0;
+  HANDLE hObj = unwrap_h32(hobj32);
+  w->th = std::thread([w, hObj, cb32, ctx32, timeout_ms, once]() {
+    cpu::init_current_thread_teb32();
+    while (!w->cancelled.load()) {
+      DWORD r = urn::kernel::wait_single(hObj, std::min<DWORD>(timeout_ms, 50u));
+      if (w->cancelled.load()) break;
+      if (r == 0u || (r == 0x102u && timeout_ms != 0xFFFFFFFFu)) {
+        uint32_t args[2] = {ctx32, (r == 0x102u) ? 1u : 0u};
+        cpu::call_guest32(cb32, args, 2);
+        if (once) break;
+      }
+    }
+  });
+  return wrap_h32(w);
+}
+
+bool unregister_wait_32(uint32_t hwait32, uint32_t comp_ev32) {
+  HANDLE ev = (comp_ev32 == 0xFFFFFFFFu) ? kInvalidHandle : (comp_ev32 ? unwrap_h32(comp_ev32) : nullptr);
+  return k32_UnregisterWaitEx(unwrap_h32(hwait32), ev) != 0;
+}
+
+bool queue_user_work_item_32(uint32_t fn32, uint32_t ctx32) {
+  if (!fn32) return false;
+  std::thread([fn32, ctx32]() {
+    cpu::init_current_thread_teb32();
+    uint32_t args[1] = {ctx32};
+    cpu::call_guest32(fn32, args, 1);
+  }).detach();
+  return true;
+}
 
 void register_k32_timer_toolhelp(Runtime& rt) {
   URN_REG_K32(rt, "CreateTimerQueue",               k32_CreateTimerQueue);

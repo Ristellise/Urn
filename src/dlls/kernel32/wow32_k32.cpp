@@ -20,6 +20,13 @@
 
 namespace urn::win32 {
 
+uint32_t create_timer_queue_timer_32(uint32_t cb32, uint32_t param32, uint32_t due_ms, uint32_t period_ms, uint32_t flags);
+bool     change_timer_queue_timer_32(uint32_t htimer32, uint32_t due_ms, uint32_t period_ms);
+bool     delete_timer_queue_timer_32(uint32_t htimer32, uint32_t comp_ev32);
+uint32_t register_wait_32(uint32_t hobj32, uint32_t cb32, uint32_t ctx32, uint32_t timeout_ms, uint32_t flags);
+bool     unregister_wait_32(uint32_t hwait32, uint32_t comp_ev32);
+bool     queue_user_work_item_32(uint32_t fn32, uint32_t ctx32);
+
 void register_wow32_k32_fs();
 void register_wow32_k32_proc_env();
 void register_wow32_k32_str_nls();
@@ -290,6 +297,18 @@ uint32_t w32_GetModuleHandleExW(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t w32_GetModuleHandleExA(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t flags = a[0];
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
+  pe::LoadedModule* mod = nullptr;
+  if (flags & 4u) mod = Runtime::instance().find_module_containing_address(a[1]);
+  else if (!a[1]) mod = Runtime::instance().main_module();
+  else mod = Runtime::instance().find_loaded_module(utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))));
+  if (!mod) { cpu::set_last_error(kErrorModNotFound); return 0; }
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(mod->base);
+  return 1;
+}
+
 } // namespace
 
 bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
@@ -391,7 +410,36 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "HeapValidate",             3, w32_HeapValidate);
   reg32_custom("kernel32.dll", "HeapCompact",              2, w32_HeapCompact);
   reg32_custom("kernel32.dll", "HeapQueryInformation",     5, w32_HeapQueryInformation);
-  reg32_custom("kernel32.dll", "GetModuleHandleExW",       3, w32_GetModuleHandleExW);
+  reg32_custom("kernel32.dll", "GetModuleHandleExW",          3, w32_GetModuleHandleExW);
+  reg32_custom("kernel32.dll", "GetModuleHandleExA",          3, w32_GetModuleHandleExA);
+  reg32_custom("kernel32.dll", "CreateTimerQueue",            0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0x05DF0001u; });
+  reg32_custom("kernel32.dll", "CreateTimerQueueTimer",       7, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    uint32_t id = create_timer_queue_timer_32(a[2], a[3], a[4], a[5], a[6]);
+    if (a[0]) *static_cast<uint32_t*>(p32(a[0])) = id;
+    return id ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "ChangeTimerQueueTimer",       4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return change_timer_queue_timer_32(a[1], a[2], a[3]) ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "DeleteTimerQueueTimer",       3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return delete_timer_queue_timer_32(a[1], a[2]) ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "RegisterWaitForSingleObject", 6, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    uint32_t id = register_wait_32(a[1], a[2], a[3], a[4], a[5]);
+    if (a[0]) *static_cast<uint32_t*>(p32(a[0])) = id;
+    return id ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "UnregisterWait",              1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return unregister_wait_32(a[0], 0) ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "UnregisterWaitEx",            2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return unregister_wait_32(a[0], a[1]) ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "QueueUserWorkItem",           3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return queue_user_work_item_32(a[0], a[1]) ? 1u : 0u;
+  });
+  reg32_fwd("kernel32.dll",    "CancelIoEx",                  2);
+  reg32_fwd("kernel32.dll",    "GetOverlappedResult",         4);
 
   reg32_fwd("kernel32.dll", "FlsGetValue2",                1);
   reg32_fwd("kernel32.dll", "GlobalMemoryStatusEx",        1);

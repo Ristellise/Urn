@@ -503,7 +503,9 @@ uint32_t create_dsound_instance32(uint32_t ppv32) {
 
 void register_wow32_dsound() {
   reg32_custom("dsound.dll", "DirectSoundCreate",        3, w32_DirectSoundCreate);
+  reg32_custom("dsound.dll", "ord_1",                    3, w32_DirectSoundCreate);
   reg32_custom("dsound.dll", "DirectSoundCreate8",       3, w32_DirectSoundCreate);
+  reg32_custom("dsound.dll", "ord_11",                   3, w32_DirectSoundCreate);
   reg32_custom("dsound.dll", "GetDeviceID",              2, w32_GetDeviceID);
   reg32_custom("dsound.dll", "DirectSoundEnumerateW",    2, w32_DirectSoundEnumerateW);
   reg32_custom("dsound.dll", "DirectSoundEnumerateA",    2, w32_DirectSoundEnumerateW);
