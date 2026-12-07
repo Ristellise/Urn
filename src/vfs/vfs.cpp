@@ -243,6 +243,24 @@ fs::path VirtualFilesystem::to_host_path(std::string_view win_path, bool create_
   return resolved;
 }
 
+std::vector<fs::path> VirtualFilesystem::to_host_dirs(std::string_view win_dir) const {
+  std::vector<fs::path> dirs;
+  fs::path primary = to_host_path(win_dir, false);
+  std::error_code ec;
+  if (fs::is_directory(primary, ec)) dirs.push_back(primary);
+
+  // If primary resolved into `_game_overlay`, also include the underlying read-only `game_root` mirror!
+  fs::path overlay_root = save_root / "_game_overlay";
+  fs::path rel = primary.lexically_relative(overlay_root);
+  if (!rel.empty() && !rel.native().starts_with("..")) {
+    fs::path ro_dir = (rel == ".") ? game_root : (game_root / rel);
+    if (fs::is_directory(ro_dir, ec) && ro_dir != primary) {
+      dirs.push_back(ro_dir);
+    }
+  }
+  return dirs;
+}
+
 std::string VirtualFilesystem::to_win_path(const fs::path& host_path) const {
   std::error_code ec;
   fs::path abs = fs::weakly_canonical(host_path, ec);

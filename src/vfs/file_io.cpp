@@ -568,15 +568,15 @@ URN_MS_ABI HANDLE k32_FindFirstFileExW(LPCWSTR lpFileName, DWORD, WIN32_FIND_DAT
   std::string dir_part = (slash == std::string::npos) ? "" : win_path.substr(0, slash);
   std::string pat = utf::ascii_lower((slash == std::string::npos) ? win_path : win_path.substr(slash + 1));
 
-  fs::path host_dir = dir_part.empty()
-                          ? Runtime::instance().vfs.to_host_path(".")
-                          : Runtime::instance().vfs.to_host_path(dir_part);
+  auto host_dirs = Runtime::instance().vfs.to_host_dirs(dir_part.empty() ? "." : dir_part);
   std::error_code ec;
   auto* fh = new FindHandleObj();
-  if (fs::is_directory(host_dir, ec)) {
+  std::unordered_set<std::string> seen;
+  for (const auto& host_dir : host_dirs) {
+    if (!fs::is_directory(host_dir, ec)) continue;
     for (const auto& e : fs::directory_iterator(host_dir, ec)) {
       std::string low = utf::ascii_lower(e.path().filename().string());
-      if (wildcard_match(pat, low)) {
+      if (wildcard_match(pat, low) && seen.insert(low).second) {
         fh->entries.push_back(e.path());
       }
     }

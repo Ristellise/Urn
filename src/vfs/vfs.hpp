@@ -29,6 +29,10 @@ struct VirtualFilesystem {
   // component matching when `must_exist` is false or true.
   std::filesystem::path to_host_path(std::string_view win_path, bool create_parents = false) const;
 
+  // Returns all host directories backing a virtual directory in priority order
+  // (e.g. both COW `_game_overlay` and read-only `game_root` for `C:\Game\...`).
+  std::vector<std::filesystem::path> to_host_dirs(std::string_view win_dir) const;
+
   // Translates a host path back into a canonical Windows path ("C:\Game\...").
   std::string to_win_path(const std::filesystem::path& host_path) const;
 
