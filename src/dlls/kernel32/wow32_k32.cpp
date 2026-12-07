@@ -173,28 +173,17 @@ uint32_t w32_DuplicateHandle(const uint32_t* a, cpu::Guest32Regs*) {
     *static_cast<uint32_t*>(p32(a[3])) = wrap_h32(kernel::duplicate_current_thread_handle());
     return 1;
   }
-  kernel::duplicate_object_handle(unwrap_h32(a[1]));
+  if (void* nh = kernel::duplicate_object_handle_new(unwrap_h32(a[1]))) {
+    *static_cast<uint32_t*>(p32(a[3])) = wrap_h32(nh);
+    return 1;
+  }
   *static_cast<uint32_t*>(p32(a[3])) = a[1];
   return 1;
 }
 uint32_t w32_GetPriorityClass(const uint32_t*, cpu::Guest32Regs*) { return 0x20u; }
 uint32_t w32_SetPriorityClass(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-
-uint32_t w32_CreateEventA(const uint32_t* a, cpu::Guest32Regs*) {
-  return wrap_h32(kernel::create_event(a[1] != 0, a[2] != 0));
-}
-uint32_t w32_CreateEventExW(const uint32_t* a, cpu::Guest32Regs*) {
-  return wrap_h32(kernel::create_event((a[2] & 1u) != 0, (a[2] & 2u) != 0));
-}
-uint32_t w32_CreateMutexW(const uint32_t* a, cpu::Guest32Regs*) {
-  cpu::set_last_error(0);
-  return wrap_h32(kernel::create_event(false, a[1] == 0));
-}
 uint32_t w32_ReleaseMutex(const uint32_t* a, cpu::Guest32Regs*) {
   return kernel::set_event(unwrap_h32(a[0])) ? 1u : 0u;
-}
-uint32_t w32_CreateSemaphoreW(const uint32_t* a, cpu::Guest32Regs*) {
-  return wrap_h32(kernel::create_semaphore(static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2])));
 }
 uint32_t w32_ReleaseSemaphore(const uint32_t* a, cpu::Guest32Regs*) {
   int32_t prev = 0;
@@ -374,15 +363,21 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "DuplicateHandle",          7, w32_DuplicateHandle);
   reg32_custom("kernel32.dll", "GetPriorityClass",         1, w32_GetPriorityClass);
   reg32_custom("kernel32.dll", "SetPriorityClass",         2, w32_SetPriorityClass);
-  reg32_custom("kernel32.dll", "CreateEventA",             4, w32_CreateEventA);
-  reg32_custom("kernel32.dll", "CreateEventExW",           4, w32_CreateEventExW);
-  reg32_custom("kernel32.dll", "CreateEventExA",           4, w32_CreateEventExW);
-  reg32_custom("kernel32.dll", "CreateMutexW",             3, w32_CreateMutexW);
-  reg32_custom("kernel32.dll", "CreateMutexA",             3, w32_CreateMutexW);
+  reg32_fwd("kernel32.dll",    "CreateEventA",             4);
+  reg32_fwd("kernel32.dll",    "CreateEventExW",           4);
+  reg32_fwd("kernel32.dll",    "CreateEventExA",           4);
+  reg32_fwd("kernel32.dll",    "OpenEventW",               3);
+  reg32_fwd("kernel32.dll",    "OpenEventA",               3);
+  reg32_fwd("kernel32.dll",    "CreateMutexW",             3);
+  reg32_fwd("kernel32.dll",    "CreateMutexA",             3);
+  reg32_fwd("kernel32.dll",    "OpenMutexW",               3);
+  reg32_fwd("kernel32.dll",    "OpenMutexA",               3);
   reg32_custom("kernel32.dll", "ReleaseMutex",             1, w32_ReleaseMutex);
-  reg32_custom("kernel32.dll", "CreateSemaphoreW",         4, w32_CreateSemaphoreW);
-  reg32_custom("kernel32.dll", "CreateSemaphoreA",         4, w32_CreateSemaphoreW);
-  reg32_custom("kernel32.dll", "CreateSemaphoreExW",       6, w32_CreateSemaphoreW);
+  reg32_fwd("kernel32.dll",    "CreateSemaphoreW",         4);
+  reg32_fwd("kernel32.dll",    "CreateSemaphoreA",         4);
+  reg32_fwd("kernel32.dll",    "CreateSemaphoreExW",       6);
+  reg32_fwd("kernel32.dll",    "OpenSemaphoreW",           3);
+  reg32_fwd("kernel32.dll",    "OpenSemaphoreA",           3);
   reg32_custom("kernel32.dll", "ReleaseSemaphore",         3, w32_ReleaseSemaphore);
   reg32_custom("kernel32.dll", "WaitForMultipleObjects",   4, w32_WaitForMultipleObjects);
   reg32_custom("kernel32.dll", "GlobalMemoryStatus",       1, w32_GlobalMemoryStatus);

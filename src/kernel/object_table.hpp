@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <mutex>
 #include <pthread.h>
+#include <string>
+#include <string_view>
 
 namespace urn::kernel {
 
@@ -17,8 +19,10 @@ enum class SyncKind : uint8_t {
 
 struct SyncObject {
   std::atomic<uint32_t> refs{1};
+  uint32_t handle_refs = 1;
   uint32_t handle_id = 0;
   SyncKind kind = SyncKind::Event;
+  std::string name;
   bool manual_reset = false;
   bool signaled = false;
   bool is_32bit_thread = false;
@@ -54,7 +58,8 @@ SyncObject* create_sync_object(SyncKind kind, uint32_t* out_id = nullptr);
 SyncObject* get_sync_object(const void* handle);
 void        put_sync_object(SyncObject* obj);
 
-// Duplicates (increments handle-table ref) or closes a handle in the global table.
+// Duplicates (allocates a distinct handle ID pointing to the same SyncObject*) or closes a handle.
+void* duplicate_object_handle_new(const void* handle);
 bool  duplicate_object_handle(const void* handle);
 bool  close_object_handle(const void* handle);
 void* find_thread_handle_by_tid(uint32_t win_tid);
@@ -67,10 +72,14 @@ void     notify_wait_bus();
 void     wait_on_bus_until(uint64_t expected_seq, std::chrono::steady_clock::time_point deadline);
 
 // Core Win32 sync & wait operations (shared by 64-bit kernel32 and 32-bit wow32):
-void*    create_event(bool manual_reset, bool initial_state);
+void*    create_event(bool manual_reset, bool initial_state,
+                      std::string_view name = {}, bool* out_existed = nullptr);
+void*    open_event(std::string_view name);
 bool     set_event(const void* handle);
 bool     reset_event(const void* handle);
-void*    create_semaphore(int32_t initial_count, int32_t max_count);
+void*    create_semaphore(int32_t initial_count, int32_t max_count,
+                          std::string_view name = {}, bool* out_existed = nullptr);
+void*    open_semaphore(std::string_view name);
 bool     release_semaphore(const void* handle, int32_t release_count, int32_t* out_prev);
 void*    create_waitable_timer(bool manual_reset);
 bool     set_waitable_timer(const void* handle, const int64_t* due_100ns);

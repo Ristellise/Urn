@@ -18,31 +18,98 @@ bool get_thread_pthread(HANDLE h, pthread_t* out_pt, bool* is_start_suspended) {
 
 namespace {
 
-URN_MS_ABI HANDLE k32_CreateEventW(void*, BOOL manual_reset, BOOL initial_state, LPCWSTR) {
-  return kernel::create_event(manual_reset != 0, initial_state != 0);
+std::string sync_name_w(LPCWSTR nm) {
+  return nm ? utf::utf16_to_utf8(std::u16string_view(nm, w16len(nm))) : std::string{};
 }
-URN_MS_ABI HANDLE k32_CreateEventA(void* sa, BOOL mr, BOOL is, LPCSTR) {
-  return k32_CreateEventW(sa, mr, is, nullptr);
+std::string sync_name_a(LPCSTR nm) {
+  return nm ? utf::ansi_to_utf8(nm) : std::string{};
 }
-URN_MS_ABI HANDLE k32_CreateEventExW(void*, LPCWSTR, DWORD flags, DWORD) {
-  return kernel::create_event((flags & 1u) != 0, (flags & 2u) != 0);
+
+URN_MS_ABI HANDLE k32_CreateEventW(void*, BOOL manual_reset, BOOL initial_state, LPCWSTR nm) {
+  bool existed = false;
+  HANDLE h = kernel::create_event(manual_reset != 0, initial_state != 0, sync_name_w(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
+}
+URN_MS_ABI HANDLE k32_CreateEventA(void*, BOOL mr, BOOL is, LPCSTR nm) {
+  bool existed = false;
+  HANDLE h = kernel::create_event(mr != 0, is != 0, sync_name_a(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
+}
+URN_MS_ABI HANDLE k32_CreateEventExW(void*, LPCWSTR nm, DWORD flags, DWORD) {
+  bool existed = false;
+  HANDLE h = kernel::create_event((flags & 1u) != 0, (flags & 2u) != 0, sync_name_w(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
+}
+URN_MS_ABI HANDLE k32_CreateEventExA(void*, LPCSTR nm, DWORD flags, DWORD) {
+  bool existed = false;
+  HANDLE h = kernel::create_event((flags & 1u) != 0, (flags & 2u) != 0, sync_name_a(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
+}
+URN_MS_ABI HANDLE k32_OpenEventW(DWORD, BOOL, LPCWSTR nm) {
+  HANDLE h = kernel::open_event(sync_name_w(nm));
+  if (!h) cpu::set_last_error(kErrorFileNotFound);
+  return h;
+}
+URN_MS_ABI HANDLE k32_OpenEventA(DWORD, BOOL, LPCSTR nm) {
+  HANDLE h = kernel::open_event(sync_name_a(nm));
+  if (!h) cpu::set_last_error(kErrorFileNotFound);
+  return h;
 }
 URN_MS_ABI BOOL k32_SetEvent(HANDLE h)   { return kernel::set_event(h) ? 1 : 0; }
 URN_MS_ABI BOOL k32_ResetEvent(HANDLE h) { return kernel::reset_event(h) ? 1 : 0; }
 
-URN_MS_ABI HANDLE k32_CreateMutexW(void*, BOOL initial_owner, LPCWSTR) {
-  return kernel::create_event(false, initial_owner == 0);
+URN_MS_ABI HANDLE k32_CreateMutexW(void*, BOOL initial_owner, LPCWSTR nm) {
+  bool existed = false;
+  HANDLE h = kernel::create_event(false, initial_owner == 0, sync_name_w(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
 }
-URN_MS_ABI HANDLE k32_CreateMutexA(void* sa, BOOL io, LPCSTR) {
-  return k32_CreateMutexW(sa, io, nullptr);
+URN_MS_ABI HANDLE k32_CreateMutexA(void*, BOOL io, LPCSTR nm) {
+  bool existed = false;
+  HANDLE h = kernel::create_event(false, io == 0, sync_name_a(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
+}
+URN_MS_ABI HANDLE k32_OpenMutexW(DWORD, BOOL, LPCWSTR nm) {
+  HANDLE h = kernel::open_event(sync_name_w(nm));
+  if (!h) cpu::set_last_error(kErrorFileNotFound);
+  return h;
+}
+URN_MS_ABI HANDLE k32_OpenMutexA(DWORD, BOOL, LPCSTR nm) {
+  HANDLE h = kernel::open_event(sync_name_a(nm));
+  if (!h) cpu::set_last_error(kErrorFileNotFound);
+  return h;
 }
 URN_MS_ABI BOOL k32_ReleaseMutex(HANDLE h) { return kernel::set_event(h) ? 1 : 0; }
 
-URN_MS_ABI HANDLE k32_CreateSemaphoreExW(void*, LONG init_c, LONG max_c, LPCWSTR, DWORD, DWORD) {
-  return kernel::create_semaphore(init_c, max_c);
+URN_MS_ABI HANDLE k32_CreateSemaphoreExW(void*, LONG init_c, LONG max_c, LPCWSTR nm, DWORD, DWORD) {
+  bool existed = false;
+  HANDLE h = kernel::create_semaphore(init_c, max_c, sync_name_w(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
 }
 URN_MS_ABI HANDLE k32_CreateSemaphoreW(void* sa, LONG init_c, LONG max_c, LPCWSTR nm) {
   return k32_CreateSemaphoreExW(sa, init_c, max_c, nm, 0, 0);
+}
+URN_MS_ABI HANDLE k32_CreateSemaphoreA(void*, LONG init_c, LONG max_c, LPCSTR nm) {
+  bool existed = false;
+  HANDLE h = kernel::create_semaphore(init_c, max_c, sync_name_a(nm), &existed);
+  cpu::set_last_error(existed ? kErrorAlreadyExists : 0);
+  return h;
+}
+URN_MS_ABI HANDLE k32_OpenSemaphoreW(DWORD, BOOL, LPCWSTR nm) {
+  HANDLE h = kernel::open_semaphore(sync_name_w(nm));
+  if (!h) cpu::set_last_error(kErrorFileNotFound);
+  return h;
+}
+URN_MS_ABI HANDLE k32_OpenSemaphoreA(DWORD, BOOL, LPCSTR nm) {
+  HANDLE h = kernel::open_semaphore(sync_name_a(nm));
+  if (!h) cpu::set_last_error(kErrorFileNotFound);
+  return h;
 }
 URN_MS_ABI BOOL k32_ReleaseSemaphore(HANDLE h, LONG count, LONG* prev) {
   int32_t p = 0;
@@ -114,7 +181,10 @@ URN_MS_ABI BOOL k32_DuplicateHandle(HANDLE, HANDLE src, HANDLE, HANDLE* dst, DWO
     *dst = kernel::duplicate_current_thread_handle();
     return 1;
   }
-  kernel::duplicate_object_handle(src);
+  if (void* nh = kernel::duplicate_object_handle_new(src)) {
+    *dst = nh;
+    return 1;
+  }
   *dst = src;
   return 1;
 }
@@ -160,11 +230,19 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32(rt, "CreateEventW",             k32_CreateEventW);
   URN_REG_K32(rt, "CreateEventA",             k32_CreateEventA);
   URN_REG_K32(rt, "CreateEventExW",           k32_CreateEventExW);
+  URN_REG_K32(rt, "CreateEventExA",           k32_CreateEventExA);
+  URN_REG_K32(rt, "OpenEventW",               k32_OpenEventW);
+  URN_REG_K32(rt, "OpenEventA",               k32_OpenEventA);
   URN_REG_K32(rt, "CreateMutexW",             k32_CreateMutexW);
   URN_REG_K32(rt, "CreateMutexA",             k32_CreateMutexA);
+  URN_REG_K32(rt, "OpenMutexW",               k32_OpenMutexW);
+  URN_REG_K32(rt, "OpenMutexA",               k32_OpenMutexA);
   URN_REG_K32(rt, "ReleaseMutex",             k32_ReleaseMutex);
   URN_REG_K32(rt, "CreateSemaphoreW",         k32_CreateSemaphoreW);
+  URN_REG_K32(rt, "CreateSemaphoreA",         k32_CreateSemaphoreA);
   URN_REG_K32(rt, "CreateSemaphoreExW",       k32_CreateSemaphoreExW);
+  URN_REG_K32(rt, "OpenSemaphoreW",           k32_OpenSemaphoreW);
+  URN_REG_K32(rt, "OpenSemaphoreA",           k32_OpenSemaphoreA);
   URN_REG_K32(rt, "ReleaseSemaphore",         k32_ReleaseSemaphore);
   URN_REG_K32(rt, "CreateWaitableTimerW",     k32_CreateWaitableTimerW);
   URN_REG_K32(rt, "CreateWaitableTimerExW",   k32_CreateWaitableTimerExW);

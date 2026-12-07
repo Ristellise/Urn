@@ -16,6 +16,20 @@ constexpr uint32_t kInfiniteMs  = 0xFFFFFFFFu;
 std::mutex g_table_mtx;
 uint32_t g_next_id = 0x05000004u;
 std::unordered_map<uint32_t, SyncObject*> g_objects;
+std::unordered_map<std::string, SyncObject*> g_named_objects;
+
+uint32_t alloc_handle_id_locked(SyncObject* obj, bool add_ref) {
+  uint32_t id = g_next_id;
+  g_next_id += 4u;
+  if (g_next_id >= 0x05FFF000u) g_next_id = 0x05000004u;
+  while (g_objects.contains(id)) id += 4u;
+  if (add_ref) {
+    obj->refs.fetch_add(1, std::memory_order_relaxed);
+    ++obj->handle_refs;
+  }
+  g_objects[id] = obj;
+  return id;
+}
 
 std::mutex g_bus_mtx;
 std::condition_variable g_bus_cv;
@@ -60,13 +74,10 @@ SyncObject* create_sync_object(SyncKind kind, uint32_t* out_id) {
   auto* obj = new SyncObject();
   obj->kind = kind;
   obj->refs.store(1, std::memory_order_relaxed);
+  obj->handle_refs = 1;
   std::lock_guard<std::mutex> lk(g_table_mtx);
-  uint32_t id = g_next_id;
-  g_next_id += 4u;
-  if (g_next_id >= 0x05FFF000u) g_next_id = 0x05000004u;
-  while (g_objects.contains(id)) id += 4u;
+  uint32_t id = alloc_handle_id_locked(obj, /*add_ref=*/false);
   obj->handle_id = id;
-  g_objects[id] = obj;
   if (out_id) *out_id = id;
   return obj;
 }
@@ -88,31 +99,37 @@ void put_sync_object(SyncObject* obj) {
   }
 }
 
-bool duplicate_object_handle(const void* handle) {
+void* duplicate_object_handle_new(const void* handle) {
   uint32_t id = handle_to_id(handle);
-  if (!id) return false;
+  if (!id) return nullptr;
   std::lock_guard<std::mutex> lk(g_table_mtx);
   auto it = g_objects.find(id);
-  if (it == g_objects.end()) return false;
-  it->second->refs.fetch_add(1, std::memory_order_relaxed);
-  return true;
+  if (it == g_objects.end()) return nullptr;
+  return id_to_handle(alloc_handle_id_locked(it->second, /*add_ref=*/true));
+}
+
+bool duplicate_object_handle(const void* handle) {
+  return duplicate_object_handle_new(handle) != nullptr;
 }
 
 bool close_object_handle(const void* handle) {
   uint32_t id = handle_to_id(handle);
   if (!id) return false;
-  SyncObject* to_drop = nullptr;
+  SyncObject* obj = nullptr;
   {
     std::lock_guard<std::mutex> lk(g_table_mtx);
     auto it = g_objects.find(id);
     if (it == g_objects.end()) return false;
-    uint32_t prev = it->second->refs.fetch_sub(1, std::memory_order_acq_rel);
-    if (prev <= 1) {
-      to_drop = it->second;
-      g_objects.erase(it);
+    obj = it->second;
+    g_objects.erase(it);
+    if (obj->handle_refs > 0 && --obj->handle_refs == 0 && !obj->name.empty()) {
+      auto nit = g_named_objects.find(obj->name);
+      if (nit != g_named_objects.end() && nit->second == obj) {
+        g_named_objects.erase(nit);
+      }
     }
   }
-  delete to_drop;
+  put_sync_object(obj);
   return true;
 }
 
@@ -120,8 +137,7 @@ void* find_thread_handle_by_tid(uint32_t win_tid) {
   std::lock_guard<std::mutex> lk(g_table_mtx);
   for (auto& [id, obj] : g_objects) {
     if (obj && obj->kind == SyncKind::Thread && obj->win_tid == win_tid) {
-      obj->refs.fetch_add(1, std::memory_order_relaxed);
-      return id_to_handle(id);
+      return id_to_handle(alloc_handle_id_locked(obj, /*add_ref=*/true));
     }
   }
   return nullptr;
@@ -154,12 +170,39 @@ void wait_on_bus_until(uint64_t expected_seq, std::chrono::steady_clock::time_po
   });
 }
 
-void* create_event(bool manual_reset, bool initial_state) {
+void* create_event(bool manual_reset, bool initial_state,
+                   std::string_view name, bool* out_existed) {
+  if (out_existed) *out_existed = false;
+  if (!name.empty()) {
+    std::lock_guard<std::mutex> lk(g_table_mtx);
+    std::string key(name);
+    if (auto it = g_named_objects.find(key); it != g_named_objects.end() && it->second->kind == SyncKind::Event) {
+      if (out_existed) *out_existed = true;
+      return id_to_handle(alloc_handle_id_locked(it->second, /*add_ref=*/true));
+    }
+    auto* ev = new SyncObject();
+    ev->kind = SyncKind::Event;
+    ev->manual_reset = manual_reset;
+    ev->signaled = initial_state;
+    ev->name = key;
+    uint32_t id = alloc_handle_id_locked(ev, /*add_ref=*/false);
+    ev->handle_id = id;
+    g_named_objects[std::move(key)] = ev;
+    return id_to_handle(id);
+  }
   uint32_t id = 0;
   auto* ev = create_sync_object(SyncKind::Event, &id);
   ev->manual_reset = manual_reset;
   ev->signaled = initial_state;
   return id_to_handle(id);
+}
+
+void* open_event(std::string_view name) {
+  if (name.empty()) return nullptr;
+  std::lock_guard<std::mutex> lk(g_table_mtx);
+  auto it = g_named_objects.find(std::string(name));
+  if (it == g_named_objects.end() || it->second->kind != SyncKind::Event) return nullptr;
+  return id_to_handle(alloc_handle_id_locked(it->second, /*add_ref=*/true));
 }
 
 bool set_event(const void* handle) {
@@ -185,12 +228,39 @@ bool reset_event(const void* handle) {
   return true;
 }
 
-void* create_semaphore(int32_t initial_count, int32_t max_count) {
+void* create_semaphore(int32_t initial_count, int32_t max_count,
+                       std::string_view name, bool* out_existed) {
+  if (out_existed) *out_existed = false;
+  if (!name.empty()) {
+    std::lock_guard<std::mutex> lk(g_table_mtx);
+    std::string key(name);
+    if (auto it = g_named_objects.find(key); it != g_named_objects.end() && it->second->kind == SyncKind::Semaphore) {
+      if (out_existed) *out_existed = true;
+      return id_to_handle(alloc_handle_id_locked(it->second, /*add_ref=*/true));
+    }
+    auto* sem = new SyncObject();
+    sem->kind = SyncKind::Semaphore;
+    sem->sem_count = initial_count;
+    sem->sem_max   = std::max<int32_t>(1, max_count);
+    sem->name = key;
+    uint32_t id = alloc_handle_id_locked(sem, /*add_ref=*/false);
+    sem->handle_id = id;
+    g_named_objects[std::move(key)] = sem;
+    return id_to_handle(id);
+  }
   uint32_t id = 0;
   auto* sem = create_sync_object(SyncKind::Semaphore, &id);
   sem->sem_count = initial_count;
   sem->sem_max = std::max<int32_t>(1, max_count);
   return id_to_handle(id);
+}
+
+void* open_semaphore(std::string_view name) {
+  if (name.empty()) return nullptr;
+  std::lock_guard<std::mutex> lk(g_table_mtx);
+  auto it = g_named_objects.find(std::string(name));
+  if (it == g_named_objects.end() || it->second->kind != SyncKind::Semaphore) return nullptr;
+  return id_to_handle(alloc_handle_id_locked(it->second, /*add_ref=*/true));
 }
 
 bool release_semaphore(const void* handle, int32_t release_count, int32_t* out_prev) {

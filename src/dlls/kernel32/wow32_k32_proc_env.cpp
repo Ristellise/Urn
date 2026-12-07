@@ -365,13 +365,6 @@ uint32_t w32_GlobalAddAtomA(const uint32_t* a, cpu::Guest32Regs*) {
   return it->second;
 }
 
-uint32_t w32_OpenMutexW(const uint32_t* a, cpu::Guest32Regs*) {
-  using Fn = HANDLE (URN_MS_ABI*)(DWORD, BOOL, LPCWSTR);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "OpenMutexW"));
-  HANDLE h = fn ? fn(a[0], static_cast<BOOL>(a[1]), static_cast<LPCWSTR>(p32(a[2]))) : nullptr;
-  return h ? wrap_h32(h) : 0;
-}
-
 uint32_t w32_WaitForSingleObjectEx(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = DWORD (URN_MS_ABI*)(HANDLE, DWORD, BOOL);
   auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "WaitForSingleObjectEx"));
@@ -648,7 +641,6 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "IsBadCodePtr",                  1, w32_IsBadPtr);
   reg32_custom("kernel32.dll", "IsBadWritePtr",                 2, w32_IsBadPtr);
   reg32_custom("kernel32.dll", "GlobalAddAtomA",                1, w32_GlobalAddAtomA);
-  reg32_custom("kernel32.dll", "OpenMutexW",                    3, w32_OpenMutexW);
   reg32_custom("kernel32.dll", "WaitForSingleObjectEx",         3, w32_WaitForSingleObjectEx);
   reg32_custom("kernel32.dll", "InitializeSRWLock",              1, w32_InitializeSRWLock);
   reg32_fwd("kernel32.dll",    "AcquireSRWLockExclusive",        1);

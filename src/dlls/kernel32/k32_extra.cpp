@@ -193,14 +193,6 @@ URN_MS_ABI HANDLE k32_CreateWaitableTimerA(void* sa, BOOL manual, LPCSTR name) {
   return fn ? fn(sa, manual, name ? w.c_str() : nullptr) : nullptr;
 }
 
-URN_MS_ABI HANDLE k32_OpenEventA(DWORD access, BOOL inherit, LPCSTR name) {
-  using Fn = HANDLE (URN_MS_ABI*)(DWORD, BOOL, LPCWSTR);
-  auto* m = Runtime::instance().find_loaded_module("kernel32.dll");
-  auto fn = m ? reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("kernel32.dll", "OpenEventW")) : nullptr;
-  std::u16string w = name ? utf::utf8_to_utf16(name) : std::u16string{};
-  return fn ? fn(access, inherit, name ? w.c_str() : nullptr) : nullptr;
-}
-
 URN_MS_ABI HANDLE k32_OpenFileMappingW(DWORD /*access*/, BOOL /*inherit*/, LPCWSTR /*name*/) {
   cpu::set_last_error(kErrorFileNotFound);
   return nullptr;
@@ -932,7 +924,6 @@ void register_k32_extra(Runtime& rt) {
   URN_REG_K32(rt, "UnregisterWaitEx",               k32_UnregisterWaitEx);
   URN_REG_K32(rt, "SignalObjectAndWait",            k32_SignalObjectAndWait);
   URN_REG_K32(rt, "CreateWaitableTimerA",           k32_CreateWaitableTimerA);
-  URN_REG_K32(rt, "OpenEventA",                     k32_OpenEventA);
   URN_REG_K32(rt, "OpenFileMappingW",               k32_OpenFileMappingW);
   URN_REG_K32(rt, "OpenThread",                     k32_OpenThread);
   URN_REG_K32(rt, "CreateToolhelp32Snapshot",       k32_CreateToolhelp32Snapshot);
