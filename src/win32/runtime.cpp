@@ -16,6 +16,8 @@
 
 namespace urn::win32 {
 
+bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes);
+
 namespace {
 
 #if defined(URN_HOST_X86_64)
@@ -817,15 +819,15 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     }
   }
 
-  if (candidate_host.empty() && is_32bit_process_) {
-    // Check if an in-process VFS bundler (e.g. Enigma Virtual Box / MoleBox) hooked `ntdll!ZwOpenFile`.
+  if (candidate_host.empty()) {
+    // Check if an in-process VFS bundler (PE64 or PE32) hooked `ntdll!ZwOpenFile`/`ZwCreateFile`.
     // Release Runtime::mtx_ before entering guest code!
     std::string probe_win = (name_or_path.find(':') != std::string_view::npos)
         ? std::string(name_or_path)
         : ("C:\\Game\\" + key);
     std::vector<uint8_t> vbytes;
     lock.unlock();
-    bool got_vfile = try_read_guest_hooked_nt_file32(probe_win, &vbytes);
+    bool got_vfile = try_read_guest_hooked_nt_file(probe_win, &vbytes);
     lock.lock();
     if (auto it = modules_by_name_.find(key); it != modules_by_name_.end()) {
       return it->second;

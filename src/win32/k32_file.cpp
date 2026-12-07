@@ -13,6 +13,7 @@
 #include <mutex>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -22,6 +23,8 @@
 namespace urn::win32 {
 
 namespace fs = std::filesystem;
+
+bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes);
 
 namespace {
 
@@ -363,6 +366,29 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
     }
   }
   if (fd < 0) {
+    if (dwCreationDisposition == 3 /*OPEN_EXISTING*/ || dwCreationDisposition == 4 /*OPEN_ALWAYS*/) {
+      std::string full_win = (win_path.find(':') != std::string::npos || win_path.starts_with("\\\\"))
+          ? win_path
+          : (Runtime::instance().vfs.current_win_dir() + "\\" + win_path);
+      std::vector<uint8_t> vbytes;
+      if (try_read_guest_hooked_nt_file(full_win, &vbytes)) {
+        int mfd = static_cast<int>(syscall(SYS_memfd_create, "urn_vfile", 1u /*MFD_CLOEXEC*/));
+        if (mfd >= 0) {
+          size_t off = 0;
+          while (off < vbytes.size()) {
+            ssize_t w = ::write(mfd, vbytes.data() + off, vbytes.size() - off);
+            if (w <= 0) break;
+            off += static_cast<size_t>(w);
+          }
+          ::lseek(mfd, 0, SEEK_SET);
+          cpu::set_last_error(0);
+          auto* vobj = new FileHandleObj{mfd, false, fs::path(full_win)};
+          std::lock_guard<std::mutex> lock(g_file_mtx);
+          g_files[vobj] = vobj;
+          return vobj;
+        }
+      }
+    }
     if (errno == EEXIST) cpu::set_last_error(80 /*ERROR_FILE_EXISTS*/);
     else if (errno == EACCES || errno == EPERM) cpu::set_last_error(5 /*ERROR_ACCESS_DENIED*/);
     else cpu::set_last_error(kErrorFileNotFound);
@@ -385,7 +411,7 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
 URN_MS_ABI HANDLE k32_CreateFileA(LPCSTR lpFileName, DWORD acc, DWORD share, void* sa,
                                   DWORD disp, DWORD flags, HANDLE tmpl) {
   if (!lpFileName) return kInvalidHandle;
-  std::u16string w = utf::utf8_to_utf16(lpFileName);
+  std::u16string w = utf::ansi_to_utf16(lpFileName);
   return k32_CreateFileW(w.c_str(), acc, share, sa, disp, flags, tmpl);
 }
 

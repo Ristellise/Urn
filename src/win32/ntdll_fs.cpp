@@ -1,10 +1,17 @@
 #include "win32/win32_types.hpp"
+#include "win32/wow32_bridge.hpp"
+#include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -13,6 +20,7 @@ namespace urn::win32 {
 namespace fs = std::filesystem;
 
 bool get_path_for_file_handle(HANDLE h, std::filesystem::path* out_path);
+int  get_fd_for_file_handle(HANDLE h);
 
 namespace {
 
@@ -238,7 +246,213 @@ URN_MS_ABI LONG ntdll_NtClose(HANDLE h) {
   return kStatusSuccess;
 }
 
+URN_MS_ABI LONG ntdll_NtOpenFile(HANDLE* FileHandle, DWORD DesiredAccess, OBJECT_ATTRIBUTES* ObjAttr,
+                                 IO_STATUS_BLOCK* IoStatus, ULONG Share, ULONG OpenOpts) {
+  return ntdll_NtCreateFile(FileHandle, DesiredAccess, ObjAttr, IoStatus, nullptr, 0x80, Share, 1, OpenOpts, nullptr, 0);
+}
+
+URN_MS_ABI LONG ntdll_NtReadFile(HANDLE FileHandle, HANDLE, void*, void*, IO_STATUS_BLOCK* IoStatus,
+                                 void* Buffer, ULONG Length, int64_t* ByteOffset, ULONG*) {
+  int fd = get_fd_for_file_handle(FileHandle);
+  if (fd < 0 || !Buffer) return kStatusInvalidHandle;
+  ssize_t r = (ByteOffset && *ByteOffset >= 0)
+      ? ::pread(fd, Buffer, Length, static_cast<off_t>(*ByteOffset))
+      : ::read(fd, Buffer, Length);
+  if (r < 0) return static_cast<LONG>(0xC0000001u);
+  if (r == 0 && Length > 0) {
+    if (IoStatus) { IoStatus->Status = static_cast<LONG>(0xC0000011u); IoStatus->Information = 0; }
+    return static_cast<LONG>(0xC0000011u);
+  }
+  if (IoStatus) { IoStatus->Status = kStatusSuccess; IoStatus->Information = static_cast<ULONG_PTR>(r); }
+  return kStatusSuccess;
+}
+
+URN_MS_ABI LONG ntdll_NtWriteFile(HANDLE FileHandle, HANDLE, void*, void*, IO_STATUS_BLOCK* IoStatus,
+                                  const void* Buffer, ULONG Length, int64_t* ByteOffset, ULONG*) {
+  int fd = get_fd_for_file_handle(FileHandle);
+  if (fd < 0 || !Buffer) return kStatusInvalidHandle;
+  ssize_t w = (ByteOffset && *ByteOffset >= 0)
+      ? ::pwrite(fd, Buffer, Length, static_cast<off_t>(*ByteOffset))
+      : ::write(fd, Buffer, Length);
+  if (w < 0) return static_cast<LONG>(0xC0000001u);
+  if (IoStatus) { IoStatus->Status = kStatusSuccess; IoStatus->Information = static_cast<ULONG_PTR>(w); }
+  return kStatusSuccess;
+}
+
+URN_MS_ABI LONG ntdll_NtQueryInformationFile(HANDLE FileHandle, IO_STATUS_BLOCK* IoStatus,
+                                             void* FileInfo, ULONG Length, ULONG FileInfoClass) {
+  int fd = get_fd_for_file_handle(FileHandle);
+  if (fd >= 0 && FileInfo) {
+    struct stat st{};
+    if (FileInfoClass == 5 /*FileStandardInformation*/ && Length >= 24 && ::fstat(fd, &st) == 0) {
+      std::memset(FileInfo, 0, 24);
+      uint64_t sz = static_cast<uint64_t>(st.st_size);
+      uint64_t alloc_sz = (sz + 4095u) & ~uint64_t(4095);
+      uint32_t nlinks = 1;
+      auto* b = static_cast<uint8_t*>(FileInfo);
+      std::memcpy(b + 0, &alloc_sz, 8); std::memcpy(b + 8, &sz, 8); std::memcpy(b + 16, &nlinks, 4);
+      b[21] = S_ISDIR(st.st_mode) ? 1 : 0;
+      if (IoStatus) { IoStatus->Status = kStatusSuccess; IoStatus->Information = 24; }
+      return kStatusSuccess;
+    }
+    if (FileInfoClass == 14 /*FilePositionInformation*/ && Length >= 8) {
+      off_t pos = ::lseek(fd, 0, SEEK_CUR);
+      int64_t p64 = (pos >= 0) ? static_cast<int64_t>(pos) : 0;
+      std::memcpy(FileInfo, &p64, 8);
+      if (IoStatus) { IoStatus->Status = kStatusSuccess; IoStatus->Information = 8; }
+      return kStatusSuccess;
+    }
+  }
+  if (IoStatus) { IoStatus->Status = kStatusSuccess; IoStatus->Information = 0; }
+  return kStatusSuccess;
+}
+
+URN_MS_ABI LONG ntdll_NtSetInformationFile(HANDLE FileHandle, IO_STATUS_BLOCK* IoStatus,
+                                           void* FileInfo, ULONG Length, ULONG FileInfoClass) {
+  int fd = get_fd_for_file_handle(FileHandle);
+  if (fd >= 0 && FileInfoClass == 14 && FileInfo && Length >= 8) {
+    int64_t pos = *static_cast<const int64_t*>(FileInfo);
+    ::lseek(fd, static_cast<off_t>(pos), SEEK_SET);
+  }
+  if (IoStatus) { IoStatus->Status = kStatusSuccess; IoStatus->Information = 0; }
+  return kStatusSuccess;
+}
+
+URN_MS_ABI LONG ntdll_NtProtectVirtualMemory(HANDLE, void** BaseAddress, SIZE_T* RegionSize,
+                                             ULONG NewProtect, ULONG* OldProtect) {
+  if (!BaseAddress || !RegionSize) return static_cast<LONG>(0xC000000Du);
+  const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  uintptr_t lo = reinterpret_cast<uintptr_t>(*BaseAddress) & ~(ps - 1);
+  size_t ln = ((reinterpret_cast<uintptr_t>(*BaseAddress) + *RegionSize - lo) + ps - 1) & ~(ps - 1);
+  int prot = PROT_READ | ((NewProtect & 0xCCu) ? PROT_WRITE : 0) | ((NewProtect & 0xF0u) ? PROT_EXEC : 0);
+  mprotect(reinterpret_cast<void*>(lo), ln, prot);
+  if (OldProtect) *OldProtect = 0x40u;
+  return kStatusSuccess;
+}
+
+URN_MS_ABI void ntdll_RtlInitUnicodeString(UNICODE_STRING* Dest, LPCWSTR Src) {
+  if (!Dest) return;
+  if (Src) {
+    WORD bytes = static_cast<WORD>(w16len(Src) * 2);
+    Dest->Length = bytes; Dest->MaximumLength = static_cast<WORD>(bytes + 2); Dest->Buffer = const_cast<LPWSTR>(Src);
+  } else {
+    Dest->Length = Dest->MaximumLength = 0; Dest->Buffer = nullptr;
+  }
+}
+
+URN_MS_ABI void ntdll_RtlFreeUnicodeString(UNICODE_STRING* Str) {
+  if (!Str) return;
+  std::free(Str->Buffer);
+  Str->Length = Str->MaximumLength = 0; Str->Buffer = nullptr;
+}
+
+URN_MS_ABI BYTE ntdll_RtlDosPathNameToNtPathName_U(LPCWSTR DosName, UNICODE_STRING* NtName,
+                                                   LPWSTR* FilePart, void* RelativeName) {
+  if (!DosName || !NtName) return 0;
+  std::u16string s(DosName, w16len(DosName));
+  for (auto& c : s) { if (c == u'/') c = u'\\'; }
+  std::u16string nt = s.starts_with(u"\\??\\") ? s : (u"\\??\\" + s);
+  auto* buf = static_cast<char16_t*>(std::malloc((nt.size() + 1) * 2));
+  if (!buf) return 0;
+  std::memcpy(buf, nt.data(), (nt.size() + 1) * 2);
+  NtName->Length = static_cast<WORD>(nt.size() * 2);
+  NtName->MaximumLength = static_cast<WORD>((nt.size() + 1) * 2);
+  NtName->Buffer = buf;
+  if (FilePart) {
+    auto slash = nt.find_last_of(u'\\');
+    *FilePart = (slash != std::u16string::npos && slash + 1 < nt.size()) ? (buf + slash + 1) : nullptr;
+  }
+  if (RelativeName) std::memset(RelativeName, 0, 24);
+  return 1;
+}
+
+#if defined(URN_HOST_X86_64)
+bool is_guest64_detoured(void* fn) {
+  if (!fn) return false;
+  const auto* b = static_cast<const uint8_t*>(fn);
+  // Unhooked Urn Win64 hot-patchable stubs begin with `48 8D 64 24 00` (`lea rsp, [rsp+0]`).
+  return !(b[0] == 0x48 && b[1] == 0x8D && b[2] == 0x64);
+}
+#endif
+
 } // namespace
+
+bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes) {
+  if (!out_bytes || win_path.empty()) return false;
+  auto& rt = Runtime::instance();
+  if (rt.is_32bit_process()) {
+    return try_read_guest_hooked_nt_file32(win_path, out_bytes);
+  }
+#if defined(URN_HOST_X86_64)
+  thread_local bool t_in_probe64 = false;
+  if (t_in_probe64) return false;
+
+  auto* nt = rt.find_loaded_module("ntdll.dll");
+  if (!nt) return false;
+  void* fn_open  = rt.get_proc_address(nt, "ZwOpenFile",   0, false, false);
+  void* fn_creat = rt.get_proc_address(nt, "ZwCreateFile", 0, false, false);
+  void* fn_read  = rt.get_proc_address(nt, "ZwReadFile",   0, false, false);
+  void* fn_close = rt.get_proc_address(nt, "ZwClose",      0, false, false);
+  if (!fn_read || !fn_close) return false;
+  bool open_hooked  = is_guest64_detoured(fn_open);
+  bool creat_hooked = is_guest64_detoured(fn_creat);
+  if (!open_hooked && !creat_hooked) return false;
+
+  t_in_probe64 = true;
+  struct Guard { bool& f; ~Guard() { f = false; } } guard{t_in_probe64};
+
+  std::string norm(win_path);
+  for (char& c : norm) { if (c == '/') c = '\\'; }
+  std::u16string nt_path = utf::utf8_to_utf16(norm.starts_with("\\??\\") ? norm : ("\\??\\" + norm));
+
+  UNICODE_STRING us{};
+  us.Length = static_cast<WORD>(nt_path.size() * 2);
+  us.MaximumLength = static_cast<WORD>((nt_path.size() + 1) * 2);
+  us.Buffer = nt_path.data();
+
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length = sizeof(oa);
+  oa.ObjectName = &us;
+  oa.Attributes = 0x40u;
+
+  IO_STATUS_BLOCK iosb{};
+  HANDLE hfile = nullptr;
+  LONG status = kStatusObjectNameNotFound;
+
+  if (open_hooked) {
+    using FnOpen = LONG (URN_MS_ABI *)(HANDLE*, DWORD, OBJECT_ATTRIBUTES*, IO_STATUS_BLOCK*, ULONG, ULONG);
+    status = reinterpret_cast<FnOpen>(fn_open)(&hfile, 0x80100080u, &oa, &iosb, 7u, 0x20u);
+  }
+  if ((status < 0 || !hfile) && creat_hooked) {
+    using FnCreate = LONG (URN_MS_ABI *)(HANDLE*, DWORD, OBJECT_ATTRIBUTES*, IO_STATUS_BLOCK*, int64_t*, ULONG, ULONG, ULONG, ULONG, void*, ULONG);
+    status = reinterpret_cast<FnCreate>(fn_creat)(&hfile, 0x80100080u, &oa, &iosb, nullptr, 0x80u, 7u, 1u, 0x20u, nullptr, 0);
+  }
+  if (status < 0 || !hfile) return false;
+
+  out_bytes->clear();
+  std::vector<uint8_t> chunk(65536);
+  int64_t offset = 0;
+  using FnRead  = LONG (URN_MS_ABI *)(HANDLE, HANDLE, void*, void*, IO_STATUS_BLOCK*, void*, ULONG, int64_t*, ULONG*);
+  using FnClose = LONG (URN_MS_ABI *)(HANDLE);
+  for (int iter = 0; iter < 4096; ++iter) {
+    iosb = {};
+    LONG rs = reinterpret_cast<FnRead>(fn_read)(hfile, nullptr, nullptr, nullptr, &iosb,
+                                                chunk.data(), static_cast<ULONG>(chunk.size()), &offset, nullptr);
+    if (rs < 0 || iosb.Information == 0) break;
+    size_t got = std::min<size_t>(static_cast<size_t>(iosb.Information), chunk.size());
+    out_bytes->insert(out_bytes->end(), chunk.begin(), chunk.begin() + static_cast<ptrdiff_t>(got));
+    offset += static_cast<int64_t>(got);
+    if (got < chunk.size()) break;
+  }
+  reinterpret_cast<FnClose>(fn_close)(hfile);
+  if (!out_bytes->empty()) {
+    URN_INFO("loader", "Read virtualized file '%s' via guest-hooked ZwOpenFile64 (%zu bytes)",
+             norm.c_str(), out_bytes->size());
+    return true;
+  }
+#endif
+  return false;
+}
 
 bool close_ntdir_handle(HANDLE h) {
   std::lock_guard<std::mutex> lock(g_ntdir_mtx);
@@ -263,10 +477,28 @@ URN_MS_ABI DWORD ntdll_RtlNtStatusToDosError(LONG status) {
 }
 
 void register_ntdll_fs_apis(Runtime& rt) {
-  rt.register_api("ntdll.dll", "NtCreateFile",         &ntdll_NtCreateFile);
-  rt.register_api("ntdll.dll", "NtQueryDirectoryFile", &ntdll_NtQueryDirectoryFile);
-  rt.register_api("ntdll.dll", "NtClose",              &ntdll_NtClose);
-  rt.register_api("ntdll.dll", "RtlNtStatusToDosError",&ntdll_RtlNtStatusToDosError);
+  rt.register_api("ntdll.dll", "NtCreateFile",               &ntdll_NtCreateFile);
+  rt.register_api("ntdll.dll", "ZwCreateFile",               &ntdll_NtCreateFile);
+  rt.register_api("ntdll.dll", "NtOpenFile",                 &ntdll_NtOpenFile);
+  rt.register_api("ntdll.dll", "ZwOpenFile",                 &ntdll_NtOpenFile);
+  rt.register_api("ntdll.dll", "NtReadFile",                 &ntdll_NtReadFile);
+  rt.register_api("ntdll.dll", "ZwReadFile",                 &ntdll_NtReadFile);
+  rt.register_api("ntdll.dll", "NtWriteFile",                &ntdll_NtWriteFile);
+  rt.register_api("ntdll.dll", "ZwWriteFile",                &ntdll_NtWriteFile);
+  rt.register_api("ntdll.dll", "NtQueryDirectoryFile",       &ntdll_NtQueryDirectoryFile);
+  rt.register_api("ntdll.dll", "ZwQueryDirectoryFile",       &ntdll_NtQueryDirectoryFile);
+  rt.register_api("ntdll.dll", "NtQueryInformationFile",     &ntdll_NtQueryInformationFile);
+  rt.register_api("ntdll.dll", "ZwQueryInformationFile",     &ntdll_NtQueryInformationFile);
+  rt.register_api("ntdll.dll", "NtSetInformationFile",       &ntdll_NtSetInformationFile);
+  rt.register_api("ntdll.dll", "ZwSetInformationFile",       &ntdll_NtSetInformationFile);
+  rt.register_api("ntdll.dll", "NtProtectVirtualMemory",     &ntdll_NtProtectVirtualMemory);
+  rt.register_api("ntdll.dll", "ZwProtectVirtualMemory",     &ntdll_NtProtectVirtualMemory);
+  rt.register_api("ntdll.dll", "NtClose",                    &ntdll_NtClose);
+  rt.register_api("ntdll.dll", "ZwClose",                    &ntdll_NtClose);
+  rt.register_api("ntdll.dll", "RtlNtStatusToDosError",      &ntdll_RtlNtStatusToDosError);
+  rt.register_api("ntdll.dll", "RtlInitUnicodeString",       &ntdll_RtlInitUnicodeString);
+  rt.register_api("ntdll.dll", "RtlFreeUnicodeString",       &ntdll_RtlFreeUnicodeString);
+  rt.register_api("ntdll.dll", "RtlDosPathNameToNtPathName_U",&ntdll_RtlDosPathNameToNtPathName_U);
 }
 
 } // namespace urn::win32

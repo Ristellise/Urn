@@ -167,9 +167,11 @@ URN_MS_ABI BOOL u32_GetUserObjectInformationA(HANDLE, int32_t idx, void* info, D
 }
 
 URN_MS_ABI int32_t u32_MessageBoxA(HWND, LPCSTR text, LPCSTR caption, uint32_t type) {
-  URN_INFO("user32", "MessageBoxA('%s': '%s')", caption ? caption : "", text ? text : "");
+  std::string cap = caption ? utf::ansi_to_utf8(caption) : "Urn";
+  std::string txt = text ? utf::ansi_to_utf8(text) : "";
+  URN_INFO("user32", "MessageBoxA('%s': '%s')", cap.c_str(), txt.c_str());
   SDL_ShowSimpleMessageBox((type & 0x10u) ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
-                            caption ? caption : "Urn", text ? text : "", nullptr);
+                           cap.c_str(), txt.c_str(), nullptr);
   return 1; // IDOK
 }
 

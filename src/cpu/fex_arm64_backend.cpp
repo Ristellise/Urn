@@ -60,7 +60,7 @@ constexpr uint32_t kFexReturnSentinel = 0xFFFFFFFFu;
 constexpr uint32_t kFexThunk64Base    = 0x00010000u;
 constexpr uint32_t kFexThunk32Base    = 0x00020000u;
 constexpr size_t   kFexStubArenaSize  = 2 * 1024 * 1024;
-constexpr size_t   kFexStubStride     = 16;
+constexpr size_t   kFexStubStride     = 32;
 
 struct Host64ThunkEntry {
   void* host_fn = nullptr;
@@ -252,6 +252,10 @@ public:
     if (p[0] == 0xB8) {
       uint32_t id = 0;
       std::memcpy(&id, p + 1, 4);
+      raise32_fex_id_ = id;
+    } else if (p[0] == 0x8B && p[1] == 0xFF && p[6] == 0xB8) {
+      uint32_t id = 0;
+      std::memcpy(&id, p + 7, 4);
       raise32_fex_id_ = id;
     }
   }
@@ -451,12 +455,16 @@ public:
     uint8_t* p = stub_arena_ + stub_used_;
     stub_used_ += kFexStubStride;
 
-    // 11-byte x86_64 guest->host thunk: `mov r10, rcx; mov eax, id; syscall; ret`
-    p[0] = 0x49; p[1] = 0x89; p[2] = 0xCA;
-    p[3] = 0xB8;
-    std::memcpy(p + 4, &id, 4);
-    p[8] = 0x0F; p[9] = 0x05;
-    p[10] = 0xC3;
+    // Hot-patchable 25-byte x86_64 guest->host thunk (clean 5B and 14B detour boundaries):
+    //   48 8D 64 24 00; 48 8D 64 24 00; 0F 1F 40 00; mov r10, rcx; mov eax, id; syscall; ret
+    p[0]  = 0x48; p[1]  = 0x8D; p[2]  = 0x64; p[3]  = 0x24; p[4]  = 0x00;
+    p[5]  = 0x48; p[6]  = 0x8D; p[7]  = 0x64; p[8]  = 0x24; p[9]  = 0x00;
+    p[10] = 0x0F; p[11] = 0x1F; p[12] = 0x40; p[13] = 0x00;
+    p[14] = 0x49; p[15] = 0x89; p[16] = 0xCA;
+    p[17] = 0xB8;
+    std::memcpy(p + 18, &id, 4);
+    p[22] = 0x0F; p[23] = 0x05;
+    p[24] = 0xC3;
 
     thunks64_.push_back(Host64ThunkEntry{host_fn, marshaler, p});
     return p;
@@ -467,14 +475,20 @@ public:
     ensure_stub_arena();
     if (!stub_arena_ || stub_used_ + kFexStubStride > kFexStubArenaSize - 0x40000) return 0;
     uint32_t id = kFexThunk32Base + thunk_id;
-    uint8_t* p = stub_arena_ + stub_used_;
+    uint8_t* slot = stub_arena_ + stub_used_;
     stub_used_ += kFexStubStride;
 
-    // 8-byte x86_32 guest->host thunk: `mov eax, id; int 0x80; ret`
-    p[0] = 0xB8;
-    std::memcpy(p + 1, &id, 4);
-    p[5] = 0xCD; p[6] = 0x80;
-    p[7] = 0xC3;
+    // Standard hot-patchable 32-bit Win32 prologue + 8-byte FEX syscall thunk:
+    std::memset(slot, 0x90, 8);
+    uint8_t* p = slot + 8;
+    p[0]  = 0x8B; p[1]  = 0xFF; // mov edi, edi
+    p[2]  = 0x55;               // push ebp
+    p[3]  = 0x8B; p[4]  = 0xEC; // mov ebp, esp
+    p[5]  = 0x5D;               // pop ebp
+    p[6]  = 0xB8;
+    std::memcpy(p + 7, &id, 4);
+    p[11] = 0xCD; p[12] = 0x80;
+    p[13] = 0xC3;
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p));
   }
 

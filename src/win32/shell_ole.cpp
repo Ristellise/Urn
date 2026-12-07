@@ -6,10 +6,14 @@
 #include <SDL3/SDL.h>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <sys/random.h>
 #include <vector>
 
 namespace urn::win32 {
+
+bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes);
 
 namespace {
 
@@ -246,6 +250,35 @@ bool open_shell_target(const std::string& target, const std::string& params) {
   }
   if (raw.empty()) return false;
 
+  if (low.ends_with(".exe")) {
+    namespace fs = std::filesystem;
+    auto& rt = Runtime::instance();
+    std::string full_win = (raw.find(':') != std::string::npos || raw.starts_with("\\"))
+        ? raw : (rt.vfs.current_win_dir() + "\\" + raw);
+    std::string base_name = fs::path(raw).filename().string();
+    std::vector<uint8_t> vbytes;
+    if (try_read_guest_hooked_nt_file(full_win, &vbytes) && vbytes.size() > 64) {
+      std::error_code ec;
+      fs::path vdir = rt.vfs.save_root / "_chain";
+      fs::create_directories(vdir, ec);
+      fs::path vtmp = vdir / base_name;
+      if (std::ofstream ofs(vtmp, std::ios::binary | std::ios::trunc); ofs.is_open()) {
+        ofs.write(reinterpret_cast<const char*>(vbytes.data()), static_cast<std::streamsize>(vbytes.size()));
+        ofs.close();
+        rt.queue_chain_launch(vtmp, base_name);
+        return true;
+      }
+    }
+    std::error_code ec;
+    fs::path host_exe = rt.vfs.to_host_path(full_win, false);
+    if (fs::is_regular_file(host_exe, ec) &&
+        (!rt.main_module() || host_exe != rt.main_module()->host_path)) {
+      rt.queue_chain_launch(host_exe, base_name);
+      return true;
+    }
+    return true;
+  }
+
   std::string url = raw;
   if (!low.starts_with("http://") && !low.starts_with("https://") &&
       !low.starts_with("mailto:") && !low.starts_with("file://")) {
@@ -280,10 +313,10 @@ URN_MS_ABI HANDLE shell_ShellExecuteW(HANDLE /*hwnd*/, LPCWSTR lpOperation, LPCW
 
 URN_MS_ABI HANDLE shell_ShellExecuteA(HANDLE hwnd, LPCSTR lpOperation, LPCSTR lpFile,
                                       LPCSTR lpParameters, LPCSTR lpDirectory, int32_t nShowCmd) {
-  std::u16string wop = lpOperation ? utf::utf8_to_utf16(lpOperation) : u"";
-  std::u16string wf  = lpFile ? utf::utf8_to_utf16(lpFile) : u"";
-  std::u16string wp  = lpParameters ? utf::utf8_to_utf16(lpParameters) : u"";
-  std::u16string wd  = lpDirectory ? utf::utf8_to_utf16(lpDirectory) : u"";
+  std::u16string wop = lpOperation ? utf::ansi_to_utf16(lpOperation) : u"";
+  std::u16string wf  = lpFile ? utf::ansi_to_utf16(lpFile) : u"";
+  std::u16string wp  = lpParameters ? utf::ansi_to_utf16(lpParameters) : u"";
+  std::u16string wd  = lpDirectory ? utf::ansi_to_utf16(lpDirectory) : u"";
   return shell_ShellExecuteW(hwnd, lpOperation ? wop.c_str() : nullptr,
                              lpFile ? wf.c_str() : nullptr,
                              lpParameters ? wp.c_str() : nullptr,

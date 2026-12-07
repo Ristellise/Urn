@@ -15,15 +15,12 @@
 #include <fstream>
 #include <mutex>
 #include <sys/mman.h>
-#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
 namespace urn::win32 {
-
-HANDLE register_host_fd_handle(int fd, std::string_view tag);
 
 namespace {
 
@@ -490,51 +487,16 @@ void* k32_host64(const char* name) {
   return dll_host64("kernel32.dll", name);
 }
 
-HANDLE try_open_guest_vfile_handle32(std::string_view raw_path, DWORD disp) {
-  if (disp != 3 /*OPEN_EXISTING*/ && disp != 4 /*OPEN_ALWAYS*/) return kInvalidHandle;
-  if (raw_path.empty()) return kInvalidHandle;
-  std::string full(raw_path);
-  if (full.find(':') == std::string::npos && !full.starts_with("\\\\")) {
-    std::string cwd = Runtime::instance().vfs.current_win_dir();
-    if (!cwd.empty() && cwd.back() != '\\') cwd.push_back('\\');
-    full = cwd + full;
-  }
-  std::vector<uint8_t> vbytes;
-  if (!try_read_guest_hooked_nt_file32(full, &vbytes)) return kInvalidHandle;
-  int fd = static_cast<int>(syscall(SYS_memfd_create, "urn_vfile", 1u /*MFD_CLOEXEC*/));
-  if (fd < 0) return kInvalidHandle;
-  if (!vbytes.empty()) {
-    size_t off = 0;
-    while (off < vbytes.size()) {
-      ssize_t w = ::write(fd, vbytes.data() + off, vbytes.size() - off);
-      if (w <= 0) break;
-      off += static_cast<size_t>(w);
-    }
-    ::lseek(fd, 0, SEEK_SET);
-  }
-  cpu::set_last_error(0);
-  return register_host_fd_handle(fd, full);
-}
-
 uint32_t w32_CreateFileW(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = HANDLE (URN_MS_ABI *)(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
   auto fn = reinterpret_cast<Fn>(k32_host64("CreateFileW"));
-  auto* wpath = static_cast<LPCWSTR>(p32(a[0]));
-  HANDLE h = fn ? fn(wpath, a[1], a[2], p32(a[3]), a[4], a[5], unwrap_h32(a[6])) : kInvalidHandle;
-  if (h == kInvalidHandle && wpath) {
-    std::string u8 = utf::utf16_to_utf8(std::u16string_view(wpath, w16len(wpath)));
-    h = try_open_guest_vfile_handle32(u8, a[4]);
-  }
+  HANDLE h = fn ? fn(static_cast<LPCWSTR>(p32(a[0])), a[1], a[2], p32(a[3]), a[4], a[5], unwrap_h32(a[6])) : kInvalidHandle;
   return wrap_h32(h);
 }
 uint32_t w32_CreateFileA(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = HANDLE (URN_MS_ABI *)(LPCSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
   auto fn = reinterpret_cast<Fn>(k32_host64("CreateFileA"));
-  auto* apath = static_cast<LPCSTR>(p32(a[0]));
-  HANDLE h = fn ? fn(apath, a[1], a[2], p32(a[3]), a[4], a[5], unwrap_h32(a[6])) : kInvalidHandle;
-  if (h == kInvalidHandle && apath) {
-    h = try_open_guest_vfile_handle32(apath, a[4]);
-  }
+  HANDLE h = fn ? fn(static_cast<LPCSTR>(p32(a[0])), a[1], a[2], p32(a[3]), a[4], a[5], unwrap_h32(a[6])) : kInvalidHandle;
   return wrap_h32(h);
 }
 uint32_t w32_ReadFile(const uint32_t* a, cpu::Guest32Regs*) {

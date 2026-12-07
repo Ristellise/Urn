@@ -623,6 +623,7 @@ uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t c
 uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
   uint32_t ch = a[1];
   uint32_t u16 = ch;
+#ifndef __ANDROID__
   if (ch >= 0x80u) {
     char inbuf[3]{};
     size_t inlen = 0;
@@ -634,7 +635,6 @@ uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
       inbuf[0] = static_cast<char>(ch & 0xFFu);
       inlen = 1;
     }
-#ifndef __ANDROID__
     static iconv_t s_cd = iconv_open("UTF-16LE", "CP932");
     if (s_cd != reinterpret_cast<iconv_t>(-1)) {
       char outbuf[8]{};
@@ -648,8 +648,8 @@ uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
         u16 = w;
       }
     }
-#endif
   }
+#endif
   uint32_t wa[7] = {a[0], u16, a[2], a[3], a[4], a[5], a[6]};
   return gdi32_GetGlyphOutlineW(wa, r);
 }

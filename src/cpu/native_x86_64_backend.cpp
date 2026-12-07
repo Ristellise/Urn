@@ -2,6 +2,10 @@
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 
+#include <cstring>
+#include <mutex>
+#include <sys/mman.h>
+
 #if defined(URN_HOST_X86_64) && !defined(URN_FORCE_FEX_BACKEND)
 
 namespace urn::cpu {
@@ -9,6 +13,9 @@ namespace urn::cpu {
 namespace {
 
 using Guest64Fn6 = uint64_t (__attribute__((ms_abi)) *)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+constexpr size_t kHost64StubArenaSize = 2 * 1024 * 1024; // 2 MB -> ~43,000 hot-patchable Win64 stubs
+constexpr size_t kHost64StubStride    = 48;
 
 class NativeX86_64Backend final : public ExecutionBackend {
 public:
@@ -54,8 +61,37 @@ public:
   }
 
   void* alloc_host64_thunk(void* host_fn, Win64MarshalFn /*marshaler*/) override {
-    // On native x86_64, every host Win32/COM function is already compiled with URN_MS_ABI!
-    return host_fn;
+    if (!host_fn) return nullptr;
+    std::lock_guard<std::mutex> lock(stub_mtx_);
+    if (!stub_arena_) {
+      void* p = mmap(nullptr, kHost64StubArenaSize,
+                     PROT_READ | PROT_WRITE | PROT_EXEC,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (p == MAP_FAILED) return host_fn;
+      stub_arena_ = static_cast<uint8_t*>(p);
+    }
+    if (stub_used_ + kHost64StubStride > kHost64StubArenaSize) return host_fn;
+    uint8_t* slot = stub_arena_ + stub_used_;
+    stub_used_ += kHost64StubStride;
+
+    // Hot-patchable Win64 API trampoline (8-byte NOP pad before entry + clean 5-byte and
+    // 14-byte instruction boundaries so MinHook / Detours x64 / VFS hookers can safely detour):
+    //   [entry+0..4]   48 8D 64 24 00        lea rsp, [rsp+0]   (5B — exact E9 rel32 boundary)
+    //   [entry+5..9]   48 8D 64 24 00        lea rsp, [rsp+0]   (5B)
+    //   [entry+10..13] 0F 1F 40 00           nop dword [rax+0]  (4B — exact 14B FF 25 boundary)
+    //   [entry+14..19] FF 25 02 00 00 00     jmp qword [rip+2]
+    //   [entry+20..21] 90 90
+    //   [entry+22..29] <host_fn:64>
+    std::memset(slot, 0x90, 8);
+    uint8_t* e = slot + 8;
+    e[0]  = 0x48; e[1]  = 0x8D; e[2]  = 0x64; e[3]  = 0x24; e[4]  = 0x00;
+    e[5]  = 0x48; e[6]  = 0x8D; e[7]  = 0x64; e[8]  = 0x24; e[9]  = 0x00;
+    e[10] = 0x0F; e[11] = 0x1F; e[12] = 0x40; e[13] = 0x00;
+    e[14] = 0xFF; e[15] = 0x25; e[16] = 0x02; e[17] = 0x00; e[18] = 0x00; e[19] = 0x00;
+    e[20] = 0x90; e[21] = 0x90;
+    uint64_t target = reinterpret_cast<uint64_t>(host_fn);
+    std::memcpy(e + 22, &target, 8);
+    return e;
   }
 
   uint32_t alloc_host32_thunk(uint32_t thunk_id) override {
@@ -67,6 +103,11 @@ public:
   void flush_code_range(uintptr_t /*addr*/, size_t /*len*/) override {
     // Native x86_64 has coherent I-cache / D-cache.
   }
+
+private:
+  std::mutex stub_mtx_;
+  uint8_t*   stub_arena_ = nullptr;
+  size_t     stub_used_ = 0;
 };
 
 } // namespace
