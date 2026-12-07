@@ -131,6 +131,7 @@ urn_core_sources = files(
   'src/kernel/timer_toolhelp.cpp',
   'src/kernel/atom_ini_io.cpp',
   'src/wm/window_mgr.cpp',
+  'src/wm/window_geom.cpp',
   'src/wm/msg_queue.cpp',
   'src/wm/sdl_pump.cpp',
   'src/wm/display_clip_dlg.cpp',
