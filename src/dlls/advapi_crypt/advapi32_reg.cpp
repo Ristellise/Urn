@@ -156,16 +156,6 @@ void init_default_registry_keys() {
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
 
-  // Default RPG Maker XP / VX / VX Ace RTP keys pointing to the game directory (`C:\Game\`)
-  // so standalone RGSS1/2/3 games that left `RTP=...` in `Game.ini` run out of the box!
-  for (const char* pfx : {"HKLM\\SOFTWARE\\Enterbrain\\",
-                          "HKLM\\SOFTWARE\\Wow6432Node\\Enterbrain\\",
-                          "HKCU\\SOFTWARE\\Enterbrain\\"}) {
-    set_reg_sz(get_or_create_key(std::string(pfx) + "RGSS\\RTP"),  "Standard", "C:\\Game\\");
-    set_reg_sz(get_or_create_key(std::string(pfx) + "RGSS2\\RTP"), "RPGVX",    "C:\\Game\\");
-    set_reg_sz(get_or_create_key(std::string(pfx) + "RGSS3\\RTP"), "RPGVXAce", "C:\\Game\\");
-  }
-
   load_hkcu_registry();
 }
 

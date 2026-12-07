@@ -22,7 +22,7 @@ Give it an unmodified Windows game folder and play—similar to JoiPlay, focused
 | **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — DirectX 11 graphics, audio, video playback, controllers, keyboard/mouse, saves, and common native plugins (Live2D, BepInEx, etc.). |
 | **Visual Novels (32-bit KirikiriZ / EAGLS / etc.)** | **△** | Partial — many titles boot and play with audio, Japanese text, and saves, though plugin-heavy games or custom native UI dialogs may hit rough edges. |
 | **Other 32-bit Windows Games** | **△** | Experimental — DirectX 9, DirectDraw, GDI/GDI+, OpenGL, and bundled single-file executables work in several engines, but mileage varies. |
-| **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Out of scope — Urn detects them, but stock `RGSS` games are better served by dedicated native RPG Maker runners. |
+| **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Out of scope — stock `RGSS` games are better served by dedicated native RPG Maker runners. |
 | **Android (`arm64-v8a`)** | **△** | Experimental — includes a JoiPlay-style folder launcher, touch overlay, and ARM64 CPU translation; compatibility depends heavily on the game and mobile GPU driver. |
 
 *Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not supported*

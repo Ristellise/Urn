@@ -18,7 +18,6 @@ enum class EngineKind {
   Kirikiri,     // XP3 archive / TVP
   Artemis,      // .pfs archive
   CatSystem2,   // .int archive
-  RpgMaker,     // RPG Maker XP / VX / VX Ace (RGSS + Game.ini)
   GenericWinPE, // Other Windows VN / indie exe
 };
 
