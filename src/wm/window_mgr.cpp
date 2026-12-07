@@ -107,7 +107,9 @@ void apply_window_geometry_locked(WindowObj* obj, int32_t cx, int32_t cy, bool h
   return;
 #else
   auto dm = query_display_metrics(obj->sdl_win);
-  bool has_caption = (obj->style & 0x00C00000u) != 0;
+  // In Win32, WS_OVERLAPPED (non-WS_POPUP top-level) always has a titlebar/border;
+  // only WS_POPUP (0x80000000) without WS_CAPTION (0x00C00000) is borderless!
+  bool has_caption = ((obj->style & 0x80000000u) == 0) || ((obj->style & 0x00C00000u) != 0);
   bool has_thick   = (obj->style & 0x00040000u) != 0;
   int32_t w = has_size ? cx : obj->width;
   int32_t h = has_size ? cy : obj->height;
@@ -277,9 +279,9 @@ uint32_t create_window(const WindowCreateSpec& spec) {
         }
       }
       g_primary_win = obj;
-      URN_INFO("user32", "CreateWindowEx class='%s' title='%s' %dx%d hwnd=0x%x (primary SDL=%p)",
+      URN_INFO("user32", "CreateWindowEx class='%s' title='%s' %dx%d style=0x%08x hwnd=0x%x (primary SDL=%p)",
                obj->class_lower.c_str(), obj->title.c_str(), obj->width, obj->height,
-               obj->hwnd, static_cast<void*>(obj->sdl_win));
+               obj->style, obj->hwnd, static_cast<void*>(obj->sdl_win));
     } else {
       URN_INFO("user32", "CreateWindowEx class='%s' title='%s' %dx%d hwnd=0x%x (tid=%u)",
                obj->class_lower.c_str(), obj->title.c_str(), w, h, obj->hwnd, obj->owner_tid);
@@ -360,7 +362,7 @@ bool show_window(uint32_t hwnd, int32_t cmd) {
       obj->zoomed = true;
       obj->iconic = false;
 #ifndef __ANDROID__
-      bool has_caption = (obj->style & 0x00C00000u) != 0;
+      bool has_caption = ((obj->style & 0x80000000u) == 0) || ((obj->style & 0x00C00000u) != 0);
       if (obj->sdl_win) {
         auto dm = query_display_metrics(obj->sdl_win);
         SDL_ShowWindow(obj->sdl_win);
