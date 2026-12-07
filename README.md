@@ -62,6 +62,9 @@ By default, saves, configs, and logs are kept under `/tmp/urn_saves/<GameName>/`
 # Cap frame rate (default is 60; use 0 for uncapped)
 URN_FPS=120 ./build/urn-run /path/to/game
 
+# Skip the automatic pre-launch urn-inspect summary in urn_latest.log
+./build/urn-run /path/to/game --skip-inspect
+
 # Record gameplay video to MP4
 ./build/urn-run /path/to/game --record gameplay.mp4
 

@@ -13,19 +13,88 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
+#include <spawn.h>
+#include <string>
 #include <string_view>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
 
 namespace fs = std::filesystem;
 
+namespace {
+
+void run_prelaunch_inspect(const char* argv0, const fs::path& root_dir) {
+  std::error_code ec;
+  fs::path self_exe = fs::read_symlink("/proc/self/exe", ec);
+  if (ec || self_exe.empty()) self_exe = fs::path(argv0 ? argv0 : "");
+  fs::path inspect_bin = self_exe.parent_path() / "urn-inspect";
+  if (::access(inspect_bin.c_str(), X_OK) != 0) return;
+
+  int pipefd[2] = {-1, -1};
+  if (::pipe2(pipefd, O_CLOEXEC) != 0) return;
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+  std::string bin_s  = inspect_bin.string();
+  std::string root_s = root_dir.string();
+  char arg_chk[]     = "--check-missing";
+  char* child_argv[] = {bin_s.data(), root_s.data(), arg_chk, nullptr};
+
+  pid_t pid = 0;
+  int rc = ::posix_spawn(&pid, bin_s.c_str(), &actions, nullptr, child_argv, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  ::close(pipefd[1]);
+  if (rc != 0) {
+    ::close(pipefd[0]);
+    return;
+  }
+
+  std::string captured;
+  char buf[4096];
+  for (;;) {
+    ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+    if (n <= 0) break;
+    captured.append(buf, static_cast<size_t>(n));
+  }
+  ::close(pipefd[0]);
+  int status = 0;
+  ::waitpid(pid, &status, 0);
+
+  size_t pos = 0;
+  while (pos < captured.size()) {
+    size_t nl = captured.find('\n', pos);
+    std::string_view line = (nl == std::string::npos)
+        ? std::string_view(captured).substr(pos)
+        : std::string_view(captured).substr(pos, nl - pos);
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (!line.empty()) {
+      URN_INFO("inspect", "%.*s", static_cast<int>(line.size()), line.data());
+    }
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
+    std::fprintf(stderr,
+        "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--skip-inspect] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n",
+        argv[0]);
     return 1;
   }
 
   fs::path target_path;
   fs::path cli_save_root;
+  bool skip_inspect = false;
   bool force_bootstrap = false;
   bool no_bootstrap = false;
   bool run_self_test = false;
@@ -33,6 +102,8 @@ int main(int argc, char** argv) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
       urn::log::set_level(urn::log::Level::Trace);
+    } else if (arg == "--skip-inspect") {
+      skip_inspect = true;
     } else if (arg == "--self-test") {
       run_self_test = true;
     } else if (arg == "--save-dir" && i + 1 < argc) {
@@ -76,7 +147,9 @@ int main(int argc, char** argv) {
   }
 
   if (target_path.empty()) {
-    std::fprintf(stderr, "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
+    std::fprintf(stderr,
+        "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--skip-inspect] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n",
+        argv[0]);
     return 1;
   }
 
@@ -102,11 +175,6 @@ int main(int argc, char** argv) {
     }
   }
 
-  URN_INFO("run", "Launching %s [%s] (%s)",
-           t.product_name.c_str(),
-           arch_tag,
-           t.main_exe.filename().string().c_str());
-
   const char* env_save = std::getenv("URN_SAVE_DIR");
   fs::path save_dir = !cli_save_root.empty()
       ? (cli_save_root / t.product_name)
@@ -116,6 +184,15 @@ int main(int argc, char** argv) {
   urn::log::open_log_file(save_dir / "urn_latest.log");
   URN_INFO("run", "Session log: %s (backend=%s)",
            (save_dir / "urn_latest.log").string().c_str(), urn::cpu::backend().name());
+
+  if (!skip_inspect) {
+    run_prelaunch_inspect(argv[0], t.root_dir);
+  }
+
+  URN_INFO("run", "Launching %s [%s] (%s)",
+           t.product_name.c_str(),
+           arch_tag,
+           t.main_exe.filename().string().c_str());
 
   urn::crash::configure(
       save_dir / "crashes",

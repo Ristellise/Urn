@@ -16,7 +16,7 @@
   2. **Expose thin 64-bit & 32-bit DLL adapters side-by-side (`src/dlls/<domain>/`):** Whenever adding or fixing a Win32/COM API, wire both PE64 (`URN_MS_ABI` wrapper) and PE32 (`reg32_fwd` when scalar/handle-compatible; `reg32_custom` only when pointer-sized struct fields or `< 2 GB` `lowmem32` COM vtables differ) inside the DLL's domain folder (`src/dlls/{ntdll,kernel32,advapi_crypt,user32,gdi32,gdiplus,input,shell_ole,net,sys,steam}/`) onto the **exact same** host core function—unless the DLL itself is legacy 32-bit-only (e.g. `ddraw.dll`, `msvfw32.dll`).
   3. **Convert ANSI (`*A`) at the outer boundary:** Decode guest ANSI strings once at the `*A` entry point via `utf::ansi_to_utf8` / `utf::ansi_to_utf16` (UTF-8 passthrough + CP932 Shift-JIS aware) and delegate immediately to the shared Wide/UTF-8 implementation.
 - **Small, domain-grouped files:** Organize files by OS subsystem or Windows DLL domain (~200–500 lines per hand-written `.cpp` file), placing new APIs in their true `src/dlls/<domain>/` module rather than catch-all files, and keeping generated code inside `src/generated/`.
-- **Evidence-driven iteration:** Before starting a game during triage, run `./build/urn-inspect <game_dir>` (and `python3 tools/pe_probe.py`) to gather engine/import/binary details (`urn-run` itself stays strictly engine-agnostic). Then run `./build/urn-run <game_dir_or_exe>`, read `<save_root>/urn_latest.log` and `<save_root>/crashes/crash_*.txt`, implement the true Win32 behavior, rebuild, run `--self-test`, and verify live output visually via `--tas` backbuffer PNG captures (`read` the PNG).
+- **Evidence-driven iteration:** `urn-run` stays engine-agnostic and spawns sibling `urn-inspect --check-missing` into `<save_root>/urn_latest.log` before entering the guest (pass `--skip-inspect` to bypass). Triage unknown binaries with `python3 tools/pe_probe.py`, run `./build/urn-run <game_dir_or_exe>`, read `<save_root>/urn_latest.log` and `<save_root>/crashes/crash_*.txt`, implement the true Win32 behavior, rebuild, run `--self-test`, and verify live output visually via `--tas` backbuffer PNG captures (`read` the PNG).
 - **Clean Guest ABI, Hot-Patchable Stubs & Memory Boundaries:**
   - Mark every 64-bit guest-callable function `URN_MS_ABI` (`__attribute__((ms_abi))` on `x86_64`, empty on `arm64` where FEX compile-time C++20 marshalers bridge Win64 registers).
   - Emit hot-patchable RWX guest-visible API trampolines on both Win64 and Win32 so guest inline API hookers (MinHook, Detours, VFS bundlers) detour OS exports cleanly without patching host `.text`.
@@ -61,6 +61,6 @@ python3 tools/pe_probe.py -s -r <game_dir_or_exe>
 # Inspect static, delay-load, and dynamic imports (+ extract icon)
 ./build/urn-inspect <game_dir> [--check-missing] [--scan-dynamic] [--extract-icon out.ico]
 
-# Run a game (with optional trace, MP4 capture, or TAS script)
-SDL_AUDIODRIVER=dummy ./build/urn-run <game_dir> [--trace] [--record /tmp/out.mp4] [--tas "wait 120; shot /tmp/out.png; quit"]
+# Run a game (logs urn-inspect summary to urn_latest.log unless --skip-inspect is passed)
+SDL_AUDIODRIVER=dummy ./build/urn-run <game_dir_or_exe> [--skip-inspect] [--trace] [--record /tmp/out.mp4] [--tas "wait 120; shot /tmp/out.png; quit"]
 ```
