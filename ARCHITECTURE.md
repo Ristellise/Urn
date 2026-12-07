@@ -42,12 +42,13 @@ Urn enforces a strict top-down dependency flow (**Frontends $\rightarrow$ Thin 6
 │  • Guest-hooked `ntdll!ZwOpenFile` VFS bridge & `ShellExecute` chaining   │
 ├─────────────────────────────────────┬─────────────────────────────────────┤
 │  LAYER 1 — ABI-Neutral Host OS & Media Core (Portable C++20)              │
-│  • kernel/: 32-bit-safe ObjectTable, ref-counted handles, zero-poll waits │
-│  • wm/:     WindowMgr, per-thread MsgQueue, SendMessage, SDL3 event pump  │
-│  • vfs/:    Case-insensitive VFS, _game_overlay COW, reg.bin, SFNT fonts  │
-│  • gpu/:    DXVK-Native D3D11/DXGI (89 COM ifaces) & D3D9, D2D1, DDraw7   │
+│  • kernel/: ObjectTable, ThreadMgr, VM/heap, TLS/FLS, CS/SRW, NLS, timers │
+│  • vfs/:    Case-insensitive VFS, file/NT handles, _game_overlay, registry│
+│  • wm/:     WindowMgr, geometry/overlays, per-thread MsgQueue, SDL3 pump  │
+│  • gpu/:    DXVK D3D11/DXGI & D3D9, D2D1, DDraw7, GDI32 (FT2), GDI+(Cairo)│
 │  • audio/:  Pooled SDL3 AudioStream mixer (WASAPI, DSound, XAudio2, WinMM)│
 │  • video/:  FFmpeg demux/decode/convert (Media Foundation, DShow, ACM)    │
+│  • crypto/, net/, shell/: OpenSSL, POSIX Winsock/WinHTTP, Shell/OLE core  │
 └──────────────┬──────────────────────┬───────────────────────┬─────────────┘
                │                      │                       │
       ┌────────▼────────┐    ┌────────▼────────┐     ┌────────▼────────┐
