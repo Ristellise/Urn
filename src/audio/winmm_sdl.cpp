@@ -494,6 +494,16 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api("winmm.dll", "waveInReset",             &mm_waveInReset);
 }
 
+uint32_t w32_joyGetPos(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 165u;
+  SDL_Gamepad* gp = open_joy_gamepad(a[0]);
+  if (!gp) return 167u; // JOYERR_UNPLUGGED
+  auto* j = static_cast<uint32_t*>(p32(a[1]));
+  j[0] = 32768u; j[1] = 32768u; j[2] = 32768u; j[3] = 0u;
+  SDL_CloseGamepad(gp);
+  return 0;
+}
+
 void register_wow32_winmm_extra() {
   reg32_custom("winmm.dll", "timeSetEvent",   5, w32_timeSetEvent);
   reg32_custom("winmm.dll", "timeKillEvent",  1, w32_timeKillEvent);
@@ -503,6 +513,8 @@ void register_wow32_winmm_extra() {
   reg32_custom("winmm.dll", "mmioSeek",       3, w32_mmioSeek);
   reg32_custom("winmm.dll", "joyGetNumDevs",  0, w32_joyGetNumDevs);
   reg32_custom("winmm.dll", "joyGetDevCapsW", 3, w32_joyGetDevCapsW);
+  reg32_custom("winmm.dll", "joyGetDevCapsA", 3, w32_joyGetDevCapsW);
+  reg32_custom("winmm.dll", "joyGetPos",      2, w32_joyGetPos);
   reg32_custom("winmm.dll", "joyGetPosEx",    2, w32_joyGetPosEx);
 }
 

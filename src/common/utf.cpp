@@ -1,6 +1,10 @@
 #include "common/utf.hpp"
 
 #include <cstdint>
+#include <mutex>
+#ifndef __ANDROID__
+#include <iconv.h>
+#endif
 
 namespace urn::utf {
 
@@ -72,6 +76,55 @@ std::u16string utf8_to_utf16(std::string_view s) {
     }
   }
   return out;
+}
+
+std::string ansi_to_utf8(std::string_view s) {
+  if (s.empty()) return {};
+  // Fast path: check if purely ASCII or already valid UTF-8
+  bool has_high = false, valid_utf8 = true;
+  for (size_t i = 0; i < s.size();) {
+    uint8_t b = static_cast<uint8_t>(s[i]);
+    if (b < 0x80) { ++i; continue; }
+    has_high = true;
+    if ((b & 0xE0) == 0xC0 && i + 1 < s.size() && (static_cast<uint8_t>(s[i + 1]) & 0xC0) == 0x80) {
+      i += 2;
+    } else if ((b & 0xF0) == 0xE0 && i + 2 < s.size() &&
+               (static_cast<uint8_t>(s[i + 1]) & 0xC0) == 0x80 &&
+               (static_cast<uint8_t>(s[i + 2]) & 0xC0) == 0x80) {
+      i += 3;
+    } else if ((b & 0xF8) == 0xF0 && i + 3 < s.size() &&
+               (static_cast<uint8_t>(s[i + 1]) & 0xC0) == 0x80 &&
+               (static_cast<uint8_t>(s[i + 2]) & 0xC0) == 0x80 &&
+               (static_cast<uint8_t>(s[i + 3]) & 0xC0) == 0x80) {
+      i += 4;
+    } else {
+      valid_utf8 = false;
+      break;
+    }
+  }
+  if (!has_high || valid_utf8) return std::string(s);
+
+#ifndef __ANDROID__
+  static std::mutex s_ic_mtx;
+  static iconv_t s_cd = iconv_open("UTF-8//IGNORE", "CP932");
+  if (s_cd != reinterpret_cast<iconv_t>(-1)) {
+    std::lock_guard<std::mutex> lock(s_ic_mtx);
+    iconv(s_cd, nullptr, nullptr, nullptr, nullptr);
+    std::string out(s.size() * 4 + 8, '\0');
+    char* ip = const_cast<char*>(s.data());
+    char* op = out.data();
+    size_t il = s.size(), ol = out.size();
+    if (iconv(s_cd, &ip, &il, &op, &ol) != static_cast<size_t>(-1)) {
+      out.resize(static_cast<size_t>(op - out.data()));
+      return out;
+    }
+  }
+#endif
+  return std::string(s);
+}
+
+std::u16string ansi_to_utf16(std::string_view s) {
+  return utf8_to_utf16(ansi_to_utf8(s));
 }
 
 std::string ascii_lower(std::string_view s) {

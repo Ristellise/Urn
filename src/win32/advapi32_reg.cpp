@@ -90,7 +90,10 @@ void save_hkcu_registry() {
   const uint32_t magic = 0x55524E52u; // 'URNR'
   out.write(reinterpret_cast<const char*>(&magic), 4);
   for (const auto& [klow, kobj] : g_reg_keys) {
-    if (!klow.starts_with("hkcu\\")) continue;
+    if (!klow.starts_with("hkcu\\") &&
+        !(klow.starts_with("hklm\\software\\") && !klow.starts_with("hklm\\software\\microsoft\\"))) {
+      continue;
+    }
     for (const auto& [vlow, rv] : kobj->values) {
       uint32_t klen = static_cast<uint32_t>(kobj->path.size());
       const std::string& vn = rv.orig_name.empty() ? vlow : rv.orig_name;

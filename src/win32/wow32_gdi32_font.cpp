@@ -13,6 +13,9 @@
 #include <cstring>
 #include <filesystem>
 #include <utility>
+#ifndef __ANDROID__
+#include <iconv.h>
+#endif
 
 namespace urn::win32::gdi32_impl {
 
@@ -617,11 +620,46 @@ uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t c
   return r;
 }
 
+uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ch = a[1];
+  uint32_t u16 = ch;
+  if (ch >= 0x80u) {
+    char inbuf[3]{};
+    size_t inlen = 0;
+    if (ch > 0xFFu) {
+      inbuf[0] = static_cast<char>((ch >> 8) & 0xFFu);
+      inbuf[1] = static_cast<char>(ch & 0xFFu);
+      inlen = 2;
+    } else {
+      inbuf[0] = static_cast<char>(ch & 0xFFu);
+      inlen = 1;
+    }
+#ifndef __ANDROID__
+    static iconv_t s_cd = iconv_open("UTF-16LE", "CP932");
+    if (s_cd != reinterpret_cast<iconv_t>(-1)) {
+      char outbuf[8]{};
+      char* ip = inbuf;
+      char* op = outbuf;
+      size_t il = inlen, ol = sizeof(outbuf);
+      iconv(s_cd, nullptr, nullptr, nullptr, nullptr);
+      if (iconv(s_cd, &ip, &il, &op, &ol) != static_cast<size_t>(-1) && op >= outbuf + 2) {
+        uint16_t w = 0;
+        std::memcpy(&w, outbuf, 2);
+        u16 = w;
+      }
+    }
+#endif
+  }
+  uint32_t wa[7] = {a[0], u16, a[2], a[3], a[4], a[5], a[6]};
+  return gdi32_GetGlyphOutlineW(wa, r);
+}
+
 void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "CreateFontIndirectW",     1, gdi32_CreateFontIndirectW);
   reg32_custom("gdi32.dll", "GetTextMetricsW",         2, gdi32_GetTextMetricsW);
   reg32_custom("gdi32.dll", "GetTextExtentPoint32W",   4, gdi32_GetTextExtentPoint32W);
   reg32_custom("gdi32.dll", "GetGlyphOutlineW",        7, gdi32_GetGlyphOutlineW);
+  reg32_custom("gdi32.dll", "GetGlyphOutlineA",        7, gdi32_GetGlyphOutlineA);
   reg32_custom("gdi32.dll", "AddFontMemResourceEx",    4, gdi32_AddFontMemResourceEx);
   reg32_custom("gdi32.dll", "AddFontResourceExW",      3, gdi32_AddFontResourceExW);
   reg32_custom("gdi32.dll", "RemoveFontResourceExW",   3, gdi32_RemoveFontResourceExW);

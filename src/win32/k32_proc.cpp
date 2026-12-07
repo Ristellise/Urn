@@ -506,7 +506,7 @@ URN_MS_ABI LONG  k32_UnhandledExceptionFilter(void* /*info*/) {
 
 URN_MS_ABI void k32_ExitProcess(DWORD code) {
   URN_INFO("proc", "ExitProcess(%u)", code);
-  std::_Exit(static_cast<int>(code));
+  Runtime::instance().exit_or_chain_launch(static_cast<int>(code));
 }
 
 URN_MS_ABI BOOL k32_GetThreadTimes(HANDLE /*hThread*/, FILETIME* creation, FILETIME* exit_t,

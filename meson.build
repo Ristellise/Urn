@@ -160,6 +160,7 @@ urn_core_sources = files(
   'src/win32/hid_wgl.cpp',
   'src/audio/winmm_sdl.cpp',
   'src/win32/wow32_k32_extra.cpp',
+  'src/win32/wow32_ntdll.cpp',
   'src/win32/wow32_user32_extra.cpp',
   'src/win32/k32_sys.cpp',
   'src/win32/shell_ole.cpp',

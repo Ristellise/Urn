@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace urn::win32 {
 
@@ -47,7 +48,9 @@ void register_wow32_user32_extra();
 void register_wow32_winmm_extra();
 void register_wow32_mf();
 void register_wow32_ws2_acm();
+void register_wow32_ntdll();
 void register_wow32_seh();
+bool try_read_guest_hooked_nt_file32(std::string_view win_path, std::vector<uint8_t>* out_bytes);
 void bind_wow32_ki_dispatcher_thunk();
 
 // Initializes WoW32 API tables without booting a guest (for urn-inspect --check-missing on PE32).

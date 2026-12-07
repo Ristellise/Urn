@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+namespace urn::win32 { void flush_pending_gdi_present(); }
+
 namespace urn::wm {
 
 namespace {
@@ -73,6 +75,7 @@ std::pair<int32_t, int32_t> map_sdl_coords(SDL_Window* win, SDL_Event& ev, float
 
 void pump_sdl_and_virtual_inputs_for_primary() {
   ensure_sdl_video();
+  win32::flush_pending_gdi_present();
   auto& inp = win32::live_input();
   SDL_Window* win = primary_sdl_window();
   uint32_t hwnd = primary_hwnd();

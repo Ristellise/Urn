@@ -129,6 +129,13 @@ int main(int argc, char** argv) {
   }
 
   auto& rt = urn::win32::Runtime::instance();
+  rt.set_host_argv(argc, argv);
+  if (const char* chain_exe = std::getenv("URN_CHAIN_EXE"); chain_exe && chain_exe[0]) {
+    const char* chain_name = std::getenv("URN_CHAIN_NAME");
+    rt.set_main_exe_override(fs::path(chain_exe), (chain_name && chain_name[0]) ? chain_name : "");
+    unsetenv("URN_CHAIN_EXE");
+    unsetenv("URN_CHAIN_NAME");
+  }
   rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
 
   std::string exe_win_path = rt.vfs.to_win_path(p.main_exe);

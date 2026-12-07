@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -676,6 +677,43 @@ bool Runtime::initialize_module_tls_and_entry(pe::LoadedModule* mod) {
   return true;
 }
 
+void Runtime::set_host_argv(int argc, char** argv) {
+  host_argv_.clear();
+  for (int i = 0; i < argc; ++i) host_argv_.emplace_back(argv[i]);
+}
+
+void Runtime::set_main_exe_override(const std::filesystem::path& host_exe, std::string_view win_name) {
+  main_exe_override_ = host_exe;
+  main_exe_override_win_name_ = std::string(win_name);
+}
+
+void Runtime::queue_chain_launch(const std::filesystem::path& host_exe, std::string_view win_name) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  pending_chain_exe_ = host_exe;
+  pending_chain_win_name_ = std::string(win_name);
+}
+
+[[noreturn]] void Runtime::exit_or_chain_launch(int code) {
+#ifndef __ANDROID__
+  const char* depth_s = std::getenv("URN_CHAIN_DEPTH");
+  int depth = depth_s ? std::atoi(depth_s) : 0;
+  if (!pending_chain_exe_.empty() && !host_argv_.empty() && depth < 4) {
+    URN_INFO("run", "Chaining to child executable '%s' (%s, depth=%d)...",
+             pending_chain_win_name_.c_str(), pending_chain_exe_.string().c_str(), depth + 1);
+    setenv("URN_CHAIN_EXE", pending_chain_exe_.c_str(), 1);
+    setenv("URN_CHAIN_NAME", pending_chain_win_name_.c_str(), 1);
+    std::string nd = std::to_string(depth + 1);
+    setenv("URN_CHAIN_DEPTH", nd.c_str(), 1);
+    std::vector<char*> argv_ptrs;
+    argv_ptrs.reserve(host_argv_.size() + 1);
+    for (auto& s : host_argv_) argv_ptrs.push_back(s.data());
+    argv_ptrs.push_back(nullptr);
+    ::execv("/proc/self/exe", argv_ptrs.data());
+  }
+#endif
+  std::_Exit(code);
+}
+
 pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_dll_main) {
   std::unique_lock<std::recursive_mutex> lock(mtx_);
 
@@ -715,12 +753,21 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
   }
 
   // Search order:
+  //   0. Chained main executable override (`URN_CHAIN_EXE`)
   //   1. Exact VFS path if path separators or drive letters were supplied
   //   2. Game root directory (<Game>/)
   //   3. Unity Plugins directory (<Game>/<Game>_Data/Plugins/x86_64/ and Plugins/)
-  if (name_or_path.find('\\') != std::string_view::npos ||
-      name_or_path.find('/') != std::string_view::npos ||
-      name_or_path.find(':') != std::string_view::npos) {
+  std::string win_path_override;
+  if (!main_module_ && !main_exe_override_.empty() && fs::is_regular_file(main_exe_override_, ec)) {
+    candidate_host = main_exe_override_;
+    win_path_override = "C:\\Game\\" + (main_exe_override_win_name_.empty()
+        ? main_exe_override_.filename().string() : main_exe_override_win_name_);
+    main_exe_override_.clear();
+  }
+  if (candidate_host.empty() &&
+      (name_or_path.find('\\') != std::string_view::npos ||
+       name_or_path.find('/') != std::string_view::npos ||
+       name_or_path.find(':') != std::string_view::npos)) {
     fs::path p = vfs.to_host_path(name_or_path);
     if (fs::is_regular_file(p, ec)) {
       candidate_host = p;
@@ -734,16 +781,22 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     }
     if (fs::is_regular_file(p1, ec)) {
       candidate_host = p1;
-    } else if (fs::path pp = vfs.to_host_path("C:\\Game\\plugin\\" + key); fs::is_regular_file(pp, ec)) {
-      candidate_host = pp;
-    } else if (!vfs.product_name.empty()) {
-      fs::path p2 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\x86_64\\" + key);
-      if (fs::is_regular_file(p2, ec)) {
-        candidate_host = p2;
-      } else {
-        fs::path p3 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\" + key);
-        if (fs::is_regular_file(p3, ec)) {
-          candidate_host = p3;
+    } else if (key.starts_with("lib") && key.size() > 7) {
+      fs::path pl = vfs.to_host_path("C:\\Game\\" + key.substr(3));
+      if (fs::is_regular_file(pl, ec)) candidate_host = pl;
+    }
+    if (candidate_host.empty()) {
+      if (fs::path pp = vfs.to_host_path("C:\\Game\\plugin\\" + key); fs::is_regular_file(pp, ec)) {
+        candidate_host = pp;
+      } else if (!vfs.product_name.empty()) {
+        fs::path p2 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\x86_64\\" + key);
+        if (fs::is_regular_file(p2, ec)) {
+          candidate_host = p2;
+        } else {
+          fs::path p3 = vfs.to_host_path("C:\\Game\\" + vfs.product_name + "_Data\\Plugins\\" + key);
+          if (fs::is_regular_file(p3, ec)) {
+            candidate_host = p3;
+          }
         }
       }
     }
@@ -764,6 +817,31 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     }
   }
 
+  if (candidate_host.empty() && is_32bit_process_) {
+    // Check if an in-process VFS bundler (e.g. Enigma Virtual Box / MoleBox) hooked `ntdll!ZwOpenFile`.
+    // Release Runtime::mtx_ before entering guest code!
+    std::string probe_win = (name_or_path.find(':') != std::string_view::npos)
+        ? std::string(name_or_path)
+        : ("C:\\Game\\" + key);
+    std::vector<uint8_t> vbytes;
+    lock.unlock();
+    bool got_vfile = try_read_guest_hooked_nt_file32(probe_win, &vbytes);
+    lock.lock();
+    if (auto it = modules_by_name_.find(key); it != modules_by_name_.end()) {
+      return it->second;
+    }
+    if (got_vfile && !vbytes.empty()) {
+      fs::path vdir = vfs.save_root / "_temp" / "vdll";
+      fs::create_directories(vdir, ec);
+      fs::path vtmp = vdir / key;
+      if (std::ofstream ofs(vtmp, std::ios::binary | std::ios::trunc); ofs.is_open()) {
+        ofs.write(reinterpret_cast<const char*>(vbytes.data()), static_cast<std::streamsize>(vbytes.size()));
+        ofs.close();
+        candidate_host = vtmp;
+      }
+    }
+  }
+
   if (candidate_host.empty()) {
     static std::unordered_map<std::string, bool> s_logged_missing_dlls;
     if (!s_logged_missing_dlls[key]) {
@@ -775,7 +853,7 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     return nullptr;
   }
 
-  std::string win_path = vfs.to_win_path(candidate_host);
+  std::string win_path = !win_path_override.empty() ? win_path_override : vfs.to_win_path(candidate_host);
   std::string err;
   auto mapped = pe::map_pe64_image(candidate_host, win_path, &err);
   if (!mapped) {

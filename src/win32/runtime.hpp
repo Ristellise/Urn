@@ -124,6 +124,11 @@ public:
   const std::u16string& cmdline_utf16() const { return cmdline_utf16_; }
   pe::LoadedModule* main_module() const { return main_module_; }
 
+  void set_host_argv(int argc, char** argv);
+  void set_main_exe_override(const std::filesystem::path& host_exe, std::string_view win_name);
+  void queue_chain_launch(const std::filesystem::path& host_exe, std::string_view win_name);
+  [[noreturn]] void exit_or_chain_launch(int code);
+
   // Invoked by generated assembly trampolines when an unimplemented Win32 API is called!
   uint64_t handle_stub_call(uint32_t stub_id,
                             uint64_t ret_rip,
@@ -168,6 +173,11 @@ private:
 
   std::string cmdline_utf8_;
   std::u16string cmdline_utf16_;
+  std::vector<std::string> host_argv_;
+  std::filesystem::path main_exe_override_;
+  std::string main_exe_override_win_name_;
+  std::filesystem::path pending_chain_exe_;
+  std::string pending_chain_win_name_;
 };
 
 // Built-in subsystem registrars

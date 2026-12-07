@@ -23,6 +23,7 @@ struct GdiBitmap {
   int32_t stride = 0;
   uint16_t bpp = 32;
   uint8_t* bits = nullptr;
+  bool bottom_up = false;
 };
 
 struct GdiFont {

@@ -7,8 +7,11 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace urn::win32 {
 
@@ -105,7 +108,8 @@ uint32_t gdi32_CreateDIBSection(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   const auto* bmi = static_cast<const uint32_t*>(p32(a[1]));
   int32_t w = std::max(1, static_cast<int32_t>(bmi[1]));
-  int32_t h = std::max(1, std::abs(static_cast<int32_t>(bmi[2])));
+  int32_t raw_h = static_cast<int32_t>(bmi[2]);
+  int32_t h = std::max(1, std::abs(raw_h));
   uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
   if (bpp == 0) bpp = 32;
   int32_t stride = ((w * bpp + 31) / 32) * 4;
@@ -114,7 +118,7 @@ uint32_t gdi32_CreateDIBSection(const uint32_t* a, cpu::Guest32Regs*) {
 
   auto* obj = new GdiObj{};
   obj->kind = GdiObjKind::Bitmap;
-  obj->bmp = GdiBitmap{w, h, stride, bpp, bits};
+  obj->bmp = GdiBitmap{w, h, stride, bpp, bits, raw_h > 0};
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
   uint32_t handle = alloc_gdi_obj(obj);
   if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = to32(bits);
@@ -262,11 +266,26 @@ uint32_t gdi32_GetObjectW(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, int32_t stride,
-                                  int32_t src_x, int32_t src_y, int32_t dst_x, int32_t dst_y,
-                                  int32_t w, int32_t h, bool bottom_up) {
-  auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32());
-  if (!win || !bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
+std::mutex           g_present_mtx;
+std::vector<uint8_t> g_pending_bgra;
+int32_t              g_pending_w = 0;
+int32_t              g_pending_h = 0;
+std::atomic<bool>    g_pending_dirty{false};
+
+void flush_pending_gdi_present_impl() {
+  if (!g_pending_dirty.exchange(false, std::memory_order_acq_rel)) return;
+  auto* win = wm::primary_sdl_window();
+  if (!win) return;
+
+  std::vector<uint8_t> frame;
+  int32_t bw = 0, bh = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_present_mtx);
+    bw = g_pending_w;
+    bh = g_pending_h;
+    frame = g_pending_bgra;
+  }
+  if (bw <= 0 || bh <= 0 || frame.size() < static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4) return;
 
   SDL_Renderer* s_ren = SDL_GetRenderer(win);
   if (!s_ren) s_ren = SDL_CreateRenderer(win, nullptr);
@@ -285,24 +304,8 @@ void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, i
   }
   if (!s_tex) return;
 
-  if (!bottom_up) {
-    SDL_UpdateTexture(s_tex, nullptr, bits, stride);
-  } else {
-    void* pixels = nullptr;
-    int pitch = 0;
-    if (SDL_LockTexture(s_tex, nullptr, &pixels, &pitch)) {
-      for (int32_t y = 0; y < bh; ++y) {
-        std::memcpy(static_cast<uint8_t*>(pixels) + y * pitch,
-                    bits + (bh - 1 - y) * stride,
-                    static_cast<size_t>(std::min(pitch, stride)));
-      }
-      SDL_UnlockTexture(s_tex);
-    }
-  }
-
-  SDL_FRect sr{static_cast<float>(src_x), static_cast<float>(src_y), static_cast<float>(w), static_cast<float>(h)};
-  SDL_FRect dr{static_cast<float>(dst_x), static_cast<float>(dst_y), static_cast<float>(w), static_cast<float>(h)};
-  SDL_RenderTexture(s_ren, s_tex, &sr, &dr);
+  SDL_UpdateTexture(s_tex, nullptr, frame.data(), bw * 4);
+  SDL_RenderTexture(s_ren, s_tex, nullptr, nullptr);
   ++s_presents;
   if (tas::is_active()) {
     auto cb = [](void* ctx, const char* path) {
@@ -320,6 +323,32 @@ void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, i
   if (s_presents <= 5 || (s_presents % 60) == 0) {
     URN_INFO("gdi32", "Presented GDI frame #%llu (%dx%d)",
              static_cast<unsigned long long>(s_presents), bw, bh);
+  }
+}
+
+void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, int32_t stride,
+                                  int32_t /*src_x*/, int32_t /*src_y*/, int32_t /*dst_x*/, int32_t /*dst_y*/,
+                                  int32_t w, int32_t h, bool bottom_up) {
+  if (!bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
+  {
+    std::lock_guard<std::mutex> lock(g_present_mtx);
+    g_pending_w = bw;
+    g_pending_h = bh;
+    g_pending_bgra.resize(static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4);
+    int32_t row_bytes = std::min(bw * 4, stride);
+    for (int32_t y = 0; y < bh; ++y) {
+      const uint8_t* src_row = bottom_up ? (bits + (bh - 1 - y) * stride) : (bits + y * stride);
+      std::memcpy(g_pending_bgra.data() + y * bw * 4, src_row, static_cast<size_t>(row_bytes));
+    }
+  }
+  g_pending_dirty.store(true, std::memory_order_release);
+
+  uint32_t cur_tid = static_cast<uint32_t>(syscall(SYS_gettid));
+  uint32_t main_tid = wm::get_window_owner_tid(wm::primary_hwnd());
+  if (main_tid == 0 || cur_tid == main_tid) {
+    flush_pending_gdi_present_impl();
+  } else {
+    wm::wake_sdl_event_loop();
   }
 }
 
@@ -342,13 +371,20 @@ uint32_t gdi32_BitBlt(const uint32_t* a, cpu::Guest32Regs*) {
   if (auto* ddc = find_gdi_dc_locked(hdc_dst); ddc && ddc->selected_bmp) {
     if (auto* dob = find_gdi_obj_locked(ddc->selected_bmp); dob && dob->kind == GdiObjKind::Bitmap && dob->bmp.bits) {
       auto& db = dob->bmp;
+      if (dx < 0) { sx -= dx; w += dx; dx = 0; }
+      if (dy < 0) { sy -= dy; h += dy; dy = 0; }
+      if (sx < 0) { dx -= sx; w += sx; sx = 0; }
+      if (sy < 0) { dy -= sy; h += sy; sy = 0; }
       int32_t cw = std::min({w, sb.width - sx, db.width - dx});
       int32_t ch = std::min({h, sb.height - sy, db.height - dy});
-      if (cw > 0 && ch > 0 && sb.bpp == 32 && db.bpp == 32) {
+      if (cw > 0 && ch > 0 && sb.bpp == db.bpp && (sb.bpp == 8 || sb.bpp == 16 || sb.bpp == 24 || sb.bpp == 32)) {
+        int32_t bpp_bytes = sb.bpp / 8;
         for (int32_t y = 0; y < ch; ++y) {
-          std::memcpy(db.bits + (dy + y) * db.stride + dx * 4,
-                      sb.bits + (sy + y) * sb.stride + sx * 4,
-                      static_cast<size_t>(cw) * 4);
+          int32_t srow = sb.bottom_up ? (sb.height - 1 - (sy + y)) : (sy + y);
+          int32_t drow = db.bottom_up ? (db.height - 1 - (dy + y)) : (dy + y);
+          std::memcpy(db.bits + drow * db.stride + dx * bpp_bytes,
+                      sb.bits + srow * sb.stride + sx * bpp_bytes,
+                      static_cast<size_t>(cw * bpp_bytes));
         }
       }
     }
@@ -396,7 +432,65 @@ uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
   return a[8];
 }
 
+uint32_t gdi32_GdiFlush(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t vfw_DrawDibOpen(const uint32_t*, cpu::Guest32Regs*) { return 0x00D1B001u; }
+uint32_t vfw_DrawDibClose(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
+  // BOOL DrawDibDraw(hdd, hdc, xDst, yDst, dxDst, dyDst, lpbi, lpBits, xSrc, ySrc, dxSrc, dySrc, wFlags)
+  if (!a[6]) return 1;
+  const auto* bmi = static_cast<const uint32_t*>(p32(a[6]));
+  int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+  uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
+  const auto* bits = a[7] ? static_cast<const uint8_t*>(p32(a[7]))
+                          : (static_cast<const uint8_t*>(p32(a[6])) + bmi[0]);
+  if (bw <= 0 || bh <= 0 || !bits) return 1;
+  int32_t sx = static_cast<int32_t>(a[8]), sy = static_cast<int32_t>(a[9]);
+  int32_t sw = static_cast<int32_t>(a[10]), sh = static_cast<int32_t>(a[11]);
+  if (sw <= 0) sw = bw;
+  if (sh <= 0) sh = bh;
+  if (bpp == 32) {
+    present_bgra32_to_sdl_window(bits, bw, bh, bw * 4, sx, sy,
+                                 static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]), sw, sh, raw_h > 0);
+  } else if (bpp == 24) {
+    int32_t src_stride = ((bw * 3) + 3) & ~3;
+    std::vector<uint8_t> tmp(static_cast<size_t>(bw) * bh * 4);
+    for (int32_t y = 0; y < bh; ++y) {
+      const uint8_t* sr = bits + y * src_stride;
+      uint8_t* dr = tmp.data() + y * bw * 4;
+      for (int32_t x = 0; x < bw; ++x) {
+        dr[x * 4 + 0] = sr[x * 3 + 0];
+        dr[x * 4 + 1] = sr[x * 3 + 1];
+        dr[x * 4 + 2] = sr[x * 3 + 2];
+        dr[x * 4 + 3] = 0xFF;
+      }
+    }
+    present_bgra32_to_sdl_window(tmp.data(), bw, bh, bw * 4, sx, sy,
+                                 static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]), sw, sh, raw_h > 0);
+  } else if (bpp == 16) {
+    int32_t src_stride = ((bw * 2) + 3) & ~3;
+    std::vector<uint8_t> tmp(static_cast<size_t>(bw) * bh * 4);
+    for (int32_t y = 0; y < bh; ++y) {
+      const auto* sr = reinterpret_cast<const uint16_t*>(bits + y * src_stride);
+      uint8_t* dr = tmp.data() + y * bw * 4;
+      for (int32_t x = 0; x < bw; ++x) {
+        uint16_t p = sr[x];
+        dr[x * 4 + 0] = static_cast<uint8_t>((p & 0x1F) << 3);
+        dr[x * 4 + 1] = static_cast<uint8_t>(((p >> 5) & 0x1F) << 3);
+        dr[x * 4 + 2] = static_cast<uint8_t>(((p >> 10) & 0x1F) << 3);
+        dr[x * 4 + 3] = 0xFF;
+      }
+    }
+    present_bgra32_to_sdl_window(tmp.data(), bw, bh, bw * 4, sx, sy,
+                                 static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]), sw, sh, raw_h > 0);
+  }
+  return 1;
+}
+
 } // namespace
+
+void flush_pending_gdi_present() {
+  flush_pending_gdi_present_impl();
+}
 
 bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
   if (!rect4) return false;
@@ -457,6 +551,11 @@ void register_wow32_gdi32() {
   reg32_custom("gdi32.dll", "StretchBlt",             11, gdi32_StretchBlt);
   reg32_custom("gdi32.dll", "SetDIBitsToDevice",      12, gdi32_SetDIBitsToDevice);
   reg32_custom("gdi32.dll", "StretchDIBits",          13, gdi32_StretchDIBits);
+  reg32_custom("gdi32.dll", "GdiFlush",                0, gdi32_GdiFlush);
+
+  reg32_custom("msvfw32.dll", "DrawDibOpen",           0, vfw_DrawDibOpen);
+  reg32_custom("msvfw32.dll", "DrawDibClose",          1, vfw_DrawDibClose);
+  reg32_custom("msvfw32.dll", "DrawDibDraw",          13, vfw_DrawDibDraw);
 }
 
 } // namespace urn::win32

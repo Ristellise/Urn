@@ -616,6 +616,12 @@ uint32_t w32_GetErrorInfo(const uint32_t* a, cpu::Guest32Regs*) {
   return 1; // S_FALSE
 }
 
+uint32_t w32_CoLoadLibrary(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = HMODULE (URN_MS_ABI *)(LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "LoadLibraryW"));
+  return (fn && a[0]) ? to32(fn(static_cast<LPCWSTR>(p32(a[0])))) : 0u;
+}
+
 uint32_t w32_OleLoadPicture(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
   return 0x80004001u;
@@ -639,6 +645,8 @@ void register_wow32_ole() {
   reg32_custom("ole32.dll", "PropVariantClear",      1, w32_PropVariantClear);
   reg32_custom("ole32.dll", "CreateItemMoniker",     3, w32_CreateItemMoniker);
   reg32_custom("ole32.dll", "GetRunningObjectTable", 2, w32_out0_notimpl);
+  reg32_custom("ole32.dll", "CoLoadLibrary",         2, w32_CoLoadLibrary);
+  reg32_custom("ole32.dll", "CoFreeLibrary",         1, w32_ole_ok0);
 
   auto reg_oa32 = [](const char* nm, const char* ord, uint32_t n, Custom32Fn f) {
     reg32_custom("oleaut32.dll", nm,  n, f);

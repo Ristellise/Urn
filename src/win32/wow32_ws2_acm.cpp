@@ -548,6 +548,40 @@ void register_wow32_ws2_acm() {
   reg32_custom("msacm32.dll", "acmStreamPrepareHeader",   3, acm_StreamPrepareHeader);
   reg32_custom("msacm32.dll", "acmStreamUnprepareHeader", 3, acm_StreamUnprepareHeader);
   reg32_custom("msacm32.dll", "acmStreamConvert",         3, acm_StreamConvert);
+  reg32_custom("msacm32.dll", "acmGetVersion",            0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0x05000000u; });
+  auto acm_ok0 = [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; };
+  reg32_custom("msacm32.dll", "acmFormatChooseA",         1, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatChooseW",         1, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatDetailsA",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatDetailsW",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatTagDetailsA",     3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatTagDetailsW",     3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverEnum",            3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverOpen",            3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverClose",           2, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverDetailsA",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverDetailsW",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatEnumA",           5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatEnumW",           5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatTagEnumA",        5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFormatTagEnumW",        5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmStreamMessage",         4, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverID",              3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverMessage",         4, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverPriority",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverAddA",            5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverAddW",            5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmDriverRemove",          2, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterChooseA",         1, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterChooseW",         1, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterDetailsA",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterDetailsW",        3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterEnumA",           5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterEnumW",           5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterTagDetailsA",     3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterTagDetailsW",     3, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterTagEnumA",        5, acm_ok0);
+  reg32_custom("msacm32.dll", "acmFilterTagEnumW",        5, acm_ok0);
 }
 
 } // namespace urn::win32

@@ -26,7 +26,7 @@ uint32_t ua_RegisterClassA(const uint32_t* a, cpu::Guest32Regs*) {
   const auto* wc = static_cast<const uint32_t*>(p32(a[0]));
   // WNDCLASSA: [0]style [1]wndproc [2]cbCls [3]cbWnd [4]hInst [5]hIcon [6]hCursor [7]hbrBg [8]menu [9]className
   if (!wc[9]) return 0;
-  std::string cls = (wc[9] >= 0x10000u) ? utf::ascii_lower(static_cast<const char*>(p32(wc[9])))
+  std::string cls = (wc[9] >= 0x10000u) ? utf::ascii_lower(utf::ansi_to_utf8(static_cast<const char*>(p32(wc[9]))))
                                         : ("#" + std::to_string(wc[9]));
   return wm::register_window_class(cls, wc[1], true);
 }
@@ -302,6 +302,16 @@ void register_wow32_user32_ansi() {
   reg32_custom("user32.dll", "DefMDIChildProcW",         4, ua_DefMDIChildProc);
   reg32_custom("user32.dll", "CreateMDIWindowW",        10, ua_Ret0);
   reg32_custom("user32.dll", "WinHelpA",                 4, ua_Ret1);
+  reg32_custom("user32.dll", "LoadCursorFromFileA",      1, ua_NextHandle);
+  reg32_custom("user32.dll", "CheckDlgButton",           3, ua_Ret1);
+  reg32_custom("user32.dll", "CheckRadioButton",         4, ua_Ret1);
+  reg32_custom("user32.dll", "IsDlgButtonChecked",       2, ua_Ret0);
+  reg32_custom("user32.dll", "CreateDialogParamA",       5, ua_Ret0);
+  reg32_custom("user32.dll", "DialogBoxParamA",          5, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 2; });
+  reg32_custom("user32.dll", "SendDlgItemMessageA",      5, ua_Ret0);
+  reg32_custom("user32.dll", "WINNLSEnableIME",          2, ua_Ret1);
+  reg32_custom("imm32.dll",  "ImmGetDefaultIMEWnd",      1, ua_Ret0);
+  reg32_custom("wininet.dll","InternetAttemptConnect",   1, ua_Ret0);
 
   reg32_custom("comctl32.dll", "ImageList_Create",            5, ua_NextHandle);
   reg32_custom("comctl32.dll", "ImageList_Destroy",           1, ua_Ret1);

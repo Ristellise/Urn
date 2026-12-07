@@ -2,6 +2,7 @@
 #include "wm/wm_core.hpp"
 #include "win32/lowmem32.hpp"
 #include "win32/win32_types.hpp"
+#include "tools/tas_driver.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -113,7 +114,7 @@ uint32_t u32_ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 
 uint32_t alloc_temp_w16_from_ansi(uint32_t ansi32) {
   if (ansi32 < 0x10000u) return ansi32;
-  std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(ansi32)));
+  std::u16string w = utf::ansi_to_utf16(static_cast<const char*>(p32(ansi32)));
   auto* mem = static_cast<char16_t*>(low32_malloc((w.size() + 1) * sizeof(char16_t)));
   if (mem) std::memcpy(mem, w.data(), (w.size() + 1) * sizeof(char16_t));
   return to32(mem);
@@ -197,10 +198,13 @@ uint32_t u32_ChangeDisplaySettingsW(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 uint32_t u32_MessageBoxA(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* text = a[1] ? static_cast<const char*>(p32(a[1])) : "";
-  const char* cap  = a[2] ? static_cast<const char*>(p32(a[2])) : "Urn";
-  URN_INFO("user32_32", "MessageBoxA('%s': '%s')", cap, text);
-  SDL_ShowSimpleMessageBox((a[3] & 0x10u) ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, cap, text, nullptr);
+  std::string text = a[1] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))) : "";
+  std::string cap  = a[2] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[2]))) : "Urn";
+  URN_INFO("user32_32", "MessageBoxA('%s': '%s')", cap.c_str(), text.c_str());
+  if (!tas::is_active()) {
+    SDL_ShowSimpleMessageBox((a[3] & 0x10u) ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
+                             cap.c_str(), text.c_str(), nullptr);
+  }
   return 1;
 }
 uint32_t u32_GetPropA(const uint32_t* a, cpu::Guest32Regs* r) {
@@ -236,7 +240,7 @@ uint32_t u32_CharPrevW(const uint32_t* a, cpu::Guest32Regs*) {
   return (a[1] > a[0]) ? (a[1] - 2u) : a[0];
 }
 uint32_t u32_SetWindowTextA(const uint32_t* a, cpu::Guest32Regs*) {
-  wm::set_window_text(a[0], a[1] ? static_cast<const char*>(p32(a[1])) : "");
+  wm::set_window_text(a[0], a[1] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))) : "");
   return 1;
 }
 uint32_t u32_LoadStringA(const uint32_t* a, cpu::Guest32Regs*) {
