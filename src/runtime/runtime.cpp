@@ -8,6 +8,7 @@
 #include "redist/redist_manager.hpp"
 #include "common/utf.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -941,6 +942,85 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
   }
 
   return raw;
+}
+
+namespace {
+
+bool is_non_game_helper_exe(std::string_view lower_name) {
+  return lower_name.find("unitycrashhandler") != std::string_view::npos ||
+         lower_name.find("unins000") != std::string_view::npos ||
+         lower_name.find("modlauncher") != std::string_view::npos ||
+         lower_name.find("vc_redist") != std::string_view::npos ||
+         lower_name.find("dxsetup") != std::string_view::npos;
+}
+
+std::string trim_line_cr(std::string s) {
+  while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+  return s;
+}
+
+} // namespace
+
+std::optional<LaunchTarget> resolve_launch_target(const std::filesystem::path& folder_or_exe,
+                                                  std::string* err_out) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (!fs::exists(folder_or_exe, ec)) {
+    if (err_out) *err_out = "path does not exist";
+    return std::nullopt;
+  }
+
+  LaunchTarget tgt;
+  if (fs::is_regular_file(folder_or_exe, ec)) {
+    tgt.main_exe = fs::canonical(folder_or_exe, ec);
+    if (ec) tgt.main_exe = folder_or_exe;
+    tgt.root_dir = tgt.main_exe.parent_path();
+  } else if (fs::is_directory(folder_or_exe, ec)) {
+    tgt.root_dir = fs::canonical(folder_or_exe, ec);
+    if (ec) tgt.root_dir = folder_or_exe;
+
+    std::vector<fs::path> exes;
+    for (const auto& entry : fs::directory_iterator(tgt.root_dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string lower = utf::ascii_lower(entry.path().filename().string());
+      if (lower.ends_with(".exe") && !is_non_game_helper_exe(lower)) {
+        exes.push_back(entry.path());
+      }
+    }
+    std::sort(exes.begin(), exes.end());
+    for (const auto& exe : exes) {
+      if (fs::is_directory(tgt.root_dir / (exe.stem().string() + "_Data"), ec)) {
+        tgt.main_exe = exe;
+        break;
+      }
+    }
+    if (tgt.main_exe.empty() && !exes.empty()) {
+      tgt.main_exe = exes.front();
+    }
+    if (tgt.main_exe.empty()) {
+      if (err_out) *err_out = "no candidate .exe found in directory";
+      return std::nullopt;
+    }
+  } else {
+    if (err_out) *err_out = "path is neither a directory nor a regular file";
+    return std::nullopt;
+  }
+
+  auto meta = pe::parse_metadata(tgt.main_exe, err_out);
+  if (!meta) return std::nullopt;
+  tgt.arch = meta->arch;
+  tgt.product_name = tgt.main_exe.stem().string();
+
+  fs::path app_info_path = tgt.root_dir / (tgt.main_exe.stem().string() + "_Data") / "app.info";
+  if (std::ifstream app_info(app_info_path); app_info) {
+    std::string line1, line2;
+    if (std::getline(app_info, line1)) tgt.company_name = trim_line_cr(line1);
+    if (std::getline(app_info, line2)) {
+      std::string prod = trim_line_cr(line2);
+      if (!prod.empty()) tgt.product_name = prod;
+    }
+  }
+  return tgt;
 }
 
 } // namespace urn::win32

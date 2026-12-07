@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -35,6 +36,19 @@ struct StubRecord {
   StubBehavior behavior = StubBehavior::AbortOnCall;
   uint32_t call_count = 0;
 };
+
+struct LaunchTarget {
+  std::filesystem::path root_dir;
+  std::filesystem::path main_exe;
+  std::string company_name;
+  std::string product_name;
+  pe::Arch arch = pe::Arch::Unknown;
+};
+
+// Resolves either a game folder or a specific `.exe` path into a LaunchTarget
+// without engine heuristics or recursive DLL import scanning.
+std::optional<LaunchTarget> resolve_launch_target(const std::filesystem::path& folder_or_exe,
+                                                  std::string* err_out = nullptr);
 
 class Runtime {
 public:

@@ -202,8 +202,7 @@ urn_core_sources = files(
   'src/dlls/steam/steam_condenser.cpp',
   'src/dlls/steam/steam_interfaces.cpp',
 
-  # App, Scanner, Redist & Self-Test Suites
-  'src/scanner/game_scanner.cpp',
+  # App, Redist & Self-Test Suites
   'src/redist/redist_manager.cpp',
   'src/tools/self_test.cpp',
   'src/tools/selftest_pe64.cpp',
@@ -226,6 +225,7 @@ urn_core_dep = declare_dependency(
 if is_android
   shared_library('urn_android',
     'src/android/urn_android_jni.cpp',
+    'src/scanner/game_scanner.cpp',
     dependencies : [urn_core_dep],
     link_args : ['-Wl,-Bsymbolic'],
     install : false,
@@ -235,6 +235,7 @@ endif
 if get_option('build_tools')
   executable('urn-inspect',
     'src/tools/urn_inspect.cpp',
+    'src/scanner/game_scanner.cpp',
     dependencies : [urn_core_dep],
     install : true,
   )

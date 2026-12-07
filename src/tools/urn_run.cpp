@@ -6,7 +6,6 @@
 #include "cpu/win64_ctx.hpp"
 #include "gpu/dxvk_capture.hpp"
 #include "redist/redist_manager.hpp"
-#include "scanner/game_scanner.hpp"
 #include "tools/self_test.hpp"
 #include "tools/tas_driver.hpp"
 #include "runtime/runtime.hpp"
@@ -21,11 +20,12 @@ namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
+    std::fprintf(stderr, "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
     return 1;
   }
 
-  fs::path game_dir;
+  fs::path target_path;
+  fs::path cli_save_root;
   bool force_bootstrap = false;
   bool no_bootstrap = false;
   bool run_self_test = false;
@@ -35,6 +35,8 @@ int main(int argc, char** argv) {
       urn::log::set_level(urn::log::Level::Trace);
     } else if (arg == "--self-test") {
       run_self_test = true;
+    } else if (arg == "--save-dir" && i + 1 < argc) {
+      cli_save_root = argv[++i];
     } else if (arg == "--record" && i + 1 < argc) {
       urn::gpu::start_video_recording(argv[++i], 60);
     } else if (arg == "--tas" && i + 1 < argc) {
@@ -49,8 +51,8 @@ int main(int argc, char** argv) {
       urn::win32::set_steam_condenser_language(argv[++i]);
     } else if (arg == "--steam-appid" && i + 1 < argc) {
       urn::win32::set_steam_condenser_appid(static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)));
-    } else if (game_dir.empty() && !arg.starts_with("--")) {
-      game_dir = argv[i];
+    } else if (target_path.empty() && !arg.starts_with("--")) {
+      target_path = argv[i];
     }
   }
 
@@ -61,7 +63,7 @@ int main(int argc, char** argv) {
     return ok ? 0 : 1;
   }
 
-  if (force_bootstrap && game_dir.empty()) {
+  if (force_bootstrap && target_path.empty()) {
     std::string berr;
     bool ok64 = urn::redist::ensure_bootstrapped(false, &berr);
     bool ok32 = urn::redist::ensure_bootstrapped(true, &berr);
@@ -73,24 +75,25 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  if (game_dir.empty()) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
+  if (target_path.empty()) {
+    std::fprintf(stderr, "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n", argv[0]);
     return 1;
   }
 
   std::string err;
-  auto prof_opt = urn::scanner::scan_game_folder(game_dir, &err);
-  if (!prof_opt) {
-    URN_ERROR("run", "Failed to scan '%s': %s", game_dir.string().c_str(), err.c_str());
+  auto tgt_opt = urn::win32::resolve_launch_target(target_path, &err);
+  if (!tgt_opt) {
+    URN_ERROR("run", "Failed to resolve '%s': %s", target_path.string().c_str(), err.c_str());
     return 1;
   }
-  const auto& p = *prof_opt;
+  const auto& t = *tgt_opt;
 
-  if (p.arch != urn::pe::Arch::X86_64 && p.arch != urn::pe::Arch::X86) {
-    URN_ERROR("run", "Only x86 (PE32) and x86_64 (PE32+) games are supported right now.");
+  if (t.arch != urn::pe::Arch::X86_64 && t.arch != urn::pe::Arch::X86) {
+    URN_ERROR("run", "Only x86 (PE32) and x86_64 (PE32+) executables are supported.");
     return 1;
   }
-  const bool is_32bit = (p.arch == urn::pe::Arch::X86);
+  const bool is_32bit = (t.arch == urn::pe::Arch::X86);
+  const char* arch_tag = is_32bit ? "PE32 x86" : "PE32+ x86_64";
 
   if (!no_bootstrap && (force_bootstrap || urn::redist::needs_bootstrap(is_32bit))) {
     std::string berr;
@@ -99,26 +102,26 @@ int main(int argc, char** argv) {
     }
   }
 
-  URN_INFO("run", "Launching %s [%s %s] (%s)",
-           p.product_name.c_str(),
-           urn::scanner::engine_kind_name(p.engine),
-           p.engine_version.c_str(),
-           p.main_exe.filename().string().c_str());
+  URN_INFO("run", "Launching %s [%s] (%s)",
+           t.product_name.c_str(),
+           arch_tag,
+           t.main_exe.filename().string().c_str());
 
-  // Route all saves/temp writes outside the game directory (keeping .tmp/ read-only)
   const char* env_save = std::getenv("URN_SAVE_DIR");
-  fs::path save_dir = (env_save && env_save[0])
-      ? (fs::path(env_save) / p.product_name)
-      : (fs::temp_directory_path() / "urn_saves" / p.product_name);
+  fs::path save_dir = !cli_save_root.empty()
+      ? (cli_save_root / t.product_name)
+      : ((env_save && env_save[0])
+          ? (fs::path(env_save) / t.product_name)
+          : (fs::temp_directory_path() / "urn_saves" / t.product_name));
   urn::log::open_log_file(save_dir / "urn_latest.log");
   URN_INFO("run", "Session log: %s (backend=%s)",
            (save_dir / "urn_latest.log").string().c_str(), urn::cpu::backend().name());
 
   urn::crash::configure(
       save_dir / "crashes",
-      p.product_name,
-      std::string(urn::scanner::engine_kind_name(p.engine)) + " " + p.engine_version,
-      p.main_exe.filename().string());
+      t.product_name,
+      arch_tag,
+      t.main_exe.filename().string());
 
   urn::cpu::install_exception_handlers();
   auto& be = urn::cpu::backend();
@@ -136,9 +139,9 @@ int main(int argc, char** argv) {
     unsetenv("URN_CHAIN_EXE");
     unsetenv("URN_CHAIN_NAME");
   }
-  rt.init(p.root_dir, save_dir, p.company_name, p.product_name, p.main_exe, is_32bit);
+  rt.init(t.root_dir, save_dir, t.company_name, t.product_name, t.main_exe, is_32bit);
 
-  std::string exe_win_path = rt.vfs.to_win_path(p.main_exe);
+  std::string exe_win_path = rt.vfs.to_win_path(t.main_exe);
   auto* main_mod = rt.load_module(exe_win_path, /*run_dll_main=*/true);
   if (!main_mod) {
     URN_ERROR("run", "Failed to load main executable '%s'", exe_win_path.c_str());

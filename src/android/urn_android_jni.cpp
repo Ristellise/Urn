@@ -197,13 +197,14 @@ int SDL_main(int argc, char* argv[]) {
   if (!save_root.empty()) setenv("URN_SAVE_DIR", save_root.c_str(), 1);
 
   std::string err;
-  auto prof_opt = urn::scanner::scan_game_folder(game_dir, &err);
-  if (!prof_opt) {
-    __android_log_print(ANDROID_LOG_ERROR, "Urn", "scan_game_folder failed: %s", err.c_str());
+  auto tgt_opt = urn::win32::resolve_launch_target(game_dir, &err);
+  if (!tgt_opt) {
+    __android_log_print(ANDROID_LOG_ERROR, "Urn", "resolve_launch_target failed: %s", err.c_str());
     return 1;
   }
-  const auto& p = *prof_opt;
+  const auto& p = *tgt_opt;
   const bool is_32bit = (p.arch == urn::pe::Arch::X86);
+  const char* arch_tag = is_32bit ? "PE32 x86" : "PE32+ x86_64";
 
   namespace fs = std::filesystem;
   fs::path save_dir = save_root.empty()
@@ -230,7 +231,7 @@ int SDL_main(int argc, char* argv[]) {
   urn::crash::configure(
       save_dir / "crashes",
       p.product_name,
-      std::string(urn::scanner::engine_kind_name(p.engine)) + " " + p.engine_version,
+      arch_tag,
       p.main_exe.filename().string());
 
   urn::cpu::install_exception_handlers();
