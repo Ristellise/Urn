@@ -301,10 +301,13 @@ void flush_pending_gdi_present_impl() {
     s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, bw, bh);
     s_tex_ren = s_ren;
     s_tex_w = bw; s_tex_h = bh;
+    SDL_SetRenderLogicalPresentation(s_ren, bw, bh, SDL_LOGICAL_PRESENTATION_LETTERBOX);
   }
   if (!s_tex) return;
 
   SDL_UpdateTexture(s_tex, nullptr, frame.data(), bw * 4);
+  SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
+  SDL_RenderClear(s_ren);
   SDL_RenderTexture(s_ren, s_tex, nullptr, nullptr);
   ++s_presents;
   if (tas::is_active()) {

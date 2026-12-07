@@ -261,7 +261,8 @@ uint32_t create_window(const WindowCreateSpec& spec) {
           obj->class_lower.find("timerwindow") == std::string::npos));
 
     if (eligible_primary) {
-      int init_w = std::max(w, 1280), init_h = std::max(h, 720);
+      int init_w = (w >= 160 && h >= 120) ? w : 1280;
+      int init_h = (w >= 160 && h >= 120) ? h : 720;
       SDL_WindowFlags wf = SDL_WINDOW_VULKAN;
 #ifdef __ANDROID__
       wf |= SDL_WINDOW_FULLSCREEN;
@@ -475,6 +476,10 @@ bool set_window_pos(uint32_t hwnd, int32_t cx, int32_t cy, uint32_t flags) {
   auto it = g_windows.find(hwnd);
   if (it == g_windows.end()) return false;
   bool has_size = !(flags & 0x0001u) && cx > 0 && cy > 0;
+  if (it->second == g_primary_win) {
+    URN_TRACE("user32", "SetWindowPos(hwnd=0x%x, cx=%d, cy=%d, flags=0x%x, has_size=%d)",
+              hwnd, cx, cy, flags, has_size ? 1 : 0);
+  }
 #ifndef __ANDROID__
   if (has_size) {
     it->second->width = cx;

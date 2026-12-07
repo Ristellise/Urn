@@ -50,11 +50,13 @@ int32_t get_system_metric(int32_t idx) {
   switch (idx) {
     case 0:  return dm.mon_w;  // SM_CXSCREEN
     case 1:  return dm.mon_h;  // SM_CYSCREEN
-    case 4:  return 23;        // SM_CYCAPTION
-    case 15: return 20;        // SM_CYMENU
+    // OS decorations live outside SDL3's client surface; keep non-client frame metrics 0
+    // to match AdjustWindowRect[Ex], GetWindowRect, ScreenToClient, and SetWindowPos!
+    case 4:  return 0;         // SM_CYCAPTION
+    case 15: return 0;         // SM_CYMENU
     case 16: return dm.work_w; // SM_CXFULLSCREEN
     case 17: return dm.work_h; // SM_CYFULLSCREEN
-    case 32: case 33: return 8; // SM_CXFRAME / SM_CYFRAME
+    case 32: case 33: return 0; // SM_CXFRAME / SM_CYFRAME
     case 43: return 3;         // SM_CMOUSEBUTTONS
     case 75: return 1;         // SM_MOUSEWHEELPRESENT
     case 76: return dm.mon_x;  // SM_XVIRTUALSCREEN

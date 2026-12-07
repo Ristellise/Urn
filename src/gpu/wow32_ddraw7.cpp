@@ -114,6 +114,7 @@ void present_ddraw_pixels(const uint8_t* src_bits, int32_t src_w, int32_t src_h,
     s_ren = ren;
     s_tw = src_w;
     s_th = src_h;
+    SDL_SetRenderLogicalPresentation(ren, sw, sh, SDL_LOGICAL_PRESENTATION_LETTERBOX);
   }
   if (!s_tex) return;
 
