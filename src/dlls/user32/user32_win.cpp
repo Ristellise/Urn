@@ -315,7 +315,6 @@ URN_MS_ABI BOOL u32_SystemParametersInfoForDpi(DWORD action, DWORD, void* pvPara
 }
 URN_MS_ABI BOOL u32_WaitMessage() { wm::wait_message(); return 1; }
 URN_MS_ABI BOOL u32_SetWindowDisplayAffinity(HANDLE, DWORD) { return 1; }
-URN_MS_ABI HANDLE gdi_GetStockObject(int32_t) { return reinterpret_cast<HANDLE>(0x6D01); }
 URN_MS_ABI BOOL u32_GetCursorPos(POINT* pt) {
   if (pt) { pt->x = live_input().mouse_x; pt->y = live_input().mouse_y; }
   return 1;
@@ -342,11 +341,6 @@ URN_MS_ABI BOOL u32_ClientToScreen(HANDLE h, POINT* pt) {
 }
 URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD a, DWORD u, void* p, DWORD f) {
   return u32_SystemParametersInfoForDpi(a, u, p, f, 96);
-}
-URN_MS_ABI int32_t gdi_GetDeviceCaps(HANDLE, int32_t idx) {
-  if (idx == 88 || idx == 90) return 96;
-  if (idx == 116) return wm::query_display_metrics().hz;
-  return 32;
 }
 URN_MS_ABI int32_t u32_MessageBoxW(HANDLE, LPCWSTR text, LPCWSTR cap, DWORD) {
   std::string t = text ? utf::utf16_to_utf8(std::u16string_view(text, w16len(text))) : "";
@@ -497,8 +491,6 @@ void register_user32_apis(Runtime& rt) {
   reg("GetWindowInfo",             &u32_GetWindowInfo);
   rt.register_soft_stub("user32.dll", "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);
   rt.register_soft_stub("user32.dll", "SetProcessDPIAware",            StubBehavior::ReturnOne);
-  rt.register_api("gdi32.dll", "GetDeviceCaps",  &gdi_GetDeviceCaps);
-  rt.register_api("gdi32.dll", "GetStockObject", &gdi_GetStockObject);
 }
 
 } // namespace urn::win32

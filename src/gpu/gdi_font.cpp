@@ -1,4 +1,4 @@
-#include "dlls/gdi32/wow32_gdi32_internal.hpp"
+#include "gpu/gdi_internal.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
@@ -837,11 +837,138 @@ uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
   return gdi32_GetGlyphOutlineW(wa, r);
 }
 
+uint32_t gdi32_get_text_face_w_impl(uint32_t hdc, int32_t cch, char16_t* out) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  std::string name = "MS Gothic";
+  if (auto* dc = find_gdi_dc_locked(hdc); dc && dc->selected_font) {
+    if (auto* fo = find_gdi_obj_locked(dc->selected_font); fo && fo->kind == GdiObjKind::Font && !fo->font.face_name.empty()) {
+      name = fo->font.face_name;
+    }
+  }
+  std::u16string w = utf::utf8_to_utf16(name);
+  if (!out || cch <= 0) return static_cast<uint32_t>(w.size() + 1);
+  int32_t copy = std::min<int32_t>(cch - 1, static_cast<int32_t>(w.size()));
+  if (copy > 0) std::memcpy(out, w.data(), static_cast<size_t>(copy) * 2);
+  out[copy] = 0;
+  return static_cast<uint32_t>(copy + 1);
+}
+
+uint32_t gdi32_add_font_file_w_impl(const char16_t* path) {
+  if (!path || !*path) return 0;
+  std::string wp = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  auto hp = Runtime::instance().vfs.to_host_path(wp);
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(hp, ec)) return 0;
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  ensure_ft_init();
+  std::string fam;
+  if (g_ft_lib) {
+    FT_Face probe = nullptr;
+    if (FT_New_Face(g_ft_lib, hp.c_str(), 0, &probe) == 0) {
+      if (probe->family_name) fam = utf::ascii_lower(probe->family_name);
+      FT_Done_Face(probe);
+    }
+  }
+  g_disk_fonts.emplace_back(fam, hp.string());
+  URN_INFO("gdi32", "AddFontResource registered '%s' (family='%s')", hp.filename().string().c_str(), fam.c_str());
+  return 1;
+}
+
+uint32_t gdi32_CreateFontW(const uint32_t* a, cpu::Guest32Regs*) {
+  LOGFONTW32 lf{};
+  lf.lfHeight = static_cast<int32_t>(a[0]);
+  lf.lfWidth  = static_cast<int32_t>(a[1]);
+  lf.lfEscapement = static_cast<int32_t>(a[2]);
+  lf.lfOrientation = static_cast<int32_t>(a[3]);
+  lf.lfWeight = static_cast<int32_t>(a[4]);
+  lf.lfItalic = static_cast<uint8_t>(a[5] != 0);
+  lf.lfUnderline = static_cast<uint8_t>(a[6] != 0);
+  lf.lfStrikeOut = static_cast<uint8_t>(a[7] != 0);
+  lf.lfCharSet = static_cast<uint8_t>(a[8]);
+  lf.lfOutPrecision = static_cast<uint8_t>(a[9]);
+  lf.lfClipPrecision = static_cast<uint8_t>(a[10]);
+  lf.lfQuality = static_cast<uint8_t>(a[11]);
+  lf.lfPitchAndFamily = static_cast<uint8_t>(a[12]);
+  if (a[13]) {
+    auto* ws = static_cast<const char16_t*>(p32(a[13]));
+    size_t n = std::min<size_t>(31, w16len(ws));
+    std::memcpy(lf.lfFaceName, ws, n * 2);
+  }
+  return gdi32_create_font_indirect_w_impl(&lf);
+}
+
+uint32_t gdi32_AddFontResourceW(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ex[3] = {a[0], 0, 0};
+  return gdi32_AddFontResourceExW(ex, r);
+}
+uint32_t gdi32_AddFontResourceA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::u16string w = utf::ansi_to_utf16(static_cast<const char*>(p32(a[0])));
+  return gdi32_add_font_file_w_impl(w.c_str());
+}
+uint32_t gdi32_GetTextFaceW(const uint32_t* a, cpu::Guest32Regs*) {
+  return gdi32_get_text_face_w_impl(a[0], static_cast<int32_t>(a[1]),
+                                    a[2] ? static_cast<char16_t*>(p32(a[2])) : nullptr);
+}
+uint32_t gdi32_GetTextFaceA(const uint32_t* a, cpu::Guest32Regs*) {
+  char16_t wbuf[64]{};
+  gdi32_get_text_face_w_impl(a[0], 64, wbuf);
+  std::string s = utf::utf16_to_utf8(std::u16string_view(wbuf, w16len(wbuf)));
+  if (!a[2] || static_cast<int32_t>(a[1]) <= 0) return static_cast<uint32_t>(s.size() + 1);
+  int32_t copy = std::min<int32_t>(static_cast<int32_t>(a[1]) - 1, static_cast<int32_t>(s.size()));
+  if (copy > 0) std::memcpy(p32(a[2]), s.data(), static_cast<size_t>(copy));
+  static_cast<char*>(p32(a[2]))[copy] = '\0';
+  return static_cast<uint32_t>(copy + 1);
+}
+uint32_t gdi32_GetCharWidth32W(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t first = a[1], last = a[2];
+  auto* out = static_cast<int32_t*>(p32(a[3]));
+  if (!out || last < first || (last - first) > 65535u) return 0;
+  for (uint32_t c = first; c <= last; ++c) {
+    char16_t ch = static_cast<char16_t>(c);
+    int32_t wh[2]{};
+    gdi32_get_text_extent_w_impl(a[0], &ch, 1, wh);
+    out[c - first] = std::max(1, wh[0]);
+  }
+  return 1;
+}
+uint32_t gdi32_GetCharABCWidthsW(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t first = a[1], last = a[2];
+  auto* out = static_cast<int32_t*>(p32(a[3]));
+  if (!out || last < first || (last - first) > 65535u) return 0;
+  for (uint32_t c = first; c <= last; ++c) {
+    char16_t ch = static_cast<char16_t>(c);
+    int32_t wh[2]{};
+    gdi32_get_text_extent_w_impl(a[0], &ch, 1, wh);
+    size_t idx = (c - first) * 3;
+    out[idx + 0] = 0;
+    out[idx + 1] = std::max(1, wh[0]);
+    out[idx + 2] = 0;
+  }
+  return 1;
+}
+uint32_t gdi32_GetTextCharset(const uint32_t*, cpu::Guest32Regs*) { return 128u; /*SHIFTJIS_CHARSET*/ }
+uint32_t gdi32_GetTextCharsetInfo(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) std::memset(p32(a[1]), 0, 24);
+  return 128u;
+}
+
 void register_wow32_gdi32_font() {
+  reg32_custom("gdi32.dll", "CreateFontW",            14, gdi32_CreateFontW);
   reg32_custom("gdi32.dll", "CreateFontIndirectW",     1, gdi32_CreateFontIndirectW);
   reg32_custom("gdi32.dll", "GetTextMetricsW",         2, gdi32_GetTextMetricsW);
   reg32_custom("gdi32.dll", "GetTextExtentPoint32W",   4, gdi32_GetTextExtentPoint32W);
   reg32_custom("gdi32.dll", "GetTextExtentPointW",     4, gdi32_GetTextExtentPoint32W);
+  reg32_custom("gdi32.dll", "GetTextFaceW",            3, gdi32_GetTextFaceW);
+  reg32_custom("gdi32.dll", "GetTextFaceA",            3, gdi32_GetTextFaceA);
+  reg32_custom("gdi32.dll", "GetCharWidth32W",         4, gdi32_GetCharWidth32W);
+  reg32_custom("gdi32.dll", "GetCharWidth32A",         4, gdi32_GetCharWidth32W);
+  reg32_custom("gdi32.dll", "GetCharWidthW",           4, gdi32_GetCharWidth32W);
+  reg32_custom("gdi32.dll", "GetCharWidthA",           4, gdi32_GetCharWidth32W);
+  reg32_custom("gdi32.dll", "GetCharABCWidthsW",       4, gdi32_GetCharABCWidthsW);
+  reg32_custom("gdi32.dll", "GetCharABCWidthsA",       4, gdi32_GetCharABCWidthsW);
+  reg32_custom("gdi32.dll", "GetTextCharset",          1, gdi32_GetTextCharset);
+  reg32_custom("gdi32.dll", "GetTextCharsetInfo",      3, gdi32_GetTextCharsetInfo);
   reg32_custom("gdi32.dll", "TextOutW",                5, gdi32_TextOutW);
   reg32_custom("gdi32.dll", "TextOutA",                5, gdi32_TextOutA);
   reg32_custom("gdi32.dll", "ExtTextOutW",             8, gdi32_ExtTextOutW);
@@ -849,8 +976,14 @@ void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "GetGlyphOutlineW",        7, gdi32_GetGlyphOutlineW);
   reg32_custom("gdi32.dll", "GetGlyphOutlineA",        7, gdi32_GetGlyphOutlineA);
   reg32_custom("gdi32.dll", "AddFontMemResourceEx",    4, gdi32_AddFontMemResourceEx);
+  reg32_custom("gdi32.dll", "AddFontResourceW",        1, gdi32_AddFontResourceW);
+  reg32_custom("gdi32.dll", "AddFontResourceA",        1, gdi32_AddFontResourceA);
   reg32_custom("gdi32.dll", "AddFontResourceExW",      3, gdi32_AddFontResourceExW);
+  reg32_custom("gdi32.dll", "AddFontResourceExA",      3, gdi32_AddFontResourceA);
+  reg32_custom("gdi32.dll", "RemoveFontResourceW",     1, gdi32_RemoveFontResourceExW);
+  reg32_custom("gdi32.dll", "RemoveFontResourceA",     1, gdi32_RemoveFontResourceExW);
   reg32_custom("gdi32.dll", "RemoveFontResourceExW",   3, gdi32_RemoveFontResourceExW);
+  reg32_custom("gdi32.dll", "RemoveFontResourceExA",   3, gdi32_RemoveFontResourceExW);
   reg32_custom("gdi32.dll", "RemoveFontMemResourceEx", 1, gdi32_RemoveFontMemResourceEx);
   reg32_custom("gdi32.dll", "GetOutlineTextMetricsW",  3, gdi32_GetOutlineTextMetricsW);
   reg32_custom("gdi32.dll", "GetOutlineTextMetricsA",  3, gdi32_GetOutlineTextMetricsA);

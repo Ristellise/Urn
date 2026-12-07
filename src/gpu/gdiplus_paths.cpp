@@ -1,4 +1,4 @@
-#include "dlls/gdiplus/wow32_gdiplus_internal.hpp"
+#include "gpu/gdiplus_internal.hpp"
 
 namespace urn::win32::gp {
 

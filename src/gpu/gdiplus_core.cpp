@@ -1,4 +1,5 @@
-#include "dlls/gdiplus/wow32_gdiplus_internal.hpp"
+#include "gpu/gdiplus_internal.hpp"
+#include <algorithm>
 #include "common/log.hpp"
 
 namespace urn::win32 {
@@ -437,6 +438,174 @@ uint32_t gp_DrawRectangle(const uint32_t* a, cpu::Guest32Regs*) {
   return kGdipOk;
 }
 
+uint32_t gp_FillRectangleI(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto bit = st.brushes.find(a[1]);
+  if (git == st.graphics.end() || bit == st.brushes.end()) return 2;
+  apply_brush(git->second->cr, *bit->second);
+  cairo_rectangle(git->second->cr, static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]),
+                  static_cast<int32_t>(a[4]), static_cast<int32_t>(a[5]));
+  cairo_fill(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_DrawRectangleI(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto pit = st.pens.find(a[1]);
+  if (git == st.graphics.end() || pit == st.pens.end()) return 2;
+  apply_pen(git->second->cr, *pit->second);
+  cairo_rectangle(git->second->cr, static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]),
+                  static_cast<int32_t>(a[4]), static_cast<int32_t>(a[5]));
+  cairo_stroke(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_DrawLine(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto pit = st.pens.find(a[1]);
+  if (git == st.graphics.end() || pit == st.pens.end()) return 2;
+  apply_pen(git->second->cr, *pit->second);
+  cairo_move_to(git->second->cr, f32(a[2]), f32(a[3]));
+  cairo_line_to(git->second->cr, f32(a[4]), f32(a[5]));
+  cairo_stroke(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_DrawLineI(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto pit = st.pens.find(a[1]);
+  if (git == st.graphics.end() || pit == st.pens.end()) return 2;
+  apply_pen(git->second->cr, *pit->second);
+  cairo_move_to(git->second->cr, static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]));
+  cairo_line_to(git->second->cr, static_cast<int32_t>(a[4]), static_cast<int32_t>(a[5]));
+  cairo_stroke(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_FillEllipse(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto bit = st.brushes.find(a[1]);
+  if (git == st.graphics.end() || bit == st.brushes.end()) return 2;
+  double w = f32(a[4]), h = f32(a[5]);
+  if (w <= 0 || h <= 0) return kGdipOk;
+  cairo_save(git->second->cr);
+  cairo_translate(git->second->cr, f32(a[2]) + w * 0.5, f32(a[3]) + h * 0.5);
+  cairo_scale(git->second->cr, w * 0.5, h * 0.5);
+  cairo_arc(git->second->cr, 0.0, 0.0, 1.0, 0.0, 2.0 * 3.14159265358979323846);
+  cairo_restore(git->second->cr);
+  apply_brush(git->second->cr, *bit->second);
+  cairo_fill(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_DrawEllipse(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto pit = st.pens.find(a[1]);
+  if (git == st.graphics.end() || pit == st.pens.end()) return 2;
+  double w = f32(a[4]), h = f32(a[5]);
+  if (w <= 0 || h <= 0) return kGdipOk;
+  cairo_save(git->second->cr);
+  cairo_translate(git->second->cr, f32(a[2]) + w * 0.5, f32(a[3]) + h * 0.5);
+  cairo_scale(git->second->cr, w * 0.5, h * 0.5);
+  cairo_arc(git->second->cr, 0.0, 0.0, 1.0, 0.0, 2.0 * 3.14159265358979323846);
+  cairo_restore(git->second->cr);
+  apply_pen(git->second->cr, *pit->second);
+  cairo_stroke(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_BitmapSetPixel(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto it = st.images.find(a[0]);
+  if (it == st.images.end() || !it->second->scan0) return 2;
+  int32_t x = static_cast<int32_t>(a[1]), y = static_cast<int32_t>(a[2]);
+  if (x >= 0 && x < it->second->width && y >= 0 && y < it->second->height) {
+    uint32_t px = a[3];
+    std::memcpy(it->second->scan0 + y * it->second->stride + x * 4, &px, 4);
+  }
+  return kGdipOk;
+}
+uint32_t gp_BitmapLockBits(const uint32_t* a, cpu::Guest32Regs*) {
+  // GdipBitmapLockBits(bitmap, rect, flags, format, lockedBitmapData)
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto it = st.images.find(a[0]);
+  if (it == st.images.end() || !a[4]) return 2;
+  auto* bd = static_cast<uint32_t*>(p32(a[4]));
+  int32_t rx = 0, ry = 0, rw = it->second->width, rh = it->second->height;
+  if (a[1]) {
+    const auto* r = static_cast<const int32_t*>(p32(a[1]));
+    rx = std::clamp(r[0], 0, it->second->width);
+    ry = std::clamp(r[1], 0, it->second->height);
+    rw = std::clamp(r[2], 0, it->second->width - rx);
+    rh = std::clamp(r[3], 0, it->second->height - ry);
+  }
+  bd[0] = static_cast<uint32_t>(rw);
+  bd[1] = static_cast<uint32_t>(rh);
+  bd[2] = static_cast<uint32_t>(it->second->stride);
+  bd[3] = it->second->pixel_format;
+  bd[4] = to32(it->second->scan0 ? (it->second->scan0 + ry * it->second->stride + rx * 4) : nullptr);
+  bd[5] = 0;
+  return kGdipOk;
+}
+uint32_t gp_BitmapUnlockBits(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  if (auto it = st.images.find(a[0]); it != st.images.end() && it->second->surf) {
+    cairo_surface_mark_dirty(it->second->surf);
+  }
+  return kGdipOk;
+}
+uint32_t gp_CreateFromHDC(const uint32_t* a, cpu::Guest32Regs*) {
+  // GdipCreateFromHDC(hdc, **graphics) — create a scratch 1x1 or 640x480 Cairo graphics target
+  if (!a[1]) return 2;
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
+  auto* g = new GpGraphicsObj{};
+  g->cr = cairo_create(surf);
+  cairo_surface_destroy(surf);
+  uint32_t id = st.next_id++;
+  st.graphics[id] = g;
+  *static_cast<uint32_t*>(p32(a[1])) = id;
+  return kGdipOk;
+}
+uint32_t gp_DrawImageRectI(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto iit = st.images.find(a[1]);
+  if (git == st.graphics.end() || iit == st.images.end() || !iit->second->surf) return 2;
+  int32_t x = static_cast<int32_t>(a[2]), y = static_cast<int32_t>(a[3]);
+  int32_t w = static_cast<int32_t>(a[4]), h = static_cast<int32_t>(a[5]);
+  if (w <= 0 || h <= 0 || iit->second->width <= 0 || iit->second->height <= 0) return kGdipOk;
+  cairo_save(git->second->cr);
+  cairo_translate(git->second->cr, x, y);
+  cairo_scale(git->second->cr, static_cast<double>(w) / iit->second->width,
+              static_cast<double>(h) / iit->second->height);
+  cairo_set_source_surface(git->second->cr, iit->second->surf, 0, 0);
+  cairo_paint(git->second->cr);
+  cairo_restore(git->second->cr);
+  return kGdipOk;
+}
+uint32_t gp_DrawImageI(const uint32_t* a, cpu::Guest32Regs* r) {
+  auto& st = state();
+  int32_t w = 0, h = 0;
+  {
+    std::lock_guard<std::mutex> lock(st.mtx);
+    if (auto it = st.images.find(a[1]); it != st.images.end()) { w = it->second->width; h = it->second->height; }
+  }
+  uint32_t ra[6] = {a[0], a[1], a[2], a[3], static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+  return gp_DrawImageRectI(ra, r);
+}
+
 uint32_t gp_SetSmoothingMode(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
@@ -501,8 +670,20 @@ void register_wow32_gdiplus() {
   reg32_custom("gdiplus.dll", "GdipDeletePrivateFontCollection", 1, gp_DeletePrivateFontCollection);
   reg32_custom("gdiplus.dll", "GdipGetImageWidth",            2, gp_GetImageWidth);
   reg32_custom("gdiplus.dll", "GdipGetImageHeight",           2, gp_GetImageHeight);
+  reg32_custom("gdiplus.dll", "GdipCreateFromHDC",            2, gp_CreateFromHDC);
+  reg32_custom("gdiplus.dll", "GdipBitmapSetPixel",           4, gp_BitmapSetPixel);
+  reg32_custom("gdiplus.dll", "GdipBitmapLockBits",           5, gp_BitmapLockBits);
+  reg32_custom("gdiplus.dll", "GdipBitmapUnlockBits",         2, gp_BitmapUnlockBits);
   reg32_custom("gdiplus.dll", "GdipFillRectangle",            6, gp_FillRectangle);
+  reg32_custom("gdiplus.dll", "GdipFillRectangleI",           6, gp_FillRectangleI);
   reg32_custom("gdiplus.dll", "GdipDrawRectangle",            6, gp_DrawRectangle);
+  reg32_custom("gdiplus.dll", "GdipDrawRectangleI",           6, gp_DrawRectangleI);
+  reg32_custom("gdiplus.dll", "GdipDrawLine",                 6, gp_DrawLine);
+  reg32_custom("gdiplus.dll", "GdipDrawLineI",                6, gp_DrawLineI);
+  reg32_custom("gdiplus.dll", "GdipFillEllipse",              6, gp_FillEllipse);
+  reg32_custom("gdiplus.dll", "GdipDrawEllipse",              6, gp_DrawEllipse);
+  reg32_custom("gdiplus.dll", "GdipDrawImageI",               4, gp_DrawImageI);
+  reg32_custom("gdiplus.dll", "GdipDrawImageRectI",           6, gp_DrawImageRectI);
   reg32_custom("gdiplus.dll", "GdipSetSmoothingMode",         2, gp_SetSmoothingMode);
   reg32_custom("gdiplus.dll", "GdipSetCompositingMode",       2, gp_SetCompositingMode);
   reg32_custom("gdiplus.dll", "GdipSetWorldTransform",        2, gp_SetWorldTransform);

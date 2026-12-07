@@ -13,6 +13,10 @@
 #include <unordered_map>
 #include <vector>
 
+namespace urn::win32 {
+void flush_pending_gdi_present();
+}
+
 namespace urn::win32::gdi32_impl {
 
 enum class GdiObjKind : uint8_t { Bitmap, Font, Brush, Pen, Palette, Region };
@@ -41,6 +45,7 @@ struct GdiObj {
   GdiBitmap bmp;
   GdiFont font;
   uint32_t brush_color = 0x00FFFFFFu;
+  int32_t rgn_rect[4] = {0, 0, 0, 0};
 };
 
 struct GdiDC {
@@ -48,14 +53,21 @@ struct GdiDC {
   uint32_t selected_font = 0;
   uint32_t selected_brush = 0;
   uint32_t selected_pen = 0;
+  uint32_t selected_pal = 0;
+  uint32_t clip_rgn = 0;
   uint32_t text_color = 0x00FFFFFFu;
   uint32_t bk_color = 0x00000000u;
   int32_t  bk_mode = 1;
+  uint32_t text_align = 0;
   int32_t  rop2 = 13;
   int32_t  stretch_mode = 1;
+  int32_t  map_mode = 1; // MM_TEXT
+  int32_t  graphics_mode = 1; // GM_COMPATIBLE
   int32_t  cur_x = 0, cur_y = 0;
   int32_t  org_x = 0, org_y = 0;
   int32_t  vp_x = 0, vp_y = 0;
+  int32_t  win_ext_x = 1, win_ext_y = 1;
+  int32_t  vp_ext_x = 1, vp_ext_y = 1;
 };
 
 struct LOGFONTW32 {
@@ -89,10 +101,39 @@ uint32_t    alloc_gdi_obj(GdiObj* obj);
 GdiObj*     find_gdi_obj_locked(uint32_t handle);
 GdiDC*      find_gdi_dc_locked(uint32_t hdc);
 
+// ABI-neutral GDI32 Host Core APIs (shared by PE64 and PE32 adapters)
+uint32_t gdi_create_compatible_dc_core();
+bool     gdi_delete_dc_core(uint32_t hdc);
+int32_t  gdi_get_device_caps_core(uint32_t hdc, int32_t idx);
+uint32_t gdi_get_stock_object_core(int32_t idx);
+uint32_t gdi_select_object_core(uint32_t hdc, uint32_t obj);
+bool     gdi_delete_object_core(uint32_t obj);
+uint32_t gdi_get_current_object_core(uint32_t hdc, uint32_t obj_type);
+uint32_t gdi_get_object_type_core(uint32_t h);
+uint32_t gdi_create_solid_brush_core(uint32_t color);
+uint32_t gdi_create_pen_core(int32_t style, int32_t width, uint32_t color);
+uint32_t gdi_create_rect_rgn_core(int32_t l, int32_t t, int32_t r, int32_t b);
+uint32_t gdi_create_compatible_bitmap_core(int32_t w, int32_t h);
+uint32_t gdi_create_dib_section_core(const uint32_t* bmi, uint8_t** out_bits);
+int32_t  gdi_set_bk_mode_core(uint32_t hdc, int32_t mode);
+int32_t  gdi_get_bk_mode_core(uint32_t hdc);
+uint32_t gdi_set_text_color_core(uint32_t hdc, uint32_t color);
+uint32_t gdi_get_text_color_core(uint32_t hdc);
+uint32_t gdi_set_bk_color_core(uint32_t hdc, uint32_t color);
+uint32_t gdi_get_bk_color_core(uint32_t hdc);
+uint32_t gdi_set_text_align_core(uint32_t hdc, uint32_t align);
+uint32_t gdi_get_text_align_core(uint32_t hdc);
+bool     gdi_bitblt_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t w, int32_t h,
+                         uint32_t hdc_src, int32_t sx, int32_t sy);
+bool     gdi_alpha_blend_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                              uint32_t hdc_src, int32_t sx, int32_t sy, int32_t sw, int32_t sh, uint32_t blend_fn);
+
 void register_wow32_gdi32_font();
 void register_wow32_gdi32_draw();
 uint32_t gdi32_create_font_indirect_w_impl(const LOGFONTW32* lf);
 uint32_t gdi32_get_text_metrics_w_impl(uint32_t hdc, TEXTMETRICW32* tm);
 uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t count, int32_t* out_wh);
+uint32_t gdi32_get_text_face_w_impl(uint32_t hdc, int32_t cch, char16_t* out);
+uint32_t gdi32_add_font_file_w_impl(const char16_t* path);
 
 } // namespace urn::win32::gdi32_impl
