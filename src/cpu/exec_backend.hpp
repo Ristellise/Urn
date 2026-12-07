@@ -158,6 +158,10 @@ public:
   // `setjmp` O(1) stack reclamation around `RaiseException` (zero cost on normal Win32 calls).
   virtual void register_raise32_thunk_va(uint32_t /*thunk_va*/) {}
 
+  // Returns the 64 KB-aligned < 2 GB 32-bit thunk arena (`kernel32.dll` synthetic PE32 image).
+  virtual uint8_t* host32_arena_base() { return nullptr; }
+  virtual size_t   host32_arena_size() { return 0; }
+
   // Intercepts internal JIT runtime signals (FEX SIGBUS unaligned atomics, JITGuardPage expansion,
   // CallRetStack guard-page rebalance) before crash reporting treats them as fatal guest faults.
   virtual bool try_handle_signal(int /*sig*/, void* /*siginfo_raw*/, void* /*uctx_raw*/) { return false; }

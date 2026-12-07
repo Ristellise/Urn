@@ -87,6 +87,9 @@ public:
   // synthetic module even when a copy of the DLL exists on disk in the game folder.
   void register_forced_builtin_dll(std::string_view dll_name);
 
+  // Binds a synthetic OS DLL (e.g. 32-bit `kernel32.dll`) to a real in-memory PE header/export image.
+  void set_synthetic_dll_image(std::string_view dll_name, uint8_t* base, size_t size);
+
   // Loads (or returns already-loaded) PE module or synthetic OS DLL.
   // If `run_dll_main` is true, initializes static TLS and runs DllMain(DLL_PROCESS_ATTACH).
   pe::LoadedModule* load_module(std::string_view name_or_path, bool run_dll_main = true);

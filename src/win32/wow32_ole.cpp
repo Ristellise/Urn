@@ -482,6 +482,104 @@ uint32_t w32_VarCmp(const uint32_t* a, cpu::Guest32Regs*) {
   return (dL < dR) ? 0u : (dL > dR) ? 2u : 1u;
 }
 
+uint32_t w32_VariantCopy(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0x80070057u;
+  if (a[0] == a[1]) return 0;
+  w32_VariantClear(a, nullptr);
+  const auto* src = static_cast<const uint8_t*>(p32(a[1]));
+  auto* dst = static_cast<uint8_t*>(p32(a[0]));
+  std::memcpy(dst, src, 16);
+  uint16_t vt = 0;
+  std::memcpy(&vt, src, 2);
+  if (vt == 8 /*VT_BSTR*/) {
+    uint32_t bstr = 0;
+    std::memcpy(&bstr, src + 8, 4);
+    if (bstr) {
+      uint32_t len_a[1] = {bstr};
+      uint32_t cch = w32_SysStringLen(len_a, nullptr);
+      uint32_t alloc_a[2] = {bstr, cch};
+      uint32_t copy_bstr = w32_SysAllocStringLen(alloc_a, nullptr);
+      std::memcpy(dst + 8, &copy_bstr, 4);
+    }
+  }
+  return 0;
+}
+
+uint32_t w32_VariantChangeType(const uint32_t* a, cpu::Guest32Regs*) {
+  // HRESULT VariantChangeType(VARIANTARG* pvargDest, const VARIANTARG* pvarSrc, USHORT wFlags, VARTYPE vt)
+  if (!a[0] || !a[1]) return 0x80070057u;
+  uint16_t dst_vt = static_cast<uint16_t>(a[3] & 0xFFFFu);
+  uint8_t src_copy[16]{};
+  std::memcpy(src_copy, p32(a[1]), 16);
+  uint16_t src_vt = 0;
+  std::memcpy(&src_vt, src_copy, 2);
+  if (src_vt == dst_vt) {
+    uint32_t cp[2] = {a[0], a[1]};
+    return w32_VariantCopy(cp, nullptr);
+  }
+  double num = 0.0;
+  std::u16string str_val;
+  if (src_vt == 8 /*VT_BSTR*/) {
+    uint32_t bstr = 0;
+    std::memcpy(&bstr, src_copy + 8, 4);
+    if (bstr) str_val.assign(static_cast<LPCWSTR>(p32(bstr)), w16len(static_cast<LPCWSTR>(p32(bstr))));
+    num = std::strtod(utf::utf16_to_utf8(str_val).c_str(), nullptr);
+  } else {
+    switch (src_vt) {
+      case 2:  { int16_t x = 0;  std::memcpy(&x, src_copy + 8, 2); num = x; break; }
+      case 3:
+      case 22: { int32_t x = 0;  std::memcpy(&x, src_copy + 8, 4); num = x; break; }
+      case 4:  { float x = 0;    std::memcpy(&x, src_copy + 8, 4); num = x; break; }
+      case 5:  { double x = 0;   std::memcpy(&x, src_copy + 8, 8); num = x; break; }
+      case 11: { int16_t x = 0;  std::memcpy(&x, src_copy + 8, 2); num = x ? -1.0 : 0.0; break; }
+      case 17: num = src_copy[8]; break;
+      case 18: { uint16_t x = 0; std::memcpy(&x, src_copy + 8, 2); num = x; break; }
+      case 19:
+      case 23: { uint32_t x = 0; std::memcpy(&x, src_copy + 8, 4); num = x; break; }
+      case 20: { int64_t x = 0;  std::memcpy(&x, src_copy + 8, 8); num = static_cast<double>(x); break; }
+      case 21: { uint64_t x = 0; std::memcpy(&x, src_copy + 8, 8); num = static_cast<double>(x); break; }
+      default: break;
+    }
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%.15g", num);
+    str_val = utf::utf8_to_utf16(buf);
+  }
+  w32_VariantClear(a, nullptr);
+  auto* dst = static_cast<uint8_t*>(p32(a[0]));
+  std::memcpy(dst, &dst_vt, 2);
+  switch (dst_vt) {
+    case 0: case 1: break;
+    case 2:  { int16_t x = static_cast<int16_t>(num);   std::memcpy(dst + 8, &x, 2); break; }
+    case 3:
+    case 22: { int32_t x = static_cast<int32_t>(num);   std::memcpy(dst + 8, &x, 4); break; }
+    case 4:  { float x = static_cast<float>(num);       std::memcpy(dst + 8, &x, 4); break; }
+    case 5:  { double x = num;                          std::memcpy(dst + 8, &x, 8); break; }
+    case 8:  {
+      void* tmp = low32_malloc((str_val.size() + 1) * 2);
+      if (tmp) std::memcpy(tmp, str_val.data(), str_val.size() * 2);
+      uint32_t sa[2] = {to32(tmp), static_cast<uint32_t>(str_val.size())};
+      uint32_t bstr = w32_SysAllocStringLen(sa, nullptr);
+      low32_free(tmp);
+      std::memcpy(dst + 8, &bstr, 4);
+      break;
+    }
+    case 11: { int16_t x = (num != 0.0) ? -1 : 0;       std::memcpy(dst + 8, &x, 2); break; }
+    case 17: dst[8] = static_cast<uint8_t>(num); break;
+    case 18: { uint16_t x = static_cast<uint16_t>(num); std::memcpy(dst + 8, &x, 2); break; }
+    case 19:
+    case 23: { uint32_t x = static_cast<uint32_t>(num); std::memcpy(dst + 8, &x, 4); break; }
+    case 20: { int64_t x = static_cast<int64_t>(num);   std::memcpy(dst + 8, &x, 8); break; }
+    case 21: { uint64_t x = static_cast<uint64_t>(num); std::memcpy(dst + 8, &x, 8); break; }
+    default: return 0x80020005u; // DISP_E_TYPEMISMATCH
+  }
+  return 0;
+}
+
+uint32_t w32_VariantChangeTypeEx(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t va[4] = {a[0], a[1], a[3], a[4]};
+  return w32_VariantChangeType(va, r);
+}
+
 uint32_t w32_OleLoadPicture(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
   return 0x80004001u;
@@ -516,6 +614,10 @@ void register_wow32_ole() {
   reg_oa32("SysStringLen",          "ord_7",   1, w32_SysStringLen);
   reg_oa32("VariantInit",           "ord_8",   1, w32_VariantInit);
   reg_oa32("VariantClear",          "ord_9",   1, w32_VariantClear);
+  reg_oa32("VariantCopy",           "ord_10",  2, w32_VariantCopy);
+  reg_oa32("VariantCopyInd",        "ord_11",  2, w32_VariantCopy);
+  reg_oa32("VariantChangeType",     "ord_12",  4, w32_VariantChangeType);
+  reg_oa32("VariantChangeTypeEx",   "ord_147", 5, w32_VariantChangeTypeEx);
   reg_oa32("SafeArrayCreate",       "ord_15",  3, w32_SafeArrayCreate);
   reg_oa32("SafeArrayDestroy",      "ord_16",  1, w32_SafeArrayDestroy);
   reg_oa32("SafeArrayAccessData",   "ord_23",  2, w32_SafeArrayAccessData);

@@ -17,6 +17,7 @@ const char* engine_kind_name(EngineKind kind) {
     case EngineKind::Kirikiri:    return "Kirikiri / KAG (VN)";
     case EngineKind::Artemis:     return "Artemis Engine (VN)";
     case EngineKind::CatSystem2:  return "CatSystem2 (VN)";
+    case EngineKind::RpgMaker:    return "RPG Maker (RGSS)";
     case EngineKind::GenericWinPE:return "Generic Windows PE";
     default:                      return "Unknown";
   }
@@ -80,6 +81,8 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
   bool has_xp3 = false;
   bool has_pfs = false;
   bool has_int = false;
+  bool has_rgss = false;
+  fs::path game_ini_path;
 
   for (const auto& entry : fs::directory_iterator(prof.root_dir, ec)) {
     if (!entry.is_regular_file(ec)) continue;
@@ -93,6 +96,14 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
       has_pfs = true;
     } else if (lower.ends_with(".int")) {
       has_int = true;
+    } else if (lower == "game.ini") {
+      game_ini_path = entry.path();
+    } else if (lower.starts_with("rgss") &&
+               (lower.ends_with(".dll") || lower.ends_with(".rgssad") ||
+                lower.ends_with(".rgss2a") || lower.ends_with(".rgss3a"))) {
+      has_rgss = true;
+    } else if (lower.ends_with(".rxdata") || lower.ends_with(".rvdata") || lower.ends_with(".rvdata2")) {
+      has_rgss = true;
     }
   }
 
@@ -164,6 +175,29 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
     prof.engine = EngineKind::Artemis;
   } else if (has_int) {
     prof.engine = EngineKind::CatSystem2;
+  } else if (!game_ini_path.empty() || has_rgss) {
+    std::ifstream ini(game_ini_path, std::ios::binary);
+    if (ini) {
+      std::string line;
+      while (std::getline(ini, line)) {
+        line = trim_cr(line);
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = utf::ascii_lower(trim_cr(line.substr(0, eq)));
+        while (!key.empty() && (key.front() == ' ' || key.front() == '\t')) key.erase(key.begin());
+        std::string val = trim_cr(line.substr(eq + 1));
+        while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+        if (key == "rtp" && !val.empty()) {
+          has_rgss = true;
+          prof.engine_version = val;
+        } else if (key == "library" && utf::ascii_lower(val).find("rgss") != std::string::npos) {
+          has_rgss = true;
+        } else if (key == "title" && !val.empty()) {
+          prof.product_name = val;
+        }
+      }
+    }
+    prof.engine = has_rgss ? EngineKind::RpgMaker : EngineKind::GenericWinPE;
   } else {
     prof.engine = EngineKind::GenericWinPE;
   }
@@ -201,6 +235,8 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
   };
 
   collect_dlls_in(prof.root_dir, false);
+  collect_dlls_in(prof.root_dir / "System", true);
+  collect_dlls_in(prof.root_dir / "system", true);
   collect_dlls_in(prof.root_dir / "plugin", true);
   collect_dlls_in(prof.root_dir / "plugins", true);
   if (!prof.data_dir.empty()) {

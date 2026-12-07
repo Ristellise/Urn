@@ -196,31 +196,25 @@ uint32_t fs_CreateFileMappingA(const uint32_t* a, cpu::Guest32Regs*) {
   return wrap_h32(fn ? fn(unwrap_h32(a[0]), p32(a[1]), a[2], a[3], a[4], a[5] ? wname.c_str() : nullptr) : nullptr);
 }
 
-std::mutex g_views32_mtx;
-std::unordered_map<uint32_t, size_t> g_views32;
-
 uint32_t fs_MapViewOfFile(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = void* (URN_MS_ABI *)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MapViewOfFile"));
-  void* view64 = fn ? fn(unwrap_h32(a[0]), a[1], a[2], a[3], a[4]) : nullptr;
-  if (!view64) return 0;
-  if (is_low32_ptr(view64)) return to32(view64);
-  size_t sz = a[4] ? static_cast<size_t>(a[4]) : 65536u;
-  void* low = alloc_low32_pages(sz, 0, PROT_READ | PROT_WRITE);
-  if (low) {
-    std::memcpy(low, view64, sz);
-    std::lock_guard<std::mutex> lock(g_views32_mtx);
-    g_views32[to32(low)] = sz;
-  }
-  return to32(low);
+  void* view = fn ? fn(unwrap_h32(a[0]), a[1], a[2], a[3], a[4]) : nullptr;
+  return to32(view);
 }
 uint32_t fs_UnmapViewOfFile(const uint32_t* a, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lock(g_views32_mtx);
-  if (auto it = g_views32.find(a[0]); it != g_views32.end()) {
-    munmap(p32(a[0]), it->second);
-    g_views32.erase(it);
-  }
-  return 1;
+  using Fn = BOOL (URN_MS_ABI *)(const void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "UnmapViewOfFile"));
+  return fn ? static_cast<uint32_t>(fn(p32(a[0]))) : 1u;
+}
+uint32_t fs_GetDiskFreeSpaceExA(const uint32_t* a, cpu::Guest32Regs* r) {
+  std::u16string wp = a[0] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[0]))) : u"C:\\";
+  void* tmp = low32_malloc((wp.size() + 1) * 2);
+  if (tmp) std::memcpy(tmp, wp.data(), (wp.size() + 1) * 2);
+  uint32_t wa[4] = {to32(tmp), a[1], a[2], a[3]};
+  uint32_t rc = fs_GetDiskFreeSpaceExW(wa, r);
+  low32_free(tmp);
+  return rc;
 }
 
 uint32_t fs_PathFileExistsW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -286,6 +280,55 @@ uint32_t fs_SetHandleCount(const uint32_t* a, cpu::Guest32Regs*)   { return a[0]
 uint32_t fs_Ret1(const uint32_t*, cpu::Guest32Regs*)               { return 1; }
 uint32_t fs_WNetNoShare(const uint32_t*, cpu::Guest32Regs*)        { return 2250u; }
 
+uint32_t fs_GetWindowsDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  const char kWin[] = "C:\\Windows";
+  if (!a[0] || a[1] < sizeof(kWin)) return sizeof(kWin);
+  std::memcpy(p32(a[0]), kWin, sizeof(kWin));
+  return sizeof(kWin) - 1;
+}
+uint32_t fs_GetDriveTypeA(const uint32_t*, cpu::Guest32Regs*) { return 3u; /*DRIVE_FIXED*/ }
+uint32_t fs_GetVolumeInformationA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1] && a[2] > 0) std::strncpy(static_cast<char*>(p32(a[1])), "System", a[2] - 1);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0x12345678u;
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 255u;
+  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0x000700FFu;
+  if (a[6] && a[7] > 0) std::strncpy(static_cast<char*>(p32(a[6])), "NTFS", a[7] - 1);
+  return 1;
+}
+uint32_t fs_GetDiskFreeSpaceA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 8u;       // SectorsPerCluster
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 512u;     // BytesPerSector
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 2000000u; // NumberOfFreeClusters
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 4000000u; // TotalNumberOfClusters
+  return 1;
+}
+uint32_t fs_FileTimeToDosDateTime(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || !a[2]) return 0;
+  uint64_t ft = 0;
+  std::memcpy(&ft, p32(a[0]), 8);
+  constexpr uint64_t kEpochDiff = 116444736000000000ULL;
+  time_t sec = (ft > kEpochDiff) ? static_cast<time_t>((ft - kEpochDiff) / 10000000ULL) : 946684800;
+  struct tm lt{};
+  localtime_r(&sec, &lt);
+  int yr = std::clamp(lt.tm_year + 1900 - 1980, 0, 127);
+  uint16_t ddate = static_cast<uint16_t>((yr << 9) | ((lt.tm_mon + 1) << 5) | lt.tm_mday);
+  uint16_t dtime = static_cast<uint16_t>((lt.tm_hour << 11) | (lt.tm_min << 5) | (lt.tm_sec / 2));
+  *static_cast<uint16_t*>(p32(a[1])) = ddate;
+  *static_cast<uint16_t*>(p32(a[2])) = dtime;
+  return 1;
+}
+uint32_t fs_VerQueryValueA(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[0] || !a[1] || !a[2] || !a[3]) return 0;
+  std::u16string ws = utf::utf8_to_utf16(static_cast<const char*>(p32(a[1])));
+  void* tmp = low32_malloc((ws.size() + 1) * 2);
+  if (!tmp) return 0;
+  std::memcpy(tmp, ws.data(), (ws.size() + 1) * 2);
+  uint32_t wa[4] = {a[0], to32(tmp), a[2], a[3]};
+  uint32_t rc = fs_VerQueryValueW(wa, r);
+  low32_free(tmp);
+  return rc;
+}
+
 } // namespace
 
 void register_wow32_k32_fs() {
@@ -294,12 +337,20 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "GetFullPathNameW",           4, fs_GetFullPathNameW);
   reg32_custom("kernel32.dll", "GetSystemDirectoryW",        2, fs_GetSystemDirectoryW);
   reg32_custom("kernel32.dll", "GetWindowsDirectoryW",       2, fs_GetWindowsDirectoryW);
+  reg32_custom("kernel32.dll", "GetWindowsDirectoryA",       2, fs_GetWindowsDirectoryA);
+  reg32_custom("kernel32.dll", "GetDriveTypeA",              1, fs_GetDriveTypeA);
+  reg32_custom("kernel32.dll", "GetVolumeInformationA",      8, fs_GetVolumeInformationA);
+  reg32_custom("kernel32.dll", "GetDiskFreeSpaceA",          5, fs_GetDiskFreeSpaceA);
+  reg32_custom("kernel32.dll", "FileTimeToDosDateTime",      3, fs_FileTimeToDosDateTime);
+  reg32_custom("kernel32.dll", "EnumCalendarInfoA",          4, fs_Ret1);
+  reg32_custom("kernel32.dll", "GlobalHandle",               1, fs_SetHandleCount);
   reg32_custom("kernel32.dll", "GetTempPathW",               2, fs_GetTempPathW);
   reg32_custom("kernel32.dll", "GetTempPath2W",              2, fs_GetTempPathW);
   reg32_custom("kernel32.dll", "GetTempPathA",               2, fs_GetTempPathA);
   reg32_custom("kernel32.dll", "GetTempFileNameW",           4, fs_GetTempFileNameW);
   reg32_custom("kernel32.dll", "GetDriveTypeW",              1, fs_GetDriveTypeW);
   reg32_custom("kernel32.dll", "GetDiskFreeSpaceExW",        4, fs_GetDiskFreeSpaceExW);
+  reg32_custom("kernel32.dll", "GetDiskFreeSpaceExA",        4, fs_GetDiskFreeSpaceExA);
   reg32_custom("kernel32.dll", "GetVolumeInformationW",      8, fs_GetVolumeInformationW);
   reg32_custom("kernel32.dll", "FindFirstFileW",             2, fs_FindFirstFileW);
   reg32_custom("kernel32.dll", "FindNextFileW",              2, fs_FindNextFileW);
@@ -331,6 +382,9 @@ void register_wow32_k32_fs() {
   reg32_fwd("kernel32.dll", "CopyFileW",                     3);
   reg32_fwd("kernel32.dll", "RemoveDirectoryW",              1);
   reg32_fwd("kernel32.dll", "GetFileAttributesA",            1);
+  reg32_fwd("kernel32.dll", "GetCurrentDirectoryA",          2);
+  reg32_custom("kernel32.dll", "LockFile",                   5, fs_Ret1);
+  reg32_custom("kernel32.dll", "UnlockFile",                 5, fs_Ret1);
 
   reg32_custom("shlwapi.dll", "PathFileExistsW",             1, fs_PathFileExistsW);
   reg32_custom("shlwapi.dll", "PathIsDirectoryW",            1, fs_PathIsDirectoryW);
@@ -339,6 +393,9 @@ void register_wow32_k32_fs() {
   reg32_custom("version.dll", "GetFileVersionInfoSizeW",     2, fs_GetFileVersionInfoSizeW);
   reg32_custom("version.dll", "GetFileVersionInfoW",        4, fs_GetFileVersionInfoW);
   reg32_custom("version.dll", "VerQueryValueW",             4, fs_VerQueryValueW);
+  reg32_custom("version.dll", "GetFileVersionInfoSizeA",     2, fs_GetFileVersionInfoSizeW);
+  reg32_custom("version.dll", "GetFileVersionInfoA",        4, fs_GetFileVersionInfoW);
+  reg32_custom("version.dll", "VerQueryValueA",             4, fs_VerQueryValueA);
 }
 
 } // namespace urn::win32

@@ -9,6 +9,9 @@ namespace urn::win32 {
 // fit safely in 32-bit guest address space (used for PE32 images, stacks, TEB32, VirtualAlloc).
 void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot);
 
+// Allocates virtual memory strictly below 2 GB aligned to Windows 64 KB (0x10000) allocation granularity.
+void* alloc_low32_aligned_64k(size_t size, uintptr_t preferred_hint, int prot);
+
 // Thread-safe low-4GB general-purpose heap allocator for 32-bit PE32 guests
 // (HeapAlloc / LocalAlloc / GlobalAlloc / CoTaskMemAlloc / strings / COM proxies).
 void*  low32_malloc(size_t size);

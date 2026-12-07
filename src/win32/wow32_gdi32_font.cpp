@@ -544,7 +544,11 @@ uint32_t gdi32_EnumFontFamiliesExW(const uint32_t* a, cpu::Guest32Regs*) {
       if (!fam.empty()) names.emplace_back(utf::utf8_to_utf16(fam), 400);
     }
   }
-  static const char16_t* kDefaults[] = {u"MS Gothic", u"MS PGothic", u"Meiryo", u"Yu Gothic", u"Arial", u"Segoe UI"};
+  static const char16_t* kDefaults[] = {
+    u"MS Gothic", u"MS PGothic", u"MS Mincho", u"MS PMincho",
+    u"VL Gothic", u"VL PGothic", u"UmePlus Gothic",
+    u"Meiryo", u"Yu Gothic", u"Arial", u"Segoe UI", u"Tahoma", u"Verdana", u"Times New Roman"
+  };
   for (const char16_t* nm : kDefaults) names.emplace_back(nm, 400);
 
   auto* elf = static_cast<uint8_t*>(low32_calloc(1, 348));
@@ -591,6 +595,7 @@ void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "GetOutlineTextMetricsW",  3, gdi32_GetOutlineTextMetricsW);
   reg32_custom("gdi32.dll", "GetFontData",             5, gdi32_GetFontData);
   reg32_custom("gdi32.dll", "EnumFontFamiliesExW",     5, gdi32_EnumFontFamiliesExW);
+  reg32_custom("gdi32.dll", "EnumFontFamiliesW",       4, gdi32_EnumFontsW);
   reg32_custom("gdi32.dll", "EnumFontsW",              4, gdi32_EnumFontsW);
 }
 

@@ -2,6 +2,7 @@
 #include "win32/lowmem32.hpp"
 #include "win32/runtime.hpp"
 #include "win32/win32_types.hpp"
+#include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -11,8 +12,10 @@
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <spawn.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -244,6 +247,11 @@ uint32_t w32_FindFirstFileExA(const uint32_t* a, cpu::Guest32Regs*) {
   return wrap_h32(h);
 }
 
+uint32_t w32_FindFirstFileA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ea[6] = {a[0], 0, a[1], 0, 0, 0};
+  return w32_FindFirstFileExA(ea, r);
+}
+
 uint32_t w32_FindNextFileA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   FindDataW fd{};
@@ -366,14 +374,58 @@ static_assert(sizeof(MEMORY_BASIC_INFORMATION32) == 28);
 uint32_t w32_VirtualQuery(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1] || a[2] < sizeof(MEMORY_BASIC_INFORMATION32)) return 0;
   auto* mbi = static_cast<MEMORY_BASIC_INFORMATION32*>(p32(a[1]));
-  uint32_t page = a[0] & ~0xFFFu;
-  mbi->BaseAddress = page;
-  mbi->AllocationBase = page;
-  mbi->AllocationProtect = 0x04; // PAGE_READWRITE
-  mbi->RegionSize = 0x10000;
-  mbi->State = 0x1000; // MEM_COMMIT
-  mbi->Protect = 0x04;
-  mbi->Type = 0x20000; // MEM_PRIVATE
+  uint32_t q = a[0];
+  uint32_t page = q & ~0xFFFu;
+
+  if (auto* t32 = cpu::current_teb32()) {
+    if (q >= t32->StackLimit && q < t32->StackBase) {
+      mbi->BaseAddress       = page;
+      mbi->AllocationBase    = t32->StackLimit;
+      mbi->AllocationProtect = 0x04;    // PAGE_READWRITE
+      mbi->RegionSize        = t32->StackBase - page;
+      mbi->State             = 0x1000;  // MEM_COMMIT
+      mbi->Protect           = 0x04;    // PAGE_READWRITE
+      mbi->Type              = 0x20000; // MEM_PRIVATE
+      return sizeof(MEMORY_BASIC_INFORMATION32);
+    }
+  }
+
+  std::ifstream maps("/proc/self/maps");
+  std::string line;
+  uintptr_t next_lo = 0x7FFF0000u;
+  while (std::getline(maps, line)) {
+    uintptr_t lo = 0, hi = 0;
+    char perms[8]{};
+    if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) != 3) continue;
+    if (q >= lo && q < hi) {
+      bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
+      uint32_t win_prot = (x && w) ? 0x40u : (x && r) ? 0x20u : x ? 0x10u : w ? 0x04u : r ? 0x02u : 0x01u;
+      uint32_t alloc_base = static_cast<uint32_t>(lo);
+      if (auto* mod = Runtime::instance().find_module_containing_address(q)) {
+        alloc_base = to32(mod->base);
+      }
+      uint32_t clamped_hi = static_cast<uint32_t>(std::min<uintptr_t>(hi, 0x7FFF0000u));
+      mbi->BaseAddress       = page;
+      mbi->AllocationBase    = alloc_base;
+      mbi->AllocationProtect = win_prot;
+      mbi->RegionSize        = clamped_hi - page;
+      mbi->State             = (win_prot == 0x01u) ? 0x2000u /*MEM_RESERVE*/ : 0x1000u /*MEM_COMMIT*/;
+      mbi->Protect           = win_prot;
+      mbi->Type              = 0x20000;
+      return sizeof(MEMORY_BASIC_INFORMATION32);
+    }
+    if (lo > page && lo < next_lo) {
+      next_lo = lo;
+      break;
+    }
+  }
+  mbi->BaseAddress       = page;
+  mbi->AllocationBase    = 0;
+  mbi->AllocationProtect = 0;
+  mbi->RegionSize        = static_cast<uint32_t>(next_lo - page);
+  mbi->State             = 0x10000; // MEM_FREE
+  mbi->Protect           = 0x01;    // PAGE_NOACCESS
+  mbi->Type              = 0;
   return sizeof(MEMORY_BASIC_INFORMATION32);
 }
 
@@ -607,6 +659,44 @@ uint32_t w32_lstrcmpiA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!s1 || !s2) return (s1 == s2) ? 0 : (s1 ? 1 : -1);
   return static_cast<uint32_t>(strcasecmp(s1, s2));
 }
+uint32_t w32_lstrcpyW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  auto* dst = static_cast<char16_t*>(p32(a[0]));
+  const auto* src = static_cast<LPCWSTR>(p32(a[1]));
+  size_t n = w16len(src);
+  std::memcpy(dst, src, (n + 1) * sizeof(char16_t));
+  return a[0];
+}
+uint32_t w32_lstrcpynW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || static_cast<int32_t>(a[2]) <= 0) return 0;
+  size_t cap = static_cast<size_t>(a[2]);
+  auto* dst = static_cast<char16_t*>(p32(a[0]));
+  const auto* src = static_cast<LPCWSTR>(p32(a[1]));
+  size_t n = std::min<size_t>(w16len(src), cap - 1);
+  if (n > 0) std::memcpy(dst, src, n * sizeof(char16_t));
+  dst[n] = 0;
+  return a[0];
+}
+uint32_t w32_lstrcatW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  auto* dst = static_cast<char16_t*>(p32(a[0]));
+  const auto* src = static_cast<LPCWSTR>(p32(a[1]));
+  size_t dn = w16len(dst), sn = w16len(src);
+  std::memcpy(dst + dn, src, (sn + 1) * sizeof(char16_t));
+  return a[0];
+}
+uint32_t w32_CompareStringA(const uint32_t* a, cpu::Guest32Regs*) {
+  const char* s1 = a[2] ? static_cast<const char*>(p32(a[2])) : "";
+  const char* s2 = a[4] ? static_cast<const char*>(p32(a[4])) : "";
+  int32_t l1 = static_cast<int32_t>(a[3]), l2 = static_cast<int32_t>(a[5]);
+  size_t n1 = (l1 < 0) ? std::strlen(s1) : static_cast<size_t>(l1);
+  size_t n2 = (l2 < 0) ? std::strlen(s2) : static_cast<size_t>(l2);
+  bool icase = (a[1] & 1u /*NORM_IGNORECASE*/) != 0;
+  size_t m = std::min(n1, n2);
+  int cmp = icase ? strncasecmp(s1, s2, m) : std::memcmp(s1, s2, m);
+  if (cmp == 0) cmp = (n1 < n2) ? -1 : (n1 > n2) ? 1 : 0;
+  return (cmp < 0) ? 1u : (cmp > 0) ? 3u : 2u; // CSTR_LESS_THAN=1, CSTR_EQUAL=2, CSTR_GREATER_THAN=3
+}
 
 struct UNICODE_STRING32 { uint16_t Length, MaximumLength; uint32_t Buffer; };
 struct OBJECT_ATTRIBUTES32 {
@@ -663,6 +753,111 @@ uint32_t w32_NtSetInformationFile(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+uint32_t w32_NtQuerySystemInformation(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t cls = a[0], buf = a[1], len = a[2], ret_len = a[3];
+  if (buf && len > 0) std::memset(p32(buf), 0, len);
+  if (cls == 0 /*SystemBasicInformation*/ && buf && len >= 44) {
+    auto* b = static_cast<uint32_t*>(p32(buf));
+    b[2] = 4096;        // PageSize
+    b[6] = 65536;       // AllocationGranularity
+    b[7] = 0x00010000u; // MinimumUserModeAddress
+    b[8] = 0x7FFEFFFFu; // MaximumUserModeAddress
+    b[9] = 0xFu;        // ActiveProcessorsAffinityMask
+    reinterpret_cast<uint8_t*>(b)[40] = 4; // NumberOfProcessors
+    if (ret_len) *static_cast<uint32_t*>(p32(ret_len)) = 44;
+    return 0;
+  }
+  if (cls == 35 /*SystemKernelDebuggerInformation*/ && buf && len >= 2) {
+    auto* b = static_cast<uint8_t*>(p32(buf));
+    b[0] = 0; // KernelDebuggerEnabled = FALSE
+    b[1] = 1; // KernelDebuggerNotPresent = TRUE
+    if (ret_len) *static_cast<uint32_t*>(p32(ret_len)) = 2;
+    return 0;
+  }
+  if (ret_len) *static_cast<uint32_t*>(p32(ret_len)) = len;
+  return 0;
+}
+
+uint32_t w32_NtAllocateVirtualMemory(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[1] || !a[3]) return 0xC000000Du; // STATUS_INVALID_PARAMETER
+  uint32_t base_io = *static_cast<uint32_t*>(p32(a[1]));
+  uint32_t size_io = *static_cast<uint32_t*>(p32(a[3]));
+  void* thk = resolve_wow32_import("kernel32.dll", "VirtualAlloc", 0, false, true);
+  (void)thk; (void)r;
+  const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  int prot = PROT_READ | PROT_WRITE | ((a[5] & 0xF0u) ? PROT_EXEC : 0);
+  if (base_io != 0 && !(a[4] & 0x2000u)) {
+    uintptr_t lo = static_cast<uintptr_t>(base_io) & ~(ps - 1);
+    size_t ln = ((static_cast<uintptr_t>(base_io) + size_io - lo) + ps - 1) & ~(ps - 1);
+    mprotect(reinterpret_cast<void*>(lo), ln, prot);
+    *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(ln);
+    return 0;
+  }
+  size_t map_sz = ((size_io ? static_cast<size_t>(size_io) : ps) + ps - 1) & ~(ps - 1);
+  void* mem = (base_io == 0) ? alloc_low32_aligned_64k(map_sz, 0, prot)
+                             : alloc_low32_pages(map_sz, base_io, prot);
+  if (!mem) return 0xC0000017u; // STATUS_NO_MEMORY
+  *static_cast<uint32_t*>(p32(a[1])) = to32(mem);
+  *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(map_sz);
+  return 0;
+}
+
+uint32_t w32_NtFreeVirtualMemory(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1] || !a[2]) return 0xC000000Du;
+  uint32_t addr = *static_cast<uint32_t*>(p32(a[1]));
+  uint32_t sz   = *static_cast<uint32_t*>(p32(a[2]));
+  const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  if ((a[3] & 0x8000u) && addr && sz) munmap(p32(addr), sz);
+  else if ((a[3] & 0x4000u) && addr && sz) {
+    uintptr_t lo = static_cast<uintptr_t>(addr) & ~(ps - 1);
+    size_t ln = ((static_cast<uintptr_t>(addr) + sz - lo) + ps - 1) & ~(ps - 1);
+    madvise(reinterpret_cast<void*>(lo), ln, MADV_DONTNEED);
+  }
+  return 0;
+}
+
+uint32_t w32_NtMapViewOfSection(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2] || !a[6]) return 0xC000000Du;
+  uint64_t off = a[5] ? *static_cast<const uint64_t*>(p32(a[5])) : 0;
+  uint32_t sz  = *static_cast<uint32_t*>(p32(a[6]));
+  DWORD acc = ((a[9] & 0xCCu) != 0) ? 0x02u : 0x04u;
+  using Fn = void* (URN_MS_ABI *)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "MapViewOfFile"));
+  void* v = fn ? fn(unwrap_h32(a[0]), acc, static_cast<DWORD>(off >> 32), static_cast<DWORD>(off), sz) : nullptr;
+  if (!v) return 0xC0000008u;
+  *static_cast<uint32_t*>(p32(a[2])) = to32(v);
+  return 0;
+}
+
+uint32_t w32_NtUnmapViewOfSection(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(const void*);
+  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "UnmapViewOfFile"));
+  if (fn && a[1]) fn(p32(a[1]));
+  return 0;
+}
+
+uint32_t w32_NtContinue(const uint32_t* a, cpu::Guest32Regs* regs) {
+  if (!a[0] || !regs) return 0xC000000Du;
+  const auto* c = static_cast<const uint8_t*>(p32(a[0]));
+  uint32_t flags = *reinterpret_cast<const uint32_t*>(c);
+  if (flags & 0x02u /*CONTEXT_INTEGER*/) {
+    std::memcpy(&regs->edi, c + 0x9C, 4);
+    std::memcpy(&regs->esi, c + 0xA0, 4);
+    std::memcpy(&regs->ebx, c + 0xA4, 4);
+    std::memcpy(&regs->edx, c + 0xA8, 4);
+    std::memcpy(&regs->ecx, c + 0xAC, 4);
+    std::memcpy(&regs->eax, c + 0xB0, 4);
+  }
+  if (flags & 0x01u /*CONTEXT_CONTROL*/) {
+    std::memcpy(&regs->ebp,    c + 0xB4, 4);
+    std::memcpy(&regs->eip,    c + 0xB8, 4);
+    std::memcpy(&regs->eflags, c + 0xC0, 4);
+    std::memcpy(&regs->esp,    c + 0xC4, 4);
+  }
+  return regs->eax;
+}
+uint32_t w32_NtNoop0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+
 } // namespace
 
 void register_wow32_k32_sweep() {
@@ -697,6 +892,7 @@ void register_wow32_k32_sweep() {
   reg32_custom("kernel32.dll", "GetExitCodeThread",             2, w32_GetExitCodeThread);
   reg32_custom("kernel32.dll", "FatalAppExitA",                 2, w32_FatalAppExitA);
   reg32_custom("kernel32.dll", "FindFirstFileExW",              6, w32_FindFirstFileExW);
+  reg32_custom("kernel32.dll", "FindFirstFileA",                2, w32_FindFirstFileA);
   reg32_custom("kernel32.dll", "FindFirstFileExA",              6, w32_FindFirstFileExA);
   reg32_custom("kernel32.dll", "FindNextFileA",                 2, w32_FindNextFileA);
   reg32_custom("kernel32.dll", "SearchPathW",                   6, w32_SearchPathW);
@@ -748,6 +944,10 @@ void register_wow32_k32_sweep() {
   reg32_custom("kernel32.dll", "lstrcmpA",                      2, w32_lstrcmpA);
   reg32_custom("kernel32.dll", "lstrcmpiA",                     2, w32_lstrcmpiA);
   reg32_custom("kernel32.dll", "lstrlenW",                      1, w32_lstrlenW);
+  reg32_custom("kernel32.dll", "lstrcpyW",                      2, w32_lstrcpyW);
+  reg32_custom("kernel32.dll", "lstrcpynW",                     3, w32_lstrcpynW);
+  reg32_custom("kernel32.dll", "lstrcatW",                      2, w32_lstrcatW);
+  reg32_custom("kernel32.dll", "CompareStringA",                6, w32_CompareStringA);
   reg32_custom("kernel32.dll", "lstrcmpW",                      2, w32_lstrcmpW);
   reg32_custom("kernel32.dll", "lstrcmpiW",                     2, w32_lstrcmpiW);
   reg32_custom("ntdll.dll",    "NtCreateFile",                 11, w32_NtCreateFile);
@@ -758,6 +958,17 @@ void register_wow32_k32_sweep() {
   reg32_custom("ntdll.dll",    "NtClose",                       1, w32_NtClose);
   reg32_custom("ntdll.dll",    "NtQueryInformationFile",        5, w32_NtQueryInformationFile);
   reg32_custom("ntdll.dll",    "NtSetInformationFile",          5, w32_NtSetInformationFile);
+  reg32_custom("ntdll.dll",    "NtQuerySystemInformation",      4, w32_NtQuerySystemInformation);
+  reg32_custom("ntdll.dll",    "ZwQuerySystemInformation",      4, w32_NtQuerySystemInformation);
+  reg32_custom("ntdll.dll",    "NtAllocateVirtualMemory",       6, w32_NtAllocateVirtualMemory);
+  reg32_custom("ntdll.dll",    "ZwAllocateVirtualMemory",       6, w32_NtAllocateVirtualMemory);
+  reg32_custom("ntdll.dll",    "NtFreeVirtualMemory",           4, w32_NtFreeVirtualMemory);
+  reg32_custom("ntdll.dll",    "ZwFreeVirtualMemory",           4, w32_NtFreeVirtualMemory);
+  reg32_custom("ntdll.dll",    "NtMapViewOfSection",           10, w32_NtMapViewOfSection);
+  reg32_custom("ntdll.dll",    "ZwMapViewOfSection",           10, w32_NtMapViewOfSection);
+  reg32_custom("ntdll.dll",    "NtUnmapViewOfSection",          2, w32_NtUnmapViewOfSection);
+  reg32_custom("ntdll.dll",    "NtContinue",                    2, w32_NtContinue);
+  reg32_custom("ntdll.dll",    "NtRaiseException",              3, w32_NtNoop0);
 }
 
 } // namespace urn::win32

@@ -144,26 +144,26 @@ public:
 
   void ensure_stub_arena() {
     if (stub_arena_) return;
-    stub_arena_ = static_cast<uint8_t*>(win32::alloc_low32_pages(kFexStubArenaSize, 0, PROT_READ | PROT_WRITE | PROT_EXEC));
+    stub_arena_ = static_cast<uint8_t*>(
+        win32::alloc_low32_aligned_64k(kFexStubArenaSize, 0x77000000ULL, PROT_READ | PROT_WRITE | PROT_EXEC));
     if (!stub_arena_) {
       stub_arena_ = static_cast<uint8_t*>(mmap(nullptr, kFexStubArenaSize,
                                                PROT_READ | PROT_WRITE | PROT_EXEC,
                                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     }
-    // Offset 0: FEX built-in CallbackReturn opcode (`0F 3E`).
-    // Offset 8: 4-byte 32-bit call trampoline (`89 CC FF E0` = `mov esp, ecx; jmp eax`) using only
-    // caller-saved EAX/ECX so ExecuteJITCallback's stack write never clobbers 32-bit `[esp+4]` arg0
-    // and callee-saved EBX/ESI/EDI/EBP remain intact across 32-bit SEH catch handlers.
-    ret_stub64_ = reinterpret_cast<uint64_t>(stub_arena_ + 0);
+    // +0x000..+0x1FF is reserved for synthetic kernel32.dll PE32 ('MZ' + 'PE\0\0' + section) headers!
+    // +0x200: FEX built-in CallbackReturn opcode (`0F 3E`).
+    // +0x208: 4-byte 32-bit call trampoline (`89 CC FF E0` = `mov esp, ecx; jmp eax`).
+    ret_stub64_ = reinterpret_cast<uint64_t>(stub_arena_ + 0x200);
     ret_stub32_ = static_cast<uint32_t>(ret_stub64_);
-    stub_arena_[0] = 0x0F;
-    stub_arena_[1] = 0x3E;
-    enter32_stub_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(stub_arena_ + 8));
-    stub_arena_[8]  = 0x89;
-    stub_arena_[9]  = 0xCC; // mov esp, ecx
-    stub_arena_[10] = 0xFF;
-    stub_arena_[11] = 0xE0; // jmp eax
-    stub_used_ = 16;
+    stub_arena_[0x200] = 0x0F;
+    stub_arena_[0x201] = 0x3E;
+    enter32_stub_ = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(stub_arena_ + 0x208));
+    stub_arena_[0x208] = 0x89;
+    stub_arena_[0x209] = 0xCC; // mov esp, ecx
+    stub_arena_[0x20A] = 0xFF;
+    stub_arena_[0x20B] = 0xE0; // jmp eax
+    stub_used_ = 0x300;
   }
 
   void init_process(bool is_32bit, uint64_t image_base) override {
@@ -238,6 +238,13 @@ public:
     if (ctx_) ctx_->MarkMonoDetected();
     URN_INFO("fex", "Enabled FEX Mono SMC & Unity ringbuffer TSO protections");
   }
+
+  uint8_t* host32_arena_base() override {
+    std::lock_guard<std::mutex> lock(mtx_);
+    ensure_stub_arena();
+    return stub_arena_;
+  }
+  size_t host32_arena_size() override { return kFexStubArenaSize; }
 
   void register_raise32_thunk_va(uint32_t thunk_va) override {
     if (!thunk_va) return;
@@ -439,7 +446,7 @@ public:
   void* alloc_host64_thunk(void* host_fn, Win64MarshalFn marshaler) override {
     std::lock_guard<std::mutex> lock(mtx_);
     ensure_stub_arena();
-    if (!stub_arena_ || stub_used_ + kFexStubStride > kFexStubArenaSize) return nullptr;
+    if (!stub_arena_ || stub_used_ + kFexStubStride > kFexStubArenaSize - 0x40000) return nullptr;
     uint32_t id = kFexThunk64Base + static_cast<uint32_t>(thunks64_.size());
     uint8_t* p = stub_arena_ + stub_used_;
     stub_used_ += kFexStubStride;
@@ -458,7 +465,7 @@ public:
   uint32_t alloc_host32_thunk(uint32_t thunk_id) override {
     std::lock_guard<std::mutex> lock(mtx_);
     ensure_stub_arena();
-    if (!stub_arena_ || stub_used_ + kFexStubStride > kFexStubArenaSize) return 0;
+    if (!stub_arena_ || stub_used_ + kFexStubStride > kFexStubArenaSize - 0x40000) return 0;
     uint32_t id = kFexThunk32Base + thunk_id;
     uint8_t* p = stub_arena_ + stub_used_;
     stub_used_ += kFexStubStride;

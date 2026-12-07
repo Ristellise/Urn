@@ -189,6 +189,11 @@ uint32_t m_SetMenu(const uint32_t* a, cpu::Guest32Regs*) {
   wm::set_prop(a[0], "__urn_hmenu", a[1]);
   return 1;
 }
+uint32_t r_SetRectEmpty(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::memset(p32(a[0]), 0, 16);
+  return 1;
+}
 uint32_t m_Ret0(const uint32_t*, cpu::Guest32Regs*)      { return 0; }
 uint32_t m_Ret1(const uint32_t*, cpu::Guest32Regs*)      { return 1; }
 uint32_t m_DblClick(const uint32_t*, cpu::Guest32Regs*)  { return 500; }
@@ -202,6 +207,7 @@ uint32_t m_Accel11(const uint32_t*, cpu::Guest32Regs*)   { return 0x00003011u; }
 
 void register_wow32_user32_rect_menu() {
   reg32_custom("user32.dll", "SetRect",                  5, r_SetRect);
+  reg32_custom("user32.dll", "SetRectEmpty",             1, r_SetRectEmpty);
   reg32_custom("user32.dll", "OffsetRect",               3, r_OffsetRect);
   reg32_custom("user32.dll", "InflateRect",              3, r_InflateRect);
   reg32_custom("user32.dll", "IntersectRect",            3, r_IntersectRect);
@@ -235,6 +241,7 @@ void register_wow32_user32_rect_menu() {
   reg32_custom("user32.dll", "DrawMenuBar",              1, m_Ret1);
   reg32_custom("user32.dll", "CreatePopupMenu",          0, m_PopupMenu);
   reg32_custom("user32.dll", "InsertMenuItemW",          4, m_Ret1);
+  reg32_custom("user32.dll", "InsertMenuW",              5, m_Ret1);
   reg32_custom("user32.dll", "SetMenuItemInfoW",         4, m_Ret1);
   reg32_custom("user32.dll", "GetMenuItemCount",         1, m_Ret0);
   reg32_custom("user32.dll", "RemoveMenu",               3, m_Ret1);

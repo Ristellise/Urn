@@ -96,6 +96,27 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
   return nullptr;
 }
 
+void* alloc_low32_aligned_64k(size_t size, uintptr_t preferred_hint, int prot) {
+  const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  const size_t want_sz = align_up(std::max<size_t>(size, page_sz), page_sz);
+  uintptr_t aligned_hint = preferred_hint & ~uintptr_t(0xFFFF);
+  if (aligned_hint >= 0x10000) {
+    void* p = alloc_low32_pages(want_sz, aligned_hint, prot);
+    if (p && (reinterpret_cast<uintptr_t>(p) & 0xFFFFu) == 0) return p;
+    if (p) munmap(p, want_sz);
+  }
+  size_t over_sz = want_sz + 0x10000;
+  auto* raw = static_cast<uint8_t*>(alloc_low32_pages(over_sz, 0, prot));
+  if (!raw) return nullptr;
+  uintptr_t raw_addr = reinterpret_cast<uintptr_t>(raw);
+  uintptr_t aligned  = (raw_addr + 0xFFFFu) & ~uintptr_t(0xFFFF);
+  size_t head = aligned - raw_addr;
+  size_t tail = over_sz - head - want_sz;
+  if (head > 0) munmap(raw, head);
+  if (tail > 0) munmap(reinterpret_cast<void*>(aligned + want_sz), tail);
+  return reinterpret_cast<void*>(aligned);
+}
+
 void* low32_malloc(size_t size) {
   if (size == 0) size = 16;
   int bin = size_to_bin(size);

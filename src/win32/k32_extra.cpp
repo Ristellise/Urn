@@ -647,26 +647,76 @@ URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR 
                                               LPWSTR out, DWORD nsize, LPCWSTR file) {
   if (!out || nsize == 0) return 0;
   std::string result = def ? utf::utf16_to_utf8(std::u16string_view(def, w16len(def))) : "";
-  if (app && key && file) {
-    std::string sec_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app))));
-    std::string key_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(key, w16len(key))));
+  auto trim = [](std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    size_t p = 0;
+    while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
+    return s.substr(p);
+  };
+  auto unquote = [](std::string s) {
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+      return s.substr(1, s.size() - 2);
+    }
+    return s;
+  };
+  if (file) {
     std::string fpath = utf::utf16_to_utf8(std::u16string_view(file, w16len(file)));
     fs::path hp = Runtime::instance().vfs.to_host_path(fpath, false);
-    std::ifstream ifs(hp);
+    std::ifstream ifs(hp, std::ios::binary);
     if (ifs.is_open()) {
-      std::string line, cur_sec;
-      auto trim = [](std::string s) {
-        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
-        size_t p = 0;
-        while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
-        return s.substr(p);
-      };
-      while (std::getline(ifs, line)) {
-        if (line.size() >= 3 && static_cast<uint8_t>(line[0]) == 0xEF &&
-            static_cast<uint8_t>(line[1]) == 0xBB && static_cast<uint8_t>(line[2]) == 0xBF) {
-          line.erase(0, 3);
+      std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+      if (raw.size() >= 2 && static_cast<uint8_t>(raw[0]) == 0xFF && static_cast<uint8_t>(raw[1]) == 0xFE) {
+        size_t wlen = (raw.size() - 2) / 2;
+        std::u16string u16(wlen, u'\0');
+        std::memcpy(u16.data(), raw.data() + 2, wlen * 2);
+        raw = utf::utf16_to_utf8(u16);
+      } else if (raw.size() >= 3 && static_cast<uint8_t>(raw[0]) == 0xEF &&
+                 static_cast<uint8_t>(raw[1]) == 0xBB && static_cast<uint8_t>(raw[2]) == 0xBF) {
+        raw.erase(0, 3);
+      }
+      if (!app || !key) {
+        std::string sec_want = app ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app)))) : "";
+        std::vector<std::u16string> items;
+        std::string cur_sec;
+        size_t pos = 0;
+        while (pos <= raw.size()) {
+          size_t nl = raw.find('\n', pos);
+          std::string line = trim(raw.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+          pos = (nl == std::string::npos) ? (raw.size() + 1) : (nl + 1);
+          if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+          if (line.front() == '[' && line.back() == ']') {
+            std::string sname = trim(line.substr(1, line.size() - 2));
+            cur_sec = utf::ascii_lower(sname);
+            if (!app) items.push_back(utf::utf8_to_utf16(sname));
+            continue;
+          }
+          if (app && !key && cur_sec == sec_want) {
+            size_t eq = line.find('=');
+            if (eq != std::string::npos) items.push_back(utf::utf8_to_utf16(trim(line.substr(0, eq))));
+          }
         }
-        line = trim(line);
+        if (nsize <= 2) { out[0] = 0; if (nsize == 2) out[1] = 0; return 0; }
+        DWORD written = 0;
+        for (const auto& it : items) {
+          for (char16_t ch : it) {
+            if (written + 2 >= nsize) { out[written] = 0; out[written + 1] = 0; return nsize - 2; }
+            out[written++] = ch;
+          }
+          if (written + 2 >= nsize) { out[written] = 0; out[written + 1] = 0; return nsize - 2; }
+          out[written++] = 0;
+        }
+        out[written] = 0;
+        if (written == 0 && nsize >= 2) out[1] = 0;
+        return written > 0 ? (written - 1) : 0;
+      }
+      std::string sec_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app))));
+      std::string key_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(key, w16len(key))));
+      std::string cur_sec;
+      size_t pos = 0;
+      while (pos <= raw.size()) {
+        size_t nl = raw.find('\n', pos);
+        std::string line = trim(raw.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+        pos = (nl == std::string::npos) ? (raw.size() + 1) : (nl + 1);
         if (line.empty() || line[0] == ';' || line[0] == '#') continue;
         if (line.front() == '[' && line.back() == ']') {
           cur_sec = utf::ascii_lower(trim(line.substr(1, line.size() - 2)));
@@ -677,7 +727,7 @@ URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR 
           if (eq != std::string::npos) {
             std::string k = utf::ascii_lower(trim(line.substr(0, eq)));
             if (k == key_want) {
-              result = trim(line.substr(eq + 1));
+              result = unquote(trim(line.substr(eq + 1)));
               break;
             }
           }
@@ -691,6 +741,142 @@ URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR 
   out[c] = 0;
   return c;
 }
+
+URN_MS_ABI DWORD k32_GetPrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR def,
+                                              LPSTR out, DWORD nsize, LPCSTR file) {
+  if (!out || nsize == 0) return 0;
+  std::u16string wapp  = app  ? utf::utf8_to_utf16(app)  : std::u16string{};
+  std::u16string wkey  = key  ? utf::utf8_to_utf16(key)  : std::u16string{};
+  std::u16string wdef  = def  ? utf::utf8_to_utf16(def)  : std::u16string{};
+  std::u16string wfile = file ? utf::utf8_to_utf16(file) : std::u16string{};
+  std::vector<char16_t> wbuf(std::max<size_t>(nsize * 2, 16), 0);
+  DWORD wc = k32_GetPrivateProfileStringW(app ? wapp.c_str() : nullptr,
+                                          key ? wkey.c_str() : nullptr,
+                                          def ? wdef.c_str() : nullptr,
+                                          wbuf.data(), static_cast<DWORD>(wbuf.size()),
+                                          file ? wfile.c_str() : nullptr);
+  if (!app || !key) {
+    DWORD written = 0;
+    size_t i = 0;
+    while (i < wbuf.size() && wbuf[i] != 0) {
+      size_t slen = w16len(&wbuf[i]);
+      std::string s = utf::utf16_to_utf8(std::u16string_view(&wbuf[i], slen));
+      for (char ch : s) {
+        if (written + 2 >= nsize) { out[written] = 0; out[written + 1] = 0; return nsize - 2; }
+        out[written++] = ch;
+      }
+      if (written + 2 >= nsize) { out[written] = 0; out[written + 1] = 0; return nsize - 2; }
+      out[written++] = 0;
+      i += slen + 1;
+    }
+    out[written] = 0;
+    if (written == 0 && nsize >= 2) out[1] = 0;
+    return written > 0 ? (written - 1) : 0;
+  }
+  std::string u8 = utf::utf16_to_utf8(std::u16string_view(wbuf.data(), wc));
+  DWORD c = static_cast<DWORD>(std::min<size_t>(u8.size(), nsize - 1));
+  std::memcpy(out, u8.data(), c);
+  out[c] = 0;
+  return c;
+}
+
+URN_MS_ABI DWORD k32_GetPrivateProfileIntW(LPCWSTR app, LPCWSTR key, int32_t def, LPCWSTR file) {
+  char16_t buf[64]{};
+  if (!app || !key || !file) return static_cast<DWORD>(def);
+  char16_t sentinel[] = u"\x01\x02";
+  k32_GetPrivateProfileStringW(app, key, sentinel, buf, 64, file);
+  if (buf[0] == u'\x01' && buf[1] == u'\x02') return static_cast<DWORD>(def);
+  std::string s = utf::utf16_to_utf8(std::u16string_view(buf, w16len(buf)));
+  if (s.empty()) return 0;
+  char* endp = nullptr;
+  long v = std::strtol(s.c_str(), &endp, 0);
+  return (endp == s.c_str()) ? static_cast<DWORD>(def) : static_cast<DWORD>(v);
+}
+
+URN_MS_ABI DWORD k32_GetPrivateProfileIntA(LPCSTR app, LPCSTR key, int32_t def, LPCSTR file) {
+  std::u16string wapp  = app  ? utf::utf8_to_utf16(app)  : std::u16string{};
+  std::u16string wkey  = key  ? utf::utf8_to_utf16(key)  : std::u16string{};
+  std::u16string wfile = file ? utf::utf8_to_utf16(file) : std::u16string{};
+  return k32_GetPrivateProfileIntW(app ? wapp.c_str() : nullptr,
+                                   key ? wkey.c_str() : nullptr,
+                                   def, file ? wfile.c_str() : nullptr);
+}
+
+URN_MS_ABI BOOL k32_WritePrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR val, LPCWSTR file) {
+  if (!app || !file) return 1;
+  std::string sec_name = utf::utf16_to_utf8(std::u16string_view(app, w16len(app)));
+  std::string sec_want = utf::ascii_lower(sec_name);
+  std::string key_name = key ? utf::utf16_to_utf8(std::u16string_view(key, w16len(key))) : "";
+  std::string key_want = utf::ascii_lower(key_name);
+  std::string val_str  = val ? utf::utf16_to_utf8(std::u16string_view(val, w16len(val))) : "";
+  std::string fpath    = utf::utf16_to_utf8(std::u16string_view(file, w16len(file)));
+
+  fs::path rd_path = Runtime::instance().vfs.to_host_path(fpath, false);
+  fs::path wr_path = Runtime::instance().vfs.to_host_path(fpath, true);
+  std::vector<std::string> lines;
+  if (std::ifstream ifs(rd_path); ifs.is_open()) {
+    std::string ln;
+    while (std::getline(ifs, ln)) {
+      if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+      lines.push_back(ln);
+    }
+  }
+  auto trim = [](std::string s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    size_t p = 0;
+    while (p < s.size() && (s[p] == ' ' || s[p] == '\t')) ++p;
+    return s.substr(p);
+  };
+  bool sec_found = false, key_done = false;
+  size_t sec_end_idx = lines.size();
+  std::string cur_sec;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    std::string t = trim(lines[i]);
+    if (!t.empty() && t.front() == '[' && t.back() == ']') {
+      if (cur_sec == sec_want && !key_done) sec_end_idx = i;
+      cur_sec = utf::ascii_lower(trim(t.substr(1, t.size() - 2)));
+      if (cur_sec == sec_want) sec_found = true;
+      continue;
+    }
+    if (cur_sec == sec_want && key) {
+      size_t eq = t.find('=');
+      if (eq != std::string::npos && utf::ascii_lower(trim(t.substr(0, eq))) == key_want) {
+        if (val) lines[i] = key_name + "=" + val_str;
+        else lines.erase(lines.begin() + static_cast<ptrdiff_t>(i));
+        key_done = true;
+        break;
+      }
+    }
+  }
+  if (key && val && !key_done) {
+    if (!sec_found) {
+      lines.push_back("[" + sec_name + "]");
+      lines.push_back(key_name + "=" + val_str);
+    } else {
+      lines.insert(lines.begin() + static_cast<ptrdiff_t>(sec_end_idx), key_name + "=" + val_str);
+    }
+  }
+  std::error_code ec;
+  fs::create_directories(wr_path.parent_path(), ec);
+  std::ofstream ofs(wr_path, std::ios::binary | std::ios::trunc);
+  if (!ofs.is_open()) return 0;
+  for (const auto& l : lines) ofs << l << "\r\n";
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_WritePrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR val, LPCSTR file) {
+  std::u16string wapp  = app  ? utf::utf8_to_utf16(app)  : std::u16string{};
+  std::u16string wkey  = key  ? utf::utf8_to_utf16(key)  : std::u16string{};
+  std::u16string wval  = val  ? utf::utf8_to_utf16(val)  : std::u16string{};
+  std::u16string wfile = file ? utf::utf8_to_utf16(file) : std::u16string{};
+  return k32_WritePrivateProfileStringW(app ? wapp.c_str() : nullptr,
+                                        key ? wkey.c_str() : nullptr,
+                                        val ? wval.c_str() : nullptr,
+                                        file ? wfile.c_str() : nullptr);
+}
+
+URN_MS_ABI BOOL k32_AllocConsole() { return 1; }
+URN_MS_ABI BOOL k32_FreeConsole()  { return 1; }
 
 } // namespace
 
@@ -749,6 +935,13 @@ void register_k32_extra(Runtime& rt) {
   URN_REG_K32(rt, "lstrcmpiA",                      k32_lstrcmpiA);
   URN_REG_K32(rt, "lstrcmpiW",                      k32_lstrcmpiW);
   URN_REG_K32(rt, "GetPrivateProfileStringW",       k32_GetPrivateProfileStringW);
+  URN_REG_K32(rt, "GetPrivateProfileStringA",       k32_GetPrivateProfileStringA);
+  URN_REG_K32(rt, "GetPrivateProfileIntW",          k32_GetPrivateProfileIntW);
+  URN_REG_K32(rt, "GetPrivateProfileIntA",          k32_GetPrivateProfileIntA);
+  URN_REG_K32(rt, "WritePrivateProfileStringW",     k32_WritePrivateProfileStringW);
+  URN_REG_K32(rt, "WritePrivateProfileStringA",     k32_WritePrivateProfileStringA);
+  URN_REG_K32(rt, "AllocConsole",                   k32_AllocConsole);
+  URN_REG_K32(rt, "FreeConsole",                    k32_FreeConsole);
 }
 
 } // namespace urn::win32

@@ -33,6 +33,9 @@ void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
   if (backend().try_handle_signal(sig, info, uctx_raw)) {
     return;
   }
+  if (try_dispatch_win32_seh_signal(sig, info, uctx_raw)) {
+    return;
+  }
 
 #if defined(__linux__) && defined(URN_HOST_X86_64)
   // If we faulted while executing 32-bit guest code (FS = LDT selector -> TEB32),

@@ -1,4 +1,7 @@
 #include "win32/win32_types.hpp"
+#include "win32/lowmem32.hpp"
+#include "win32/runtime.hpp"
+#include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -24,6 +27,9 @@ struct FileMappingObj {
   int fd = -1;
   uint64_t max_size = 0;
   DWORD protect = 0;
+  ~FileMappingObj() {
+    if (fd >= 0) ::close(fd);
+  }
 };
 
 struct MappedViewObj {
@@ -128,7 +134,12 @@ URN_MS_ABI DWORD k32_GetFileSize(HANDLE h, DWORD* hi_out) {
 
 URN_MS_ABI HANDLE k32_CreateFileMappingW(HANDLE hFile, void* /*sa*/, DWORD flProtect,
                                          DWORD max_hi, DWORD max_lo, LPCWSTR /*name*/) {
-  int fd = (hFile == kInvalidHandle) ? -1 : get_fd_for_file_handle(hFile);
+  int raw_fd = (hFile == kInvalidHandle) ? -1 : get_fd_for_file_handle(hFile);
+  if (hFile != kInvalidHandle && raw_fd < 0) {
+    cpu::set_last_error(kErrorInvalidHandle);
+    return nullptr;
+  }
+  int fd = (raw_fd >= 0) ? ::dup(raw_fd) : -1;
   uint64_t max_sz = (static_cast<uint64_t>(max_hi) << 32) | max_lo;
   if (fd >= 0 && max_sz == 0) {
     struct stat st{};
@@ -149,13 +160,26 @@ URN_MS_ABI LPVOID k32_MapViewOfFile(HANDLE hMap, DWORD access, DWORD off_hi, DWO
     obj = it->second;
   }
   uint64_t off = (static_cast<uint64_t>(off_hi) << 32) | off_lo;
-  size_t len = num_bytes ? static_cast<size_t>(num_bytes) : static_cast<size_t>(obj->max_size - off);
+  size_t len = num_bytes ? static_cast<size_t>(num_bytes)
+                         : ((obj->max_size > off) ? static_cast<size_t>(obj->max_size - off) : 0);
   if (len == 0) len = 4096;
-  int prot = PROT_READ | ((access & 0x02) ? PROT_WRITE : 0);
+  int prot = PROT_READ | ((access & 0x02) ? PROT_WRITE : 0) | ((access & 0x20) ? PROT_EXEC : 0);
   int flags = (obj->fd >= 0) ? ((access & 0x02) ? MAP_SHARED : MAP_PRIVATE)
                              : (MAP_PRIVATE | MAP_ANONYMOUS);
-  void* ptr = ::mmap(nullptr, len, prot, flags, obj->fd, static_cast<off_t>(off));
-  if (ptr == MAP_FAILED) return nullptr;
+  void* ptr = MAP_FAILED;
+  if (Runtime::instance().is_32bit_process()) {
+    void* slot = alloc_low32_pages(len, 0, (obj->fd >= 0) ? PROT_NONE : prot);
+    if (!slot) return nullptr;
+    if (obj->fd >= 0) {
+      ptr = ::mmap(slot, len, prot, flags | MAP_FIXED, obj->fd, static_cast<off_t>(off));
+      if (ptr == MAP_FAILED) { ::munmap(slot, len); return nullptr; }
+    } else {
+      ptr = slot;
+    }
+  } else {
+    ptr = ::mmap(nullptr, len, prot, flags, obj->fd, static_cast<off_t>(off));
+    if (ptr == MAP_FAILED) return nullptr;
+  }
   std::lock_guard<std::mutex> lock(g_map_mtx);
   g_views[ptr] = MappedViewObj{ptr, len};
   return ptr;

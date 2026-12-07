@@ -102,6 +102,29 @@ Win32PEB* init_process_peb32(uint32_t main_image_base) {
     g_peb32->ProcessHeap = 0x00010000u; // synthetic default heap handle (< 2GB)
     void* params = win32::low32_calloc(1, 0x400);
     g_peb32->ProcessParameters = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(params));
+
+    // Populate PEB_LDR_DATA32 with valid self-referential circular LIST_ENTRY32 heads
+    auto* ldr = static_cast<uint8_t*>(win32::low32_calloc(1, 0x40));
+    uint32_t ldr32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ldr));
+    uint32_t len = 0x2Cu, init1 = 1u;
+    std::memcpy(ldr + 0x00, &len,   4);
+    std::memcpy(ldr + 0x04, &init1, 4);
+    for (uint32_t off : {0x0Cu, 0x14u, 0x1Cu}) {
+      uint32_t head = ldr32 + off;
+      std::memcpy(ldr + off + 0, &head, 4);
+      std::memcpy(ldr + off + 4, &head, 4);
+    }
+    g_peb32->Ldr = ldr32;
+
+    // Populate standard x86 PEB OS version & CPU count fields (+0x64, +0xA4..+0xB0)
+    auto* raw = reinterpret_cast<uint8_t*>(g_peb32);
+    uint32_t ncpu = 4, maj = 6, min = 1, plat = 2;
+    uint16_t bld = 7601;
+    std::memcpy(raw + 0x64, &ncpu, 4);
+    std::memcpy(raw + 0xA4, &maj,  4);
+    std::memcpy(raw + 0xA8, &min,  4);
+    std::memcpy(raw + 0xAC, &bld,  2);
+    std::memcpy(raw + 0xB0, &plat, 4);
   }
   if (main_image_base != 0) {
     g_peb32->ImageBaseAddress = main_image_base;

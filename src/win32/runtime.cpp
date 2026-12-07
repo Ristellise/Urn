@@ -200,6 +200,9 @@ std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   if (s == "kernelbase.dll") {
     return "kernel32.dll";
   }
+  if (s == "wsock32.dll") {
+    return "ws2_32.dll";
+  }
   return s;
 }
 
@@ -243,6 +246,19 @@ void Runtime::register_soft_stub(std::string_view dll_name,
 void Runtime::register_forced_builtin_dll(std::string_view dll_name) {
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   forced_builtin_dlls_.insert(normalize_dll_key(dll_name));
+}
+
+void Runtime::set_synthetic_dll_image(std::string_view dll_name, uint8_t* base, size_t size) {
+  if (!base || size == 0) return;
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  pe::LoadedModule* mod = ensure_synthetic_dll(key);
+  if (mod->base && mod->base != base) {
+    modules_by_base_.erase(mod->base);
+  }
+  mod->base = base;
+  mod->mapped_size = size;
+  modules_by_base_[base] = mod;
 }
 
 pe::LoadedModule* Runtime::ensure_synthetic_dll(const std::string& dll_lower) {
@@ -628,8 +644,11 @@ bool Runtime::initialize_module_tls_and_entry(pe::LoadedModule* mod) {
   init_thread_static_tls(teb);
 
   if (!mod->is_64bit) {
-    return run_pe32_module_entry(mod->base, mod->is_dll, mod->entry_rva,
-                                 mod->tls.present ? static_cast<uint32_t>(mod->tls.callbacks_va) : 0u);
+    bool ok = run_pe32_module_entry(mod->base, mod->is_dll, mod->entry_rva,
+                                    mod->tls.present ? static_cast<uint32_t>(mod->tls.callbacks_va) : 0u);
+    // Flush JIT code cache in case DllMain modified executable pages during initialization.
+    cpu::backend().flush_code_range(reinterpret_cast<uintptr_t>(mod->base), mod->mapped_size);
+    return ok;
   }
 
   // Run static TLS callbacks if present

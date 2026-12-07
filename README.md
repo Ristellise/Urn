@@ -12,7 +12,8 @@ Instead of emulating a full Windows NT operating system (`wineserver`, registry 
 |---|:---:|---|
 | **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — D3D11/DXGI via DXVK-Native, WASAPI audio, Media Foundation video, XInput + RawInput gamepads, keyboard/mouse, native plugins (Live2D, Obi, BepInEx Doorstop), persistent saves & `PlayerPrefs`. |
 | **Visual Novels (32-bit KirikiriZ / KAG)** | **△** | Support varies wildly depending on engine version and third-party plugins — includes hybrid PE32 execution, Direct2D (SDL3), Direct3D 9 (DXVK-Native) + D3DX9, FreeType2 GDI32, Cairo GDI+, DirectSound, DirectShow/FFmpeg, and copy-on-write save overlay. |
-| **Other 32-bit Engines / Custom DRM** | **△** | Experimental — generic PE32 loader, WinMM, OpenGL WGL, and OpenSSL crypto are in place, but engine-specific quirks or custom packers may still hit missing APIs. |
+| **Other 32-bit Engines / Custom DRM** | **△** | Experimental — generic PE32 loader, DirectDraw 7, WinMM (`mmio*` + `joy*`), `msacm32` (FFmpeg), OpenGL WGL, and OpenSSL crypto are in place, but engine-specific quirks or custom packers may still hit missing APIs. |
+| **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Detected by scanner (`Game.ini` + `RGSS*.dll`), but stock `RGSS` runtimes are wrapped in Enigma Protector and are out of scope in favor of native RGSS runners. |
 | **Android (`arm64-v8a`)** | **△** | Support varies wildly depending on engine, plugins, and mobile Vulkan driver behavior — includes FEX-Core ARM64 JIT, native ARM64 DXVK-Native Vulkan, SDL3 AAudio, touch presets, and a Jetpack Compose JoiPlay-style launcher (`android/`). |
 
 *Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not yet supported*

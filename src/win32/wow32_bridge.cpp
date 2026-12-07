@@ -93,6 +93,7 @@ std::string normalize_w32_dll(std::string_view dll_lower) {
     }
     return "kernel32.dll";
   }
+  if (dll_lower == "wsock32.dll") return "ws2_32.dll";
   return std::string(dll_lower);
 }
 
@@ -209,7 +210,8 @@ uint32_t w32_VirtualAlloc(const uint32_t* a, cpu::Guest32Regs*) {
     return addr;
   }
   size_t map_sz = ((size ? static_cast<size_t>(size) : ps) + ps - 1) & ~(ps - 1);
-  void* mem = alloc_low32_pages(map_sz, addr, prot);
+  void* mem = (addr == 0) ? alloc_low32_aligned_64k(map_sz, 0, prot)
+                          : alloc_low32_pages(map_sz, addr, prot);
   uint32_t res = to32(mem);
   if (res) {
     std::lock_guard<std::mutex> lock(g_vm32_mtx);
@@ -658,11 +660,181 @@ void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool r
   g_specs[make_key(dll, fn)] = Reg32Spec{nargs, ret64, nullptr};
 }
 
-void init_wow32_bridge(Runtime& /*rt*/) {
+void build_pe32_dll_export_image(Runtime& rt, std::string_view dll_lower,
+                                 uint8_t* base, size_t arena_sz, uint32_t exp_rva) {
+  std::string prefix(dll_lower);
+  prefix.push_back('!');
+  std::vector<std::string> syms;
+  std::vector<uint16_t> ord_list;
+  uint16_t max_ord = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    for (const auto& [k, _] : g_specs) {
+      if (!k.starts_with(prefix)) continue;
+      std::string s = k.substr(prefix.size());
+      if (s.starts_with("__")) continue;
+      if (s.starts_with("ord_")) {
+        int ov = std::atoi(s.c_str() + 4);
+        if (ov >= 1 && ov <= 2048) {
+          ord_list.push_back(static_cast<uint16_t>(ov));
+          max_ord = std::max<uint16_t>(max_ord, static_cast<uint16_t>(ov));
+        }
+      } else {
+        syms.push_back(std::move(s));
+      }
+    }
+  }
+  std::sort(syms.begin(), syms.end());
+  syms.erase(std::unique(syms.begin(), syms.end()), syms.end());
+
+  const uint32_t base32 = to32(base);
+  uint8_t* exp_ptr      = base + exp_rva;
+  const uint32_t n_names = static_cast<uint32_t>(syms.size());
+  const uint32_t n_funcs = static_cast<uint32_t>(max_ord) + n_names;
+
+  uint32_t dll_name_rva = exp_rva + 0x30;
+  uint32_t funcs_rva    = exp_rva + 0x50;
+  uint32_t names_rva    = funcs_rva + n_funcs * 4;
+  uint32_t ords_rva     = names_rva + n_names * 4;
+  uint32_t strs_rva     = (ords_rva + n_names * 2 + 15u) & ~15u;
+
+  std::memcpy(base + dll_name_rva, dll_lower.data(), std::min<size_t>(dll_lower.size(), 30));
+  base[dll_name_rva + std::min<size_t>(dll_lower.size(), 30)] = '\0';
+  auto* funcs = reinterpret_cast<uint32_t*>(base + funcs_rva);
+  auto* names = reinterpret_cast<uint32_t*>(base + names_rva);
+  auto* ords  = reinterpret_cast<uint16_t*>(base + ords_rva);
+  uint32_t cur_str = strs_rva;
+
+  // Harmless 3-byte `xor eax, eax; ret` fallback at exp_rva + 0x28 for sparse ordinal gaps
+  uint32_t noop_rva = exp_rva + 0x28u;
+  base[noop_rva + 0] = 0x31; base[noop_rva + 1] = 0xC0; base[noop_rva + 2] = 0xC3;
+  for (uint32_t i = 0; i < n_funcs; ++i) funcs[i] = noop_rva;
+
+  uint32_t next_local_rva = 0x300u;
+  auto wrap_local_stub = [&](std::string_view sym_key, uint32_t stub_va) -> uint32_t {
+    if (stub_va < base32 || stub_va >= base32 + arena_sz) {
+      if (next_local_rva + 8u <= exp_rva) {
+        uint8_t* s = base + next_local_rva;
+        s[0] = 0xB8;
+        std::memcpy(s + 1, &stub_va, 4);
+        s[5] = 0xFF;
+        s[6] = 0xE0;
+        s[7] = 0xC3;
+        stub_va = base32 + next_local_rva;
+        next_local_rva += 8u;
+        std::string key = make_key(dll_lower, sym_key);
+        std::lock_guard<std::mutex> lock(g_w32_mtx);
+        if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
+          g_thunks[it->second].stub_addr = stub_va;
+        }
+      }
+    }
+    return stub_va - base32;
+  };
+
+  for (uint16_t ov : ord_list) {
+    uint32_t stub_va = to32(resolve_wow32_import(dll_lower, "", ov, true, true));
+    funcs[ov - 1] = wrap_local_stub("ord_" + std::to_string(ov), stub_va);
+  }
+  for (uint32_t i = 0; i < n_names; ++i) {
+    uint32_t stub_va = to32(resolve_wow32_import(dll_lower, syms[i], 0, false, true));
+    uint32_t f_idx = static_cast<uint32_t>(max_ord) + i;
+    funcs[f_idx] = wrap_local_stub(syms[i], stub_va);
+    names[i] = cur_str;
+    ords[i]  = static_cast<uint16_t>(f_idx);
+    size_t slen = syms[i].size() + 1;
+    if (cur_str + slen < arena_sz) {
+      std::memcpy(base + cur_str, syms[i].c_str(), slen);
+      cur_str += static_cast<uint32_t>(slen);
+    }
+  }
+
+  uint32_t exp_size = cur_str - exp_rva;
+  std::memset(exp_ptr, 0, 40);
+  uint32_t ord_base = 1;
+  std::memcpy(exp_ptr + 0x0C, &dll_name_rva, 4);
+  std::memcpy(exp_ptr + 0x10, &ord_base,     4);
+  std::memcpy(exp_ptr + 0x14, &n_funcs,      4);
+  std::memcpy(exp_ptr + 0x18, &n_names,      4);
+  std::memcpy(exp_ptr + 0x1C, &funcs_rva,    4);
+  std::memcpy(exp_ptr + 0x20, &names_rva,    4);
+  std::memcpy(exp_ptr + 0x24, &ords_rva,     4);
+
+  std::memset(base, 0, 0x200);
+  base[0] = 'M'; base[1] = 'Z';
+  uint32_t lfanew = 0x40;
+  std::memcpy(base + 0x3C, &lfanew, 4);
+
+  uint8_t* nt = base + lfanew;
+  nt[0] = 'P'; nt[1] = 'E'; nt[2] = 0; nt[3] = 0;
+  uint16_t machine = 0x014C, nsec = 1, opt_sz = 0x00E0, chars = 0x2102, magic = 0x010B;
+  std::memcpy(nt + 0x04, &machine, 2);
+  std::memcpy(nt + 0x06, &nsec,    2);
+  std::memcpy(nt + 0x14, &opt_sz,  2);
+  std::memcpy(nt + 0x16, &chars,   2);
+  std::memcpy(nt + 0x18, &magic,   2);
+  uint32_t img_sz = static_cast<uint32_t>(arena_sz), hdr_sz = 0x200, sec_align = 0x1000, file_align = 0x200, ndirs = 16;
+  std::memcpy(nt + 0x18 + 0x1C, &base32,     4);
+  std::memcpy(nt + 0x18 + 0x20, &sec_align,  4);
+  std::memcpy(nt + 0x18 + 0x24, &file_align, 4);
+  std::memcpy(nt + 0x18 + 0x38, &img_sz,     4);
+  std::memcpy(nt + 0x18 + 0x3C, &hdr_sz,     4);
+  std::memcpy(nt + 0x18 + 0x5C, &ndirs,      4);
+  std::memcpy(nt + 0x78,        &exp_rva,    4);
+  std::memcpy(nt + 0x7C,        &exp_size,   4);
+
+  uint8_t* sh = nt + 0xF8;
+  std::memcpy(sh, ".text", 5);
+  uint32_t vva = 0x1000, vsz = img_sz - 0x1000, schars = 0x60000020u;
+  std::memcpy(sh + 0x08, &vsz,    4);
+  std::memcpy(sh + 0x0C, &vva,    4);
+  std::memcpy(sh + 0x10, &vsz,    4);
+  std::memcpy(sh + 0x14, &vva,    4);
+  std::memcpy(sh + 0x24, &schars, 4);
+
+  rt.set_synthetic_dll_image(dll_lower, base, arena_sz);
+}
+
+void populate_kernel32_pe32_exports(Runtime& rt) {
+  static bool s_built = false;
+  if (s_built) return;
+  uint8_t* k32_base = cpu::backend().host32_arena_base();
+  size_t k32_sz = cpu::backend().host32_arena_size();
+  if (!k32_base || k32_sz < 0x80000) return;
+  s_built = true;
+
+  rt.init_for_audit();
+  build_pe32_dll_export_image(rt, "kernel32.dll", k32_base, k32_sz, static_cast<uint32_t>(k32_sz - 0x40000));
+
+  std::vector<std::string> all_dlls;
+  {
+    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    for (const auto& [k, _] : g_specs) {
+      auto bang = k.find('!');
+      if (bang != std::string::npos) {
+        std::string d = k.substr(0, bang);
+        if (d != "kernel32.dll") all_dlls.push_back(std::move(d));
+      }
+    }
+  }
+  std::sort(all_dlls.begin(), all_dlls.end());
+  all_dlls.erase(std::unique(all_dlls.begin(), all_dlls.end()), all_dlls.end());
+
+  uintptr_t hint = 0x72000000ULL;
+  for (const auto& dll : all_dlls) {
+    auto* img = static_cast<uint8_t*>(
+        alloc_low32_aligned_64k(0x10000, hint, PROT_READ | PROT_WRITE | PROT_EXEC));
+    hint += 0x40000ULL;
+    if (img) build_pe32_dll_export_image(rt, dll, img, 0x10000, 0x4000);
+  }
+}
+
+void init_wow32_bridge(Runtime& rt) {
   cpu::init_win32_thunk_bridge(&wow32_thunk_dispatch);
 
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
-  if (!g_specs.empty()) return;
+  {
+    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    if (!g_specs.empty()) goto build_exports;
 
   // Custom 32-bit handlers (low-4GB memory & 32-bit struct layouts)
   reg32_custom("kernel32.dll", "GetProcessHeap",         0, w32_GetProcessHeap);
@@ -799,6 +971,7 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   register_wow32_gdiplus();
   register_wow32_dinput();
   register_wow32_dsound();
+  register_wow32_ddraw7();
   register_wow32_d2d1();
   register_wow32_d3d9();
   register_wow32_d3dx9();
@@ -808,7 +981,13 @@ void init_wow32_bridge(Runtime& /*rt*/) {
   register_wow32_user32_extra();
   register_wow32_winmm_extra();
   register_wow32_mf();
+  register_wow32_ws2_acm();
   register_wow32_seh();
+  }
+
+build_exports:
+  populate_kernel32_pe32_exports(rt);
+  bind_wow32_ki_dispatcher_thunk();
 }
 
 void* resolve_wow32_import(std::string_view dll_lower,
@@ -863,7 +1042,7 @@ void* resolve_wow32_import(std::string_view dll_lower,
 
   g_thunks.push_back(std::move(ent));
   g_thunk_by_key[key] = id;
-  if (key == "kernel32.dll!RaiseException" && stub32) {
+  if ((key == "kernel32.dll!RaiseException" || key == "ntdll.dll!KiUserExceptionDispatcher") && stub32) {
     cpu::backend().register_raise32_thunk_va(stub32);
   }
   return reinterpret_cast<void*>(static_cast<uintptr_t>(stub32));

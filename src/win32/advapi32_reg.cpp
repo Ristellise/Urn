@@ -152,6 +152,17 @@ void init_default_registry_keys() {
 
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+
+  // Default RPG Maker XP / VX / VX Ace RTP keys pointing to the game directory (`C:\Game\`)
+  // so standalone RGSS1/2/3 games that left `RTP=...` in `Game.ini` run out of the box!
+  for (const char* pfx : {"HKLM\\SOFTWARE\\Enterbrain\\",
+                          "HKLM\\SOFTWARE\\Wow6432Node\\Enterbrain\\",
+                          "HKCU\\SOFTWARE\\Enterbrain\\"}) {
+    set_reg_sz(get_or_create_key(std::string(pfx) + "RGSS\\RTP"),  "Standard", "C:\\Game\\");
+    set_reg_sz(get_or_create_key(std::string(pfx) + "RGSS2\\RTP"), "RPGVX",    "C:\\Game\\");
+    set_reg_sz(get_or_create_key(std::string(pfx) + "RGSS3\\RTP"), "RPGVXAce", "C:\\Game\\");
+  }
+
   load_hkcu_registry();
 }
 
@@ -355,13 +366,57 @@ URN_MS_ABI LONG adv_RegQueryInfoKeyW(HANDLE hKey, LPWSTR, DWORD*, DWORD*, DWORD*
 URN_MS_ABI LONG adv_RegQueryValueExA(HANDLE hKey, LPCSTR lpValueName, DWORD* r, DWORD* lpType,
                                      BYTE* lpData, DWORD* lpcbData) {
   std::u16string w = lpValueName ? utf::utf8_to_utf16(lpValueName) : u"";
+  DWORD t = 0, sz = 0;
+  LONG rc = adv_RegQueryValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, &t, nullptr, &sz);
+  if (rc != kErrorSuccess) return rc;
+  if (lpType) *lpType = t;
+  if ((t == 1 || t == 2) && sz >= 2) {
+    std::vector<BYTE> wbuf(sz, 0);
+    DWORD wsz = sz;
+    adv_RegQueryValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, nullptr, wbuf.data(), &wsz);
+    auto* u16 = reinterpret_cast<const char16_t*>(wbuf.data());
+    size_t wlen = w16len(u16);
+    std::string u8 = utf::utf16_to_utf8(std::u16string_view(u16, wlen));
+    DWORD need = static_cast<DWORD>(u8.size() + 1);
+    if (!lpcbData) return kErrorSuccess;
+    if (!lpData) { *lpcbData = need; return kErrorSuccess; }
+    if (*lpcbData < need) { *lpcbData = need; return 234; }
+    std::memcpy(lpData, u8.c_str(), need);
+    *lpcbData = need;
+    return kErrorSuccess;
+  }
   return adv_RegQueryValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, lpType, lpData, lpcbData);
 }
 
 URN_MS_ABI LONG adv_RegSetValueExA(HANDLE hKey, LPCSTR lpValueName, DWORD r, DWORD dwType,
                                    const BYTE* lpData, DWORD cbData) {
   std::u16string w = lpValueName ? utf::utf8_to_utf16(lpValueName) : u"";
+  if ((dwType == 1 || dwType == 2) && lpData) {
+    size_t slen = cbData > 0 ? strnlen(reinterpret_cast<const char*>(lpData), cbData) : 0;
+    std::u16string wd = utf::utf8_to_utf16(std::string_view(reinterpret_cast<const char*>(lpData), slen));
+    return adv_RegSetValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, dwType,
+                              reinterpret_cast<const BYTE*>(wd.c_str()),
+                              static_cast<DWORD>((wd.size() + 1) * sizeof(char16_t)));
+  }
   return adv_RegSetValueExW(hKey, lpValueName ? w.c_str() : nullptr, r, dwType, lpData, cbData);
+}
+
+URN_MS_ABI LONG adv_RegSetValueA(HANDLE hKey, LPCSTR lpSubKey, DWORD dwType, LPCSTR lpData, DWORD cbData) {
+  HANDLE sub = hKey;
+  if (lpSubKey && *lpSubKey) {
+    std::u16string ws = utf::utf8_to_utf16(lpSubKey);
+    LONG rc = adv_RegCreateKeyExW(hKey, ws.c_str(), 0, nullptr, 0, 0, nullptr, &sub, nullptr);
+    if (rc != kErrorSuccess) return rc;
+  }
+  DWORD len = lpData ? static_cast<DWORD>(std::strlen(lpData) + 1) : cbData;
+  return adv_RegSetValueExA(sub, nullptr, 0, dwType, reinterpret_cast<const BYTE*>(lpData), len);
+}
+
+URN_MS_ABI LONG adv_RegEnumKeyExW(HANDLE, DWORD, LPWSTR, DWORD*, DWORD*, LPWSTR, DWORD*, void*) {
+  return 259; // ERROR_NO_MORE_ITEMS
+}
+URN_MS_ABI LONG adv_RegEnumKeyExA(HANDLE, DWORD, LPSTR, DWORD*, DWORD*, LPSTR, DWORD*, void*) {
+  return 259; // ERROR_NO_MORE_ITEMS
 }
 
 URN_MS_ABI LONG adv_RegOpenKeyExA(HANDLE hKey, LPCSTR lpSubKey, DWORD o, DWORD s, HANDLE* out) {
@@ -459,6 +514,9 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegQueryValueExA",    &adv_RegQueryValueExA);
   rt.register_api("advapi32.dll", "RegSetValueExW",      &adv_RegSetValueExW);
   rt.register_api("advapi32.dll", "RegSetValueExA",      &adv_RegSetValueExA);
+  rt.register_api("advapi32.dll", "RegSetValueA",        &adv_RegSetValueA);
+  rt.register_api("advapi32.dll", "RegEnumKeyExW",       &adv_RegEnumKeyExW);
+  rt.register_api("advapi32.dll", "RegEnumKeyExA",       &adv_RegEnumKeyExA);
   rt.register_api("advapi32.dll", "RegOpenKeyExA",       &adv_RegOpenKeyExA);
   rt.register_api("advapi32.dll", "RegCreateKeyExA",     &adv_RegCreateKeyExA);
   rt.register_api("advapi32.dll", "RegDeleteValueW",     &adv_RegDeleteValueW);

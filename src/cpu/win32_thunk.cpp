@@ -14,8 +14,9 @@ namespace urn::cpu {
 
 namespace {
 
-constexpr size_t kBridgeArenaSize = 512 * 1024; // 512 KB -> ~32,000 unique 32-bit thunks
-constexpr size_t kThunkStartOff   = 0x100;
+constexpr size_t kBridgeArenaSize = 512 * 1024; // 512 KB (first 256 KB thunks, upper 256 KB PE32 export dir)
+constexpr size_t kThunkLimitOff   = 256 * 1024;
+constexpr size_t kThunkStartOff   = 0x300;
 constexpr size_t kThunkStride     = 16;
 
 std::mutex g_thunk_mtx;
@@ -231,27 +232,25 @@ void init_win32_thunk_bridge(Thunk32HandlerFn handler) {
 
 #if defined(URN_HOST_X86_64)
   g_bridge = static_cast<uint8_t*>(
-      win32::alloc_low32_pages(kBridgeArenaSize, 0, PROT_READ | PROT_WRITE | PROT_EXEC));
+      win32::alloc_low32_aligned_64k(kBridgeArenaSize, 0x77000000ULL, PROT_READ | PROT_WRITE | PROT_EXEC));
   if (!g_bridge) {
     URN_ERROR("win32", "Failed to allocate low-4GB RWX bridge arena!");
     std::abort();
   }
 
-  // 1. Return-from-32-bit stub at +0x00 (32-bit code): ljmp $0x0033, $ret_landing64
-  uint32_t ret_land64 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x10));
-  g_ret_stub32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x00));
-  g_bridge[0x00] = 0xEA; // FAR JMP ptr16:32 (32-bit mode)
-  std::memcpy(g_bridge + 0x01, &ret_land64, 4);
-  g_bridge[0x05] = 0x33;
-  g_bridge[0x06] = 0x00;
+  // +0x000..+0x1FF is reserved for synthetic kernel32.dll PE32 ('MZ' + 'PE\0\0' + section) headers!
+  // 1. Return-from-32-bit stub at +0x200 (32-bit code): ljmp $0x0033, $ret_landing64
+  uint32_t ret_land64 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x210));
+  g_ret_stub32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x200));
+  g_bridge[0x200] = 0xEA; // FAR JMP ptr16:32 (32-bit mode)
+  std::memcpy(g_bridge + 0x201, &ret_land64, 4);
+  g_bridge[0x205] = 0x33;
+  g_bridge[0x206] = 0x00;
+  g_bridge[0x207] = 0xC3;
 
-  // 2. 64-bit return landing at +0x10:
-  //   65 89 24 25 88 16 00 00   mov %esp, %gs:0x1688
-  //   65 48 8B 24 25 80 16 00 00 mov %gs:0x1680, %rsp
-  //   48 B9 <imm64>             movabs $urn_guest32_return_epilog, %rcx
-  //   FF E1                     jmp *%rcx
+  // 2. 64-bit return landing at +0x210:
   {
-    uint8_t* p = g_bridge + 0x10;
+    uint8_t* p = g_bridge + 0x210;
     uint8_t code[] = {
       0x65, 0x89, 0x24, 0x25, 0x88, 0x16, 0x00, 0x00,
       0x65, 0x48, 0x8B, 0x24, 0x25, 0x80, 0x16, 0x00, 0x00,
@@ -263,21 +262,18 @@ void init_win32_thunk_bridge(Thunk32HandlerFn handler) {
     std::memcpy(p, code, sizeof(code));
   }
 
-  // 3. Common 32->64 thunk stub at +0x40 (32-bit code): ljmp $0x0033, $thunk_landing64
-  uint32_t thk_land64 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x50));
-  g_thunk_stub32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x40));
-  g_bridge[0x40] = 0xEA;
-  std::memcpy(g_bridge + 0x41, &thk_land64, 4);
-  g_bridge[0x45] = 0x33;
-  g_bridge[0x46] = 0x00;
+  // 3. Common 32->64 thunk stub at +0x240 (32-bit code): ljmp $0x0033, $thunk_landing64
+  uint32_t thk_land64 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x250));
+  g_thunk_stub32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bridge + 0x240));
+  g_bridge[0x240] = 0xEA;
+  std::memcpy(g_bridge + 0x241, &thk_land64, 4);
+  g_bridge[0x245] = 0x33;
+  g_bridge[0x246] = 0x00;
+  g_bridge[0x247] = 0xC3;
 
-  // 4. 64-bit thunk landing at +0x50:
-  //   65 89 24 25 88 16 00 00   mov %esp, %gs:0x1688
-  //   65 48 8B 24 25 80 16 00 00 mov %gs:0x1680, %rsp
-  //   49 BA <imm64>             movabs $urn_thunk32_common_64, %r10
-  //   41 FF E2                  jmp *%r10
+  // 4. 64-bit thunk landing at +0x250:
   {
-    uint8_t* p = g_bridge + 0x50;
+    uint8_t* p = g_bridge + 0x250;
     uint8_t code[] = {
       0x65, 0x89, 0x24, 0x25, 0x88, 0x16, 0x00, 0x00,
       0x65, 0x48, 0x8B, 0x24, 0x25, 0x80, 0x16, 0x00, 0x00,
@@ -295,9 +291,12 @@ void init_win32_thunk_bridge(Thunk32HandlerFn handler) {
 #endif
 }
 
+uint8_t* win32_thunk_arena_base() { return g_bridge; }
+size_t   win32_thunk_arena_size() { return g_bridge ? kBridgeArenaSize : 0; }
+
 uint32_t alloc_win32_thunk_trampoline(uint32_t thunk_id) {
   std::lock_guard<std::mutex> lock(g_thunk_mtx);
-  if (!g_bridge || g_thunk_used + kThunkStride > kBridgeArenaSize) {
+  if (!g_bridge || g_thunk_used + kThunkStride > kThunkLimitOff) {
     URN_ERROR("win32", "32-bit thunk arena exhausted or uninitialized!");
     std::abort();
   }
@@ -305,15 +304,18 @@ uint32_t alloc_win32_thunk_trampoline(uint32_t thunk_id) {
   uint32_t slot_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slot));
   g_thunk_used += kThunkStride;
 
-  // 32-bit code:
+  // 13-byte position-independent 32-bit trampoline:
+  //   B8 <g_thunk_stub32:32> mov eax, g_thunk_stub32
   //   68 <thunk_id:32>       push imm32
-  //   E9 <rel32>             jmp g_thunk_stub32
-  slot[0] = 0x68;
-  std::memcpy(slot + 1, &thunk_id, 4);
-  slot[5] = 0xE9;
-  int32_t rel = static_cast<int32_t>(g_thunk_stub32 - (slot_addr + 10));
-  std::memcpy(slot + 6, &rel, 4);
-  slot[10] = 0xCC; // int3 guard
+  //   FF E0                  jmp eax
+  //   C3                     ret
+  slot[0] = 0xB8;
+  std::memcpy(slot + 1, &g_thunk_stub32, 4);
+  slot[5] = 0x68;
+  std::memcpy(slot + 6, &thunk_id, 4);
+  slot[10] = 0xFF;
+  slot[11] = 0xE0;
+  slot[12] = 0xC3;
 
   return slot_addr;
 }

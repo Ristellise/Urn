@@ -7,11 +7,14 @@
 #include "common/utf.hpp"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <unordered_map>
 
 namespace urn::win32 {
@@ -288,6 +291,184 @@ uint32_t w32_timeKillEvent(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// PE32 winmm.dll mmio* (file & FOURCC_MEM WAV I/O) + joy* (SDL3 Gamepad)
+// ---------------------------------------------------------------------------
+struct MmioObj32 {
+  int fd = -1;
+  const uint8_t* mem_ptr = nullptr;
+  size_t mem_len = 0;
+  size_t mem_pos = 0;
+  ~MmioObj32() { if (fd >= 0) ::close(fd); }
+};
+std::mutex g_mmio_mtx;
+std::unordered_map<uint32_t, MmioObj32*> g_mmio_objs;
+std::atomic<uint32_t> g_next_mmio{0x04D40001u};
+
+uint32_t w32_mmioOpenW(const uint32_t* a, cpu::Guest32Regs*) {
+  // HMMIO mmioOpenW(LPWSTR pszFileName, LPMMIOINFO pmmioinfo, DWORD fdwOpen)
+  uint32_t fname32 = a[0], info32 = a[1];
+  if (info32) {
+    // Clear wErrorRet at offset +48 in 32-bit MMIOINFO
+    *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p32(info32)) + 48) = 0;
+  }
+  if (!fname32 && info32) {
+    const auto* inf = static_cast<const uint8_t*>(p32(info32));
+    uint32_t cch = 0, pch = 0;
+    std::memcpy(&cch, inf + 20, 4);
+    std::memcpy(&pch, inf + 24, 4);
+    if (pch != 0) {
+      auto* m = new MmioObj32{};
+      m->mem_ptr = static_cast<const uint8_t*>(p32(pch));
+      m->mem_len = cch;
+      uint32_t h = g_next_mmio.fetch_add(1);
+      std::lock_guard<std::mutex> lock(g_mmio_mtx);
+      g_mmio_objs[h] = m;
+      return h;
+    }
+    return 0;
+  }
+  if (!fname32) return 0;
+  const auto* ws = static_cast<LPCWSTR>(p32(fname32));
+  std::string upath = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  auto hp = Runtime::instance().vfs.to_host_path(upath, (a[2] & 0x1003u) != 0);
+  int flags = ((a[2] & 3u) == 1u) ? (O_WRONLY | O_CREAT) : ((a[2] & 3u) == 2u) ? (O_RDWR | O_CREAT) : O_RDONLY;
+  if (a[2] & 0x1000u /*MMIO_CREATE*/) flags = O_RDWR | O_CREAT | O_TRUNC;
+  int fd = ::open(hp.c_str(), flags, 0644);
+  if (fd < 0) {
+    if (info32) *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(p32(info32)) + 48) = 257u; // MMIOERR_FILENOTFOUND
+    return 0;
+  }
+  if (a[2] & 0x4000u /*MMIO_EXIST*/) { ::close(fd); return 1; }
+  auto* m = new MmioObj32{};
+  m->fd = fd;
+  uint32_t h = g_next_mmio.fetch_add(1);
+  std::lock_guard<std::mutex> lock(g_mmio_mtx);
+  g_mmio_objs[h] = m;
+  return h;
+}
+
+uint32_t w32_mmioClose(const uint32_t* a, cpu::Guest32Regs*) {
+  MmioObj32* m = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_mmio_mtx);
+    auto it = g_mmio_objs.find(a[0]);
+    if (it != g_mmio_objs.end()) { m = it->second; g_mmio_objs.erase(it); }
+  }
+  delete m;
+  return 0;
+}
+
+uint32_t w32_mmioRead(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_mmio_mtx);
+  auto it = g_mmio_objs.find(a[0]);
+  if (it == g_mmio_objs.end() || !a[1]) return 0xFFFFFFFFu;
+  MmioObj32* m = it->second;
+  size_t want = a[2];
+  if (m->mem_ptr) {
+    size_t avail = (m->mem_pos < m->mem_len) ? (m->mem_len - m->mem_pos) : 0;
+    size_t n = std::min(want, avail);
+    if (n > 0) std::memcpy(p32(a[1]), m->mem_ptr + m->mem_pos, n);
+    m->mem_pos += n;
+    return static_cast<uint32_t>(n);
+  }
+  ssize_t r = ::read(m->fd, p32(a[1]), want);
+  return (r < 0) ? 0xFFFFFFFFu : static_cast<uint32_t>(r);
+}
+
+uint32_t w32_mmioSeek(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_mmio_mtx);
+  auto it = g_mmio_objs.find(a[0]);
+  if (it == g_mmio_objs.end()) return 0xFFFFFFFFu;
+  MmioObj32* m = it->second;
+  int32_t off = static_cast<int32_t>(a[1]);
+  int origin  = static_cast<int32_t>(a[2]);
+  if (m->mem_ptr) {
+    int64_t base = (origin == 1) ? static_cast<int64_t>(m->mem_pos)
+                 : (origin == 2) ? static_cast<int64_t>(m->mem_len) : 0;
+    int64_t np = std::clamp<int64_t>(base + off, 0, static_cast<int64_t>(m->mem_len));
+    m->mem_pos = static_cast<size_t>(np);
+    return static_cast<uint32_t>(m->mem_pos);
+  }
+  int wh = (origin == 1) ? SEEK_CUR : (origin == 2) ? SEEK_END : SEEK_SET;
+  off_t pos = ::lseek(m->fd, off, wh);
+  return (pos < 0) ? 0xFFFFFFFFu : static_cast<uint32_t>(pos);
+}
+
+SDL_Gamepad* open_joy_gamepad(uint32_t joy_id) {
+  SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+  int count = 0;
+  SDL_JoystickID* ids = SDL_GetGamepads(&count);
+  SDL_Gamepad* gp = nullptr;
+  if (ids && static_cast<int>(joy_id) < count) {
+    gp = SDL_OpenGamepad(ids[joy_id]);
+  }
+  if (ids) SDL_free(ids);
+  return gp;
+}
+
+uint32_t w32_joyGetNumDevs(const uint32_t*, cpu::Guest32Regs*) { return 16u; }
+
+uint32_t w32_joyGetDevCapsW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1] || a[2] < 728) return 165u;
+  SDL_Gamepad* gp = open_joy_gamepad(a[0]);
+  if (!gp) return 167u; // JOYERR_UNPLUGGED
+  auto* p = static_cast<uint8_t*>(p32(a[1]));
+  std::memset(p, 0, 728);
+  const char16_t nm[] = u"SDL3 Gamepad";
+  std::memcpy(p + 4, nm, sizeof(nm));
+  uint32_t umax = 65535u, nbtn = 16u, max_ax = 6u, n_ax = 4u, max_btn = 32u, caps = 16u /*JOYCAPS_HASPOV*/;
+  std::memcpy(p + 72,  &umax,   4); // wXmax
+  std::memcpy(p + 80,  &umax,   4); // wYmax
+  std::memcpy(p + 88,  &umax,   4); // wZmax
+  std::memcpy(p + 92,  &nbtn,   4); // wNumButtons
+  std::memcpy(p + 128, &caps,   4); // wCaps
+  std::memcpy(p + 132, &max_ax, 4); // wMaxAxes
+  std::memcpy(p + 136, &n_ax,   4); // wNumAxes
+  std::memcpy(p + 140, &max_btn,4); // wMaxButtons
+  SDL_CloseGamepad(gp);
+  return 0;
+}
+
+uint32_t w32_joyGetPosEx(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 165u;
+  SDL_Gamepad* gp = open_joy_gamepad(a[0]);
+  if (!gp) return 167u; // JOYERR_UNPLUGGED
+  auto* j = static_cast<uint32_t*>(p32(a[1]));
+  auto norm_ax = [](Sint16 v) -> uint32_t {
+    return static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(v) + 32768, 0, 65535));
+  };
+  j[2] = norm_ax(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX));
+  j[3] = norm_ax(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY));
+  j[4] = 32768u;
+  j[5] = norm_ax(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTX));
+  j[6] = norm_ax(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTY));
+  j[7] = 0;
+  uint32_t btns = 0;
+  const SDL_GamepadButton map[10] = {
+    SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START,
+    SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+  };
+  for (int i = 0; i < 10; ++i) {
+    if (SDL_GetGamepadButton(gp, map[i])) btns |= (1u << i);
+  }
+  j[8] = btns;
+  j[9] = static_cast<uint32_t>(__builtin_popcount(btns));
+  bool u = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_UP);
+  bool d = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+  bool l = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+  bool r = SDL_GetGamepadButton(gp, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+  uint32_t pov = 65535u;
+  if (u && r) pov = 4500u; else if (d && r) pov = 13500u;
+  else if (d && l) pov = 22500u; else if (u && l) pov = 31500u;
+  else if (u) pov = 0u; else if (r) pov = 9000u; else if (d) pov = 18000u; else if (l) pov = 27000u;
+  j[10] = pov;
+  SDL_CloseGamepad(gp);
+  return 0;
+}
+
 } // namespace
 
 void register_winmm_sdl(Runtime& rt) {
@@ -314,8 +495,15 @@ void register_winmm_sdl(Runtime& rt) {
 }
 
 void register_wow32_winmm_extra() {
-  reg32_custom("winmm.dll", "timeSetEvent",  5, w32_timeSetEvent);
-  reg32_custom("winmm.dll", "timeKillEvent", 1, w32_timeKillEvent);
+  reg32_custom("winmm.dll", "timeSetEvent",   5, w32_timeSetEvent);
+  reg32_custom("winmm.dll", "timeKillEvent",  1, w32_timeKillEvent);
+  reg32_custom("winmm.dll", "mmioOpenW",      3, w32_mmioOpenW);
+  reg32_custom("winmm.dll", "mmioClose",      2, w32_mmioClose);
+  reg32_custom("winmm.dll", "mmioRead",       3, w32_mmioRead);
+  reg32_custom("winmm.dll", "mmioSeek",       3, w32_mmioSeek);
+  reg32_custom("winmm.dll", "joyGetNumDevs",  0, w32_joyGetNumDevs);
+  reg32_custom("winmm.dll", "joyGetDevCapsW", 3, w32_joyGetDevCapsW);
+  reg32_custom("winmm.dll", "joyGetPosEx",    2, w32_joyGetPosEx);
 }
 
 } // namespace urn::win32

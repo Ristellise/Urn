@@ -1,5 +1,7 @@
 #include "win32/wow32_gdi32_internal.hpp"
 #include "wm/wm_core.hpp"
+#include "tools/tas_driver.hpp"
+#include "common/perf_stats.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -266,21 +268,19 @@ void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, i
   auto* win = static_cast<SDL_Window*>(get_primary_sdl_window32());
   if (!win || !bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
 
-  static SDL_Renderer* s_ren = nullptr;
+  SDL_Renderer* s_ren = SDL_GetRenderer(win);
+  if (!s_ren) s_ren = SDL_CreateRenderer(win, nullptr);
+  if (!s_ren) return;
+
+  static SDL_Renderer* s_tex_ren = nullptr;
   static SDL_Texture*  s_tex = nullptr;
   static int32_t s_tex_w = 0, s_tex_h = 0;
   static uint64_t s_presents = 0;
 
-  if (!s_ren) {
-    s_ren = SDL_CreateRenderer(win, nullptr);
-    if (!s_ren) {
-      URN_WARN("gdi32", "SDL_CreateRenderer failed: %s", SDL_GetError());
-      return;
-    }
-  }
-  if (!s_tex || s_tex_w != bw || s_tex_h != bh) {
+  if (!s_tex || s_tex_ren != s_ren || s_tex_w != bw || s_tex_h != bh) {
     if (s_tex) SDL_DestroyTexture(s_tex);
     s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, bw, bh);
+    s_tex_ren = s_ren;
     s_tex_w = bw; s_tex_h = bh;
   }
   if (!s_tex) return;
@@ -303,8 +303,20 @@ void present_bgra32_to_sdl_window(const uint8_t* bits, int32_t bw, int32_t bh, i
   SDL_FRect sr{static_cast<float>(src_x), static_cast<float>(src_y), static_cast<float>(w), static_cast<float>(h)};
   SDL_FRect dr{static_cast<float>(dst_x), static_cast<float>(dst_y), static_cast<float>(w), static_cast<float>(h)};
   SDL_RenderTexture(s_ren, s_tex, &sr, &dr);
-  SDL_RenderPresent(s_ren);
   ++s_presents;
+  if (tas::is_active()) {
+    auto cb = [](void* ctx, const char* path) {
+      if (SDL_Surface* surf = SDL_RenderReadPixels(static_cast<SDL_Renderer*>(ctx), nullptr)) {
+        SDL_SavePNG(surf, path);
+        SDL_DestroySurface(surf);
+      }
+    };
+    tas::on_frame_presented_sdl(s_presents, cb, s_ren);
+  }
+  uint64_t t_p0 = perf::on_present_begin();
+  SDL_RenderPresent(s_ren);
+  uint64_t t_p1 = perf::on_present_begin();
+  perf::on_present_end(t_p0, t_p1, t_p1, s_presents, 0);
   if (s_presents <= 5 || (s_presents % 60) == 0) {
     URN_INFO("gdi32", "Presented GDI frame #%llu (%dx%d)",
              static_cast<unsigned long long>(s_presents), bw, bh);
@@ -340,6 +352,22 @@ uint32_t gdi32_BitBlt(const uint32_t* a, cpu::Guest32Regs*) {
         }
       }
     }
+  }
+  return 1;
+}
+
+uint32_t gdi32_StretchBlt(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  auto* sdc = find_gdi_dc_locked(a[5]);
+  if (!sdc || !sdc->selected_bmp) return 1;
+  auto* so = find_gdi_obj_locked(sdc->selected_bmp);
+  if (!so || so->kind != GdiObjKind::Bitmap || !so->bmp.bits) return 1;
+  const auto& sb = so->bmp;
+  if (a[0] == 0x00DC0001u) {
+    present_bgra32_to_sdl_window(sb.bits, sb.width, sb.height, sb.stride,
+                                 static_cast<int32_t>(a[6]), static_cast<int32_t>(a[7]),
+                                 static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
+                                 static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), false);
   }
   return 1;
 }
@@ -425,6 +453,7 @@ void register_wow32_gdi32() {
   reg32_custom("gdi32.dll", "CreateDIBitmap",          6, gdi32_CreateDIBitmap);
   reg32_custom("gdi32.dll", "GetObjectW",              3, gdi32_GetObjectW);
   reg32_custom("gdi32.dll", "BitBlt",                  9, gdi32_BitBlt);
+  reg32_custom("gdi32.dll", "StretchBlt",             11, gdi32_StretchBlt);
   reg32_custom("gdi32.dll", "SetDIBitsToDevice",      12, gdi32_SetDIBitsToDevice);
   reg32_custom("gdi32.dll", "StretchDIBits",          13, gdi32_StretchDIBits);
 }

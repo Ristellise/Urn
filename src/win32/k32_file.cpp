@@ -491,6 +491,16 @@ URN_MS_ABI BOOL k32_FlushFileBuffers(HANDLE h) {
 URN_MS_ABI DWORD k32_GetFileAttributesW(LPCWSTR lpFileName) {
   if (!lpFileName) return 0xFFFFFFFFu;
   std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string low = utf::ascii_lower(win_path);
+  for (char& c : low) { if (c == '/') c = '\\'; }
+  while (low.size() > 3 && low.back() == '\\') low.pop_back();
+  if (low == "c:\\windows" || low == "c:\\windows\\system32" || low == "c:\\windows\\syswow64") {
+    return 0x10u; // FILE_ATTRIBUTE_DIRECTORY
+  }
+  if ((low.starts_with("c:\\windows\\system32\\") || low.starts_with("c:\\windows\\syswow64\\")) &&
+      low.ends_with(".dll")) {
+    return 0x80u; // FILE_ATTRIBUTE_NORMAL (synthetic OS / DirectX DLLs)
+  }
   fs::path host = Runtime::instance().vfs.to_host_path(win_path);
   std::error_code ec;
   if (!fs::exists(host, ec)) {

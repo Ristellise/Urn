@@ -221,6 +221,67 @@ uint32_t u32_CharNextW(const uint32_t* a, cpu::Guest32Regs*) {
   const auto* p = static_cast<const char16_t*>(p32(a[0]));
   return (*p == 0) ? a[0] : (a[0] + 2);
 }
+uint32_t u32_CharNextA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  const auto* p = static_cast<const uint8_t*>(p32(a[0]));
+  if (*p == 0) return a[0];
+  bool lead = (*p >= 0x81 && *p <= 0x9F) || (*p >= 0xE0 && *p <= 0xFC);
+  return (lead && p[1] != 0) ? (a[0] + 2) : (a[0] + 1);
+}
+uint32_t u32_GetKeyboardType(const uint32_t* a, cpu::Guest32Regs*) {
+  return (a[0] == 0) ? 4u : (a[0] == 2) ? 12u : 0u;
+}
+uint32_t u32_CharPrevW(const uint32_t* a, cpu::Guest32Regs*) {
+  return (a[1] > a[0]) ? (a[1] - 2u) : a[0];
+}
+uint32_t u32_SetWindowTextA(const uint32_t* a, cpu::Guest32Regs*) {
+  wm::set_window_text(a[0], a[1] ? static_cast<const char*>(p32(a[1])) : "");
+  return 1;
+}
+uint32_t u32_LoadStringA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2] || static_cast<int32_t>(a[3]) <= 0) return 0;
+  auto* dst = static_cast<char*>(p32(a[2]));
+  dst[0] = 0;
+  uint32_t bundle = (a[1] >> 4) + 1;
+  uint32_t idx    = a[1] & 0xFu;
+  const uint8_t* data = nullptr;
+  uint32_t sz = 0;
+  if (!find_pe_rsrc_data(a[0], 6 /*RT_STRING*/, bundle, &data, &sz)) return 0;
+  size_t off = 0;
+  for (uint32_t i = 0; i <= idx && off + 2 <= sz; ++i) {
+    uint16_t cch = 0;
+    std::memcpy(&cch, data + off, 2);
+    off += 2;
+    if (off + static_cast<size_t>(cch) * 2 > sz) return 0;
+    if (i == idx) {
+      std::string u8 = utf::utf16_to_utf8(std::u16string_view(reinterpret_cast<const char16_t*>(data + off), cch));
+      size_t n = std::min<size_t>(u8.size(), a[3] - 1);
+      std::memcpy(dst, u8.data(), n);
+      dst[n] = 0;
+      return static_cast<uint32_t>(n);
+    }
+    off += static_cast<size_t>(cch) * 2;
+  }
+  return 0;
+}
+uint32_t u32_SetDlgItemTextA(const uint32_t* a, cpu::Guest32Regs*) {
+  std::lock_guard<std::mutex> lock(g_w32u_mtx);
+  const char* s = static_cast<const char*>(p32(a[2]));
+  g_dlg32_text[(static_cast<uint64_t>(a[0]) << 32) | a[1]] = s ? utf::utf8_to_utf16(s) : std::u16string{};
+  return 1;
+}
+uint32_t u32_GetDlgItemTextA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2] || a[3] == 0) return 0;
+  std::lock_guard<std::mutex> lock(g_w32u_mtx);
+  auto it = g_dlg32_text.find((static_cast<uint64_t>(a[0]) << 32) | a[1]);
+  auto* dst = static_cast<char*>(p32(a[2]));
+  if (it == g_dlg32_text.end()) { dst[0] = 0; return 0; }
+  std::string u8 = utf::utf16_to_utf8(it->second);
+  uint32_t c = static_cast<uint32_t>(std::min<size_t>(u8.size(), a[3] - 1));
+  std::memcpy(dst, u8.data(), c);
+  dst[c] = 0;
+  return c;
+}
 uint32_t u32_GetDialogBaseUnits(const uint32_t*, cpu::Guest32Regs*) { return (16u << 16) | 8u; }
 uint32_t u32_GetDlgCtrlID(const uint32_t* a, cpu::Guest32Regs*)     { return a[0] & 0xFFFFu; }
 uint32_t u32_GetDlgItem(const uint32_t* a, cpu::Guest32Regs*)       { return a[0] ? ((a[0] & 0xFFFF0000u) | (a[1] & 0xFFFFu)) : 0u; }
@@ -293,6 +354,121 @@ uint32_t u32_GetWindowTextLengthW(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(utf::utf8_to_utf16(wm::get_window_text(a[0])).size());
 }
 
+std::u16string format_wsprintf32(std::u16string_view fmt, bool fmt_is_wide, const uint32_t* va) {
+  std::u16string out;
+  out.reserve(fmt.size() + 32);
+  size_t vi = 0, i = 0;
+  while (i < fmt.size()) {
+    if (fmt[i] != u'%') { out.push_back(fmt[i++]); continue; }
+    ++i;
+    if (i < fmt.size() && fmt[i] == u'%') { out.push_back(u'%'); ++i; continue; }
+    bool left_align = false, zero_pad = false;
+    while (i < fmt.size() && (fmt[i] == u'-' || fmt[i] == u'0' || fmt[i] == u'+' || fmt[i] == u' ' || fmt[i] == u'#')) {
+      if (fmt[i] == u'-') left_align = true;
+      else if (fmt[i] == u'0') zero_pad = true;
+      ++i;
+    }
+    int width = 0, prec = -1;
+    if (i < fmt.size() && fmt[i] == u'*') { width = static_cast<int32_t>(va[vi++]); ++i; }
+    else while (i < fmt.size() && fmt[i] >= u'0' && fmt[i] <= u'9') { width = width * 10 + (fmt[i++] - u'0'); }
+    if (width < 0) { left_align = true; width = -width; }
+    if (i < fmt.size() && fmt[i] == u'.') {
+      ++i; prec = 0;
+      if (i < fmt.size() && fmt[i] == u'*') { prec = static_cast<int32_t>(va[vi++]); ++i; }
+      else while (i < fmt.size() && fmt[i] >= u'0' && fmt[i] <= u'9') { prec = prec * 10 + (fmt[i++] - u'0'); }
+    }
+    int mod = 0; // 1 = 'h', 2 = 'l', 3 = 'I64'/'ll'
+    if (i < fmt.size() && fmt[i] == u'h') { mod = 1; ++i; }
+    else if (i < fmt.size() && fmt[i] == u'l') {
+      mod = 2; ++i;
+      if (i < fmt.size() && fmt[i] == u'l') { mod = 3; ++i; }
+    } else if (i + 2 < fmt.size() && fmt[i] == u'I' && fmt[i + 1] == u'6' && fmt[i + 2] == u'4') {
+      mod = 3; i += 3;
+    }
+    if (i >= fmt.size()) break;
+    char16_t sp = fmt[i++];
+    std::u16string seg;
+    if (sp == u's' || sp == u'S') {
+      uint32_t p = va[vi++];
+      bool arg_wide = (sp == u's') ? fmt_is_wide : !fmt_is_wide;
+      if (mod == 1) arg_wide = false;
+      else if (mod >= 2) arg_wide = true;
+      if (!p) {
+        seg = u"(null)";
+      } else if (arg_wide) {
+        const auto* ws = static_cast<LPCWSTR>(p32(p));
+        size_t n = (prec >= 0) ? std::min<size_t>(w16len(ws), static_cast<size_t>(prec)) : w16len(ws);
+        seg.assign(ws, n);
+      } else {
+        const char* as = static_cast<const char*>(p32(p));
+        size_t n = (prec >= 0) ? std::min<size_t>(std::strlen(as), static_cast<size_t>(prec)) : std::strlen(as);
+        seg = utf::utf8_to_utf16(std::string_view(as, n));
+      }
+    } else if (sp == u'c' || sp == u'C') {
+      uint32_t ch = va[vi++];
+      seg.push_back(static_cast<char16_t>(ch & 0xFFFFu));
+    } else {
+      char nbuf[64]{};
+      if (mod == 3) {
+        uint64_t v64 = static_cast<uint64_t>(va[vi]) | (static_cast<uint64_t>(va[vi + 1]) << 32);
+        vi += 2;
+        if (sp == u'd' || sp == u'i') std::snprintf(nbuf, sizeof(nbuf), "%lld", static_cast<long long>(v64));
+        else if (sp == u'x') std::snprintf(nbuf, sizeof(nbuf), "%llx", static_cast<unsigned long long>(v64));
+        else if (sp == u'X') std::snprintf(nbuf, sizeof(nbuf), "%llX", static_cast<unsigned long long>(v64));
+        else std::snprintf(nbuf, sizeof(nbuf), "%llu", static_cast<unsigned long long>(v64));
+      } else {
+        uint32_t v = va[vi++];
+        if (sp == u'd' || sp == u'i') std::snprintf(nbuf, sizeof(nbuf), "%d", static_cast<int32_t>(v));
+        else if (sp == u'x') std::snprintf(nbuf, sizeof(nbuf), "%x", v);
+        else if (sp == u'X' || sp == u'p') std::snprintf(nbuf, sizeof(nbuf), sp == u'p' ? "%08X" : "%X", v);
+        else std::snprintf(nbuf, sizeof(nbuf), "%u", v);
+      }
+      seg = utf::utf8_to_utf16(nbuf);
+    }
+    char16_t pad_ch = (zero_pad && !left_align && sp != u's' && sp != u'S' && sp != u'c' && sp != u'C') ? u'0' : u' ';
+    if (static_cast<int>(seg.size()) < width) {
+      size_t pad_n = static_cast<size_t>(width) - seg.size();
+      if (left_align) seg.append(pad_n, u' ');
+      else if (pad_ch == u'0' && !seg.empty() && seg[0] == u'-') seg.insert(1, pad_n, u'0');
+      else seg.insert(0, pad_n, pad_ch);
+    }
+    out.append(seg);
+  }
+  if (out.size() > 1024) out.resize(1024); // Win32 wsprintf 1024-char cap
+  return out;
+}
+
+uint32_t u32_wvsprintfW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  auto* dst = static_cast<char16_t*>(p32(a[0]));
+  const auto* fmt = static_cast<LPCWSTR>(p32(a[1]));
+  const auto* va  = static_cast<const uint32_t*>(p32(a[2]));
+  std::u16string res = format_wsprintf32(std::u16string_view(fmt, w16len(fmt)), true, va);
+  std::memcpy(dst, res.data(), res.size() * sizeof(char16_t));
+  dst[res.size()] = 0;
+  return static_cast<uint32_t>(res.size());
+}
+uint32_t u32_wsprintfW(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t wa[3] = {a[0], a[1], to32(&a[2])};
+  return u32_wvsprintfW(wa, r);
+}
+uint32_t u32_wvsprintfA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0;
+  auto* dst = static_cast<char*>(p32(a[0]));
+  const char* fmt = static_cast<const char*>(p32(a[1]));
+  const auto* va  = static_cast<const uint32_t*>(p32(a[2]));
+  std::u16string wfmt = utf::utf8_to_utf16(fmt);
+  std::string res = utf::utf16_to_utf8(format_wsprintf32(wfmt, false, va));
+  if (res.size() > 1024) res.resize(1024);
+  std::memcpy(dst, res.data(), res.size());
+  dst[res.size()] = 0;
+  return static_cast<uint32_t>(res.size());
+}
+uint32_t u32_wsprintfA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t wa[3] = {a[0], a[1], to32(&a[2])};
+  return u32_wvsprintfA(wa, r);
+}
+
 } // namespace
 
 void register_wow32_user32_extra() {
@@ -353,6 +529,15 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "GetMenuItemID",              2, u32_ret0);
   reg32_custom("user32.dll", "TrackPopupMenuEx",           6, u32_ret0);
   reg32_custom("user32.dll", "CharNextW",                  1, u32_CharNextW);
+  reg32_custom("user32.dll", "CharPrevW",                  2, u32_CharPrevW);
+  reg32_custom("user32.dll", "SetKeyboardState",           1, u32_ret1);
+  reg32_custom("user32.dll", "CharNextA",                  1, u32_CharNextA);
+  reg32_custom("user32.dll", "GetKeyboardType",            1, u32_GetKeyboardType);
+  reg32_custom("user32.dll", "LoadStringA",                4, u32_LoadStringA);
+  reg32_custom("user32.dll", "SetWindowTextA",             2, u32_SetWindowTextA);
+  reg32_custom("user32.dll", "DialogBoxIndirectParamA",    5, u32_DialogBoxCancel);
+  reg32_custom("user32.dll", "GetDlgItemTextA",            4, u32_GetDlgItemTextA);
+  reg32_custom("user32.dll", "SetDlgItemTextA",            3, u32_SetDlgItemTextA);
 
   reg32_custom("user32.dll", "CreateDialogParamW",         5, u32_ret0);
   reg32_custom("user32.dll", "CreateDialogIndirectParamW", 5, u32_ret0);
@@ -369,6 +554,10 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "SetDlgItemTextW",            3, u32_SetDlgItemTextW);
   reg32_custom("user32.dll", "SendDlgItemMessageW",        5, u32_ret0);
   reg32_custom("user32.dll", "MapDialogRect",              2, u32_MapDialogRect);
+  reg32_custom("user32.dll", "wsprintfW",                  0, u32_wsprintfW);  // WINAPIV (__cdecl)
+  reg32_custom("user32.dll", "wsprintfA",                  0, u32_wsprintfA);  // WINAPIV (__cdecl)
+  reg32_custom("user32.dll", "wvsprintfW",                 3, u32_wvsprintfW);
+  reg32_custom("user32.dll", "wvsprintfA",                 3, u32_wvsprintfA);
 }
 
 } // namespace urn::win32

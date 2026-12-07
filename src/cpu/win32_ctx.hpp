@@ -65,4 +65,8 @@ Win32TEB* init_current_thread_teb32();
 Win32TEB* current_teb32();
 void      cleanup_current_thread_teb32();
 
+// Async-signal-safe hardware exception dispatcher for 32-bit `FS:[0]` SEH frames
+// (redirects guest 32-bit ucontext to `ntdll.dll!KiUserExceptionDispatcher` before rt_sigreturn).
+bool try_dispatch_win32_seh_signal(int sig, void* siginfo_raw, void* uctx_raw);
+
 } // namespace urn::cpu

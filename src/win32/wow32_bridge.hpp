@@ -36,6 +36,7 @@ void register_wow32_gdi32();
 void register_wow32_gdiplus();
 void register_wow32_dinput();
 void register_wow32_dsound();
+void register_wow32_ddraw7();
 void register_wow32_d2d1();
 void register_wow32_d3d9();
 void register_wow32_d3dx9();
@@ -45,7 +46,9 @@ void register_wow32_k32_sweep();
 void register_wow32_user32_extra();
 void register_wow32_winmm_extra();
 void register_wow32_mf();
+void register_wow32_ws2_acm();
 void register_wow32_seh();
+void bind_wow32_ki_dispatcher_thunk();
 
 // Initializes WoW32 API tables without booting a guest (for urn-inspect --check-missing on PE32).
 void init_wow32_for_audit();
@@ -69,6 +72,8 @@ void* get_primary_sdl_window32();
 
 // Creates a 32-bit DirectShow CLSID_FilterGraph COM object backed by FFmpeg.
 uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32);
+uint32_t create_ddraw7_instance32(uint32_t ppv32);
+uint32_t create_dsound_instance32(uint32_t ppv32);
 
 // Resolves a 32-bit import `(dll_lower, func_name)` into a `< 2 GB` 32-bit trampoline address.
 // If `allow_stub` is true and the API is not yet implemented, returns a 32-bit diagnostic trap stub.

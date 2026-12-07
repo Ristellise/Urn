@@ -26,6 +26,8 @@ void init_win32_thunk_bridge(Thunk32HandlerFn handler);
 // Allocates a 16-byte 32-bit trampoline at a `< 2 GB` address that transitions to 64-bit
 // and invokes the registered Thunk32HandlerFn with `thunk_id` and guest registers.
 uint32_t alloc_win32_thunk_trampoline(uint32_t thunk_id);
+uint8_t* win32_thunk_arena_base();
+size_t   win32_thunk_arena_size();
 
 // Invokes a 32-bit x86 guest function (`__stdcall` or `__cdecl`) from 64-bit host C++.
 // Re-entrant: safe to call recursively from inside a 32->64 Win32 API thunk (e.g. WndProc, DllMain).

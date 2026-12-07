@@ -166,6 +166,15 @@ void register_wow32_shell_comdlg() {
   reg32_custom("comdlg32.dll", "GetOpenFileNameW",     1, cdlg_GetOpenFileNameW);
   reg32_custom("comdlg32.dll", "GetSaveFileNameW",     1, cdlg_GetSaveFileNameW);
   reg32_custom("comdlg32.dll", "CommDlgExtendedError", 0, cdlg_CommDlgExtendedError);
+
+  reg32_fwd("advapi32.dll",    "GetUserNameW",         2);
+  reg32_fwd("advapi32.dll",    "GetUserNameA",         2);
+
+  reg32_custom("comctl32.dll", "PropertySheetW",       1, sh32_Ret0);
+  reg32_custom("comctl32.dll", "PropertySheetA",       1, sh32_Ret0);
+  reg32_custom("comctl32.dll", "InitCommonControls",   0, sh32_Ret0);
+  reg32_custom("comctl32.dll", "ord_17",               0, sh32_Ret0);
+  reg32_custom("comctl32.dll", "InitCommonControlsEx", 1, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1; });
 }
 
 } // namespace urn::win32

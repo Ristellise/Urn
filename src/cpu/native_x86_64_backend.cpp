@@ -61,6 +61,8 @@ public:
   uint32_t alloc_host32_thunk(uint32_t thunk_id) override {
     return alloc_win32_thunk_trampoline(thunk_id);
   }
+  uint8_t* host32_arena_base() override { return win32_thunk_arena_base(); }
+  size_t   host32_arena_size() override { return win32_thunk_arena_size(); }
 
   void flush_code_range(uintptr_t /*addr*/, size_t /*len*/) override {
     // Native x86_64 has coherent I-cache / D-cache.

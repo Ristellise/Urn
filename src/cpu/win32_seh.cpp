@@ -9,7 +9,9 @@
 #include "common/utf.hpp"
 
 #include <algorithm>
+#include <csignal>
 #include <cstring>
+#include <ucontext.h>
 
 namespace urn::win32 {
 
@@ -160,44 +162,16 @@ uint32_t w32_RtlUnwind(const uint32_t* a, cpu::Guest32Regs* regs) {
   return ret_val;
 }
 
-uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
-  uint32_t code  = a[0];
-  uint32_t flags = a[1];
-  uint32_t argc  = std::min<uint32_t>(a[2], 15u);
-  uint32_t argv  = a[3];
+uint32_t g_ki_disp_thunk32 = 0;
 
+uint32_t dispatch_seh32_record(EXCEPTION_RECORD32* rec, CONTEXT32* ctx, uint32_t* disp, cpu::Guest32Regs* regs) {
   auto* teb32 = cpu::current_teb32();
   if (!teb32) std::_Exit(44);
+  uint32_t code = rec->ExceptionCode;
 
-  auto* rec = next_raise_rec32();
-  auto* scratch = next_unwind_scratch32();
-  rec->ExceptionCode = code;
-  rec->ExceptionFlags = flags;
-  rec->ExceptionAddress = regs->eip;
-  rec->NumberParameters = argc;
-  if (argv && argc > 0) {
-    std::memcpy(rec->ExceptionInformation, p32(argv), argc * sizeof(uint32_t));
-  }
-
-  auto* ctx = &scratch->ctx;
-  ctx->ContextFlags = 0x00010007u;
-  ctx->Eax = regs->eax;
-  ctx->Ebx = regs->ebx;
-  ctx->Ecx = regs->ecx;
-  ctx->Edx = regs->edx;
-  ctx->Esi = regs->esi;
-  ctx->Edi = regs->edi;
-  ctx->Ebp = regs->ebp;
-  ctx->Esp = regs->esp;
-  ctx->Eip = regs->eip;
-  ctx->SegCs = 0x23;
-  ctx->SegDs = ctx->SegEs = ctx->SegSs = 0x2B;
-
-  uint32_t* disp = scratch->disp;
-
-  URN_TRACE("seh32", "RaiseException(0x%08x, flags=0x%x, argc=%u) at %s (FS:[0]=0x%08x)",
-            code, flags, argc,
-            Runtime::instance().format_guest_address(regs->eip).c_str(),
+  URN_TRACE("seh32", "DispatchSEH32(0x%08x, flags=0x%x, addr=%s, FS:[0]=0x%08x)",
+            code, rec->ExceptionFlags,
+            Runtime::instance().format_guest_address(rec->ExceptionAddress).c_str(),
             teb32->ExceptionList);
 
   uint32_t frame = teb32->ExceptionList;
@@ -233,10 +207,11 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
         nested_frame = 0;
       }
       if (res == 0 /*ExceptionContinueExecution*/) {
-        regs->eax = ctx->Eax; regs->ebx = ctx->Ebx; regs->ecx = ctx->Ecx; regs->edx = ctx->Edx;
-        regs->esi = ctx->Esi; regs->edi = ctx->Edi; regs->ebp = ctx->Ebp;
-        regs->esp = ctx->Esp; regs->eip = ctx->Eip;
-        return 0;
+        regs->eax    = ctx->Eax; regs->ebx = ctx->Ebx; regs->ecx = ctx->Ecx; regs->edx = ctx->Edx;
+        regs->esi    = ctx->Esi; regs->edi = ctx->Edi; regs->ebp = ctx->Ebp;
+        regs->esp    = ctx->Esp; regs->eip = ctx->Eip;
+        regs->eflags = ctx->EFlags ? ctx->EFlags : regs->eflags;
+        return regs->eax;
       }
       if (res == 2 /*ExceptionNestedException*/) {
         rec->ExceptionFlags |= 0x10u; // EXCEPTION_NESTED_EXCEPTION
@@ -277,18 +252,134 @@ uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
                 code, Runtime::instance().format_guest_address(regs->eip).c_str());
   cctx.summary = sbuf;
   cctx.regs.valid = true;
-  cctx.regs.rip = regs->eip; cctx.regs.rsp = regs->esp; cctx.regs.rbp = regs->ebp;
+  cctx.regs.rip = rec->ExceptionAddress; cctx.regs.rsp = ctx->Esp; cctx.regs.rbp = ctx->Ebp;
+  cctx.regs.rax = ctx->Eax; cctx.regs.rbx = ctx->Ebx; cctx.regs.rcx = ctx->Ecx; cctx.regs.rdx = ctx->Edx;
+  cctx.regs.rsi = ctx->Esi; cctx.regs.rdi = ctx->Edi;
+  if (code == 0xC0000005u && rec->NumberParameters >= 2) {
+    cctx.regs.fault_addr = rec->ExceptionInformation[1];
+  }
   crash::write_crash_report(cctx);
   std::_Exit(44);
+}
+
+uint32_t w32_RaiseException(const uint32_t* a, cpu::Guest32Regs* regs) {
+  auto* rec = next_raise_rec32();
+  auto* scratch = next_unwind_scratch32();
+  rec->ExceptionCode    = a[0];
+  rec->ExceptionFlags   = a[1];
+  rec->ExceptionAddress = regs->eip;
+  rec->NumberParameters = std::min<uint32_t>(a[2], 15u);
+  if (a[3] && rec->NumberParameters > 0) {
+    std::memcpy(rec->ExceptionInformation, p32(a[3]), rec->NumberParameters * sizeof(uint32_t));
+  }
+  auto* ctx = &scratch->ctx;
+  ctx->ContextFlags = 0x00010007u;
+  ctx->Eax = regs->eax; ctx->Ebx = regs->ebx; ctx->Ecx = regs->ecx; ctx->Edx = regs->edx;
+  ctx->Esi = regs->esi; ctx->Edi = regs->edi; ctx->Ebp = regs->ebp;
+  ctx->Esp = regs->esp; ctx->Eip = regs->eip; ctx->EFlags = regs->eflags;
+  ctx->SegCs = 0x23; ctx->SegDs = ctx->SegEs = ctx->SegSs = 0x2B;
+  return dispatch_seh32_record(rec, ctx, scratch->disp, regs);
+}
+
+uint32_t w32_KiUserExceptionDispatcher(const uint32_t* a, cpu::Guest32Regs* regs) {
+  auto* rec = static_cast<EXCEPTION_RECORD32*>(p32(a[0]));
+  auto* ctx = static_cast<CONTEXT32*>(p32(a[1]));
+  if (!rec || !ctx) std::_Exit(44);
+  auto* scratch = next_unwind_scratch32();
+  return dispatch_seh32_record(rec, ctx, scratch->disp, regs);
 }
 
 } // namespace
 
 void register_wow32_seh() {
-  reg32_custom("kernel32.dll", "RaiseException",     4, w32_RaiseException);
-  reg32_custom("kernel32.dll", "RtlUnwind",          4, w32_RtlUnwind);
-  reg32_custom("ntdll.dll",    "RtlUnwind",          4, w32_RtlUnwind);
-  reg32_custom("ntdll.dll",    "__urn_seh32_nested", 0, w32_NestedHandler); // __cdecl!
+  reg32_custom("kernel32.dll", "RaiseException",            4, w32_RaiseException);
+  reg32_custom("kernel32.dll", "RtlUnwind",                 4, w32_RtlUnwind);
+  reg32_custom("ntdll.dll",    "RtlUnwind",                 4, w32_RtlUnwind);
+  reg32_custom("ntdll.dll",    "KiUserExceptionDispatcher", 2, w32_KiUserExceptionDispatcher);
+  reg32_custom("ntdll.dll",    "__urn_seh32_nested",        0, w32_NestedHandler); // __cdecl!
+}
+
+void bind_wow32_ki_dispatcher_thunk() {
+  g_ki_disp_thunk32 = to32(resolve_wow32_import("ntdll.dll", "KiUserExceptionDispatcher", 0, false, true));
 }
 
 } // namespace urn::win32
+
+namespace urn::cpu {
+
+bool try_dispatch_win32_seh_signal(int sig, void* siginfo_raw, void* uctx_raw) {
+  if (!uctx_raw || win32::g_ki_disp_thunk32 == 0) return false;
+  if (sig != SIGSEGV && sig != SIGILL && sig != SIGFPE && sig != SIGTRAP && sig != SIGBUS) {
+    return false;
+  }
+#if defined(URN_HOST_X86_64)
+  auto* uc = static_cast<ucontext_t*>(uctx_raw);
+  auto& g  = uc->uc_mcontext.gregs;
+  uint16_t cs = static_cast<uint16_t>(g[REG_CSGSFS] & 0xFFFF);
+  if (cs != 0x0023) return false;
+
+  Win32TEB* teb32 = nullptr;
+  __asm__ volatile("movq %%gs:0x1698, %0" : "=r"(teb32));
+  if (!teb32 || teb32->ExceptionList == 0 || teb32->ExceptionList == 0xFFFFFFFFu) {
+    return false;
+  }
+
+  uint32_t esp32 = static_cast<uint32_t>(g[REG_RSP]);
+  if (esp32 < teb32->StackLimit + 0x500u || esp32 > teb32->StackBase) {
+    return false;
+  }
+
+  uint32_t eip32  = static_cast<uint32_t>(g[REG_RIP]);
+  uint32_t ctx_va = (esp32 - sizeof(win32::CONTEXT32)) & ~0xFu;
+  uint32_t rec_va = (ctx_va - sizeof(win32::EXCEPTION_RECORD32)) & ~0xFu;
+  uint32_t new_sp = rec_va - 12u;
+
+  auto* ctx = reinterpret_cast<win32::CONTEXT32*>(static_cast<uintptr_t>(ctx_va));
+  auto* rec = reinterpret_cast<win32::EXCEPTION_RECORD32*>(static_cast<uintptr_t>(rec_va));
+  std::memset(ctx, 0, sizeof(*ctx));
+  std::memset(rec, 0, sizeof(*rec));
+
+  ctx->ContextFlags = 0x00010007u;
+  ctx->Edi    = static_cast<uint32_t>(g[REG_RDI]);
+  ctx->Esi    = static_cast<uint32_t>(g[REG_RSI]);
+  ctx->Ebx    = static_cast<uint32_t>(g[REG_RBX]);
+  ctx->Edx    = static_cast<uint32_t>(g[REG_RDX]);
+  ctx->Ecx    = static_cast<uint32_t>(g[REG_RCX]);
+  ctx->Eax    = static_cast<uint32_t>(g[REG_RAX]);
+  ctx->Ebp    = static_cast<uint32_t>(g[REG_RBP]);
+  ctx->Eip    = eip32;
+  ctx->SegCs  = 0x23;
+  ctx->EFlags = static_cast<uint32_t>(g[REG_EFL]);
+  ctx->Esp    = esp32;
+  ctx->SegDs  = ctx->SegEs = ctx->SegSs = 0x2B;
+
+  auto* info = static_cast<siginfo_t*>(siginfo_raw);
+  if (sig == SIGSEGV || sig == SIGBUS) {
+    rec->ExceptionCode = 0xC0000005u; // STATUS_ACCESS_VIOLATION
+    rec->NumberParameters = 2;
+    rec->ExceptionInformation[0] = (g[REG_ERR] & 0x2) ? 1u : 0u;
+    rec->ExceptionInformation[1] = info ? static_cast<uint32_t>(reinterpret_cast<uintptr_t>(info->si_addr)) : 0u;
+  } else if (sig == SIGILL) {
+    rec->ExceptionCode = 0xC000001Du; // STATUS_ILLEGAL_INSTRUCTION
+  } else if (sig == SIGFPE) {
+    rec->ExceptionCode = 0xC0000094u; // STATUS_INTEGER_DIVIDE_BY_ZERO
+  } else {
+    rec->ExceptionCode = 0x80000003u; // STATUS_BREAKPOINT
+  }
+  rec->ExceptionAddress = eip32;
+
+  auto* stk = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(new_sp));
+  stk[0] = eip32;  // synthetic ret_eip so regs->eip inside KiUserExceptionDispatcher == faulting EIP
+  stk[1] = rec_va; // arg0: EXCEPTION_RECORD32*
+  stk[2] = ctx_va; // arg1: CONTEXT32*
+
+  g[REG_RSP] = new_sp;
+  g[REG_RIP] = win32::g_ki_disp_thunk32;
+  return true;
+#else
+  (void)siginfo_raw;
+  return false;
+#endif
+}
+
+} // namespace urn::cpu

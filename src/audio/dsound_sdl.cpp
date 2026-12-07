@@ -496,6 +496,11 @@ uint32_t w32_GetDeviceID(const uint32_t* a, cpu::Guest32Regs*) {
 
 } // namespace
 
+uint32_t create_dsound_instance32(uint32_t ppv32) {
+  uint32_t args[3] = {0, ppv32, 0};
+  return w32_DirectSoundCreate(args, nullptr);
+}
+
 void register_wow32_dsound() {
   reg32_custom("dsound.dll", "DirectSoundCreate",        3, w32_DirectSoundCreate);
   reg32_custom("dsound.dll", "DirectSoundCreate8",       3, w32_DirectSoundCreate);

@@ -142,25 +142,118 @@ uint32_t ms_GetTimeFormatW(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(copy + 1);
 }
 
+HANDLE hkey32_to_64(uint32_t hk) {
+  return (hk >= 0x80000000u)
+      ? reinterpret_cast<HANDLE>(static_cast<uintptr_t>(static_cast<int32_t>(hk)))
+      : unwrap_h32(hk);
+}
+
 uint32_t ms_RegOpenKeyExW(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCWSTR, DWORD, DWORD, HANDLE*);
   auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegOpenKeyExW"));
   HANDLE out64 = nullptr;
-  HANDLE hkey = (a[0] >= 0x80000000u)
-      ? reinterpret_cast<HANDLE>(static_cast<uintptr_t>(static_cast<int32_t>(a[0])))
-      : unwrap_h32(a[0]);
-  LONG rc = fn ? fn(hkey, static_cast<LPCWSTR>(p32(a[1])), a[2], a[3], &out64) : 2;
-  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = wrap_h32(out64);
+  LONG rc = fn ? fn(hkey32_to_64(a[0]), static_cast<LPCWSTR>(p32(a[1])), a[2], a[3], &out64) : 2;
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = (rc == 0 && out64) ? wrap_h32(out64) : 0u;
   return static_cast<uint32_t>(rc);
+}
+uint32_t ms_RegOpenKeyExA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCSTR, DWORD, DWORD, HANDLE*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegOpenKeyExA"));
+  HANDLE out64 = nullptr;
+  LONG rc = fn ? fn(hkey32_to_64(a[0]), static_cast<LPCSTR>(p32(a[1])), a[2], a[3], &out64) : 2;
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = (rc == 0 && out64) ? wrap_h32(out64) : 0u;
+  return static_cast<uint32_t>(rc);
+}
+uint32_t ms_RegOpenKeyA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ea[5] = {a[0], a[1], 0, 0x20019u, a[2]};
+  return ms_RegOpenKeyExA(ea, r);
+}
+uint32_t ms_RegOpenKeyW(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ea[5] = {a[0], a[1], 0, 0x20019u, a[2]};
+  return ms_RegOpenKeyExW(ea, r);
+}
+uint32_t ms_RegCreateKeyExW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCWSTR, DWORD, LPWSTR, DWORD, DWORD, void*, HANDLE*, DWORD*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegCreateKeyExW"));
+  HANDLE out64 = nullptr;
+  LONG rc = fn ? fn(hkey32_to_64(a[0]), static_cast<LPCWSTR>(p32(a[1])), a[2], static_cast<LPWSTR>(p32(a[3])),
+                    a[4], a[5], nullptr, &out64, static_cast<DWORD*>(p32(a[8]))) : 2;
+  if (a[7]) *static_cast<uint32_t*>(p32(a[7])) = (rc == 0 && out64) ? wrap_h32(out64) : 0u;
+  return static_cast<uint32_t>(rc);
+}
+uint32_t ms_RegCreateKeyExA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCSTR, DWORD, LPSTR, DWORD, DWORD, void*, HANDLE*, DWORD*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegCreateKeyExA"));
+  HANDLE out64 = nullptr;
+  LONG rc = fn ? fn(hkey32_to_64(a[0]), static_cast<LPCSTR>(p32(a[1])), a[2], static_cast<LPSTR>(p32(a[3])),
+                    a[4], a[5], nullptr, &out64, static_cast<DWORD*>(p32(a[8]))) : 2;
+  if (a[7]) *static_cast<uint32_t*>(p32(a[7])) = (rc == 0 && out64) ? wrap_h32(out64) : 0u;
+  return static_cast<uint32_t>(rc);
+}
+uint32_t ms_RegCreateKeyA(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ea[9] = {a[0], a[1], 0, 0, 0, 0xF003Fu, 0, a[2], 0};
+  return ms_RegCreateKeyExA(ea, r);
+}
+uint32_t ms_RegCreateKeyW(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t ea[9] = {a[0], a[1], 0, 0, 0, 0xF003Fu, 0, a[2], 0};
+  return ms_RegCreateKeyExW(ea, r);
 }
 uint32_t ms_RegQueryValueExW(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCWSTR, DWORD*, DWORD*, BYTE*, DWORD*);
   auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegQueryValueExW"));
-  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<LPCWSTR>(p32(a[1])),
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCWSTR>(p32(a[1])),
                                        static_cast<DWORD*>(p32(a[2])), static_cast<DWORD*>(p32(a[3])),
                                        static_cast<BYTE*>(p32(a[4])), static_cast<DWORD*>(p32(a[5])))) : 2u;
 }
-uint32_t ms_RegCloseKey(const uint32_t* a, cpu::Guest32Regs*) { release_h32(a[0]); return 0; }
+uint32_t ms_RegQueryValueExA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCSTR, DWORD*, DWORD*, BYTE*, DWORD*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegQueryValueExA"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCSTR>(p32(a[1])),
+                                       static_cast<DWORD*>(p32(a[2])), static_cast<DWORD*>(p32(a[3])),
+                                       static_cast<BYTE*>(p32(a[4])), static_cast<DWORD*>(p32(a[5])))) : 2u;
+}
+uint32_t ms_RegSetValueExW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCWSTR, DWORD, DWORD, const BYTE*, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegSetValueExW"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCWSTR>(p32(a[1])),
+                                       a[2], a[3], static_cast<const BYTE*>(p32(a[4])), a[5])) : 2u;
+}
+uint32_t ms_RegSetValueExA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegSetValueExA"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCSTR>(p32(a[1])),
+                                       a[2], a[3], static_cast<const BYTE*>(p32(a[4])), a[5])) : 2u;
+}
+uint32_t ms_RegSetValueA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCSTR, DWORD, LPCSTR, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegSetValueA"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCSTR>(p32(a[1])),
+                                       a[2], static_cast<LPCSTR>(p32(a[3])), a[4])) : 2u;
+}
+uint32_t ms_RegDeleteValueW(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCWSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegDeleteValueW"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCWSTR>(p32(a[1])))) : 2u;
+}
+uint32_t ms_RegDeleteValueA(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPCSTR);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegDeleteValueA"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), static_cast<LPCSTR>(p32(a[1])))) : 2u;
+}
+uint32_t ms_RegQueryInfoKey(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = LONG (URN_MS_ABI *)(HANDLE, LPWSTR, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, DWORD*, void*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "RegQueryInfoKeyW"));
+  return fn ? static_cast<uint32_t>(fn(hkey32_to_64(a[0]), nullptr, nullptr, nullptr,
+                                       static_cast<DWORD*>(p32(a[4])), static_cast<DWORD*>(p32(a[5])),
+                                       static_cast<DWORD*>(p32(a[6])), static_cast<DWORD*>(p32(a[7])),
+                                       static_cast<DWORD*>(p32(a[8])), static_cast<DWORD*>(p32(a[9])),
+                                       static_cast<DWORD*>(p32(a[10])), p32(a[11]))) : 2u;
+}
+uint32_t ms_RegNoMoreItems(const uint32_t*, cpu::Guest32Regs*) { return 259u; /*ERROR_NO_MORE_ITEMS*/ }
+uint32_t ms_RegCloseKey(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0] < 0x80000000u) release_h32(a[0]);
+  return 0;
+}
 
 uint32_t ms_CryptAcquireContextW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) *static_cast<uint32_t*>(p32(a[0])) = 0x00C87001u;
@@ -237,6 +330,14 @@ uint32_t ms_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
     const auto* g = static_cast<const uint32_t*>(p32(a[0]));
     if (g[0] == 0xe436ebb3u && (g[1] & 0xFFFFu) == 0x524fu) {
       return create_dshow_filter_graph32(a[3], a[4]);
+    }
+    // CLSID_DirectDraw7 {3C305196-50DB-11D3-...} / CLSID_DirectDraw {D7B70EE0-4340-11CF-...}
+    if (g[0] == 0x3C305196u || g[0] == 0xD7B70EE0u) {
+      return create_ddraw7_instance32(a[4]);
+    }
+    // CLSID_DirectSound8 {3901CC3F-84B5-4FA4-...} / CLSID_DirectSound {47D4D946-62E8-11CF-...}
+    if (g[0] == 0x3901CC3Fu || g[0] == 0x47D4D946u) {
+      return create_dsound_instance32(a[4]);
     }
     URN_INFO("ole32", "CoCreateInstance(32) CLSID={%08x-%04x-%04x-...} -> REGDB_E_CLASSNOTREG",
              g[0], g[1] & 0xFFFFu, g[1] >> 16);
@@ -332,7 +433,26 @@ void register_wow32_k32_misc() {
   reg32_fwd("iphlpapi.dll", "if_indextoname",             2);
 
   reg32_custom("advapi32.dll", "RegOpenKeyExW",           5, ms_RegOpenKeyExW);
+  reg32_custom("advapi32.dll", "RegOpenKeyExA",           5, ms_RegOpenKeyExA);
+  reg32_custom("advapi32.dll", "RegOpenKeyW",             3, ms_RegOpenKeyW);
+  reg32_custom("advapi32.dll", "RegOpenKeyA",             3, ms_RegOpenKeyA);
+  reg32_custom("advapi32.dll", "RegCreateKeyExW",         9, ms_RegCreateKeyExW);
+  reg32_custom("advapi32.dll", "RegCreateKeyExA",         9, ms_RegCreateKeyExA);
+  reg32_custom("advapi32.dll", "RegCreateKeyW",           3, ms_RegCreateKeyW);
+  reg32_custom("advapi32.dll", "RegCreateKeyA",           3, ms_RegCreateKeyA);
   reg32_custom("advapi32.dll", "RegQueryValueExW",        6, ms_RegQueryValueExW);
+  reg32_custom("advapi32.dll", "RegQueryValueExA",        6, ms_RegQueryValueExA);
+  reg32_custom("advapi32.dll", "RegSetValueExW",          6, ms_RegSetValueExW);
+  reg32_custom("advapi32.dll", "RegSetValueExA",          6, ms_RegSetValueExA);
+  reg32_custom("advapi32.dll", "RegSetValueA",            5, ms_RegSetValueA);
+  reg32_custom("advapi32.dll", "RegDeleteValueW",         2, ms_RegDeleteValueW);
+  reg32_custom("advapi32.dll", "RegDeleteValueA",         2, ms_RegDeleteValueA);
+  reg32_custom("advapi32.dll", "RegQueryInfoKeyW",       12, ms_RegQueryInfoKey);
+  reg32_custom("advapi32.dll", "RegQueryInfoKeyA",       12, ms_RegQueryInfoKey);
+  reg32_custom("advapi32.dll", "RegEnumKeyExW",           8, ms_RegNoMoreItems);
+  reg32_custom("advapi32.dll", "RegEnumKeyExA",           8, ms_RegNoMoreItems);
+  reg32_custom("advapi32.dll", "RegEnumValueW",           8, ms_RegNoMoreItems);
+  reg32_custom("advapi32.dll", "RegEnumValueA",           8, ms_RegNoMoreItems);
   reg32_custom("advapi32.dll", "RegCloseKey",             1, ms_RegCloseKey);
   reg32_custom("advapi32.dll", "CryptAcquireContextW",    5, ms_CryptAcquireContextW);
   reg32_custom("advapi32.dll", "CryptAcquireContextA",    5, ms_CryptAcquireContextW);
@@ -343,6 +463,15 @@ void register_wow32_k32_misc() {
   reg32_custom("advapi32.dll", "CryptGetHashParam",       5, ms_CryptGetHashParam);
   reg32_custom("advapi32.dll", "CryptDestroyHash",        1, ms_CryptDestroyHash);
   reg32_fwd("bcrypt.dll",      "BCryptGenRandom",         4);
+
+  reg32_fwd("kernel32.dll",    "GetPrivateProfileStringW",   6);
+  reg32_fwd("kernel32.dll",    "GetPrivateProfileStringA",   6);
+  reg32_fwd("kernel32.dll",    "GetPrivateProfileIntW",      4);
+  reg32_fwd("kernel32.dll",    "GetPrivateProfileIntA",      4);
+  reg32_fwd("kernel32.dll",    "WritePrivateProfileStringW", 4);
+  reg32_fwd("kernel32.dll",    "WritePrivateProfileStringA", 4);
+  reg32_fwd("kernel32.dll",    "AllocConsole",               0);
+  reg32_fwd("kernel32.dll",    "FreeConsole",                0);
 
   reg32_custom("shell32.dll",  "CommandLineToArgvW",      2, ms_CommandLineToArgvW);
   reg32_custom("shell32.dll",  "SHGetKnownFolderPath",    4, ms_SHGetKnownFolderPath);

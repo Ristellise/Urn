@@ -87,6 +87,21 @@ uint32_t w32_FindResourceW(const uint32_t* a, cpu::Guest32Regs*) {
   g_rsrc_handles.push_back(RsrcEntryInfo{const_cast<uint8_t*>(data), sz});
   return 0x20000u + idx * 4u;
 }
+uint32_t w32_FindResourceA(const uint32_t* a, cpu::Guest32Regs* r) {
+  auto to_w = [](uint32_t v) -> uint32_t {
+    if (v < 0x10000u) return v;
+    std::u16string ws = utf::utf8_to_utf16(static_cast<const char*>(p32(v)));
+    void* m = low32_malloc((ws.size() + 1) * 2);
+    if (m) std::memcpy(m, ws.data(), (ws.size() + 1) * 2);
+    return to32(m);
+  };
+  uint32_t nw = to_w(a[1]), tw = to_w(a[2]);
+  uint32_t wa[3] = {a[0], nw, tw};
+  uint32_t res = w32_FindResourceW(wa, r);
+  if (nw >= 0x10000u) low32_free(p32(nw));
+  if (tw >= 0x10000u) low32_free(p32(tw));
+  return res;
+}
 uint32_t w32_SizeofResource(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t h = a[1];
   if (h < 0x20000u) return 0;
@@ -342,6 +357,7 @@ void register_wow32_k32_extra() {
   register_wow32_k32_misc();
 
   reg32_custom("kernel32.dll", "FindResourceW",            3, w32_FindResourceW);
+  reg32_custom("kernel32.dll", "FindResourceA",            3, w32_FindResourceA);
   reg32_custom("kernel32.dll", "SizeofResource",           2, w32_SizeofResource);
   reg32_custom("kernel32.dll", "LoadResource",             2, w32_LoadResource);
   reg32_custom("kernel32.dll", "LockResource",             1, w32_LockResource);
