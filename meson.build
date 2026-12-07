@@ -129,6 +129,10 @@ urn_core_sources = files(
   'src/input/touch_input.cpp',
   'src/vfs/vfs.cpp',
   'src/vfs/font_alias.cpp',
+  'src/vfs/file_io.cpp',
+  'src/vfs/fs_ops.cpp',
+  'src/vfs/nt_file.cpp',
+  'src/vfs/registry.cpp',
 
   # Host Media & GPU Engines (+ Auto-Generated COM Vtables)
   'src/audio/wasapi_sdl.cpp',
@@ -159,7 +163,6 @@ urn_core_sources = files(
 
   # Thin PE64 & PE32 Windows DLL / COM Surfaces (grouped by DLL domain)
   'src/dlls/register_all.cpp',
-  'src/dlls/ntdll/ntdll_fs.cpp',
   'src/dlls/ntdll/wow32_ntdll.cpp',
   'src/dlls/kernel32/k32_mem.cpp',
   'src/dlls/kernel32/k32_tls.cpp',
@@ -167,8 +170,6 @@ urn_core_sources = files(
   'src/dlls/kernel32/k32_sync.cpp',
   'src/dlls/kernel32/k32_proc.cpp',
   'src/dlls/kernel32/k32_str.cpp',
-  'src/dlls/kernel32/k32_file.cpp',
-  'src/dlls/kernel32/k32_fs_extra.cpp',
   'src/dlls/kernel32/k32_gc_ctx.cpp',
   'src/dlls/kernel32/k32_sys.cpp',
   'src/dlls/kernel32/k32_extra.cpp',
@@ -176,7 +177,6 @@ urn_core_sources = files(
   'src/dlls/kernel32/wow32_k32_fs.cpp',
   'src/dlls/kernel32/wow32_k32_proc_env.cpp',
   'src/dlls/kernel32/wow32_k32_str_nls.cpp',
-  'src/dlls/advapi_crypt/advapi32_reg.cpp',
   'src/dlls/advapi_crypt/wow32_advapi32.cpp',
   'src/dlls/advapi_crypt/crypt32_openssl.cpp',
   'src/dlls/user32/user32_win.cpp',
