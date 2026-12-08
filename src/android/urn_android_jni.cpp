@@ -30,6 +30,7 @@ struct LaunchSettings {
   bool dxvk_hud = false;
   bool mute_audio = false;
   bool deep_profile = false;
+  bool spin_pace = true;
 };
 LaunchSettings g_settings;
 std::string g_pending_game_dir;
@@ -103,7 +104,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
                                                       jint targetFps, jint renderHeight,
                                                       jboolean traceLogs,
                                                       jboolean dxvkHud, jboolean muteAudio,
-                                                      jboolean deepProfile) {
+                                                      jboolean deepProfile, jboolean spinPace) {
   const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
   const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
   {
@@ -116,6 +117,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
     g_settings.dxvk_hud      = (dxvkHud == JNI_TRUE);
     g_settings.mute_audio    = (muteAudio == JNI_TRUE);
     g_settings.deep_profile  = (deepProfile == JNI_TRUE);
+    g_settings.spin_pace     = (spinPace == JNI_TRUE);
   }
   if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
   if (c_save) env->ReleaseStringUTFChars(jSaveRoot, c_save);
@@ -124,7 +126,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
   Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(
-      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_FALSE);
+      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -201,6 +203,7 @@ int SDL_main(int argc, char* argv[]) {
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
   std::string fps_str = std::to_string(cfg.target_fps);
   setenv("URN_FPS", fps_str.c_str(), 1);
+  setenv("URN_SPIN_PACE", cfg.spin_pace ? "1" : "0", 1);
   if (cfg.render_height > 0) {
     std::string vh_str = std::to_string(cfg.render_height);
     setenv("URN_VIRTUAL_HEIGHT", vh_str.c_str(), 1);

@@ -108,6 +108,10 @@ int main(int argc, char** argv) {
       urn::log::set_trace_all(true);
     } else if (arg == "--profile") {
       enable_profile = true;
+    } else if (arg == "--spin-pace") {
+      setenv("URN_SPIN_PACE", "1", 1);
+    } else if (arg == "--no-spin-pace") {
+      setenv("URN_SPIN_PACE", "0", 1);
     } else if (arg == "--skip-inspect") {
       skip_inspect = true;
     } else if (arg == "--self-test") {

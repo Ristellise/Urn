@@ -26,7 +26,8 @@ data class UrnSettings(
     val dxvkHud: Boolean = false,
     val muteAudio: Boolean = false,
     val keepAspectRatio: Boolean = true,
-    val deepProfile: Boolean = false
+    val deepProfile: Boolean = false,
+    val spinPace: Boolean = true
 )
 
 object SettingsStore {
@@ -43,7 +44,8 @@ object SettingsStore {
             dxvkHud = sp.getBoolean("dxvkHud", false),
             muteAudio = sp.getBoolean("muteAudio", false),
             keepAspectRatio = sp.getBoolean("keepAspectRatio", true),
-            deepProfile = sp.getBoolean("deepProfile", false)
+            deepProfile = sp.getBoolean("deepProfile", false),
+            spinPace = sp.getBoolean("spinPace", true)
         )
     }
 
@@ -56,6 +58,7 @@ object SettingsStore {
             .putBoolean("muteAudio", s.muteAudio)
             .putBoolean("keepAspectRatio", s.keepAspectRatio)
             .putBoolean("deepProfile", s.deepProfile)
+            .putBoolean("spinPace", s.spinPace)
             .apply()
     }
 }

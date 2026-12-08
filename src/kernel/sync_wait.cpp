@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <sys/prctl.h>
 #include <thread>
 
 namespace urn::win32 {
@@ -205,6 +206,11 @@ URN_MS_ABI LONG k32_GetThreadDescription(HANDLE h, LPWSTR* out_desc) {
 }
 
 URN_MS_ABI void k32_Sleep(DWORD ms) {
+  static thread_local bool t_slack_set = false;
+  if (!t_slack_set) {
+    t_slack_set = true;
+    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+  }
   if (ms == 0) std::this_thread::yield();
   else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }

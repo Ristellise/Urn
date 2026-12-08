@@ -622,12 +622,16 @@ uint32_t vtbl_dxgi_adp32() {
   });
   return v;
 }
+uint32_t dxgi11_OutWaitForVBlank(const uint32_t*, cpu::Guest32Regs*) {
+  if (!tas::is_active()) gpu::pace_present_frame(1);
+  return 0;
+}
 uint32_t vtbl_dxgi_out32() {
   static uint32_t v = build_com_vtbl32("dxgi.dll", "dx11gout", 19, {
     {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}},
     {3,{4,c11_Ok}}, {4,{3,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,dxgi11_GetParent}},
     {7,{2,dxgi11_OutGetDesc}}, {8,{5,dxgi11_OutGetModeList}}, {9,{4,dxgi11_OutFindClosest}},
-    {10,{1,c11_Ok}}, {11,{3,c11_Ok}}, {12,{1,c11_Ok}}, {18,{2,c11_Ok}},
+    {10,{1,dxgi11_OutWaitForVBlank}}, {11,{3,c11_Ok}}, {12,{1,c11_Ok}}, {18,{2,c11_Ok}},
   });
   return v;
 }

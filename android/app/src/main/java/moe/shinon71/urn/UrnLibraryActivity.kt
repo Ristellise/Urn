@@ -398,6 +398,19 @@ private fun UrnLibraryScreen() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
+                            Text("Precision Frame Pacer", fontSize = 14.sp)
+                            Text("Hybrid sleep + yield/spin tail for flat frametimes (Special K style)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = settings.spinPace,
+                            onCheckedChange = {
+                                settings = settings.copy(spinPace = it)
+                                SettingsStore.save(context, settings)
+                            }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
                             Text("Deep CPU / API Profiler", fontSize = 14.sp)
                             Text("Show JIT vs Host API timing + top hotspots in HUD & urn_profile.txt", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

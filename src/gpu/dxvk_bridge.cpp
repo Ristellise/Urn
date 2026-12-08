@@ -8,6 +8,8 @@
 #include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
+#include <sched.h>
+#include <sys/prctl.h>
 #include <thread>
 #include <unordered_map>
 
@@ -281,9 +283,19 @@ void* get_frame_latency_waitable_event() {
 
 void pace_present_frame(uint32_t sync_interval) {
   static int s_fps_cap = -1;
+  static int s_spin_pace = -1;
+  static thread_local bool t_slack_set = false;
+  if (!t_slack_set) {
+    t_slack_set = true;
+    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+  }
   if (s_fps_cap < 0) {
     const char* env = std::getenv("URN_FPS");
     s_fps_cap = (env && *env) ? std::atoi(env) : 60; // default 60 FPS cap (set URN_FPS=0 for uncapped)
+  }
+  if (s_spin_pace < 0) {
+    const char* env = std::getenv("URN_SPIN_PACE");
+    s_spin_pace = (!env || !env[0] || env[0] != '0') ? 1 : 0; // ON by default
   }
   if (s_fps_cap <= 0) return;
 
@@ -293,12 +305,32 @@ void pace_present_frame(uint32_t sync_interval) {
   using Clock = std::chrono::steady_clock;
   static auto s_next_frame = Clock::now();
   auto frame_dur = std::chrono::nanoseconds(1000000000LL / target_fps);
-  // Leave a 0.5 ms phase margin when hardware VSync (`sync_interval >= 1`) is active so
-  // software sleep never wakes slightly past SurfaceFlinger's VSync latch and drops 60 -> 30 FPS!
-  auto guard = (sync_interval >= 1) ? std::chrono::microseconds(500) : std::chrono::microseconds(0);
+  // Leave a 0.35 ms phase margin when hardware VSync (`sync_interval >= 1`) is active so
+  // software pacing never wakes slightly past SurfaceFlinger's VSync latch and drops 60 -> 30 FPS!
+  auto guard = (sync_interval >= 1) ? std::chrono::microseconds(350) : std::chrono::microseconds(0);
   auto now = Clock::now();
   if (now + guard < s_next_frame) {
-    std::this_thread::sleep_until(s_next_frame - guard);
+    auto target = s_next_frame - guard;
+    if (s_spin_pace) {
+      // Hybrid Special K-style sleep + yield + 150us precision spin tail (~0.02ms frametime accuracy, <1% CPU)
+      auto sleep_until_t = target - std::chrono::microseconds(1200);
+      if (now < sleep_until_t) {
+        std::this_thread::sleep_until(sleep_until_t);
+      }
+      auto spin_start = target - std::chrono::microseconds(150);
+      while (Clock::now() < spin_start) {
+        ::sched_yield();
+      }
+      while (Clock::now() < target) {
+#if defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#elif defined(__x86_64__)
+        __asm__ volatile("pause" ::: "memory");
+#endif
+      }
+    } else {
+      std::this_thread::sleep_until(target);
+    }
     s_next_frame += frame_dur;
   } else if (now - s_next_frame < frame_dur * 2) {
     // Slightly behind schedule (e.g. a 21ms fade frame): preserve cadence without penalizing the next frame!

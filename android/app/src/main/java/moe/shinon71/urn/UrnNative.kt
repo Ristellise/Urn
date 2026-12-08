@@ -25,7 +25,8 @@ object UrnNative {
         traceLogs: Boolean,
         dxvkHud: Boolean,
         muteAudio: Boolean,
-        deepProfile: Boolean
+        deepProfile: Boolean,
+        spinPace: Boolean
     )
 
     @JvmStatic external fun nativeSetDeepProfile(enabled: Boolean)
