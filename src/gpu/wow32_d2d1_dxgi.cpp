@@ -448,7 +448,12 @@ uint32_t get_vtbl_swapchain32() {
 bool g_d2d1_factory_active = false;
 
 uint32_t w32_D3D11CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!g_d2d1_factory_active) {
+  // Route D2D1/BGRA interop apps (e.g. DrawDeviceD2Dm, which calls D3D11CreateDevice with
+  // D3D11_CREATE_DEVICE_BGRA_SUPPORT before D2D1CreateFactory) to the D2D1/SDL3 bridge,
+  // and pure 3D D3D11 engines directly to hardware DXVK-Native D3D11!
+  bool is_d2d_interop = g_d2d1_factory_active ||
+                        ((a[3] & 0x20u /*D3D11_CREATE_DEVICE_BGRA_SUPPORT*/) != 0);
+  if (!is_d2d_interop) {
     return create_dxvk_d3d11_device32(a);
   }
   auto* ctx = new (low32_calloc(1, sizeof(D3D11Ctx32))) D3D11Ctx32();
