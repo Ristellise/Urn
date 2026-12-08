@@ -289,22 +289,13 @@ uint32_t u32_32_GetKeyboardState(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t u32_32_GetCursorPos(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) {
-    int32_t px = 0, py = 0;
-    wm::get_window_screen_origin(wm::primary_hwnd(), &px, &py);
     auto* pt = static_cast<int32_t*>(p32(a[0]));
-    pt[0] = px + live_input().mouse_x;
-    pt[1] = py + live_input().mouse_y;
+    wm::get_cursor_screen_pos(&pt[0], &pt[1]);
   }
   return 1;
 }
 uint32_t u32_32_SetCursorPos(const uint32_t* a, cpu::Guest32Regs*) {
-  int32_t px = 0, py = 0;
-  wm::get_window_screen_origin(wm::primary_hwnd(), &px, &py);
-  live_input().mouse_x = static_cast<int32_t>(a[0]) - px;
-  live_input().mouse_y = static_cast<int32_t>(a[1]) - py;
-  if (auto* w = wm::primary_sdl_window()) {
-    SDL_WarpMouseInWindow(w, static_cast<float>(live_input().mouse_x), static_cast<float>(live_input().mouse_y));
-  }
+  wm::set_cursor_screen_pos(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1]));
   return 1;
 }
 uint32_t u32_32_ScreenToClient(const uint32_t* a, cpu::Guest32Regs*) {
@@ -413,8 +404,9 @@ uint32_t u32_32_GetWindowThreadProcessId(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t u32_32_GetMessageTime(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(SDL_GetTicks()); }
 uint32_t u32_32_GetMessagePos(const uint32_t*, cpu::Guest32Regs*) {
-  return (static_cast<uint32_t>(live_input().mouse_x) & 0xFFFFu) |
-         ((static_cast<uint32_t>(live_input().mouse_y) & 0xFFFFu) << 16);
+  int32_t x = 0, y = 0;
+  wm::get_cursor_screen_pos(&x, &y);
+  return (static_cast<uint32_t>(x) & 0xFFFFu) | ((static_cast<uint32_t>(y) & 0xFFFFu) << 16);
 }
 
 uint32_t u32_32_GetPropW(const uint32_t* a, cpu::Guest32Regs*) {

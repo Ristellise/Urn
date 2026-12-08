@@ -13,6 +13,9 @@
 #include <sstream>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifndef __ANDROID__
+#include <execinfo.h>
+#endif
 
 namespace urn::crash {
 
@@ -167,6 +170,21 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
         out << fl;
       }
     }
+#ifndef __ANDROID__
+    if (frames.size() <= 2) {
+      void* hbt[24]{};
+      int hn = ::backtrace(hbt, 24);
+      if (hn > 0) {
+        out << "\n--- Host ELF Backtrace (" << hn << " frames) ---\n";
+        char** syms = ::backtrace_symbols(hbt, hn);
+        for (int i = 0; i < hn; ++i) {
+          out << "  #" << (i < 10 ? "0" : "") << i << "  "
+              << (syms ? syms[i] : "?") << "\n";
+        }
+        std::free(syms);
+      }
+    }
+#endif
 
     // Raw stack scan fallback (helpful if RSP crossed a host thunk)
     if (ctx.regs.rsp > 0x10000 && (ctx.regs.rsp & 7) == 0) {

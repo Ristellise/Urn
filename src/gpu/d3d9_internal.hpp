@@ -47,7 +47,23 @@ struct ComProxy32 {
   int32_t  surf_lr_pitch = 0;
   uint32_t surf_w = 0;
   uint32_t surf_h = 0;
+  // Fast CPU-backed shadow VertexBuffer pool (Length <= 4096) & device state cache
+  bool     is_shadow_vb = false;
+  uint32_t shadow_refs = 0;
+  uint32_t vb_len = 0;
+  uint32_t vb_usage = 0;
+  uint32_t vb_fvf = 0;
+  uint32_t vb_pool = 0;
+  IDirect3DDevice9* vb_dev = nullptr;
+  uint8_t* vb_data = nullptr;
+  void*    dev_cache = nullptr;
 };
+
+static constexpr uint32_t kShadowVbMaxBytes = 4096u;
+uint32_t alloc_shadow_vb32(IDirect3DDevice9* dev, uint32_t len, uint32_t usage, uint32_t fvf, uint32_t pool);
+IDirect3DVertexBuffer9* materialize_shadow_vb32(ComProxy32* px);
+void flush_active_d3d9_batch();
+void invalidate_active_d3d9_state_cache();
 
 void   pp32_to_dxvk(const D3DPRESENT_PARAMETERS32* src, D3DPRESENT_PARAMETERS* dst);
 void   pp_dxvk_to_32(const D3DPRESENT_PARAMETERS* src, D3DPRESENT_PARAMETERS32* dst);

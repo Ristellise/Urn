@@ -233,19 +233,14 @@ build_dxvk() {
     echo "==> [skip] DXVK-Native Android already built"
     return
   fi
-  echo "==> Building DXVK-Native (SDL3 WSI for Android arm64-v8a)..."
-  # Android ships unversioned libSDL3.so rather than libSDL3.so.0
-  python3 - "${ROOT_DIR}/third_party/dxvk/src/wsi/sdl3/wsi_platform_sdl3.cpp" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, 'r', encoding='utf-8').read()
-if '__ANDROID__' not in s and '"libSDL3.so.0"' in s:
-    s = s.replace('#else\n        "libSDL3.so.0"', '#elif defined(__ANDROID__)\n        "libSDL3.so"\n#else\n        "libSDL3.so.0"')
-    open(p, 'w', encoding='utf-8').write(s)
-PY
+  echo "==> Building DXVK-Native (SDL3 WSI for Android ${ANDROID_ABI})..."
+  local sdir="${WORK}/dxvk-src"
   local bdir="${WORK}/dxvk-android"
-  rm -rf "${bdir}"
-  meson setup "${bdir}" "${ROOT_DIR}/third_party/dxvk" \
+  rm -rf "${sdir}" "${bdir}"
+  mkdir -p "${sdir}"
+  tar -C "${ROOT_DIR}/third_party/dxvk" --exclude=.git -cf - . | tar -C "${sdir}" -xf -
+  patch -d "${sdir}" -p1 < "${ROOT_DIR}/scripts/patches/dxvk-android.patch"
+  meson setup "${bdir}" "${sdir}" \
     --cross-file "${CROSS_FILE}" \
     --prefix="${PREFIX}" --libdir=lib --bindir=bin --buildtype=release \
     -Denable_d3d8=false -Denable_d3d9=true -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true \

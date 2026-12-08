@@ -11,12 +11,15 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
+#include <sys/prctl.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <vector>
 
 namespace urn::win32 {
 
@@ -228,68 +231,107 @@ URN_MS_ABI uint32_t mm_waveInReset(HANDLE hwi) {
 
 // ---------------------------------------------------------------------------
 // PE32 winmm.dll multimedia timers: timeSetEvent / timeKillEvent (2 functions)
+// Uses a single persistent multimedia timer worker thread (matching Windows
+// winmm semantics and avoiding per-frame thread/TEB/stack creation storms).
 // ---------------------------------------------------------------------------
-struct MmTimer32 {
+struct MmTimerEntry32 {
   uint32_t id = 0;
-  std::atomic<bool> stop{false};
-  std::thread th;
+  uint32_t delay_ms = 1;
+  uint32_t cb = 0;
+  uint32_t user = 0;
+  bool     periodic = false;
+  bool     is_event = false;
+  std::chrono::steady_clock::time_point next_fire{};
 };
+
 std::mutex g_mmt_mtx;
-std::unordered_map<uint32_t, MmTimer32*> g_mm_timers;
+std::condition_variable g_mmt_cv;
+std::unordered_map<uint32_t, MmTimerEntry32> g_mm_timers;
 uint32_t g_next_mm_timer = 1;
+bool g_mmt_started = false;
+
+void mmt_worker_loop() {
+  prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+  bool teb_inited = false;
+  while (true) {
+    std::vector<MmTimerEntry32> due;
+    {
+      std::unique_lock<std::mutex> lock(g_mmt_mtx);
+      if (g_mm_timers.empty()) {
+        g_mmt_cv.wait(lock, [] { return !g_mm_timers.empty(); });
+      }
+      auto now = std::chrono::steady_clock::now();
+      auto earliest = std::chrono::steady_clock::time_point::max();
+      for (auto it = g_mm_timers.begin(); it != g_mm_timers.end();) {
+        if (it->second.next_fire <= now) {
+          due.push_back(it->second);
+          if (it->second.periodic) {
+            it->second.next_fire = now + std::chrono::milliseconds(it->second.delay_ms);
+            if (it->second.next_fire < earliest) earliest = it->second.next_fire;
+            ++it;
+          } else {
+            it = g_mm_timers.erase(it);
+          }
+        } else {
+          if (it->second.next_fire < earliest) earliest = it->second.next_fire;
+          ++it;
+        }
+      }
+      if (due.empty()) {
+        if (earliest != std::chrono::steady_clock::time_point::max()) {
+          g_mmt_cv.wait_until(lock, earliest);
+        }
+        continue;
+      }
+    }
+    for (const auto& t : due) {
+      if (t.is_event) {
+        using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
+        if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
+          fn(unwrap_h32(t.cb));
+        }
+      } else if (t.cb) {
+        if (!teb_inited) {
+          cpu::backend().init_thread_teb64();
+          cpu::backend().init_thread_teb32();
+          teb_inited = true;
+        }
+        uint32_t args[5] = {t.id, 0, t.user, 0, 0};
+        cpu::call_guest32(t.cb, args, 5);
+      }
+    }
+  }
+}
 
 uint32_t w32_timeSetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   // MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, LPTIMECALLBACK fptc, DWORD_PTR dwUser, UINT fuEvent)
   uint32_t delay = std::max<uint32_t>(1, a[0]);
-  uint32_t cb = a[2], user = a[3], flags = a[4];
-  bool periodic = (flags & 1u /*TIME_PERIODIC*/) != 0;
-  bool is_event = (flags & 0x30u /*TIME_CALLBACK_EVENT_SET/PULSE*/) != 0;
-  auto* t = new MmTimer32{};
+  MmTimerEntry32 e{};
+  e.delay_ms  = delay;
+  e.cb        = a[2];
+  e.user      = a[3];
+  e.periodic  = (a[4] & 1u /*TIME_PERIODIC*/) != 0;
+  e.is_event  = (a[4] & 0x30u /*TIME_CALLBACK_EVENT_SET/PULSE*/) != 0;
+  e.next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay);
+  uint32_t id = 0;
   {
     std::lock_guard<std::mutex> lock(g_mmt_mtx);
-    t->id = g_next_mm_timer++;
-    g_mm_timers[t->id] = t;
+    id = g_next_mm_timer++;
+    if (id == 0) id = g_next_mm_timer++;
+    e.id = id;
+    g_mm_timers[id] = e;
+    if (!g_mmt_started) {
+      g_mmt_started = true;
+      std::thread(mmt_worker_loop).detach();
+    }
   }
-  uint32_t id = t->id;
-  t->th = std::thread([t, id, delay, cb, user, periodic, is_event]() {
-    if (!is_event && cb) {
-      cpu::backend().init_thread_teb64();
-      cpu::backend().init_thread_teb32();
-    }
-    struct Teb32Guard {
-      bool guest_inited;
-      ~Teb32Guard() { if (guest_inited) cpu::backend().cleanup_thread_teb32(); }
-    } guard{!is_event && cb != 0};
-    while (!t->stop.load()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-      if (t->stop.load()) break;
-      if (is_event) {
-        using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
-        if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
-          fn(unwrap_h32(cb));
-        }
-      } else if (cb) {
-        uint32_t args[5] = {id, 0, user, 0, 0};
-        cpu::call_guest32(cb, args, 5);
-      }
-      if (!periodic) break;
-    }
-  });
+  g_mmt_cv.notify_one();
   return id;
 }
 
 uint32_t w32_timeKillEvent(const uint32_t* a, cpu::Guest32Regs*) {
-  MmTimer32* t = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_mmt_mtx);
-    auto it = g_mm_timers.find(a[0]);
-    if (it == g_mm_timers.end()) return 11;
-    t = it->second;
-    g_mm_timers.erase(it);
-  }
-  t->stop.store(true);
-  if (t->th.joinable()) t->th.detach();
-  return 0;
+  std::lock_guard<std::mutex> lock(g_mmt_mtx);
+  return g_mm_timers.erase(a[0]) ? 0u : 11u;
 }
 
 // ---------------------------------------------------------------------------

@@ -228,6 +228,10 @@ uint32_t dxgi11_CreateSwapChain(const uint32_t* a, cpu::Guest32Regs*) {
   sd.Flags = s32->Flags;
   IDXGISwapChain* sc = nullptr;
   HRESULT hr = static_cast<IDXGIFactory*>(un11(a[0]))->CreateSwapChain(static_cast<IUnknown*>(un11(a[1])), &sd, &sc);
+  if (hr >= 0 && sc && sd.BufferDesc.Width >= 160 && sd.BufferDesc.Height >= 120) {
+    wm::notify_swapchain_size(static_cast<int32_t>(sd.BufferDesc.Width),
+                              static_cast<int32_t>(sd.BufferDesc.Height));
+  }
   *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && sc) ? wrap11(sc, vtbl_dxgi_sc32()) : 0;
   URN_INFO("dxvk32", "CreateSwapChain(%ux%u) -> hr=0x%x sc=%p", sd.BufferDesc.Width, sd.BufferDesc.Height, static_cast<unsigned>(hr), static_cast<void*>(sc));
   return static_cast<uint32_t>(hr);
@@ -272,7 +276,11 @@ uint32_t dxgi11_ScGetDesc(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 uint32_t dxgi11_ScResizeBuffers(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<IDXGISwapChain*>(un11(a[0]))->ResizeBuffers(a[1], a[2], a[3], static_cast<DXGI_FORMAT>(a[4]), a[5]));
+  HRESULT hr = static_cast<IDXGISwapChain*>(un11(a[0]))->ResizeBuffers(a[1], a[2], a[3], static_cast<DXGI_FORMAT>(a[4]), a[5]);
+  if (hr >= 0 && a[2] >= 160 && a[3] >= 120) {
+    wm::notify_swapchain_size(static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]));
+  }
+  return static_cast<uint32_t>(hr);
 }
 uint32_t dxgi11_ScGetFullscreen(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;

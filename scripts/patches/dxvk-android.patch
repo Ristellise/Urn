@@ -1,0 +1,110 @@
+diff --git a/src/dxvk/dxvk_shader_spirv.cpp b/src/dxvk/dxvk_shader_spirv.cpp
+index 3033b33f..82db569e 100644
+--- a/src/dxvk/dxvk_shader_spirv.cpp
++++ b/src/dxvk/dxvk_shader_spirv.cpp
+@@ -737,7 +737,9 @@ namespace dxvk {
+ 
+     // Access chain ID to spec constant index mapping
+     std::unordered_map<uint32_t, uint32_t> accessChainToSpecId;
++    std::unordered_map<uint32_t, uint32_t> loadToSpecId;
+     std::unordered_map<uint32_t, uint32_t> constants;
++    bool inFunction = false;
+ 
+     auto iter = code.begin();
+ 
+@@ -745,6 +747,14 @@ namespace dxvk {
+       auto ins = *iter;
+ 
+       switch (ins.opCode()) {
++        case spv::OpFunction:
++          inFunction = true;
++          break;
++
++        case spv::OpFunctionEnd:
++          inFunction = false;
++          break;
++
+         case spv::OpEntryPoint: {
+           // Remove variable from entry point
+           if (removeVariableFromEntryPoint(code, ins, bufferId)) {
+@@ -852,29 +862,56 @@ namespace dxvk {
+         } break;
+ 
+         case spv::OpLoad: {
+-          // Replace loads from the buffer with copy of the
+-          // respective spec constant
++          // Replace loads from the buffer directly with the spec constant SSA ID
++          // (avoiding OpCopyObject of OpSpecConstant, which crashes Qualcomm AdrenoVK's compiler).
+           auto entry = accessChainToSpecId.find(ins.arg(3));
+ 
+           if (entry != accessChainToSpecId.end()) {
+-            auto type = ins.arg(1);
+-            auto id = ins.arg(2);
++            loadToSpecId.insert({ ins.arg(2), specMembers.at(entry->second).second });
+ 
+             code.beginInsertion(ins.offset());
+             code.erase(ins.length());
+ 
+-            code.putIns(spv::OpCopyObject, 4);
+-            code.putWord(type);
+-            code.putWord(id);
+-            code.putWord(specMembers.at(entry->second).second);
+-
+             iter = SpirvInstructionIterator(code.data(), code.endInsertion(), code.dwords());
+             continue;
+           }
+         } break;
+ 
+-        default:
+-          break;
++        default: {
++          if (inFunction && !loadToSpecId.empty()) {
++            uint32_t first = 0u, last = 0u, skip = ~0u;
++            switch (ins.opCode()) {
++              case spv::OpStore:            first = 1u; last = std::min<uint32_t>(ins.length(), 3u); break;
++              case spv::OpSwitch:
++              case spv::OpBranchConditional:
++              case spv::OpReturnValue:      first = 1u; last = 2u; break;
++              case spv::OpCompositeExtract: first = 3u; last = 4u; break;
++              case spv::OpCompositeInsert:
++              case spv::OpVectorShuffle:    first = 3u; last = 5u; break;
++              case spv::OpExtInst:          first = 3u; last = ins.length(); skip = 4u; break;
++              case spv::OpVariable:
++              case spv::OpLabel:
++              case spv::OpBranch:
++              case spv::OpReturn:
++              case spv::OpKill:
++              case spv::OpDemoteToHelperInvocation:
++              case spv::OpSelectionMerge:
++              case spv::OpLoopMerge:
++              case spv::OpUnreachable:
++              case spv::OpLine:
++              case spv::OpNoLine:           break;
++              default:
++                if (ins.length() > 3u) { first = 3u; last = ins.length(); }
++                break;
++            }
++            for (uint32_t j = first; j < last; ++j) {
++              if (j == skip) continue;
++              auto rep = loadToSpecId.find(ins.arg(j));
++              if (rep != loadToSpecId.end())
++                ins.setArg(j, rep->second);
++            }
++          }
++        } break;
+       }
+ 
+       iter++;
+diff --git a/src/wsi/sdl3/wsi_platform_sdl3.cpp b/src/wsi/sdl3/wsi_platform_sdl3.cpp
+index 9975cdac..55dbfbbb 100644
+--- a/src/wsi/sdl3/wsi_platform_sdl3.cpp
++++ b/src/wsi/sdl3/wsi_platform_sdl3.cpp
+@@ -15,6 +15,8 @@ namespace dxvk::wsi {
+         "SDL3.dll"
+ #elif defined(__APPLE__)
+         "libSDL3.0.dylib"
++#elif defined(__ANDROID__)
++        "libSDL3.so"
+ #else
+         "libSDL3.so.0"
+ #endif

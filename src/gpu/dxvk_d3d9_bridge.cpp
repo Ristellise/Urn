@@ -85,12 +85,79 @@ uint32_t d3d9_dev_GetDeviceCaps(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
       ->GetDeviceCaps(static_cast<D3DCAPS9*>(p32(a[1]))));
 }
+struct D3D9DevCache {
+  static constexpr uint32_t kMaxBatchQuads = 512u;
+  static constexpr uint32_t kMaxStride     = 64u;
+
+  IDirect3DDevice9* dev = nullptr;
+  // Redundant state filter (eliminates ~99% of per-quad DXVK mutex locks!)
+  uint32_t rs_val[256]{};
+  uint8_t  rs_valid[256]{};
+  uint32_t tss_val[8][33]{};
+  uint8_t  tss_valid[8][33]{};
+  uint32_t samp_val[16][14]{};
+  uint8_t  samp_valid[16][14]{};
+  void*    tex_val[8]{};
+  uint8_t  tex_valid[8]{};
+  uint32_t fvf_val = 0;
+  bool     fvf_valid = false;
+  bool     recording_sb = false;
+
+  // Shadow stream0 tracking & Quad Strip Auto-Batcher (`D3DPT_TRIANGLESTRIP`, primCount=2 -> `TRIANGLELIST`)
+  ComProxy32* stream0_vb = nullptr;
+  uint32_t    stream0_off = 0;
+  uint32_t    stream0_stride = 0;
+  uint32_t    batch_quads = 0;
+  uint32_t    batch_stride = 0;
+  uint8_t     batch_verts[kMaxBatchQuads * 6u * kMaxStride]{};
+
+  void invalidate_state() {
+    std::memset(rs_valid, 0, sizeof(rs_valid));
+    std::memset(tss_valid, 0, sizeof(tss_valid));
+    std::memset(samp_valid, 0, sizeof(samp_valid));
+    std::memset(tex_valid, 0, sizeof(tex_valid));
+    fvf_valid = false;
+  }
+
+  void flush() {
+    if (batch_quads == 0 || !dev) return;
+    uint32_t q = batch_quads;
+    uint32_t st = batch_stride;
+    batch_quads = 0;
+    dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, q * 2u, batch_verts, st);
+  }
+};
+
+std::mutex g_d3d9_dev_mtx;
+IDirect3DDevice9* g_active_d3d9_dev = nullptr;
+D3D9DevCache* g_active_d3d9_cache = nullptr;
+
+inline D3D9DevCache* dev_cache_for(ComProxy32* px) {
+  auto* c = static_cast<D3D9DevCache*>(px->dev_cache);
+  if (!c) {
+    c = new D3D9DevCache{};
+    c->dev = static_cast<IDirect3DDevice9*>(px->real);
+    px->dev_cache = c;
+    g_active_d3d9_cache = c;
+  }
+  return c;
+}
+
 uint32_t d3d9_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
+  auto* c = dev_cache_for(px);
+  c->flush();
+  c->invalidate_state();
+  c->stream0_vb = nullptr;
   D3DPRESENT_PARAMETERS pp{};
   if (a[1]) pp32_to_dxvk(static_cast<const D3DPRESENT_PARAMETERS32*>(p32(a[1])), &pp);
   HRESULT hr = dev->Reset(&pp);
   if (hr >= 0 && a[1]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[1])));
+  if (hr >= 0 && pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
+    wm::notify_swapchain_size(static_cast<int32_t>(pp.BackBufferWidth),
+                              static_cast<int32_t>(pp.BackBufferHeight));
+  }
   return static_cast<uint32_t>(hr);
 }
 void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path) {
@@ -118,25 +185,28 @@ void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path) {
   bb->Release();
 }
 
-std::mutex g_d3d9_dev_mtx;
-IDirect3DDevice9* g_active_d3d9_dev = nullptr;
-
 uint32_t d3d9_dev_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* p = static_cast<ComProxy32*>(p32(a[0]));
   void* real = p->real;
+  if (auto* c = static_cast<D3D9DevCache*>(p->dev_cache)) c->flush();
   ULONG r = static_cast<IUnknown*>(real)->Release();
   if (r == 0) {
+    auto* c = static_cast<D3D9DevCache*>(p->dev_cache);
     {
       std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
       if (g_active_d3d9_dev == real) g_active_d3d9_dev = nullptr;
+      if (g_active_d3d9_cache == c) g_active_d3d9_cache = nullptr;
     }
+    delete c;
     low32_free(p);
   }
   return r;
 }
 
 uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
+  dev_cache_for(px)->flush();
   static uint64_t s_d3d9_frames = 0;
   ++s_d3d9_frames;
   HRESULT hr = 0;
@@ -183,66 +253,167 @@ uint32_t d3d9_dev_BeginScene(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->BeginScene());
 }
 uint32_t d3d9_dev_EndScene(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->EndScene());
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(px->real)->EndScene());
 }
 uint32_t d3d9_dev_Clear(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   float z = 1.0f;
   std::memcpy(&z, &a[5], 4);
   return static_cast<uint32_t>(dev->Clear(a[1], static_cast<const D3DRECT*>(p32(a[2])), a[3], a[4], z, a[6]));
 }
 uint32_t d3d9_dev_SetRenderState(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->SetRenderState(static_cast<D3DRENDERSTATETYPE>(a[1]), a[2]));
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  uint32_t st = a[1], val = a[2];
+  if (!c->recording_sb && st < 256u) {
+    if (c->rs_valid[st] && c->rs_val[st] == val) return 0;
+    c->flush();
+    c->rs_valid[st] = 1;
+    c->rs_val[st] = val;
+  } else {
+    c->flush();
+  }
+  return static_cast<uint32_t>(c->dev->SetRenderState(static_cast<D3DRENDERSTATETYPE>(st), val));
 }
 uint32_t d3d9_dev_SetTexture(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  uint32_t stage = a[1];
   auto* tex = a[2] ? static_cast<IDirect3DBaseTexture9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
-  return static_cast<uint32_t>(dev->SetTexture(a[1], tex));
+  if (!c->recording_sb && stage < 8u) {
+    if (c->tex_valid[stage] && c->tex_val[stage] == tex) return 0;
+    c->flush();
+    c->tex_valid[stage] = 1;
+    c->tex_val[stage] = tex;
+  } else {
+    c->flush();
+  }
+  return static_cast<uint32_t>(c->dev->SetTexture(stage, tex));
 }
 uint32_t d3d9_dev_SetViewport(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   return static_cast<uint32_t>(dev->SetViewport(static_cast<const D3DVIEWPORT9*>(p32(a[1]))));
 }
 uint32_t d3d9_dev_SetTextureStageState(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->SetTextureStageState(a[1], static_cast<D3DTEXTURESTAGESTATETYPE>(a[2]), a[3]));
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  uint32_t stage = a[1], type = a[2], val = a[3];
+  if (!c->recording_sb && stage < 8u && type < 33u) {
+    if (c->tss_valid[stage][type] && c->tss_val[stage][type] == val) return 0;
+    c->flush();
+    c->tss_valid[stage][type] = 1;
+    c->tss_val[stage][type] = val;
+  } else {
+    c->flush();
+  }
+  return static_cast<uint32_t>(c->dev->SetTextureStageState(stage, static_cast<D3DTEXTURESTAGESTATETYPE>(type), val));
 }
 uint32_t d3d9_dev_SetSamplerState(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->SetSamplerState(a[1], static_cast<D3DSAMPLERSTATETYPE>(a[2]), a[3]));
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  uint32_t samp = a[1], type = a[2], val = a[3];
+  if (!c->recording_sb && samp < 16u && type < 14u) {
+    if (c->samp_valid[samp][type] && c->samp_val[samp][type] == val) return 0;
+    c->flush();
+    c->samp_valid[samp][type] = 1;
+    c->samp_val[samp][type] = val;
+  } else {
+    c->flush();
+  }
+  return static_cast<uint32_t>(c->dev->SetSamplerState(samp, static_cast<D3DSAMPLERSTATETYPE>(type), val));
 }
 uint32_t d3d9_dev_SetTransform(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   return static_cast<uint32_t>(dev->SetTransform(static_cast<D3DTRANSFORMSTATETYPE>(a[1]),
                                                  static_cast<const D3DMATRIX*>(p32(a[2]))));
 }
 uint32_t d3d9_dev_SetFVF(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->SetFVF(a[1]));
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  if (!c->recording_sb) {
+    if (c->fvf_valid && c->fvf_val == a[1]) return 0;
+    c->flush();
+    c->fvf_valid = true;
+    c->fvf_val = a[1];
+  } else {
+    c->flush();
+  }
+  return static_cast<uint32_t>(c->dev->SetFVF(a[1]));
 }
 uint32_t d3d9_dev_DrawPrimitive(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->DrawPrimitive(static_cast<D3DPRIMITIVETYPE>(a[1]), a[2], a[3]));
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  D3DPRIMITIVETYPE pt = static_cast<D3DPRIMITIVETYPE>(a[1]);
+  uint32_t start = a[2], count = a[3];
+  if (c->stream0_vb && c->stream0_vb->is_shadow_vb) {
+    uint32_t stride = c->stream0_stride;
+    uint32_t base_off = c->stream0_off + start * stride;
+    if (pt == D3DPT_TRIANGLESTRIP && count == 2u &&
+        stride >= 12u && stride <= D3D9DevCache::kMaxStride &&
+        base_off + 4u * stride <= c->stream0_vb->vb_len) {
+      if (c->batch_quads > 0 && (c->batch_stride != stride || c->batch_quads >= D3D9DevCache::kMaxBatchQuads)) {
+        c->flush();
+      }
+      c->batch_stride = stride;
+      const uint8_t* src = c->stream0_vb->vb_data + base_off;
+      uint8_t* dst = c->batch_verts + static_cast<size_t>(c->batch_quads) * 6u * stride;
+      // Expand 4-vertex D3D9 triangle strip (v0,v1,v2,v3) into 6-vertex triangle list preserving winding
+      std::memcpy(dst + 0u * stride, src + 0u * stride, stride);
+      std::memcpy(dst + 1u * stride, src + 1u * stride, stride);
+      std::memcpy(dst + 2u * stride, src + 2u * stride, stride);
+      std::memcpy(dst + 3u * stride, src + 2u * stride, stride);
+      std::memcpy(dst + 4u * stride, src + 1u * stride, stride);
+      std::memcpy(dst + 5u * stride, src + 3u * stride, stride);
+      ++c->batch_quads;
+      return 0;
+    }
+    c->flush();
+    return static_cast<uint32_t>(c->dev->DrawPrimitiveUP(pt, count, c->stream0_vb->vb_data + base_off, stride));
+  }
+  c->flush();
+  return static_cast<uint32_t>(c->dev->DrawPrimitive(pt, start, count));
 }
 uint32_t d3d9_dev_DrawIndexedPrimitive(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->DrawIndexedPrimitive(
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  c->flush();
+  if (c->stream0_vb && c->stream0_vb->is_shadow_vb) {
+    if (auto* real_vb = materialize_shadow_vb32(c->stream0_vb)) {
+      c->dev->SetStreamSource(0, real_vb, c->stream0_off, c->stream0_stride);
+    }
+  }
+  return static_cast<uint32_t>(c->dev->DrawIndexedPrimitive(
       static_cast<D3DPRIMITIVETYPE>(a[1]), static_cast<INT>(a[2]), a[3], a[4], a[5], a[6]));
 }
 uint32_t d3d9_dev_DrawPrimitiveUP(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->DrawPrimitiveUP(
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  c->flush();
+  c->stream0_vb = nullptr;
+  return static_cast<uint32_t>(c->dev->DrawPrimitiveUP(
       static_cast<D3DPRIMITIVETYPE>(a[1]), a[2], p32(a[3]), a[4]));
 }
 uint32_t d3d9_dev_DrawIndexedPrimitiveUP(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  return static_cast<uint32_t>(dev->DrawIndexedPrimitiveUP(
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  c->flush();
+  c->stream0_vb = nullptr;
+  return static_cast<uint32_t>(c->dev->DrawIndexedPrimitiveUP(
       static_cast<D3DPRIMITIVETYPE>(a[1]), a[2], a[3], a[4], p32(a[5]),
       static_cast<D3DFORMAT>(a[6]), p32(a[7]), a[8]));
 }
 uint32_t d3d9_dev_SetRenderTarget(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s = a[2] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
   return static_cast<uint32_t>(dev->SetRenderTarget(a[1], s));
 }
@@ -262,7 +433,9 @@ uint32_t d3d9_dev_CreateOffscreenPlainSurface(const uint32_t* a, cpu::Guest32Reg
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_StretchRect(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s1 = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   auto* s2 = a[3] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[3]))->real) : nullptr;
   return static_cast<uint32_t>(dev->StretchRect(
@@ -270,35 +443,49 @@ uint32_t d3d9_dev_StretchRect(const uint32_t* a, cpu::Guest32Regs*) {
       static_cast<D3DTEXTUREFILTERTYPE>(a[5])));
 }
 uint32_t d3d9_dev_ColorFill(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   return static_cast<uint32_t>(dev->ColorFill(s, static_cast<const RECT*>(p32(a[2])), a[3]));
 }
 uint32_t d3d9_dev_UpdateSurface(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s1 = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   auto* s2 = a[3] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[3]))->real) : nullptr;
   return static_cast<uint32_t>(dev->UpdateSurface(
       s1, static_cast<const RECT*>(p32(a[2])), s2, static_cast<const POINT*>(p32(a[4]))));
 }
 uint32_t d3d9_dev_UpdateTexture(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* t1 = a[1] ? static_cast<IDirect3DBaseTexture9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   auto* t2 = a[2] ? static_cast<IDirect3DBaseTexture9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
   return static_cast<uint32_t>(dev->UpdateTexture(t1, t2));
 }
 uint32_t d3d9_dev_SetVertexShader(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* vs = a[1] ? static_cast<IDirect3DVertexShader9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   return static_cast<uint32_t>(dev->SetVertexShader(vs));
 }
 uint32_t d3d9_dev_SetPixelShader(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* ps = a[1] ? static_cast<IDirect3DPixelShader9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   return static_cast<uint32_t>(dev->SetPixelShader(ps));
 }
 uint32_t d3d9_dev_CreateVertexBuffer(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  if (a[1] > 0 && a[1] <= kShadowVbMaxBytes && a[5]) {
+    *static_cast<uint32_t*>(p32(a[5])) = alloc_shadow_vb32(dev, a[1], a[2], a[3], a[4]);
+    return 0;
+  }
   IDirect3DVertexBuffer9* vb = nullptr;
   HRESULT hr = dev->CreateVertexBuffer(a[1], a[2], a[3], static_cast<D3DPOOL>(a[4]), &vb, nullptr);
   if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = (hr >= 0 && vb) ? wrap_d3d9_obj(vb, get_vtbl_d3d9_vb32()) : 0;
@@ -326,7 +513,9 @@ uint32_t d3d9_dev_CreateDepthStencilSurface(const uint32_t* a, cpu::Guest32Regs*
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_SetDepthStencilSurface(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   return static_cast<uint32_t>(dev->SetDepthStencilSurface(s));
 }
@@ -345,9 +534,12 @@ uint32_t d3d9_dev_CreateVertexDeclaration(const uint32_t* a, cpu::Guest32Regs*) 
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_SetVertexDeclaration(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  c->flush();
+  c->fvf_valid = false;
   auto* vd = a[1] ? static_cast<IDirect3DVertexDeclaration9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
-  return static_cast<uint32_t>(dev->SetVertexDeclaration(vd));
+  return static_cast<uint32_t>(c->dev->SetVertexDeclaration(vd));
 }
 uint32_t d3d9_dev_CreateVertexShader(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
@@ -357,16 +549,30 @@ uint32_t d3d9_dev_CreateVertexShader(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_SetVertexShaderConstantF(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   return static_cast<uint32_t>(dev->SetVertexShaderConstantF(a[1], static_cast<const float*>(p32(a[2])), a[3]));
 }
 uint32_t d3d9_dev_SetStreamSource(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
-  auto* vb = a[2] ? static_cast<IDirect3DVertexBuffer9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
-  return static_cast<uint32_t>(dev->SetStreamSource(a[1], vb, a[3], a[4]));
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  auto* vbp = a[2] ? static_cast<ComProxy32*>(p32(a[2])) : nullptr;
+  if (a[1] == 0 && vbp && vbp->is_shadow_vb) {
+    c->stream0_vb = vbp;
+    c->stream0_off = a[3];
+    c->stream0_stride = a[4];
+    return 0;
+  }
+  c->flush();
+  if (a[1] == 0) c->stream0_vb = nullptr;
+  IDirect3DVertexBuffer9* vb = vbp ? materialize_shadow_vb32(vbp) : nullptr;
+  return static_cast<uint32_t>(c->dev->SetStreamSource(a[1], vb, a[3], a[4]));
 }
 uint32_t d3d9_dev_SetIndices(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* ib = a[1] ? static_cast<IDirect3DIndexBuffer9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   return static_cast<uint32_t>(dev->SetIndices(ib));
 }
@@ -378,7 +584,9 @@ uint32_t d3d9_dev_CreatePixelShader(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_SetPixelShaderConstantF(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   return static_cast<uint32_t>(dev->SetPixelShaderConstantF(a[1], static_cast<const float*>(p32(a[2])), a[3]));
 }
 uint32_t d3d9_dev_GetAvailableTextureMem(const uint32_t* a, cpu::Guest32Regs*) {
@@ -410,7 +618,9 @@ uint32_t d3d9_dev_GetCreationParameters(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_GetRenderTargetData(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s1 = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
   auto* s2 = a[2] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
   return static_cast<uint32_t>(dev->GetRenderTargetData(s1, s2));
@@ -476,11 +686,19 @@ uint32_t d3d9_dev_CreateStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_BeginStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->BeginStateBlock());
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  c->flush();
+  c->recording_sb = true;
+  return static_cast<uint32_t>(c->dev->BeginStateBlock());
 }
 uint32_t d3d9_dev_EndStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* c = dev_cache_for(px);
+  c->recording_sb = false;
+  c->invalidate_state();
   IDirect3DStateBlock9* sb = nullptr;
-  HRESULT hr = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->EndStateBlock(&sb);
+  HRESULT hr = c->dev->EndStateBlock(&sb);
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = (hr >= 0 && sb) ? wrap_d3d9_obj(sb, get_vtbl_d3d9_sb32()) : 0;
   return static_cast<uint32_t>(hr);
 }
@@ -503,7 +721,9 @@ uint32_t d3d9_dev_ValidateDevice(const uint32_t* a, cpu::Guest32Regs*) {
       ->ValidateDevice(static_cast<DWORD*>(p32(a[1]))));
 }
 uint32_t d3d9_dev_SetScissorRect(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  dev_cache_for(px)->flush();
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(px->real)
       ->SetScissorRect(static_cast<const RECT*>(p32(a[1]))));
 }
 uint32_t d3d9_dev_GetScissorRect(const uint32_t* a, cpu::Guest32Regs*) {
@@ -694,6 +914,20 @@ uint32_t d3d9_dev_GetGammaRamp(const uint32_t* a, cpu::Guest32Regs*) {
 } // namespace
 
 namespace d3d9_impl {
+
+void flush_active_d3d9_batch() {
+  if (g_active_d3d9_cache && g_active_d3d9_cache->batch_quads > 0) {
+    g_active_d3d9_cache->flush();
+  }
+}
+
+void invalidate_active_d3d9_state_cache() {
+  if (g_active_d3d9_cache) {
+    g_active_d3d9_cache->flush();
+    g_active_d3d9_cache->invalidate_state();
+  }
+}
+
 uint32_t get_vtbl_d3d9_dev32() {
   static uint32_t s_v = 0;
   if (!s_v) {
@@ -891,6 +1125,10 @@ uint32_t d3d9_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
   if (hr >= 0 && a[5]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[5])));
   if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = (hr >= 0 && dev) ? wrap_d3d9_obj(dev, get_vtbl_d3d9_dev32()) : 0;
   if (hr >= 0 && dev) {
+    if (pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
+      wm::notify_swapchain_size(static_cast<int32_t>(pp.BackBufferWidth),
+                                static_cast<int32_t>(pp.BackBufferHeight));
+    }
     std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
     g_active_d3d9_dev = dev;
   }

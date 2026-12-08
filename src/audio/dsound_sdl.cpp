@@ -1,6 +1,8 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/win32_types.hpp"
+#include "kernel/object_table.hpp"
 #include "common/log.hpp"
 
 #include <SDL3/SDL.h>
@@ -33,6 +35,11 @@ struct DSBUFFERDESC32 {
   uint32_t lpwfxFormat; // WAVEFORMATEX32*
 };
 
+struct DSoundNotifyPos {
+  uint32_t offset = 0;
+  void*    event = nullptr;
+};
+
 struct DSoundBufObj {
   uint32_t vtbl32 = 0;
   std::atomic<uint32_t> refs{1};
@@ -50,6 +57,7 @@ struct DSoundBufObj {
   int32_t pan = 0;
   uint32_t freq = 44100;
   uint32_t play_cursor = 0;
+  std::vector<DSoundNotifyPos> notifies;
 };
 
 struct DSoundObj {
@@ -73,45 +81,59 @@ void SDLCALL dsound_stream_callback(void* userdata, SDL_AudioStream* stream,
   if (!b || additional_amount <= 0) return;
 
   std::vector<uint8_t> tmp(static_cast<size_t>(additional_amount), 0);
+  std::vector<void*> to_signal;
   {
     std::lock_guard<std::mutex> lock(b->mtx);
-    if (!b->playing || !b->ring || b->buf_bytes == 0) {
-      SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
-      return;
-    }
-
-    uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
-    uint32_t want = (static_cast<uint32_t>(additional_amount) / align) * align;
-    uint32_t copied = 0;
-    while (copied < want) {
-      uint32_t avail = b->buf_bytes - b->play_cursor;
-      uint32_t chunk = std::min(want - copied, avail);
-      std::memcpy(tmp.data() + copied, b->ring + b->play_cursor, chunk);
-      copied += chunk;
-      b->play_cursor += chunk;
-      if (b->play_cursor >= b->buf_bytes) {
-        if (b->looping) {
+    if (b->playing && b->ring && b->buf_bytes > 0) {
+      uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
+      uint32_t want = (static_cast<uint32_t>(additional_amount) / align) * align;
+      uint32_t copied = 0;
+      while (copied < want) {
+        uint32_t old_pos = b->play_cursor;
+        uint32_t avail = b->buf_bytes - old_pos;
+        uint32_t chunk = std::min(want - copied, avail);
+        std::memcpy(tmp.data() + copied, b->ring + old_pos, chunk);
+        copied += chunk;
+        uint32_t new_pos = old_pos + chunk;
+        bool hit_end = (new_pos >= b->buf_bytes);
+        bool stopped_now = false;
+        if (hit_end) {
           b->play_cursor = 0;
+          if (!b->looping) {
+            b->playing = false;
+            stopped_now = true;
+          }
         } else {
-          b->play_cursor = 0;
-          b->playing = false;
-          break;
+          b->play_cursor = new_pos;
         }
+        for (const auto& np : b->notifies) {
+          if (!np.event) continue;
+          if (np.offset == 0xFFFFFFFFu /*DSBPN_OFFSETSTOP*/) {
+            if (stopped_now) to_signal.push_back(np.event);
+          } else if (np.offset >= old_pos && np.offset < new_pos) {
+            to_signal.push_back(np.event);
+          }
+        }
+        if (stopped_now) break;
       }
-    }
-    // Apply DirectSound stereo pan (-10000 = full left, 0 = center, +10000 = full right)
-    if (b->pan != 0 && b->wfx.nChannels == 2 && b->wfx.wBitsPerSample == 16 && copied >= 4) {
-      float l_gain = (b->pan > 0) ? static_cast<float>(std::pow(10.0, -b->pan / 2000.0)) : 1.0f;
-      float r_gain = (b->pan < 0) ? static_cast<float>(std::pow(10.0,  b->pan / 2000.0)) : 1.0f;
-      auto* s16 = reinterpret_cast<int16_t*>(tmp.data());
-      uint32_t frames = copied / 4u;
-      for (uint32_t i = 0; i < frames; ++i) {
-        s16[i * 2 + 0] = static_cast<int16_t>(s16[i * 2 + 0] * l_gain);
-        s16[i * 2 + 1] = static_cast<int16_t>(s16[i * 2 + 1] * r_gain);
+      // Apply DirectSound stereo pan (-10000 = full left, 0 = center, +10000 = full right)
+      if (b->pan != 0 && b->wfx.nChannels == 2 && b->wfx.wBitsPerSample == 16 && copied >= 4) {
+        float l_gain = (b->pan > 0) ? static_cast<float>(std::pow(10.0, -b->pan / 2000.0)) : 1.0f;
+        float r_gain = (b->pan < 0) ? static_cast<float>(std::pow(10.0,  b->pan / 2000.0)) : 1.0f;
+        auto* s16 = reinterpret_cast<int16_t*>(tmp.data());
+        uint32_t frames = copied / 4u;
+        for (uint32_t i = 0; i < frames; ++i) {
+          s16[i * 2 + 0] = static_cast<int16_t>(s16[i * 2 + 0] * l_gain);
+          s16[i * 2 + 1] = static_cast<int16_t>(s16[i * 2 + 1] * r_gain);
+        }
       }
     }
   }
   SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
+  // Signal DirectSound streaming notification events OUTSIDE b->mtx!
+  for (void* ev : to_signal) {
+    kernel::set_event(ev);
+  }
 }
 
 std::mutex g_ds_dev_mtx;
@@ -137,14 +159,23 @@ SDL_AudioDeviceID ensure_shared_dsound_device() {
 struct DSoundNotifyObj {
   uint32_t vtbl32 = 0;
   std::atomic<uint32_t> refs{1};
+  DSoundBufObj* buf = nullptr;
 };
+uint32_t dsb_Release(const uint32_t* a, cpu::Guest32Regs*);
 uint32_t dsn_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<DSoundNotifyObj*>(p32(a[0]))->refs.fetch_add(1) + 1;
 }
 uint32_t dsn_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* n = static_cast<DSoundNotifyObj*>(p32(a[0]));
   uint32_t r = n->refs.fetch_sub(1) - 1;
-  if (r == 0) { n->~DSoundNotifyObj(); low32_free(n); }
+  if (r == 0) {
+    if (n->buf) {
+      uint32_t ra[1] = {to32(n->buf)};
+      dsb_Release(ra, nullptr);
+    }
+    n->~DSoundNotifyObj();
+    low32_free(n);
+  }
   return r;
 }
 uint32_t dsn_QI(const uint32_t* a, cpu::Guest32Regs*) {
@@ -153,7 +184,25 @@ uint32_t dsn_QI(const uint32_t* a, cpu::Guest32Regs*) {
   *static_cast<uint32_t*>(p32(a[2])) = a[0];
   return 0;
 }
-uint32_t dsn_SetNotificationPositions(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t dsn_SetNotificationPositions(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* n = static_cast<DSoundNotifyObj*>(p32(a[0]));
+  if (!n || !n->buf) return 0x80070057u;
+  uint32_t cnt = a[1];
+  const auto* pos32 = static_cast<const uint32_t*>(p32(a[2]));
+  std::lock_guard<std::mutex> lock(n->buf->mtx);
+  n->buf->notifies.clear();
+  if (cnt > 0 && pos32 && cnt <= 256) {
+    n->buf->notifies.reserve(cnt);
+    for (uint32_t i = 0; i < cnt; ++i) {
+      uint32_t off = pos32[i * 2 + 0];
+      void* ev = unwrap_h32(pos32[i * 2 + 1]);
+      if (ev && ev != kInvalidHandle) {
+        n->buf->notifies.push_back(DSoundNotifyPos{off, ev});
+      }
+    }
+  }
+  return 0;
+}
 uint32_t get_dsn_vtable32() {
   static uint32_t s_v = 0;
   if (!s_v) {
@@ -169,13 +218,15 @@ uint32_t get_dsn_vtable32() {
 
 uint32_t dsb_QueryInterface(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[2]) return 0x80004003u;
+  auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   if (a[1] && *static_cast<const uint32_t*>(p32(a[1])) == 0xB0210783u /*IID_IDirectSoundNotify*/) {
     auto* n = new (low32_calloc(1, sizeof(DSoundNotifyObj))) DSoundNotifyObj();
     n->vtbl32 = get_dsn_vtable32();
+    n->buf = b;
+    b->refs.fetch_add(1);
     *static_cast<uint32_t*>(p32(a[2])) = to32(n);
     return 0;
   }
-  auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   b->refs.fetch_add(1);
   *static_cast<uint32_t*>(p32(a[2])) = a[0];
   return 0;
@@ -324,17 +375,22 @@ uint32_t dsb_Stop(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   SDL_AudioStream* st = nullptr;
   bool was_bound = false;
+  std::vector<void*> stop_evs;
   {
     std::lock_guard<std::mutex> lock(b->mtx);
     b->playing = false;
     st = b->stream;
     was_bound = b->bound;
     b->bound = false;
+    for (const auto& np : b->notifies) {
+      if (np.offset == 0xFFFFFFFFu && np.event) stop_evs.push_back(np.event);
+    }
   }
   if (st) {
     if (was_bound) SDL_UnbindAudioStream(st);
     SDL_ClearAudioStream(st);
   }
+  for (void* ev : stop_evs) kernel::set_event(ev);
   return 0;
 }
 

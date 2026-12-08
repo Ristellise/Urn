@@ -295,9 +295,10 @@ URN_MS_ABI BOOL u32_SetWindowPlacement(HANDLE h, const void* wp) {
 URN_MS_ABI BOOL u32_RegisterTouchWindow(HANDLE, ULONG) { return 1; }
 URN_MS_ABI BOOL u32_UnregisterTouchWindow(HANDLE)      { return 1; }
 URN_MS_ABI DWORD u32_GetMessagePos() {
-  auto& inp = live_input();
-  return static_cast<DWORD>((static_cast<uint32_t>(inp.mouse_x) & 0xFFFFu) |
-                            ((static_cast<uint32_t>(inp.mouse_y) & 0xFFFFu) << 16));
+  int32_t x = 0, y = 0;
+  wm::get_cursor_screen_pos(&x, &y);
+  return static_cast<DWORD>((static_cast<uint32_t>(x) & 0xFFFFu) |
+                            ((static_cast<uint32_t>(y) & 0xFFFFu) << 16));
 }
 URN_MS_ABI LONG u32_GetMessageTime()        { return static_cast<LONG>(SDL_GetTicks()); }
 URN_MS_ABI int64_t u32_GetMessageExtraInfo(){ return 0; }
@@ -316,11 +317,11 @@ URN_MS_ABI BOOL u32_SystemParametersInfoForDpi(DWORD action, DWORD, void* pvPara
 URN_MS_ABI BOOL u32_WaitMessage() { wm::wait_message(); return 1; }
 URN_MS_ABI BOOL u32_SetWindowDisplayAffinity(HANDLE, DWORD) { return 1; }
 URN_MS_ABI BOOL u32_GetCursorPos(POINT* pt) {
-  if (pt) { pt->x = live_input().mouse_x; pt->y = live_input().mouse_y; }
+  if (pt) wm::get_cursor_screen_pos(&pt->x, &pt->y);
   return 1;
 }
 URN_MS_ABI BOOL u32_SetCursorPos(int32_t x, int32_t y) {
-  live_input().mouse_x = x; live_input().mouse_y = y;
+  wm::set_cursor_screen_pos(x, y);
   return 1;
 }
 URN_MS_ABI BOOL u32_ScreenToClient(HANDLE h, POINT* pt) {

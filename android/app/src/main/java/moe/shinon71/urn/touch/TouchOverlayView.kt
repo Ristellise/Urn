@@ -176,10 +176,9 @@ class TouchOverlayView(
                     }
                 }
 
-                // Relative 3D camera look on open screen (or 2-finger RMB/scroll)
-                val relMode = UrnNative.nativeIsRelativeMouseMode() ||
-                    (profile.preset == TouchPreset.WASD_LOOK && px >= width * 0.40f)
-                if (relMode) {
+                // Relative 3D camera look only when the game actually locked/hid the cursor
+                // (never hijack menu/title screen taps like Continue/Options on the right half!)
+                if (UrnNative.nativeIsRelativeMouseMode()) {
                     activePointers[pid] = ActivePointer(null, px, py, px, py)
                     return true
                 }

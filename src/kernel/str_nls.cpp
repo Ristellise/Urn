@@ -32,13 +32,16 @@ URN_MS_ABI BOOL k32_GetCPInfo(DWORD cp, CPINFO* info) {
   return 1;
 }
 
-URN_MS_ABI int32_t k32_MultiByteToWideChar(DWORD /*cp*/, DWORD /*flags*/,
+URN_MS_ABI int32_t k32_MultiByteToWideChar(DWORD cp, DWORD /*flags*/,
                                            LPCSTR src, int32_t src_len,
                                            LPWSTR dst, int32_t dst_len) {
   if (!src) return 0;
   bool include_nul = (src_len < 0);
   size_t len = include_nul ? std::strlen(src) : static_cast<size_t>(src_len);
-  std::u16string w = utf::utf8_to_utf16(std::string_view(src, len));
+  std::string_view sv(src, len);
+  std::u16string w = (cp == 65001u) ? utf::utf8_to_utf16(sv)
+                   : (cp == 932u)   ? utf::cp932_to_utf16(sv)
+                                    : utf::ansi_to_utf16(sv);
   size_t needed = w.size() + (include_nul ? 1 : 0);
   if (dst_len == 0 || !dst) return static_cast<int32_t>(needed);
   if (static_cast<size_t>(dst_len) < needed) {

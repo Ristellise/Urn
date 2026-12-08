@@ -30,7 +30,7 @@ uint32_t g_CreateFontIndirectA(const uint32_t* a, cpu::Guest32Regs*) {
   const auto* la = static_cast<const LOGFONTA32*>(p32(a[0]));
   LOGFONTW32 lw{};
   std::memcpy(&lw, la, 28);
-  std::u16string w = utf::utf8_to_utf16(std::string_view(la->lfFaceName, strnlen(la->lfFaceName, 32)));
+  std::u16string w = utf::ansi_to_utf16(std::string_view(la->lfFaceName, strnlen(la->lfFaceName, 32)));
   size_t c = std::min<size_t>(31, w.size());
   if (c > 0) std::memcpy(lw.lfFaceName, w.data(), c * 2);
   return gdi32_create_font_indirect_w_impl(&lw);
@@ -48,7 +48,7 @@ uint32_t g_CreateFontA(const uint32_t* a, cpu::Guest32Regs*) {
   lw.lfStrikeOut   = static_cast<uint8_t>(a[7] != 0);
   lw.lfCharSet     = static_cast<uint8_t>(a[8]);
   if (a[13]) {
-    std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(a[13])));
+    std::u16string w = utf::ansi_to_utf16(static_cast<const char*>(p32(a[13])));
     size_t c = std::min<size_t>(31, w.size());
     if (c > 0) std::memcpy(lw.lfFaceName, w.data(), c * 2);
   }

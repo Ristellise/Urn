@@ -1,10 +1,7 @@
 #include "common/utf.hpp"
+#include "generated/cp932_table.hpp"
 
 #include <cstdint>
-#include <mutex>
-#ifndef __ANDROID__
-#include <iconv.h>
-#endif
 
 namespace urn::utf {
 
@@ -103,24 +100,47 @@ std::string ansi_to_utf8(std::string_view s) {
     }
   }
   if (!has_high || valid_utf8) return std::string(s);
+  return utf16_to_utf8(cp932_to_utf16(s));
+}
 
-#ifndef __ANDROID__
-  static std::mutex s_ic_mtx;
-  static iconv_t s_cd = iconv_open("UTF-8//IGNORE", "CP932");
-  if (s_cd != reinterpret_cast<iconv_t>(-1)) {
-    std::lock_guard<std::mutex> lock(s_ic_mtx);
-    iconv(s_cd, nullptr, nullptr, nullptr, nullptr);
-    std::string out(s.size() * 4 + 8, '\0');
-    char* ip = const_cast<char*>(s.data());
-    char* op = out.data();
-    size_t il = s.size(), ol = out.size();
-    if (iconv(s_cd, &ip, &il, &op, &ol) != static_cast<size_t>(-1)) {
-      out.resize(static_cast<size_t>(op - out.data()));
-      return out;
+std::u16string cp932_to_utf16(std::string_view s) {
+  std::u16string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    uint8_t b = static_cast<uint8_t>(s[i]);
+    if (b < 0x80) {
+      out.push_back(static_cast<char16_t>(b));
+      ++i;
+    } else if (b >= 0xA1 && b <= 0xDF) {
+      out.push_back(static_cast<char16_t>(0xFF61u + (b - 0xA1u)));
+      ++i;
+    } else if (((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) && i + 1 < s.size()) {
+      uint8_t b2 = static_cast<uint8_t>(s[i + 1]);
+      uint16_t u = cp932_pair_to_u16(b, b2);
+      if (u != 0) {
+        out.push_back(static_cast<char16_t>(u));
+        i += 2;
+      } else {
+        out.push_back(u'?');
+        ++i;
+      }
+    } else {
+      out.push_back(static_cast<char16_t>(b));
+      ++i;
     }
   }
-#endif
-  return std::string(s);
+  return out;
+}
+
+uint16_t cp932_char_to_u16(uint32_t ch) {
+  if (ch < 0x80u) return static_cast<uint16_t>(ch);
+  if (ch >= 0xA1u && ch <= 0xDFu) return static_cast<uint16_t>(0xFF61u + (ch - 0xA1u));
+  if (ch > 0xFFu) {
+    uint16_t u = cp932_pair_to_u16(static_cast<uint8_t>((ch >> 8) & 0xFFu),
+                                   static_cast<uint8_t>(ch & 0xFFu));
+    if (u != 0) return u;
+  }
+  return static_cast<uint16_t>(ch & 0xFFFFu);
 }
 
 std::u16string ansi_to_utf16(std::string_view s) {

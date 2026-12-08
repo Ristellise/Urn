@@ -195,11 +195,12 @@ int64_t send_message(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
 
 bool post_message(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
   uint32_t tid = hwnd ? get_window_owner_tid(hwnd) : cur_tid();
-  auto& inp = win32::live_input();
+  int32_t sx = 0, sy = 0;
+  get_cursor_screen_pos(&sx, &sy);
   {
     std::lock_guard<std::mutex> lk(g_mq_mtx);
     get_tq_locked(tid)->posted.push_back(
-        UnifiedMsg{hwnd, msg, wp, lp, static_cast<uint32_t>(SDL_GetTicks()), inp.mouse_x, inp.mouse_y});
+        UnifiedMsg{hwnd, msg, wp, lp, static_cast<uint32_t>(SDL_GetTicks()), sx, sy});
   }
   kernel::notify_wait_bus();
   return true;

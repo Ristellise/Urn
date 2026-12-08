@@ -13,9 +13,6 @@
 #include <cstring>
 #include <filesystem>
 #include <utility>
-#ifndef __ANDROID__
-#include <iconv.h>
-#endif
 
 namespace urn::win32::gdi32_impl {
 
@@ -547,16 +544,25 @@ uint32_t gdi32_EnumFontFamiliesExW(const uint32_t* a, cpu::Guest32Regs*) {
       if (!fam.empty()) names.emplace_back(utf::utf8_to_utf16(fam), 400);
     }
   }
-  static const char16_t* kDefaults[] = {
-    u"MS Gothic", u"MS PGothic", u"MS Mincho", u"MS PMincho",
-    u"VL Gothic", u"VL PGothic", u"UmePlus Gothic",
-    u"Meiryo", u"Yu Gothic", u"Arial", u"Segoe UI", u"Tahoma", u"Verdana", u"Times New Roman"
+  static const struct { const char16_t* name; bool fixed; } kDefaults[] = {
+    {u"ＭＳ ゴシック", true},  {u"ＭＳ Ｐゴシック", false},
+    {u"ＭＳ 明朝",     true},  {u"ＭＳ Ｐ明朝",     false},
+    {u"メイリオ",      false}, {u"游ゴシック",      false},
+    {u"MS Gothic",     true},  {u"MS PGothic",      false},
+    {u"MS Mincho",     true},  {u"MS PMincho",      false},
+    {u"VL Gothic",     true},  {u"VL PGothic",      false},
+    {u"Meiryo",        false}, {u"Yu Gothic",       false},
+    {u"Arial",         false}, {u"Segoe UI",        false},
+    {u"Tahoma",        false}, {u"Verdana",         false},
+    {u"Times New Roman", false},
   };
-  for (const char16_t* nm : kDefaults) names.emplace_back(nm, 400);
+  std::vector<std::tuple<std::u16string, int32_t, bool>> entries;
+  for (const auto& [nm, w] : names) entries.emplace_back(nm, w, false);
+  for (const auto& d : kDefaults)   entries.emplace_back(d.name, 400, d.fixed);
 
   auto* elf = static_cast<uint8_t*>(low32_calloc(1, 348));
   auto* ntm = static_cast<uint8_t*>(low32_calloc(1, 100));
-  for (const auto& [nm, w] : names) {
+  for (const auto& [nm, w, fixed] : entries) {
     if (!filter_low.empty()) {
       std::string nl = utf::ascii_lower(utf::utf16_to_utf8(nm));
       if (nl != filter_low && nl.find(filter_low) == std::string::npos && filter_low.find(nl) == std::string::npos) {
@@ -564,13 +570,32 @@ uint32_t gdi32_EnumFontFamiliesExW(const uint32_t* a, cpu::Guest32Regs*) {
       }
     }
     std::memset(elf, 0, 348);
+    std::memset(ntm, 0, 100);
     auto* lf = reinterpret_cast<LOGFONTW32*>(elf);
     lf->lfHeight = 16;
+    lf->lfWidth  = 8;
     lf->lfWeight = w;
-    lf->lfCharSet = 128;
+    lf->lfCharSet = 128; // SHIFTJIS_CHARSET
+    lf->lfOutPrecision = 3;
+    lf->lfClipPrecision = 2;
+    lf->lfQuality = 1;
+    lf->lfPitchAndFamily = fixed ? 0x31u /*FIXED_PITCH|FF_MODERN*/ : 0x32u /*VARIABLE_PITCH|FF_MODERN*/;
     size_t len = std::min<size_t>(31, nm.size());
     std::memcpy(lf->lfFaceName, nm.data(), len * 2);
     std::memcpy(elf + sizeof(LOGFONTW32), nm.data(), len * 2);
+    static const char16_t kRegW[] = u"Regular";
+    static const char16_t kJpW[]  = u"Japanese";
+    std::memcpy(elf + 220, kRegW, sizeof(kRegW));
+    std::memcpy(elf + 284, kJpW,  sizeof(kJpW));
+    auto* tm = reinterpret_cast<TEXTMETRICW32*>(ntm);
+    tm->tmHeight = 16; tm->tmAscent = 13; tm->tmDescent = 3;
+    tm->tmAveCharWidth = 8; tm->tmMaxCharWidth = 16; tm->tmWeight = w;
+    tm->tmDigitizedAspectX = 96; tm->tmDigitizedAspectY = 96;
+    tm->tmFirstChar = 32; tm->tmLastChar = 0xFFFD; tm->tmDefaultChar = '?'; tm->tmBreakChar = ' ';
+    tm->tmPitchAndFamily = fixed ? 0x06u /*TMPF_TRUETYPE|TMPF_VECTOR*/ : 0x07u /*+VARIABLE*/;
+    tm->tmCharSet = 128;
+    uint32_t ntm_extra[4] = {0x40u /*NTM_REGULAR*/, 2048u, 2048u, 1024u};
+    std::memcpy(ntm + 60, ntm_extra, sizeof(ntm_extra));
     uint32_t cb_args[4] = {to32(elf), to32(ntm), 4 /*TRUETYPE_FONTTYPE*/, lparam};
     if (cpu::call_guest32(cb32, cb_args, 4) == 0) break;
   }
@@ -616,22 +641,49 @@ uint32_t gdi32_EnumFontFamiliesExA(const uint32_t* a, cpu::Guest32Regs*) {
     const char* req_face = reinterpret_cast<const char*>(p32(lpLogfont)) + 28;
     if (*req_face) filter_low = utf::ascii_lower(utf::ansi_to_utf8(req_face));
   }
-  static const char* kFaces[] = {
-    "MS Gothic", "MS PGothic", "MS Mincho", "MS PMincho",
-    "VL Gothic", "Meiryo", "Yu Gothic", "Arial", "Segoe UI", "Tahoma"
+  static const struct { const char* name; bool fixed; } kFaces[] = {
+    {"\x82\x6c\x82\x72 \x83\x53\x83\x56\x83\x62\x83\x4e", true},             // ＭＳ ゴシック (CP932)
+    {"\x82\x6c\x82\x72 \x82\x6f\x83\x53\x83\x56\x83\x62\x83\x4e", false},    // ＭＳ Ｐゴシック (CP932)
+    {"\x82\x6c\x82\x72 \x96\xbe\x92\xa9", true},                             // ＭＳ 明朝 (CP932)
+    {"\x82\x6c\x82\x72 \x82\x6f\x96\xbe\x92\xa9", false},                    // ＭＳ Ｐ明朝 (CP932)
+    {"\x83\x81\x83\x43\x83\x8a\x83\x49", false},                             // メイリオ (CP932)
+    {"MS Gothic",  true},  {"MS PGothic", false},
+    {"MS Mincho",  true},  {"MS PMincho", false},
+    {"VL Gothic",  true},  {"Meiryo",     false},
+    {"Yu Gothic",  false}, {"Arial",      false},
+    {"Segoe UI",   false}, {"Tahoma",     false},
   };
   auto* elfa = static_cast<uint8_t*>(low32_calloc(1, 188)); // ENUMLOGFONTEXA
   auto* ntma = static_cast<uint8_t*>(low32_calloc(1, 76));  // NEWTEXTMETRICA
-  for (const char* nm : kFaces) {
-    std::string nl = utf::ascii_lower(nm);
+  for (const auto& f : kFaces) {
+    std::string nl = utf::ascii_lower(utf::ansi_to_utf8(f.name));
     if (!filter_low.empty() && nl != filter_low && nl.find(filter_low) == std::string::npos) continue;
     std::memset(elfa, 0, 188);
-    int32_t h = 16, wt = 400;
+    std::memset(ntma, 0, 76);
+    int32_t h = 16, wd = 8, wt = 400;
     std::memcpy(elfa + 0,  &h,  4);
+    std::memcpy(elfa + 4,  &wd, 4);
     std::memcpy(elfa + 16, &wt, 4);
     elfa[23] = 128; // SHIFTJIS_CHARSET
-    std::strncpy(reinterpret_cast<char*>(elfa + 28), nm, 31);
-    std::strncpy(reinterpret_cast<char*>(elfa + 60), nm, 63);
+    elfa[24] = 3;   // OUT_STROKE_PRECIS
+    elfa[25] = 2;   // CLIP_STROKE_PRECIS
+    elfa[26] = 1;   // DRAFT_QUALITY
+    elfa[27] = f.fixed ? 0x31u /*FIXED_PITCH|FF_MODERN*/ : 0x32u /*VARIABLE_PITCH|FF_MODERN*/;
+    std::strncpy(reinterpret_cast<char*>(elfa + 28),  f.name, 31);
+    std::strncpy(reinterpret_cast<char*>(elfa + 60),  f.name, 63);
+    std::strncpy(reinterpret_cast<char*>(elfa + 124), "Regular", 31);
+    std::strncpy(reinterpret_cast<char*>(elfa + 156), "Japanese", 31);
+    // Populate NEWTEXTMETRICA (exact Win32 i686 layout: 11 LONGs + 9 BYTEs + pad + 4 DWORDs)
+    int32_t tml[11] = {16, 13, 3, 0, 0, 8, 16, 400, 0, 96, 96};
+    std::memcpy(ntma + 0, tml, sizeof(tml));
+    ntma[44] = 32;  // tmFirstChar
+    ntma[45] = 255; // tmLastChar
+    ntma[46] = '?'; // tmDefaultChar
+    ntma[47] = ' '; // tmBreakChar
+    ntma[51] = f.fixed ? 0x06u /*TMPF_TRUETYPE|TMPF_VECTOR*/ : 0x07u /*+VARIABLE*/;
+    ntma[52] = 128; // SHIFTJIS_CHARSET
+    uint32_t ntm_extra[4] = {0x40u /*NTM_REGULAR*/, 2048u, 2048u, 1024u};
+    std::memcpy(ntma + 56, ntm_extra, sizeof(ntm_extra));
     uint32_t cb_args[4] = {to32(elfa), to32(ntma), 4 /*TRUETYPE_FONTTYPE*/, lparam};
     if (cpu::call_guest32(cb32, cb_args, 4) == 0) break;
   }
@@ -804,35 +856,7 @@ uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t c
 }
 
 uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
-  uint32_t ch = a[1];
-  uint32_t u16 = ch;
-#ifndef __ANDROID__
-  if (ch >= 0x80u) {
-    char inbuf[3]{};
-    size_t inlen = 0;
-    if (ch > 0xFFu) {
-      inbuf[0] = static_cast<char>((ch >> 8) & 0xFFu);
-      inbuf[1] = static_cast<char>(ch & 0xFFu);
-      inlen = 2;
-    } else {
-      inbuf[0] = static_cast<char>(ch & 0xFFu);
-      inlen = 1;
-    }
-    static iconv_t s_cd = iconv_open("UTF-16LE", "CP932");
-    if (s_cd != reinterpret_cast<iconv_t>(-1)) {
-      char outbuf[8]{};
-      char* ip = inbuf;
-      char* op = outbuf;
-      size_t il = inlen, ol = sizeof(outbuf);
-      iconv(s_cd, nullptr, nullptr, nullptr, nullptr);
-      if (iconv(s_cd, &ip, &il, &op, &ol) != static_cast<size_t>(-1) && op >= outbuf + 2) {
-        uint16_t w = 0;
-        std::memcpy(&w, outbuf, 2);
-        u16 = w;
-      }
-    }
-  }
-#endif
+  uint32_t u16 = utf::cp932_char_to_u16(a[1]);
   uint32_t wa[7] = {a[0], u16, a[2], a[3], a[4], a[5], a[6]};
   return gdi32_GetGlyphOutlineW(wa, r);
 }

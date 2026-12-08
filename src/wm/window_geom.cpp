@@ -1,5 +1,7 @@
 #include "wm/wm_internal.hpp"
+#include "input/input_sdl.hpp"
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstring>
 
@@ -260,6 +262,33 @@ void get_effective_target_size(int32_t* out_w, int32_t* out_h) {
     *out_w = 1280;
     *out_h = 720;
   }
+}
+
+void get_cursor_screen_pos(int32_t* out_x, int32_t* out_y) {
+  int32_t px = 0, py = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_wm_mtx);
+    if (g_primary_win) screen_origin_locked(g_primary_win, &px, &py);
+  }
+  const auto& inp = win32::live_input();
+  if (out_x) *out_x = px + inp.mouse_x;
+  if (out_y) *out_y = py + inp.mouse_y;
+}
+
+void set_cursor_screen_pos(int32_t screen_x, int32_t screen_y) {
+  int32_t px = 0, py = 0;
+  SDL_Window* w = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_wm_mtx);
+    if (g_primary_win) {
+      screen_origin_locked(g_primary_win, &px, &py);
+      w = g_primary_win->sdl_win;
+    }
+  }
+  auto& inp = win32::live_input();
+  inp.mouse_x = screen_x - px;
+  inp.mouse_y = screen_y - py;
+  if (w) SDL_WarpMouseInWindow(w, static_cast<float>(inp.mouse_x), static_cast<float>(inp.mouse_y));
 }
 
 bool get_window_placement(uint32_t hwnd, uint32_t* wp11) {

@@ -1,5 +1,6 @@
 #include "wm/wm_core.hpp"
 #include "kernel/object_table.hpp"
+#include "runtime/runtime.hpp"
 
 #include "input/input_sdl.hpp"
 #include "wm/sdl_icon_cursor.hpp"
@@ -8,6 +9,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <chrono>
 #include <deque>
 #include <utility>
 #include <vector>
@@ -71,6 +73,16 @@ std::pair<int32_t, int32_t> map_sdl_coords(SDL_Window* win, SDL_Event& ev, float
   return {static_cast<int32_t>(raw_x), static_cast<int32_t>(raw_y)};
 }
 
+struct DeferredMouseUp {
+  uint8_t  vk = 0;
+  uint32_t wm = 0;
+  uint16_t raw_bf = 0;
+  int32_t  x = 0, y = 0;
+  std::chrono::steady_clock::time_point due{};
+};
+std::deque<DeferredMouseUp> g_deferred_ups;
+std::chrono::steady_clock::time_point g_last_lbtn_down{};
+
 } // namespace
 
 void pump_sdl_and_virtual_inputs_for_primary() {
@@ -79,6 +91,23 @@ void pump_sdl_and_virtual_inputs_for_primary() {
   auto& inp = win32::live_input();
   SDL_Window* win = primary_sdl_window();
   uint32_t hwnd = primary_hwnd();
+
+  // Flush any deferred quick-tap button releases once the guest has had >=1 frame to poll them.
+  if (hwnd && !g_deferred_ups.empty()) {
+    auto now = std::chrono::steady_clock::now();
+    if (g_deferred_ups.front().due <= now) {
+      auto du = g_deferred_ups.front();
+      g_deferred_ups.pop_front();
+      inp.mouse_x = du.x;
+      inp.mouse_y = du.y;
+      if (du.vk) inp.keys[du.vk] &= static_cast<uint8_t>(~0x80u);
+      int32_t cx = du.x, cy = du.y;
+      uint32_t target = hit_test_mouse_target(du.x, du.y, &cx, &cy);
+      if (du.wm && target) post_message(target, du.wm, mouse_wparam(inp), pack_xy(cx, cy));
+      if (du.raw_bf) post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, du.raw_bf, 0));
+      return;
+    }
+  }
 
   SDL_Event ev{};
   while (SDL_WasInit(SDL_INIT_EVENTS) && SDL_PollEvent(&ev)) {
@@ -111,6 +140,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
       case SDL_EVENT_MOUSE_BUTTON_UP: {
         bool down = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
         auto [x, y] = map_sdl_coords(win, ev, ev.button.x, ev.button.y);
+        int32_t prev_x = inp.mouse_x, prev_y = inp.mouse_y;
         inp.mouse_x = x;
         inp.mouse_y = y;
         uint32_t wm = 0;
@@ -123,16 +153,39 @@ void pump_sdl_and_virtual_inputs_for_primary() {
         } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
           vk = 0x04; wm = down ? 0x0207u : 0x0208u; raw_bf = down ? 0x0010u : 0x0020u;
         }
+        auto now = std::chrono::steady_clock::now();
+        // Flush any stale deferred release before processing a new button press
+        if (down && !g_deferred_ups.empty()) {
+          while (!g_deferred_ups.empty()) {
+            auto du = g_deferred_ups.front();
+            g_deferred_ups.pop_front();
+            if (du.vk) inp.keys[du.vk] &= static_cast<uint8_t>(~0x80u);
+            int32_t ucx = du.x, ucy = du.y;
+            uint32_t utgt = hit_test_mouse_target(du.x, du.y, &ucx, &ucy);
+            if (du.wm && utgt) post_message(utgt, du.wm, mouse_wparam(inp), pack_xy(ucx, ucy));
+            if (du.raw_bf) post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, du.raw_bf, 0));
+          }
+        }
+        // If UP arrives within <32ms of DOWN (e.g. touchscreen tap drained inside `while (PeekMessage)`),
+        // defer UP briefly so polling games (`DirectInput8::GetDeviceState`, `GetAsyncKeyState`) see DOWN!
+        if (!down && vk == 0x01 && (now - g_last_lbtn_down) < std::chrono::milliseconds(32)) {
+          g_deferred_ups.push_back(DeferredMouseUp{vk, wm, raw_bf, x, y, g_last_lbtn_down + std::chrono::milliseconds(32)});
+          return;
+        }
+        if (down && vk == 0x01) {
+          g_last_lbtn_down = now;
+        }
+        int32_t cx = x, cy = y;
+        uint32_t target = hit_test_mouse_target(x, y, &cx, &cy);
+        if (down && target && (x != prev_x || y != prev_y)) {
+          post_message(target, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(cx, cy));
+        }
         if (vk) {
           if (down) inp.keys[vk] |= 0x80u;
           else      inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
         }
-        int32_t cx = x, cy = y;
-        uint32_t target = hit_test_mouse_target(x, y, &cx, &cy);
         if (wm && target) post_message(target, wm, mouse_wparam(inp), pack_xy(cx, cy));
         if (raw_bf) post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, raw_bf, 0));
-        // Yield back to guest message loop on button transitions so quick touchscreen taps
-        // (`DOWN` + `UP` within <16ms) are never collapsed before `GetAsyncKeyState(VK_LBUTTON)` runs!
         return;
       }
       case SDL_EVENT_MOUSE_WHEEL: {
@@ -185,8 +238,10 @@ void pump_sdl_and_virtual_inputs_for_primary() {
           uint32_t style = static_cast<uint32_t>(get_window_long_ptr(hwnd, -16));
           bool has_logical_ren = (SDL_GetRenderer(win) != nullptr);
           bool is_fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
-          // SDL_Renderer VNs use fixed logical presentation; don't clobber client rect on fullscreen/startup!
-          if ((!has_logical_ren && is_fs) || (style & 0x00040000u)) {
+          // Preserve fixed-size 32-bit VN client rects (SDL_Renderer OR non-resizable D3D9/D3D11)
+          // so `GetClientRect` and `map_sdl_coords` match the game's backbuffer 1:1 on Android fullscreen!
+          bool fixed_vn32 = win32::Runtime::instance().is_32bit_process() && ((style & 0x00040000u) == 0);
+          if ((!has_logical_ren && is_fs && !fixed_vn32) || (style & 0x00040000u)) {
             int pw = ev.window.data1, ph = ev.window.data2;
             SDL_GetWindowSizeInPixels(win, &pw, &ph);
             int32_t vw = pw, vh = ph;
