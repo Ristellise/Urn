@@ -15,7 +15,8 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            val abisProp = (project.findProperty("urnAbis") as String?) ?: "arm64-v8a"
+            abiFilters += abisProp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         }
     }
 

@@ -95,7 +95,11 @@ if not sdl3_dep.found()
 endif
 
 if is_android
-  urn_inc = include_directories('src', 'out/android-arm64/include/dxvk')
+  if host_cpu == 'x86_64'
+    urn_inc = include_directories('src', 'out/android-x86_64/include/dxvk')
+  else
+    urn_inc = include_directories('src', 'out/android-arm64/include/dxvk')
+  endif
 else
   urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk')
 endif

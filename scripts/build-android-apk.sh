@@ -8,22 +8,30 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SDK_DIR="${ANDROID_HOME:-${ROOT_DIR}/.android-ndk/sdk}"
 GRADLE="${ROOT_DIR}/.android-ndk/gradle-8.11.1/bin/gradle"
-ADB="${ROOT_DIR}/.android-ndk/platform-tools/adb"
-JNI_DIR="${ROOT_DIR}/android/app/src/main/jniLibs/arm64-v8a"
+ADB="${ROOT_DIR}/.android-ndk/sdk/platform-tools/adb"
+ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
+if [[ "${ANDROID_ABI}" == "x86_64" ]]; then
+  BUILD_DIR="${ROOT_DIR}/build-android-x86_64"
+  DEPS_DIR="${ROOT_DIR}/out/android-x86_64/lib"
+else
+  BUILD_DIR="${ROOT_DIR}/build-android"
+  DEPS_DIR="${ROOT_DIR}/out/android-arm64/lib"
+fi
+JNI_DIR="${ROOT_DIR}/android/app/src/main/jniLibs/${ANDROID_ABI}"
 SDL_JAVA_SRC="${ROOT_DIR}/third_party/SDL/android-project/app/src/main/java/org/libsdl/app"
 SDL_JAVA_DST="${ROOT_DIR}/android/app/src/main/java/org/libsdl/app"
 
-echo "==> Building Android arm64-v8a native core (liburn_android.so)..."
-meson compile -C "${ROOT_DIR}/build-android" -j "$(nproc)"
+echo "==> Building Android ${ANDROID_ABI} native core (liburn_android.so)..."
+meson compile -C "${BUILD_DIR}" -j "$(nproc)"
 
-echo "==> Staging arm64-v8a shared libraries & SDL3 Java bridge..."
+echo "==> Staging ${ANDROID_ABI} shared libraries & SDL3 Java bridge..."
 mkdir -p "${JNI_DIR}" "${SDL_JAVA_DST}"
-cp -f "${ROOT_DIR}/build-android/liburn_android.so"          "${JNI_DIR}/"
-cp -f "${ROOT_DIR}/out/android-arm64/lib/libSDL3.so"         "${JNI_DIR}/"
-cp -f "${ROOT_DIR}/out/android-arm64/lib/libdxvk_dxgi.so"    "${JNI_DIR}/"
-cp -f "${ROOT_DIR}/out/android-arm64/lib/libdxvk_d3d11.so"   "${JNI_DIR}/"
-cp -f "${ROOT_DIR}/out/android-arm64/lib/libdxvk_d3d9.so"    "${JNI_DIR}/"
-cp -f "${SDL_JAVA_SRC}"/*.java                               "${SDL_JAVA_DST}/"
+cp -f "${BUILD_DIR}/liburn_android.so"          "${JNI_DIR}/"
+cp -f "${DEPS_DIR}/libSDL3.so"                  "${JNI_DIR}/"
+cp -f "${DEPS_DIR}/libdxvk_dxgi.so"             "${JNI_DIR}/"
+cp -f "${DEPS_DIR}/libdxvk_d3d11.so"            "${JNI_DIR}/"
+cp -f "${DEPS_DIR}/libdxvk_d3d9.so"             "${JNI_DIR}/"
+cp -f "${SDL_JAVA_SRC}"/*.java                  "${SDL_JAVA_DST}/"
 
 # Strip debug info from staged .so files to keep APK lean and fast to push!
 STRIP="$(ls "${ROOT_DIR}"/.android-ndk/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip | head -n 1)"
@@ -32,10 +40,10 @@ if [[ -x "${STRIP}" ]]; then
 fi
 ls -lh "${JNI_DIR}"
 
-echo "==> Building Urn Android APK (assembleDebug)..."
+echo "==> Building Urn Android APK (assembleDebug, abi=${ANDROID_ABI})..."
 echo "sdk.dir=${SDK_DIR}" > "${ROOT_DIR}/android/local.properties"
 ANDROID_HOME="${SDK_DIR}" ANDROID_SDK_ROOT="${SDK_DIR}" \
-  "${GRADLE}" -p "${ROOT_DIR}/android" assembleDebug --no-daemon
+  "${GRADLE}" -p "${ROOT_DIR}/android" assembleDebug "-PurnAbis=${ANDROID_ABI}" --no-daemon
 
 APK="${ROOT_DIR}/android/app/build/outputs/apk/debug/app-debug.apk"
 ls -lh "${APK}"

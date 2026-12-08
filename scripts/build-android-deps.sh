@@ -6,9 +6,27 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PREFIX="${ROOT_DIR}/out/android-arm64"
+ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
+if [[ "${ANDROID_ABI}" == "x86_64" ]]; then
+  PREFIX="${ROOT_DIR}/out/android-x86_64"
+  WORK="${ROOT_DIR}/build-android-deps-x86_64"
+  TRIPLE="x86_64-linux-android"
+  MESON_CPU_FAMILY="x86_64"
+  MESON_CPU="x86_64"
+  OPENSSL_TARGET="android-x86_64"
+  FFMPEG_ARCH_ARGS=(--arch=x86_64 --disable-x86asm)
+  CROSS_FILE="${PREFIX}/android-x86_64.cross"
+else
+  PREFIX="${ROOT_DIR}/out/android-arm64"
+  WORK="${ROOT_DIR}/build-android-deps"
+  TRIPLE="aarch64-linux-android"
+  MESON_CPU_FAMILY="aarch64"
+  MESON_CPU="aarch64"
+  OPENSSL_TARGET="android-arm64"
+  FFMPEG_ARCH_ARGS=(--arch=aarch64 --cpu=armv8-a)
+  CROSS_FILE="${PREFIX}/android-arm64.cross"
+fi
 SRC_CACHE="${ROOT_DIR}/.android-ndk/src-cache"
-WORK="${ROOT_DIR}/build-android-deps"
 ANDROID_API="${ANDROID_API:-31}"
 JOBS="$(nproc)"
 TARGET="${1:-all}"
@@ -23,12 +41,11 @@ fi
 
 LLVM_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SYSROOT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-CC="${LLVM_BIN}/aarch64-linux-android${ANDROID_API}-clang"
-CXX="${LLVM_BIN}/aarch64-linux-android${ANDROID_API}-clang++"
+CC="${LLVM_BIN}/${TRIPLE}${ANDROID_API}-clang"
+CXX="${LLVM_BIN}/${TRIPLE}${ANDROID_API}-clang++"
 AR="${LLVM_BIN}/llvm-ar"
 RANLIB="${LLVM_BIN}/llvm-ranlib"
 STRIP="${LLVM_BIN}/llvm-strip"
-CROSS_FILE="${PREFIX}/android-arm64.cross"
 
 mkdir -p "${PREFIX}/lib/pkgconfig" "${PREFIX}/include" "${SRC_CACHE}" "${WORK}"
 
@@ -56,8 +73,8 @@ needs_exe_wrapper = true
 
 [host_machine]
 system = 'android'
-cpu_family = 'aarch64'
-cpu = 'aarch64'
+cpu_family = '${MESON_CPU_FAMILY}'
+cpu = '${MESON_CPU}'
 endian = 'little'
 EOF
   echo "==> Wrote Meson cross-file: ${CROSS_FILE}"
@@ -77,12 +94,12 @@ build_sdl3() {
     echo "==> [skip] SDL3 already built"
     return
   fi
-  echo "==> Building SDL3 (Android arm64-v8a)..."
+  echo "==> Building SDL3 (Android ${ANDROID_ABI})..."
   local bdir="${WORK}/sdl3"
   rm -rf "${bdir}"
   cmake -S "${ROOT_DIR}/third_party/SDL" -B "${bdir}" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=arm64-v8a \
+    -DANDROID_ABI="${ANDROID_ABI}" \
     -DANDROID_PLATFORM="android-${ANDROID_API}" \
     -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release \
@@ -111,7 +128,7 @@ build_openssl() {
     cd "${sdir}"
     export ANDROID_NDK_ROOT="${ANDROID_NDK_HOME}"
     export PATH="${LLVM_BIN}:${PATH}"
-    ./Configure android-arm64 -D__ANDROID_API__=${ANDROID_API} \
+    ./Configure "${OPENSSL_TARGET}" -D__ANDROID_API__=${ANDROID_API} \
       no-shared no-tests no-apps no-docs no-ui-console \
       --prefix="${PREFIX}" --libdir=lib
     make -j "${JOBS}" build_libs
@@ -131,7 +148,7 @@ build_freetype() {
   tar -xJf "${SRC_CACHE}/libpng-${png_ver}.tar.xz" -C "${WORK}"
   cmake -S "${WORK}/libpng-${png_ver}" -B "${WORK}/libpng-build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-${ANDROID_API}" \
+    -DANDROID_ABI="${ANDROID_ABI}" -DANDROID_PLATFORM="android-${ANDROID_API}" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
     -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF
   cmake --build "${WORK}/libpng-build" -j "${JOBS}"
@@ -196,7 +213,7 @@ build_ffmpeg() {
     ./configure \
       --prefix="${PREFIX}" \
       --libdir="${PREFIX}/lib" \
-      --arch=aarch64 --cpu=armv8-a --target-os=android \
+      "${FFMPEG_ARCH_ARGS[@]}" --target-os=android \
       --enable-cross-compile \
       --cc="${CC}" --cxx="${CXX}" --ar="${AR}" --ranlib="${RANLIB}" --strip="${STRIP}" \
       --nm="${LLVM_BIN}/llvm-nm" \

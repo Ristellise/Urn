@@ -141,10 +141,19 @@ void ensure_sdl_video() {
   static std::once_flag s_once;
   std::call_once(s_once, []() {
     SDL_SetMainReady();
+#ifdef __ANDROID__
+    const char* vd = std::getenv("SDL_VIDEODRIVER");
+    bool headless_cli = (vd && std::strcmp(vd, "dummy") == 0) || (SDL_GetAndroidJNIEnv() == nullptr);
+    if (!headless_cli && !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
+      URN_WARN("wm", "SDL_Init(VIDEO|EVENTS|GAMEPAD) failed (%s), falling back to EVENTS", SDL_GetError());
+      SDL_Init(SDL_INIT_EVENTS);
+    }
+#else
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
       URN_WARN("wm", "SDL_Init(VIDEO|EVENTS|GAMEPAD) failed (%s), falling back to EVENTS", SDL_GetError());
       SDL_Init(SDL_INIT_EVENTS);
     }
+#endif
     kernel::set_sdl_wake_hook(&wake_sdl_event_loop);
   });
 }

@@ -81,7 +81,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
   uint32_t hwnd = primary_hwnd();
 
   SDL_Event ev{};
-  while (SDL_PollEvent(&ev)) {
+  while (SDL_WasInit(SDL_INIT_EVENTS) && SDL_PollEvent(&ev)) {
     if (ev.type == SDL_EVENT_USER) continue;
     if (!hwnd) continue;
 
