@@ -35,6 +35,7 @@ const HANDLE kStdErrHandle = reinterpret_cast<HANDLE>(0x102);
 struct FileHandleObj {
   int fd = -1;
   bool is_dir = false;
+  bool poolable_ro = false;
   fs::path host_path;
 };
 
@@ -166,150 +167,75 @@ URN_MS_ABI BOOL k32_WriteConsoleW(HANDLE /*h*/, LPCWSTR buf, DWORD chars, DWORD*
   return 1;
 }
 
-// Transparent f2fs direct read-through cache for large read-only game assets stored on slow
-// Android FUSE (/sdcard/). Converts thousands of random-access FUSE reads into native UFS f2fs reads!
-struct F2fsStageJob {
-  fs::path src;
-  fs::path dst;
-  std::string cache_root;
-  off_t size = 0;
+// Zero-copy Read-Only FD LRU Pool (64 slots):
+// On Android 12+, MediaProvider's FuseDaemon binds the lower f2fs `struct file*` into the kernel
+// via `FUSE_DEV_IOC_PASSTHROUGH_OPEN` until the fd is closed. Checking out & parking exclusive
+// read-only fds across `CreateFileW -> ReadFile -> CloseHandle` bursts keeps kernel FUSE passthrough
+// pinned with zero duplicate file copies, zero flash wear, and zero cursor sharing between handles!
+constexpr size_t kMaxIdleRoFds = 64;
+
+struct IdleRoFd {
+  std::string path;
+  int fd = -1;
 };
 
-std::mutex g_f2fs_mtx;
-std::condition_variable g_f2fs_cv;
-std::deque<F2fsStageJob> g_f2fs_queue;
-std::unordered_set<std::string> g_f2fs_queued;
-bool g_f2fs_worker_started = false;
+std::mutex g_ro_pool_mtx;
+std::deque<IdleRoFd> g_idle_ro_fds;
 
-bool copy_fuse_to_f2fs(const fs::path& src_path, const fs::path& dst, const char* cache_root_c,
-                       off_t expected_size, bool pace_background) {
-  struct statfs dst_fs{};
-  if (::statfs(cache_root_c, &dst_fs) != 0) return false;
-  uint64_t avail = static_cast<uint64_t>(dst_fs.f_bavail) * static_cast<uint64_t>(dst_fs.f_bsize);
-  if (avail < static_cast<uint64_t>(expected_size) + (4ULL << 30)) return false;
-
-  int in_fd = ::open(src_path.c_str(), O_RDONLY);
-  if (in_fd < 0) return false;
-  ::posix_fadvise(in_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-
-  fs::path tmp = dst;
-  tmp += ".tmp";
-  int out_fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (out_fd < 0) {
-    ::close(in_fd);
-    return false;
-  }
-
-  std::string label = src_path.filename().string();
-  perf::set_staging_asset(label.c_str());
-
-  std::vector<uint8_t> buf(1024 * 1024); // 1 MB chunks
-  bool ok = true;
-  ssize_t n = 0;
-  while ((n = ::read(in_fd, buf.data(), buf.size())) > 0) {
-    perf::record_io_bytes(static_cast<size_t>(n));
-    ssize_t off = 0;
-    while (off < n) {
-      ssize_t w = ::write(out_fd, buf.data() + off, static_cast<size_t>(n - off));
-      if (w <= 0) { ok = false; break; }
-      off += w;
-    }
-    if (!ok) break;
-    if (pace_background) {
-      // Gentle pacing (~250 MB/s max) so background staging never freezes gameplay or cooks UFS flash!
-      std::this_thread::sleep_for(std::chrono::milliseconds(3));
-    }
-  }
-  ::close(in_fd);
-  ::close(out_fd);
-  perf::set_staging_asset("");
-
-  if (!ok || n < 0 || ::rename(tmp.c_str(), dst.c_str()) != 0) {
-    ::unlink(tmp.c_str());
-    return false;
-  }
-  URN_INFO("vfs", "Cached %.1f MB asset to f2fs: %s",
-           static_cast<double>(expected_size) / (1024.0 * 1024.0), label.c_str());
-  return true;
-}
-
-void enqueue_f2fs_background_stage(const fs::path& src_path, const fs::path& dst,
-                                   const char* cache_root_c, off_t sz) {
-  std::lock_guard<std::mutex> lk(g_f2fs_mtx);
-  std::string key = dst.string();
-  if (!g_f2fs_queued.insert(key).second) return;
-  g_f2fs_queue.push_back(F2fsStageJob{src_path, dst, cache_root_c, sz});
-  if (!g_f2fs_worker_started) {
-    g_f2fs_worker_started = true;
-    std::thread([]() {
-      for (;;) {
-        F2fsStageJob job;
-        {
-          std::unique_lock<std::mutex> ulk(g_f2fs_mtx);
-          g_f2fs_cv.wait(ulk, [] { return !g_f2fs_queue.empty(); });
-          job = std::move(g_f2fs_queue.front());
-          g_f2fs_queue.pop_front();
-        }
-        copy_fuse_to_f2fs(job.src, job.dst, job.cache_root.c_str(), job.size, /*pace_background=*/true);
+int checkout_ro_fd(const fs::path& host_path) {
+  std::string key = host_path.string();
+  int found_fd = -1;
+  {
+    std::lock_guard<std::mutex> lk(g_ro_pool_mtx);
+    for (auto it = g_idle_ro_fds.rbegin(); it != g_idle_ro_fds.rend(); ++it) {
+      if (it->path == key) {
+        found_fd = it->fd;
+        g_idle_ro_fds.erase(std::next(it).base());
+        break;
       }
-    }).detach();
+    }
   }
-  g_f2fs_cv.notify_one();
+  if (found_fd >= 0) {
+    ::lseek(found_fd, 0, SEEK_SET);
+  }
+  return found_fd;
 }
 
-int try_open_f2fs_cached(const fs::path& src_path) {
-  const char* cache_root_c = std::getenv("URN_F2FS_CACHE_DIR");
-  if (!cache_root_c || !cache_root_c[0]) return -1;
-
-  struct stat st{};
-  if (::stat(src_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return -1;
-  // Only cache files in [1 MB, 1.5 GB]
-  if (st.st_size < (1LL << 20) || st.st_size > (1536LL << 20)) return -1;
-
-  struct statfs sfs{};
-  if (::statfs(src_path.c_str(), &sfs) != 0 || sfs.f_type != 0x65735546 /*FUSE_SUPER_MAGIC*/) {
-    return -1;
-  }
-
-  std::string ps = src_path.string();
-  uint64_t h = 14695981039346656037ULL;
-  for (unsigned char c : ps) { h ^= c; h *= 1099511628211ULL; }
-  char fname[96];
-  std::snprintf(fname, sizeof(fname), "%016llx_%lld_%lld.bin",
-                static_cast<unsigned long long>(h),
-                static_cast<long long>(st.st_size),
-                static_cast<long long>(st.st_mtime));
-  fs::path dst = fs::path(cache_root_c) / fname;
-
-  // Fast path: already staged on internal f2fs!
-  int cached_fd = ::open(dst.c_str(), O_RDONLY);
-  if (cached_fd >= 0) {
-    struct stat cst{};
-    if (::fstat(cached_fd, &cst) == 0 && cst.st_size == st.st_size) {
-      ::posix_fadvise(cached_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-      return cached_fd;
+void evict_ro_fds_for_path(const fs::path& host_path) {
+  std::string key = host_path.string();
+  std::vector<int> to_close;
+  {
+    std::lock_guard<std::mutex> lk(g_ro_pool_mtx);
+    for (auto it = g_idle_ro_fds.begin(); it != g_idle_ro_fds.end();) {
+      if (it->path == key) {
+        to_close.push_back(it->fd);
+        it = g_idle_ro_fds.erase(it);
+      } else {
+        ++it;
+      }
     }
-    ::close(cached_fd);
   }
+  for (int fd : to_close) {
+    if (fd >= 0) ::close(fd);
+  }
+}
 
-  // Files > 48 MB (large archives / sharedassets / .resS): stage asynchronously in background
-  // and return `-1` immediately so `CreateFileW` NEVER freezes the main/render thread!
-  if (st.st_size > (48LL << 20)) {
-    enqueue_f2fs_background_stage(src_path, dst, cache_root_c, st.st_size);
-    return -1;
+void park_or_close_ro_fd(int fd, const fs::path& host_path) {
+  if (fd < 0) return;
+  if (host_path.empty()) {
+    ::close(fd);
+    return;
   }
-
-  // Hot small/medium assets (1..48 MB, e.g. GameAssembly.dll, global-metadata.dat, plugins):
-  // stage synchronously (< 40 ms) under mutex so first launch gets instant random reads too.
-  std::lock_guard<std::mutex> lk(g_f2fs_mtx);
-  cached_fd = ::open(dst.c_str(), O_RDONLY);
-  if (cached_fd >= 0) return cached_fd;
-  if (!copy_fuse_to_f2fs(src_path, dst, cache_root_c, st.st_size, /*pace_background=*/false)) {
-    return -1;
+  int evicted_fd = -1;
+  {
+    std::lock_guard<std::mutex> lk(g_ro_pool_mtx);
+    if (g_idle_ro_fds.size() >= kMaxIdleRoFds) {
+      evicted_fd = g_idle_ro_fds.front().fd;
+      g_idle_ro_fds.pop_front();
+    }
+    g_idle_ro_fds.push_back(IdleRoFd{host_path.string(), fd});
   }
-  cached_fd = ::open(dst.c_str(), O_RDONLY);
-  if (cached_fd >= 0) ::posix_fadvise(cached_fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-  return cached_fd;
+  if (evicted_fd >= 0) ::close(evicted_fd);
 }
 
 URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD /*share*/,
@@ -361,14 +287,25 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
     case 5: flags |= O_TRUNC; break;           // TRUNCATE_EXISTING
   }
 
-  int fd = -1;
-  if (!wants_write && dwCreationDisposition == 3 /*OPEN_EXISTING*/) {
-    fd = try_open_f2fs_cached(host);
+  const auto& gr = Runtime::instance().vfs.game_root;
+  bool poolable_ro = (!wants_write && dwCreationDisposition == 3 /*OPEN_EXISTING*/ &&
+                      !gr.empty() && host.string().starts_with(gr.string()));
+  if (wants_write) {
+    evict_ro_fds_for_path(host);
   }
+
+  int fd = poolable_ro ? checkout_ro_fd(host) : -1;
   if (fd < 0) {
     fd = ::open(host.c_str(), flags, 0644);
-    if (fd >= 0 && !wants_write) {
-      ::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+    if (fd >= 0 && poolable_ro) {
+      struct stat st{};
+      if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        ::posix_fadvise(fd, 0, 0, POSIX_FADV_NORMAL);
+      } else {
+        poolable_ro = false;
+      }
+    } else {
+      poolable_ro = false;
     }
   }
   if (fd < 0) {
@@ -388,7 +325,7 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
           }
           ::lseek(mfd, 0, SEEK_SET);
           cpu::set_last_error(0);
-          auto* vobj = new FileHandleObj{mfd, false, fs::path(full_win)};
+          auto* vobj = new FileHandleObj{mfd, false, false, fs::path(full_win)};
           std::lock_guard<std::mutex> lock(g_file_mtx);
           g_files[vobj] = vobj;
           return vobj;
@@ -408,7 +345,7 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
   }
   URN_TRACE("file", "CreateFileW('%s' -> '%s') -> fd=%d", win_path.c_str(), host.string().c_str(), fd);
 
-  auto* obj = new FileHandleObj{fd, false, host};
+  auto* obj = new FileHandleObj{fd, false, poolable_ro, host};
   std::lock_guard<std::mutex> lock(g_file_mtx);
   g_files[obj] = obj;
   return obj;
@@ -626,8 +563,8 @@ URN_MS_ABI BOOL k32_FindClose(HANDLE h) {
 URN_MS_ABI BOOL k32_CreatePipe(HANDLE* hReadPipe, HANDLE* hWritePipe, void* /*sa*/, DWORD /*sz*/) {
   int fds[2]{-1, -1};
   if (::pipe(fds) != 0) return 0;
-  auto* r = new FileHandleObj{fds[0], false, {}};
-  auto* w = new FileHandleObj{fds[1], false, {}};
+  auto* r = new FileHandleObj{fds[0], false, false, {}};
+  auto* w = new FileHandleObj{fds[1], false, false, {}};
   {
     std::lock_guard<std::mutex> lock(g_file_mtx);
     g_files[r] = r;
@@ -765,12 +702,22 @@ bool get_path_for_file_handle(HANDLE h, std::filesystem::path* out_path) {
 }
 
 bool close_file_handle(HANDLE h) {
-  std::lock_guard<std::mutex> lock(g_file_mtx);
-  auto it = g_files.find(h);
-  if (it == g_files.end()) return false;
-  if (it->second->fd >= 0) ::close(it->second->fd);
-  delete it->second;
-  g_files.erase(it);
+  FileHandleObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it == g_files.end()) return false;
+    obj = it->second;
+    g_files.erase(it);
+  }
+  if (obj->fd >= 0) {
+    if (obj->poolable_ro) {
+      park_or_close_ro_fd(obj->fd, obj->host_path);
+    } else {
+      ::close(obj->fd);
+    }
+  }
+  delete obj;
   return true;
 }
 
@@ -781,7 +728,7 @@ int get_host_fd(HANDLE h) {
 }
 
 HANDLE register_host_fd_handle(int fd, std::string_view tag) {
-  auto* obj = new FileHandleObj{fd, false, fs::path(tag)};
+  auto* obj = new FileHandleObj{fd, false, false, fs::path(tag)};
   std::lock_guard<std::mutex> lock(g_file_mtx);
   g_files[obj] = obj;
   return obj;

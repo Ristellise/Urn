@@ -385,32 +385,6 @@ private fun UrnLibraryScreen() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Fast Internal f2fs Cache", fontSize = 14.sp)
-                            Text("Cache large assets off /sdcard FUSE for faster loads", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.f2fsCache,
-                            onCheckedChange = {
-                                settings = settings.copy(f2fsCache = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        var cacheMb by remember { mutableStateOf(SettingsStore.f2fsCacheBytes(context) / (1024 * 1024)) }
-                        Column(Modifier.weight(1f)) {
-                            Text("f2fs Asset Cache: ${cacheMb} MB", fontSize = 13.sp)
-                        }
-                        OutlinedButton(onClick = {
-                            SettingsStore.clearF2fsCache(context)
-                            cacheMb = 0
-                            statusMessage = "Cleared internal f2fs asset cache"
-                        }) {
-                            Text("Clear", fontSize = 12.sp)
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
                             Text("Keep 16:9 Aspect Ratio", fontSize = 14.sp)
                             Text("Letterbox widescreen phones instead of stretching", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

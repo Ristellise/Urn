@@ -28,7 +28,6 @@ struct LaunchSettings {
   bool trace_logs = false;
   bool dxvk_hud = false;
   bool mute_audio = false;
-  bool f2fs_cache = true;
 };
 LaunchSettings g_settings;
 std::string g_pending_game_dir;
@@ -100,8 +99,7 @@ JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
                                                       jstring jGameDir, jstring jSaveRoot,
                                                       jint targetFps, jboolean traceLogs,
-                                                      jboolean dxvkHud, jboolean muteAudio,
-                                                      jboolean f2fsCache) {
+                                                      jboolean dxvkHud, jboolean muteAudio) {
   const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
   const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
   {
@@ -112,7 +110,6 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
     g_settings.trace_logs = (traceLogs == JNI_TRUE);
     g_settings.dxvk_hud   = (dxvkHud == JNI_TRUE);
     g_settings.mute_audio = (muteAudio == JNI_TRUE);
-    g_settings.f2fs_cache = (f2fsCache == JNI_TRUE);
   }
   if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
   if (c_save) env->ReleaseStringUTFChars(jSaveRoot, c_save);
@@ -121,7 +118,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
   Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(
-      env, cls, jGameDir, jSaveRoot, 60, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_TRUE);
+      env, cls, jGameDir, jSaveRoot, 60, JNI_FALSE, JNI_FALSE, JNI_FALSE);
 }
 
 JNIEXPORT void JNICALL
@@ -210,20 +207,14 @@ int SDL_main(int argc, char* argv[]) {
   fs::path save_dir = save_root.empty()
       ? (fs::path("/data/local/tmp/urn_saves") / p.product_name)
       : (fs::path(save_root) / p.product_name);
-  // Keep DXVK pipeline/shader cache & f2fs direct asset cache on fast internal f2fs app cache!
+  // Keep DXVK pipeline/shader cache on fast internal app cache; purge any legacy duplicate f2fs_assets!
   fs::path app_cache = "/data/data/moe.shinon71.urn/cache";
   fs::path dxvk_cache = app_cache / "dxvk" / p.product_name;
   std::error_code ec;
+  fs::remove_all(app_cache / "f2fs_assets", ec);
   fs::create_directories(dxvk_cache, ec);
   setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
   setenv("DXVK_LOG_LEVEL", "warn", 0);
-  if (cfg.f2fs_cache) {
-    fs::path f2fs_dir = app_cache / "f2fs_assets" / p.product_name;
-    fs::create_directories(f2fs_dir, ec);
-    setenv("URN_F2FS_CACHE_DIR", f2fs_dir.c_str(), 1);
-  } else {
-    unsetenv("URN_F2FS_CACHE_DIR");
-  }
   urn::log::open_log_file(save_dir / "urn_latest.log");
   __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
                       p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());

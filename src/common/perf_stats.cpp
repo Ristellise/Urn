@@ -249,12 +249,9 @@ std::string sample_hud_text(float battery_temp_c) {
       static_cast<unsigned long long>(d_shaders),
       api_ks);
 
-  if (off > 0 && (io_mbs >= 0.2 || !stage_file.empty())) {
+  if (off > 0 && io_mbs >= 0.2) {
     std::snprintf(buf + off, sizeof(buf) - static_cast<size_t>(off),
-                  "\nIO: %.1f MB/s%s%s",
-                  io_mbs,
-                  stage_file.empty() ? "" : " · f2fs: ",
-                  stage_file.c_str());
+                  "\nIO: %.1f MB/s", io_mbs);
   }
   return buf;
 }

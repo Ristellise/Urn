@@ -86,7 +86,7 @@ class UrnGameActivity : SDLActivity() {
         if (gameDir.isNotBlank()) {
             UrnNative.nativeSetLaunchConfig(
                 gameDir, saveRoot,
-                cfg.targetFps, cfg.traceLogs, cfg.dxvkHud, cfg.muteAudio, cfg.f2fsCache
+                cfg.targetFps, cfg.traceLogs, cfg.dxvkHud, cfg.muteAudio
             )
         }
         super.onCreate(savedInstanceState)

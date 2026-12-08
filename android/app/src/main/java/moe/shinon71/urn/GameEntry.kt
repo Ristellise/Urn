@@ -24,22 +24,22 @@ data class UrnSettings(
     val traceLogs: Boolean = false,
     val dxvkHud: Boolean = false,
     val muteAudio: Boolean = false,
-    val keepAspectRatio: Boolean = true,
-    val f2fsCache: Boolean = true
+    val keepAspectRatio: Boolean = true
 )
 
 object SettingsStore {
     private const val PREFS = "urn_settings"
 
     fun load(context: Context): UrnSettings {
+        // Reclaim any disk space previously used by legacy duplicate f2fs_assets staging
+        runCatching { File(context.cacheDir, "f2fs_assets").deleteRecursively() }
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return UrnSettings(
             targetFps = sp.getInt("targetFps", 60),
             traceLogs = sp.getBoolean("traceLogs", false),
             dxvkHud = sp.getBoolean("dxvkHud", false),
             muteAudio = sp.getBoolean("muteAudio", false),
-            keepAspectRatio = sp.getBoolean("keepAspectRatio", true),
-            f2fsCache = sp.getBoolean("f2fsCache", true)
+            keepAspectRatio = sp.getBoolean("keepAspectRatio", true)
         )
     }
 
@@ -50,20 +50,7 @@ object SettingsStore {
             .putBoolean("dxvkHud", s.dxvkHud)
             .putBoolean("muteAudio", s.muteAudio)
             .putBoolean("keepAspectRatio", s.keepAspectRatio)
-            .putBoolean("f2fsCache", s.f2fsCache)
             .apply()
-    }
-
-    fun f2fsCacheDir(context: Context): File = File(context.cacheDir, "f2fs_assets")
-
-    fun f2fsCacheBytes(context: Context): Long {
-        fun walk(f: File): Long = if (f.isFile) f.length() else (f.listFiles()?.sumOf { walk(it) } ?: 0L)
-        val dir = f2fsCacheDir(context)
-        return if (dir.exists()) walk(dir) else 0L
-    }
-
-    fun clearF2fsCache(context: Context) {
-        f2fsCacheDir(context).deleteRecursively()
     }
 }
 

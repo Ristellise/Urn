@@ -23,8 +23,7 @@ object UrnNative {
         targetFps: Int,
         traceLogs: Boolean,
         dxvkHud: Boolean,
-        muteAudio: Boolean,
-        f2fsCache: Boolean
+        muteAudio: Boolean
     )
 
     @JvmStatic external fun nativeInjectKey(vk: Int, pressed: Boolean)
