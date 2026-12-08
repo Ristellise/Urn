@@ -229,12 +229,15 @@ uint32_t w32_VirtualAlloc(const uint32_t* a, cpu::Guest32Regs*) {
     return addr;
   }
   size_t map_sz = ((size ? static_cast<size_t>(size) : ps) + ps - 1) & ~(ps - 1);
-  void* mem = (addr == 0) ? alloc_low32_aligned_64k(map_sz, 0, prot)
-                          : alloc_low32_pages(map_sz, addr, prot);
+  // Pad anonymous VirtualAlloc mappings by one trailing page so JIT x86 frontends (FEX-Core)
+  // never fault when prefetching 16-byte instruction windows near page end (e.g. VCL MakeObjectInstance @ 0xFEF)!
+  size_t alloc_sz = (addr == 0) ? (map_sz + ps) : map_sz;
+  void* mem = (addr == 0) ? alloc_low32_aligned_64k(alloc_sz, 0, prot)
+                          : alloc_low32_pages(alloc_sz, addr, prot);
   uint32_t res = to32(mem);
   if (res) {
     std::lock_guard<std::mutex> lock(g_vm32_mtx);
-    g_vm32_regions[res] = map_sz;
+    g_vm32_regions[res] = alloc_sz;
   }
   return res;
 }

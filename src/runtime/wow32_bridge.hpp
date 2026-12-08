@@ -79,8 +79,10 @@ bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
 // Returns the primary 32-bit guest SDL_Window* (for GDI32 BitBlt / D3D9 presentation).
 void* get_primary_sdl_window32();
 
-// Creates a 32-bit DirectShow CLSID_FilterGraph COM object backed by FFmpeg.
+// Creates a 32-bit DirectShow CLSID_FilterGraph / VMR / EVR COM object backed by FFmpeg.
 uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32);
+uint32_t create_dshow_renderer_filter32(uint32_t clsid_d1, uint32_t riid32, uint32_t ppv32);
+bool     present_d3d9_video_frame_bgra(const uint8_t* bgra, int w, int h);
 uint32_t create_ddraw7_instance32(uint32_t ppv32);
 uint32_t create_dsound_instance32(uint32_t ppv32);
 

@@ -184,17 +184,72 @@ uint32_t dsg_sub_Release(const uint32_t* a, cpu::Guest32Regs*) {
   return r;
 }
 
-// IGraphBuilder methods
+// IGraphBuilder / IFilterGraph2 / VMR-7 / VMR-9 / EVR / IBaseFilter / IEnumPins / IPin
+struct DShowFilter32;
+uint32_t create_dshow_base_filter32(DShowGraph32* g, bool is_source);
+
+struct DShowPin32 {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+  DShowFilter32* filter = nullptr;
+  uint32_t dir = 1; // 0=PINDIR_INPUT, 1=PINDIR_OUTPUT
+};
+
+struct DShowEnumPins32 {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+  DShowFilter32* filter = nullptr;
+  bool yielded = false;
+};
+
+struct DShowFilterSub32 {
+  uint32_t vtbl32 = 0;
+  DShowFilter32* flt = nullptr;
+};
+
+struct DShowFilter32 {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+  DShowGraph32* graph = nullptr;
+  bool is_source = false;
+  uint32_t render_mode = 2; // VMRMode_Windowless
+  uint32_t clip_hwnd = 0;
+  DShowFilterSub32 vmr_cfg{};
+  DShowFilterSub32 vmr_wc{};
+  DShowFilterSub32 mf_svc{};
+  DShowFilterSub32 evr_disp{};
+};
+
+uint32_t dsg_ok0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+
 uint32_t dsg_AddFilter(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* g = static_cast<DShowGraph32*>(p32(a[0]));
   std::string nm = a[2] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[2])),
                                                                   w16len(static_cast<LPCWSTR>(p32(a[2]))))) : "";
+  if (a[1] && g) {
+    // Bind standalone VMR/EVR filters created via CoCreateInstance to this graph!
+    auto* cand = static_cast<DShowFilter32*>(p32(a[1]));
+    if (cand->refs.load() > 0 && cand->refs.load() < 1000 && cand->vmr_cfg.flt == cand) {
+      cand->graph = g;
+    }
+  }
   URN_INFO("dshow", "IGraphBuilder::AddFilter(filter=0x%08x, name='%s')", a[1], nm.c_str());
   return 0; // S_OK
 }
 uint32_t dsg_RemoveFilter(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t dsg_FindFilterByName(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* g = static_cast<DShowGraph32*>(p32(a[0]));
+  if (!a[2]) return 0x80004003u;
+  *static_cast<uint32_t*>(p32(a[2])) = create_dshow_base_filter32(g, false);
+  return 0;
+}
 uint32_t dsg_Connect(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t dsg_Render(const uint32_t* a, cpu::Guest32Regs*) {
   URN_INFO("dshow", "IGraphBuilder::Render(pin=0x%08x)", a[1]);
+  return 0;
+}
+uint32_t dsg_RenderEx(const uint32_t* a, cpu::Guest32Regs*) {
+  URN_INFO("dshow", "IFilterGraph2::RenderEx(pin=0x%08x, flags=0x%x)", a[1], a[2]);
   return 0;
 }
 uint32_t dsg_RenderFile(const uint32_t* a, cpu::Guest32Regs*) {
@@ -255,9 +310,11 @@ void notify_dshow_complete(DShowGraph32* g) {
 }
 
 uint32_t dsg_AddSourceFilter(const uint32_t* a, cpu::Guest32Regs* regs) {
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+  auto* g = static_cast<DShowGraph32*>(p32(a[0]));
   uint32_t rf_args[3] = {a[0], a[1], 0};
-  return dsg_RenderFile(rf_args, regs);
+  uint32_t hr = dsg_RenderFile(rf_args, regs);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr == 0) ? create_dshow_base_filter32(g, true) : 0u;
+  return hr;
 }
 
 // IMediaControl (slots 7..15: Run=7, Pause=8, Stop=9, GetState=10)
@@ -282,9 +339,12 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
                             &g->adec->ch_layout, g->adec->sample_fmt, g->adec->sample_rate, 0, nullptr);
         if (g->swr) swr_init(g->swr);
       }
+      std::vector<uint8_t> vbgra;
+      double vtb = (g->vstream >= 0) ? av_q2d(g->fmt->streams[g->vstream]->time_base) : (1.0 / 30.0);
       AVPacket* pkt = av_packet_alloc();
       AVFrame* frm = av_frame_alloc();
       auto t0 = std::chrono::steady_clock::now();
+      int64_t first_pts = AV_NOPTS_VALUE;
       while (!g->stop_thread.load()) {
         if (g->state == 1) {
           std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -292,7 +352,32 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
           continue;
         }
         if (av_read_frame(g->fmt, pkt) < 0) break;
-        if (pkt->stream_index == g->astream && g->adec && g->swr && g->audio_stream) {
+        if (pkt->stream_index == g->vstream && g->vdec && g->width > 0 && g->height > 0) {
+          if (avcodec_send_packet(g->vdec, pkt) >= 0) {
+            while (!g->stop_thread.load() && avcodec_receive_frame(g->vdec, frm) >= 0) {
+              if (!g->sws) {
+                g->sws = sws_getContext(g->width, g->height, static_cast<AVPixelFormat>(frm->format),
+                                        g->width, g->height, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                vbgra.resize(static_cast<size_t>(g->width) * static_cast<size_t>(g->height) * 4);
+              }
+              if (g->sws) {
+                uint8_t* dst_s[4] = {vbgra.data(), nullptr, nullptr, nullptr};
+                int dst_l[4] = {g->width * 4, 0, 0, 0};
+                sws_scale(g->sws, frm->data, frm->linesize, 0, g->height, dst_s, dst_l);
+                int64_t pts = (frm->best_effort_timestamp != AV_NOPTS_VALUE) ? frm->best_effort_timestamp : frm->pts;
+                if (pts != AV_NOPTS_VALUE) {
+                  if (first_pts == AV_NOPTS_VALUE) first_pts = pts;
+                  double target_sec = std::max(0.0, (pts - first_pts) * vtb);
+                  auto target_t = t0 + std::chrono::microseconds(static_cast<int64_t>(target_sec * 1e6));
+                  while (!g->stop_thread.load() && std::chrono::steady_clock::now() < target_t) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                  }
+                }
+                present_d3d9_video_frame_bgra(vbgra.data(), g->width, g->height);
+              }
+            }
+          }
+        } else if (pkt->stream_index == g->astream && g->adec && g->swr && g->audio_stream) {
           if (avcodec_send_packet(g->adec, pkt) >= 0) {
             while (avcodec_receive_frame(g->adec, frm) >= 0) {
               uint8_t s16[16384];
@@ -488,18 +573,277 @@ uint32_t get_vtbl_dsg_vwin() {
 uint32_t get_vtbl_dsg_graph() {
   static uint32_t s_v = 0;
   if (!s_v) {
-    s_v = build_dshow_vtbl("graph", 20, {
+    s_v = build_dshow_vtbl("graph", 22, {
       {0,  {3, dsg_QI}}, {1, {1, dsg_AddRef}}, {2, {1, dsg_Release}},
       {3,  {3, dsg_AddFilter}},
       {4,  {2, dsg_RemoveFilter}},
+      {5,  {2, dsg_ok0}},
+      {6,  {3, dsg_FindFilterByName}},
       {7,  {4, dsg_Connect}},  // ConnectDirect
+      {8,  {2, dsg_ok0}},
+      {9,  {2, dsg_ok0}},
+      {10, {1, dsg_ok0}},
       {11, {3, dsg_Connect}},  // Connect
       {12, {2, dsg_Render}},   // Render
       {13, {3, dsg_RenderFile}},
       {14, {4, dsg_AddSourceFilter}},
+      {15, {2, dsg_ok0}}, {16, {1, dsg_ok0}}, {17, {1, dsg_ok0}},
+      {18, {5, dsg_ok0}}, {19, {3, dsg_ok0}},
+      {20, {4, dsg_RenderEx}},
     });
   }
   return s_v;
+}
+
+// --- IBaseFilter / VMR-7 / VMR-9 / EVR / IEnumPins / IPin ---
+DShowFilter32* filter_from_any(uint32_t s32, uint32_t vtbl_flt) {
+  auto* raw = p32(s32);
+  if (!raw) return nullptr;
+  if (*static_cast<uint32_t*>(raw) == vtbl_flt) return static_cast<DShowFilter32*>(raw);
+  return static_cast<DShowFilterSub32*>(raw)->flt;
+}
+uint32_t get_vtbl_ds_flt();
+
+uint32_t dsf_qi_common(DShowFilter32* f, const uint32_t* a) {
+  if (!f || !a[2]) return 0x80004003u;
+  const auto* iid = static_cast<const uint32_t*>(p32(a[1]));
+  if (!iid) return 0x80004002u;
+  uint32_t d1 = iid[0];
+  // IUnknown / IPersist / IMediaFilter / IBaseFilter
+  if (d1 == 0x00000000u || d1 == 0x0000010cu || d1 == 0x56a86899u || d1 == 0x56a86895u) {
+    f->refs.fetch_add(1);
+    *static_cast<uint32_t*>(p32(a[2])) = to32(f);
+    return 0;
+  }
+  // IVMRFilterConfig (9e5530c5) / IVMRFilterConfig9 (5a804648)
+  if (d1 == 0x9e5530c5u || d1 == 0x5a804648u) {
+    f->refs.fetch_add(1);
+    *static_cast<uint32_t*>(p32(a[2])) = to32(&f->vmr_cfg);
+    return 0;
+  }
+  // IVMRWindowlessControl (0eb1088c) / IVMRWindowlessControl9 (8f537d09)
+  if (d1 == 0x0eb1088cu || d1 == 0x8f537d09u) {
+    f->refs.fetch_add(1);
+    *static_cast<uint32_t*>(p32(a[2])) = to32(&f->vmr_wc);
+    return 0;
+  }
+  // IMFGetService (fa993888)
+  if (d1 == 0xfa993888u) {
+    f->refs.fetch_add(1);
+    *static_cast<uint32_t*>(p32(a[2])) = to32(&f->mf_svc);
+    return 0;
+  }
+  // IMFVideoDisplayControl (a490b1e4)
+  if (d1 == 0xa490b1e4u) {
+    f->refs.fetch_add(1);
+    *static_cast<uint32_t*>(p32(a[2])) = to32(&f->evr_disp);
+    return 0;
+  }
+  *static_cast<uint32_t*>(p32(a[2])) = 0;
+  return 0x80004002u;
+}
+uint32_t dsf_QI(const uint32_t* a, cpu::Guest32Regs*) { return dsf_qi_common(filter_from_any(a[0], get_vtbl_ds_flt()), a); }
+uint32_t dsf_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = filter_from_any(a[0], get_vtbl_ds_flt());
+  return f ? (f->refs.fetch_add(1) + 1) : 1;
+}
+uint32_t dsf_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = filter_from_any(a[0], get_vtbl_ds_flt());
+  if (!f) return 0;
+  uint32_t r = f->refs.fetch_sub(1) - 1;
+  if (r == 0) { f->~DShowFilter32(); low32_free(f); }
+  return r;
+}
+
+uint32_t pin_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  const auto* iid = static_cast<const uint32_t*>(p32(a[1]));
+  if (iid && (iid[0] == 0x00000000u || iid[0] == 0x56a86891u)) {
+    static_cast<DShowPin32*>(p32(a[0]))->refs.fetch_add(1);
+    *static_cast<uint32_t*>(p32(a[2])) = a[0];
+    return 0;
+  }
+  *static_cast<uint32_t*>(p32(a[2])) = 0;
+  return 0x80004002u;
+}
+uint32_t pin_AddRef(const uint32_t* a, cpu::Guest32Regs*)  { return static_cast<DShowPin32*>(p32(a[0]))->refs.fetch_add(1) + 1; }
+uint32_t pin_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* p = static_cast<DShowPin32*>(p32(a[0]));
+  uint32_t r = p->refs.fetch_sub(1) - 1;
+  if (r == 0) { p->~DShowPin32(); low32_free(p); }
+  return r;
+}
+uint32_t pin_ConnectedTo(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 0x80040209u; // VFW_E_NOT_CONNECTED
+}
+uint32_t pin_QueryPinInfo(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* p = static_cast<DShowPin32*>(p32(a[0]));
+  if (a[1]) {
+    std::memset(p32(a[1]), 0, 264);
+    auto* pi = static_cast<uint32_t*>(p32(a[1]));
+    if (p->filter) { p->filter->refs.fetch_add(1); pi[0] = to32(p->filter); }
+    pi[1] = p->dir;
+  }
+  return 0;
+}
+uint32_t pin_QueryDir(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* p = static_cast<DShowPin32*>(p32(a[0]));
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = p->dir;
+  return 0;
+}
+uint32_t get_vtbl_ds_pin() {
+  static uint32_t s_v = build_dshow_vtbl("pin", 18, {
+    {0,{3,pin_QI}}, {1,{1,pin_AddRef}}, {2,{1,pin_Release}},
+    {3,{3,dsg_ok0}}, {4,{3,dsg_ok0}}, {5,{1,dsg_ok0}}, {6,{2,pin_ConnectedTo}},
+    {8,{2,pin_QueryPinInfo}}, {9,{2,pin_QueryDir}}, {11,{2,dsg_ok0}},
+    {14,{1,dsg_ok0}}, {15,{1,dsg_ok0}}, {16,{1,dsg_ok0}}, {17,{4,dsg_ok0}},
+  });
+  return s_v;
+}
+
+uint32_t epin_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  static_cast<DShowEnumPins32*>(p32(a[0]))->refs.fetch_add(1);
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+uint32_t epin_AddRef(const uint32_t* a, cpu::Guest32Regs*)  { return static_cast<DShowEnumPins32*>(p32(a[0]))->refs.fetch_add(1) + 1; }
+uint32_t epin_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* e = static_cast<DShowEnumPins32*>(p32(a[0]));
+  uint32_t r = e->refs.fetch_sub(1) - 1;
+  if (r == 0) { e->~DShowEnumPins32(); low32_free(e); }
+  return r;
+}
+uint32_t epin_Next(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* e = static_cast<DShowEnumPins32*>(p32(a[0]));
+  if (e->yielded || a[1] == 0 || !a[2]) {
+    if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+    return 1u; // S_FALSE
+  }
+  e->yielded = true;
+  auto* pin = new (low32_calloc(1, sizeof(DShowPin32))) DShowPin32();
+  pin->vtbl32 = get_vtbl_ds_pin();
+  pin->filter = e->filter;
+  pin->dir = (e->filter && e->filter->is_source) ? 1u : 0u;
+  *static_cast<uint32_t*>(p32(a[2])) = to32(pin);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 1u;
+  return (a[1] == 1u) ? 0u : 1u;
+}
+uint32_t epin_Reset(const uint32_t* a, cpu::Guest32Regs*) { static_cast<DShowEnumPins32*>(p32(a[0]))->yielded = false; return 0; }
+uint32_t get_vtbl_ds_epin() {
+  static uint32_t s_v = build_dshow_vtbl("epin", 7, {
+    {0,{3,epin_QI}}, {1,{1,epin_AddRef}}, {2,{1,epin_Release}},
+    {3,{4,epin_Next}}, {4,{2,dsg_ok0}}, {5,{1,epin_Reset}}, {6,{2,dsg_ok0}},
+  });
+  return s_v;
+}
+
+uint32_t dsf_EnumPins(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x80004003u;
+  auto* e = new (low32_calloc(1, sizeof(DShowEnumPins32))) DShowEnumPins32();
+  e->vtbl32 = get_vtbl_ds_epin();
+  e->filter = filter_from_any(a[0], get_vtbl_ds_flt());
+  *static_cast<uint32_t*>(p32(a[1])) = to32(e);
+  return 0;
+}
+uint32_t dsf_JoinGraph(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = filter_from_any(a[0], get_vtbl_ds_flt());
+  if (f && a[1]) f->graph = static_cast<DShowGraph32*>(p32(a[1]));
+  return 0;
+}
+uint32_t vmr_SetMode(const uint32_t* a, cpu::Guest32Regs*) {
+  if (auto* f = filter_from_any(a[0], get_vtbl_ds_flt())) f->render_mode = a[1];
+  return 0;
+}
+uint32_t vmr_GetMode(const uint32_t* a, cpu::Guest32Regs*) {
+  if (auto* f = filter_from_any(a[0], get_vtbl_ds_flt()); f && a[1]) *static_cast<uint32_t*>(p32(a[1])) = f->render_mode;
+  return 0;
+}
+uint32_t vmr_GetNativeSize(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = filter_from_any(a[0], get_vtbl_ds_flt());
+  int32_t w = (f && f->graph && f->graph->width > 0) ? f->graph->width : 800;
+  int32_t h = (f && f->graph && f->graph->height > 0) ? f->graph->height : 600;
+  if (a[1]) *static_cast<int32_t*>(p32(a[1])) = w;
+  if (a[2]) *static_cast<int32_t*>(p32(a[2])) = h;
+  if (a[3]) *static_cast<int32_t*>(p32(a[3])) = w;
+  if (a[4]) *static_cast<int32_t*>(p32(a[4])) = h;
+  return 0;
+}
+uint32_t vmr_SetClipWin(const uint32_t* a, cpu::Guest32Regs*) {
+  if (auto* f = filter_from_any(a[0], get_vtbl_ds_flt())) f->clip_hwnd = a[1];
+  return 0;
+}
+uint32_t evr_GetService_fixed(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = filter_from_any(a[0], get_vtbl_ds_flt());
+  if (!f || !a[2] || !a[3]) return 0x80004003u;
+  uint32_t qa[3] = {a[0], a[2], a[3]};
+  return dsf_qi_common(f, qa);
+}
+uint32_t evr_GetNativeSize(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = filter_from_any(a[0], get_vtbl_ds_flt());
+  int32_t w = (f && f->graph && f->graph->width > 0) ? f->graph->width : 800;
+  int32_t h = (f && f->graph && f->graph->height > 0) ? f->graph->height : 600;
+  if (a[1]) { auto* s = static_cast<int32_t*>(p32(a[1])); s[0] = w; s[1] = h; }
+  if (a[2]) { auto* s = static_cast<int32_t*>(p32(a[2])); s[0] = w; s[1] = h; }
+  return 0;
+}
+
+uint32_t get_vtbl_ds_flt() {
+  static uint32_t s_v = build_dshow_vtbl("flt", 15, {
+    {0,{3,dsf_QI}}, {1,{1,dsf_AddRef}}, {2,{1,dsf_Release}},
+    {3,{2,dsg_ok0}}, {4,{1,dsg_ok0}}, {5,{1,dsg_ok0}}, {6,{2,dsg_ok0}},
+    {7,{3,dsg_ok0}}, {8,{2,dsg_ok0}}, {9,{2,dsg_ok0}},
+    {10,{2,dsf_EnumPins}}, {11,{3,dsg_ok0}}, {12,{2,dsg_ok0}},
+    {13,{3,dsf_JoinGraph}}, {14,{2,dsg_ok0}},
+  });
+  return s_v;
+}
+uint32_t get_vtbl_vmr_cfg() {
+  static uint32_t s_v = build_dshow_vtbl("vmrcfg", 10, {
+    {0,{3,dsf_QI}}, {1,{1,dsf_AddRef}}, {2,{1,dsf_Release}},
+    {3,{2,dsg_ok0}}, {4,{2,dsg_ok0}}, {5,{2,dsg_ok0}}, {6,{2,dsg_ok0}}, {7,{2,dsg_ok0}},
+    {8,{2,vmr_SetMode}}, {9,{2,vmr_GetMode}},
+  });
+  return s_v;
+}
+uint32_t get_vtbl_vmr_wc() {
+  static uint32_t s_v = build_dshow_vtbl("vmrwc", 18, {
+    {0,{3,dsf_QI}}, {1,{1,dsf_AddRef}}, {2,{1,dsf_Release}},
+    {3,{5,vmr_GetNativeSize}}, {4,{3,dsg_ok0}}, {5,{3,dsg_ok0}},
+    {6,{3,dsg_ok0}}, {7,{3,dsg_ok0}}, {8,{2,dsg_ok0}}, {9,{2,dsg_ok0}},
+    {10,{2,vmr_SetClipWin}}, {11,{3,dsg_ok0}}, {12,{1,dsg_ok0}},
+    {13,{2,dsg_ok0}}, {14,{2,dsg_ok0}}, {15,{2,dsg_ok0}}, {16,{2,dsg_ok0}}, {17,{2,dsg_ok0}},
+  });
+  return s_v;
+}
+uint32_t get_vtbl_mf_svc() {
+  static uint32_t s_v = build_dshow_vtbl("mfsvc", 4, {
+    {0,{3,dsf_QI}}, {1,{1,dsf_AddRef}}, {2,{1,dsf_Release}}, {3,{4,evr_GetService_fixed}},
+  });
+  return s_v;
+}
+uint32_t get_vtbl_evr_disp() {
+  static uint32_t s_v = build_dshow_vtbl("evrdisp", 19, {
+    {0,{3,dsf_QI}}, {1,{1,dsf_AddRef}}, {2,{1,dsf_Release}},
+    {3,{3,evr_GetNativeSize}}, {4,{3,dsg_ok0}}, {5,{3,dsg_ok0}}, {6,{3,dsg_ok0}},
+    {7,{2,dsg_ok0}}, {8,{2,dsg_ok0}}, {9,{2,vmr_SetClipWin}}, {10,{2,dsg_ok0}},
+    {11,{1,dsg_ok0}}, {12,{5,dsg_ok0}}, {13,{2,dsg_ok0}}, {14,{2,dsg_ok0}},
+    {15,{2,dsg_ok0}}, {16,{2,dsg_ok0}}, {17,{2,dsg_ok0}}, {18,{2,dsg_ok0}},
+  });
+  return s_v;
+}
+
+uint32_t create_dshow_base_filter32(DShowGraph32* g, bool is_source) {
+  auto* f = new (low32_calloc(1, sizeof(DShowFilter32))) DShowFilter32();
+  f->vtbl32    = get_vtbl_ds_flt();
+  f->graph     = g;
+  f->is_source = is_source;
+  f->vmr_cfg   = DShowFilterSub32{get_vtbl_vmr_cfg(),  f};
+  f->vmr_wc    = DShowFilterSub32{get_vtbl_vmr_wc(),   f};
+  f->mf_svc    = DShowFilterSub32{get_vtbl_mf_svc(),   f};
+  f->evr_disp  = DShowFilterSub32{get_vtbl_evr_disp(), f};
+  return to32(f);
 }
 
 uint32_t qz_AMGetErrorTextA(const uint32_t* a, cpu::Guest32Regs*) {
@@ -561,6 +905,17 @@ uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32) {
   if (hr == 0) g->refs.fetch_sub(1);
   else destroy_dshow_graph(g);
   URN_INFO("dshow", "CoCreateInstance(CLSID_FilterGraph) -> hr=0x%x obj=0x%08x", hr, to32(g));
+  return hr;
+}
+
+uint32_t create_dshow_renderer_filter32(uint32_t clsid_d1, uint32_t riid32, uint32_t ppv32) {
+  uint32_t f32 = create_dshow_base_filter32(nullptr, false);
+  auto* f = static_cast<DShowFilter32*>(p32(f32));
+  uint32_t qa[3] = {f32, riid32, ppv32};
+  uint32_t hr = dsf_qi_common(f, qa);
+  if (hr == 0) f->refs.fetch_sub(1);
+  else { f->~DShowFilter32(); low32_free(f); }
+  URN_INFO("dshow", "CoCreateInstance(CLSID_VideoRenderer 0x%08x) -> hr=0x%x obj=0x%08x", clsid_d1, hr, f32);
   return hr;
 }
 

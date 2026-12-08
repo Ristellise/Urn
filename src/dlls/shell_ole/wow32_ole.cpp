@@ -635,6 +635,10 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
     if (g[0] == 0xe436ebb3u && (g[1] & 0xFFFFu) == 0x524fu) {
       return create_dshow_filter_graph32(a[3], a[4]);
     }
+    if (g[0] == 0xb87beb7bu || g[0] == 0x51b4abf3u || g[0] == 0xfa10746cu ||
+        g[0] == 0x6bc1cffaU || g[0] == 0x70e102b0u || g[0] == 0x79376820u || g[0] == 0xe30629d1u) {
+      return create_dshow_renderer_filter32(g[0], a[3], a[4]);
+    }
     if (g[0] == 0x3C305196u || g[0] == 0xD7B70EE0u) {
       return create_ddraw7_instance32(a[4]);
     }

@@ -118,20 +118,42 @@ void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path) {
   bb->Release();
 }
 
+std::mutex g_d3d9_dev_mtx;
+IDirect3DDevice9* g_active_d3d9_dev = nullptr;
+
+uint32_t d3d9_dev_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* p = static_cast<ComProxy32*>(p32(a[0]));
+  void* real = p->real;
+  ULONG r = static_cast<IUnknown*>(real)->Release();
+  if (r == 0) {
+    {
+      std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
+      if (g_active_d3d9_dev == real) g_active_d3d9_dev = nullptr;
+    }
+    low32_free(p);
+  }
+  return r;
+}
+
 uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
   static uint64_t s_d3d9_frames = 0;
   ++s_d3d9_frames;
-  if (tas::is_active()) {
-    auto cb = [](void* ctx, const char* path) {
-      save_d3d9_backbuffer_png(static_cast<IDirect3DDevice9*>(ctx), path);
-    };
-    tas::on_frame_presented_sdl(s_d3d9_frames, cb, dev);
-  }
+  HRESULT hr = 0;
   uint64_t t_p0 = perf::on_present_begin();
-  HRESULT hr = dev->Present(
-      static_cast<const RECT*>(p32(a[1])), static_cast<const RECT*>(p32(a[2])),
-      nullptr, static_cast<const RGNDATA*>(p32(a[4])));
+  {
+    std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
+    g_active_d3d9_dev = dev;
+    if (tas::is_active()) {
+      auto cb = [](void* ctx, const char* path) {
+        save_d3d9_backbuffer_png(static_cast<IDirect3DDevice9*>(ctx), path);
+      };
+      tas::on_frame_presented_sdl(s_d3d9_frames, cb, dev);
+    }
+    hr = dev->Present(
+        static_cast<const RECT*>(p32(a[1])), static_cast<const RECT*>(p32(a[2])),
+        nullptr, static_cast<const RGNDATA*>(p32(a[4])));
+  }
   uint64_t t_p1 = perf::on_present_begin();
   if (!tas::is_active()) gpu::pace_present_frame(1);
   uint64_t t_p2 = perf::on_present_begin();
@@ -678,7 +700,7 @@ uint32_t get_vtbl_d3d9_dev32() {
     s_v = build_d3d9_vtbl("dev", 119, {
       {0,   {3, d3d9_QI}},
       {1,   {1, d3d9_AddRef}},
-      {2,   {1, d3d9_Release}},
+      {2,   {1, d3d9_dev_Release}},
       {3,   {1, d3d9_dev_TestCooperativeLevel}},
       {4,   {1, d3d9_dev_GetAvailableTextureMem}},
       {5,   {1, d3d9_dev_EvictManagedResources}},
@@ -861,6 +883,10 @@ uint32_t d3d9_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
                                  a[4], &pp, &dev);
   if (hr >= 0 && a[5]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[5])));
   if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = (hr >= 0 && dev) ? wrap_d3d9_obj(dev, get_vtbl_d3d9_dev32()) : 0;
+  if (hr >= 0 && dev) {
+    std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
+    g_active_d3d9_dev = dev;
+  }
   URN_INFO("d3d9", "IDirect3D9::CreateDevice(%ux%u) -> hr=0x%x dev=%p",
            pp.BackBufferWidth, pp.BackBufferHeight, static_cast<unsigned>(hr), static_cast<void*>(dev));
   return static_cast<uint32_t>(hr);
@@ -1011,6 +1037,36 @@ URN_MS_ABI void* guest64_Direct3DCreate9(UINT sdk) {
 }
 
 } // namespace
+
+bool present_d3d9_video_frame_bgra(const uint8_t* bgra, int w, int h) {
+  if (!bgra || w <= 0 || h <= 0) return false;
+  std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
+  IDirect3DDevice9* dev = g_active_d3d9_dev;
+  if (!dev) return false;
+  IDirect3DSurface9* bb = nullptr;
+  if (dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb) < 0 || !bb) return false;
+  D3DSURFACE_DESC bd{};
+  bb->GetDesc(&bd);
+  IDirect3DSurface9* sys = nullptr;
+  IDirect3DSurface9* vid = nullptr;
+  if (dev->CreateOffscreenPlainSurface(static_cast<UINT>(w), static_cast<UINT>(h), D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, nullptr) >= 0 && sys &&
+      dev->CreateOffscreenPlainSurface(static_cast<UINT>(w), static_cast<UINT>(h), D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &vid, nullptr) >= 0 && vid) {
+    D3DLOCKED_RECT lr{};
+    if (sys->LockRect(&lr, nullptr, 0) >= 0 && lr.pBits) {
+      for (int y = 0; y < h; ++y) {
+        std::memcpy(static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch, bgra + static_cast<size_t>(y) * w * 4, static_cast<size_t>(w) * 4);
+      }
+      sys->UnlockRect();
+      dev->UpdateSurface(sys, nullptr, vid, nullptr);
+      dev->StretchRect(vid, nullptr, bb, nullptr, D3DTEXF_LINEAR);
+      dev->Present(nullptr, nullptr, nullptr, nullptr);
+    }
+  }
+  if (vid) vid->Release();
+  if (sys) sys->Release();
+  bb->Release();
+  return true;
+}
 
 void register_dxvk_d3d9_apis(Runtime& rt) {
   rt.register_api("d3d9.dll", "Direct3DCreate9", &guest64_Direct3DCreate9);
