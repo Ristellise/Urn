@@ -21,6 +21,7 @@ data class GameEntry(
 
 data class UrnSettings(
     val targetFps: Int = 60,
+    val renderHeight: Int = 1080, // 720, 900, 1080, or 0 (Native)
     val traceLogs: Boolean = false,
     val dxvkHud: Boolean = false,
     val muteAudio: Boolean = false,
@@ -36,6 +37,7 @@ object SettingsStore {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return UrnSettings(
             targetFps = sp.getInt("targetFps", 60),
+            renderHeight = sp.getInt("renderHeight", 1080),
             traceLogs = sp.getBoolean("traceLogs", false),
             dxvkHud = sp.getBoolean("dxvkHud", false),
             muteAudio = sp.getBoolean("muteAudio", false),
@@ -46,6 +48,7 @@ object SettingsStore {
     fun save(context: Context, s: UrnSettings) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt("targetFps", s.targetFps)
+            .putInt("renderHeight", s.renderHeight)
             .putBoolean("traceLogs", s.traceLogs)
             .putBoolean("dxvkHud", s.dxvkHud)
             .putBoolean("muteAudio", s.muteAudio)

@@ -383,6 +383,19 @@ private fun UrnLibraryScreen() {
                             )
                         }
                     }
+                    Text("Virtual Resolution", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(720 to "720p", 900 to "900p", 1080 to "1080p", 0 to "Native").forEach { (rh, label) ->
+                            FilterChip(
+                                selected = settings.renderHeight == rh,
+                                onClick = {
+                                    settings = settings.copy(renderHeight = rh)
+                                    SettingsStore.save(context, settings)
+                                },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Keep 16:9 Aspect Ratio", fontSize = 14.sp)

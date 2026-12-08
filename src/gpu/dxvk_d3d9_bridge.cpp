@@ -834,8 +834,15 @@ uint32_t d3d9_EnumAdapterModes(const uint32_t* a, cpu::Guest32Regs*) {
       ->EnumAdapterModes(a[1], static_cast<D3DFORMAT>(a[2]), a[3], static_cast<D3DDISPLAYMODE*>(p32(a[4]))));
 }
 uint32_t d3d9_GetAdapterDisplayMode(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<IDirect3D9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
-      ->GetAdapterDisplayMode(a[1], static_cast<D3DDISPLAYMODE*>(p32(a[2]))));
+  auto* dm = static_cast<D3DDISPLAYMODE*>(p32(a[2]));
+  HRESULT hr = static_cast<IDirect3D9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetAdapterDisplayMode(a[1], dm);
+  if (hr >= 0 && dm) {
+    int32_t vw = static_cast<int32_t>(dm->Width), vh = static_cast<int32_t>(dm->Height);
+    wm::clamp_virtual_display_size(vw, vh, &vw, &vh);
+    dm->Width = static_cast<UINT>(vw);
+    dm->Height = static_cast<UINT>(vh);
+  }
+  return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_CheckDeviceType(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(static_cast<IDirect3D9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
@@ -976,7 +983,14 @@ URN_MS_ABI HRESULT d3d9_64_EnumAdapterModes(ComProxy64D3D9* s, UINT a, D3DFORMAT
   return s->real->EnumAdapterModes(a, fmt, m, dm);
 }
 URN_MS_ABI HRESULT d3d9_64_GetAdapterDisplayMode(ComProxy64D3D9* s, UINT a, D3DDISPLAYMODE* dm) {
-  return s->real->GetAdapterDisplayMode(a, dm);
+  HRESULT hr = s->real->GetAdapterDisplayMode(a, dm);
+  if (hr >= 0 && dm) {
+    int32_t vw = static_cast<int32_t>(dm->Width), vh = static_cast<int32_t>(dm->Height);
+    wm::clamp_virtual_display_size(vw, vh, &vw, &vh);
+    dm->Width = static_cast<UINT>(vw);
+    dm->Height = static_cast<UINT>(vh);
+  }
+  return hr;
 }
 URN_MS_ABI HRESULT d3d9_64_CheckDeviceType(ComProxy64D3D9* s, UINT a, D3DDEVTYPE dt, D3DFORMAT df, D3DFORMAT bf, BOOL w) {
   return s->real->CheckDeviceType(a, dt, df, bf, w);

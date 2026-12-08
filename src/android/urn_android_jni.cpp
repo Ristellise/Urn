@@ -25,6 +25,7 @@ namespace {
 std::mutex g_launch_mtx;
 struct LaunchSettings {
   int target_fps = 60;
+  int render_height = 1080;
   bool trace_logs = false;
   bool dxvk_hud = false;
   bool mute_audio = false;
@@ -98,7 +99,8 @@ Java_moe_shinon71_urn_UrnNative_nativeScanGame(JNIEnv* env, jclass, jstring jGam
 JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
                                                       jstring jGameDir, jstring jSaveRoot,
-                                                      jint targetFps, jboolean traceLogs,
+                                                      jint targetFps, jint renderHeight,
+                                                      jboolean traceLogs,
                                                       jboolean dxvkHud, jboolean muteAudio) {
   const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
   const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
@@ -106,10 +108,11 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
     std::lock_guard<std::mutex> lk(g_launch_mtx);
     g_pending_game_dir  = c_dir  ? c_dir  : "";
     g_pending_save_root = c_save ? c_save : "";
-    g_settings.target_fps = targetFps;
-    g_settings.trace_logs = (traceLogs == JNI_TRUE);
-    g_settings.dxvk_hud   = (dxvkHud == JNI_TRUE);
-    g_settings.mute_audio = (muteAudio == JNI_TRUE);
+    g_settings.target_fps    = targetFps;
+    g_settings.render_height = renderHeight;
+    g_settings.trace_logs    = (traceLogs == JNI_TRUE);
+    g_settings.dxvk_hud      = (dxvkHud == JNI_TRUE);
+    g_settings.mute_audio    = (muteAudio == JNI_TRUE);
   }
   if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
   if (c_save) env->ReleaseStringUTFChars(jSaveRoot, c_save);
@@ -118,7 +121,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
   Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(
-      env, cls, jGameDir, jSaveRoot, 60, JNI_FALSE, JNI_FALSE, JNI_FALSE);
+      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE);
 }
 
 JNIEXPORT void JNICALL
@@ -189,6 +192,12 @@ int SDL_main(int argc, char* argv[]) {
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
   std::string fps_str = std::to_string(cfg.target_fps);
   setenv("URN_FPS", fps_str.c_str(), 1);
+  if (cfg.render_height > 0) {
+    std::string vh_str = std::to_string(cfg.render_height);
+    setenv("URN_VIRTUAL_HEIGHT", vh_str.c_str(), 1);
+  } else {
+    unsetenv("URN_VIRTUAL_HEIGHT");
+  }
   if (cfg.dxvk_hud) setenv("DXVK_HUD", "fps,devinfo,api", 1);
   if (cfg.mute_audio) setenv("SDL_AUDIODRIVER", "dummy", 1);
   if (!save_root.empty()) setenv("URN_SAVE_DIR", save_root.c_str(), 1);

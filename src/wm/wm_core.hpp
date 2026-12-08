@@ -150,6 +150,7 @@ void        inject_tas_mouse_button(int button, bool down);
 void        inject_tas_key(uint8_t vk, bool down);
 
 // Display Metrics, Clipboard & Native File Dialogs (`display_clip_dlg.cpp`)
+void           clamp_virtual_display_size(int32_t raw_w, int32_t raw_h, int32_t* out_w, int32_t* out_h);
 DisplayMetrics query_display_metrics(SDL_Window* win = nullptr);
 int32_t        get_system_metric(int32_t idx);
 bool           query_enum_display_mode(uint32_t mode_num, uint32_t* out_w, uint32_t* out_h, uint32_t* out_hz);

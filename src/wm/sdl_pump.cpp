@@ -189,9 +189,11 @@ void pump_sdl_and_virtual_inputs_for_primary() {
           if ((!has_logical_ren && is_fs) || (style & 0x00040000u)) {
             int pw = ev.window.data1, ph = ev.window.data2;
             SDL_GetWindowSizeInPixels(win, &pw, &ph);
-            if (pw >= 160 && ph >= 120) {
-              set_window_pos(hwnd, 0, 0, pw, ph, 0x0002u /*SWP_NOMOVE*/);
-              post_message(hwnd, 0x0005u /*WM_SIZE*/, 0, pack_xy(pw, ph));
+            int32_t vw = pw, vh = ph;
+            clamp_virtual_display_size(pw, ph, &vw, &vh);
+            if (vw >= 160 && vh >= 120) {
+              set_window_pos(hwnd, 0, 0, vw, vh, 0x0002u /*SWP_NOMOVE*/);
+              post_message(hwnd, 0x0005u /*WM_SIZE*/, 0, pack_xy(vw, vh));
               post_message(hwnd, 0x0232u /*WM_EXITSIZEMOVE*/, 0, 0);
             }
           }

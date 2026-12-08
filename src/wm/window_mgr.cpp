@@ -85,12 +85,16 @@ void apply_window_geometry_locked(WindowObj* obj, int32_t cx, int32_t cy, bool h
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(obj->sdl_win, &pw, &ph);
     if (pw > 0 && ph > 0) {
-      obj->width = pw;
-      obj->height = ph;
+      int32_t vw = pw, vh = ph;
+      clamp_virtual_display_size(pw, ph, &vw, &vh);
+      obj->width = vw;
+      obj->height = vh;
     }
   } else if (has_size && cx > 0 && cy > 0) {
-    obj->width = cx;
-    obj->height = cy;
+    int32_t vw = cx, vh = cy;
+    clamp_virtual_display_size(cx, cy, &vw, &vh);
+    obj->width = vw;
+    obj->height = vh;
   }
   return;
 #else

@@ -4,12 +4,31 @@
 
 #include <SDL3/SDL.h>
 
+#include <cstdlib>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace urn::wm {
+
+void clamp_virtual_display_size(int32_t raw_w, int32_t raw_h, int32_t* out_w, int32_t* out_h) {
+  int32_t w = raw_w, h = raw_h;
+  if (const char* env = std::getenv("URN_VIRTUAL_HEIGHT"); env && env[0]) {
+    int32_t cap_h = std::atoi(env);
+    if (cap_h >= 360 && h > cap_h && w > 0) {
+      int32_t scaled_w = static_cast<int32_t>((static_cast<int64_t>(w) * cap_h + h / 2) / h);
+      scaled_w = (scaled_w + 1) & ~1;
+      cap_h    = (cap_h + 1) & ~1;
+      if (scaled_w >= 320) {
+        w = scaled_w;
+        h = cap_h;
+      }
+    }
+  }
+  if (out_w) *out_w = w;
+  if (out_h) *out_h = h;
+}
 
 DisplayMetrics query_display_metrics(SDL_Window* win) {
   ensure_sdl_video();
@@ -45,6 +64,13 @@ DisplayMetrics query_display_metrics(SDL_Window* win) {
       dm.work_w = dm.mon_w;
       dm.work_h = dm.mon_h;
     }
+  }
+  // Apply optional virtual resolution cap (e.g. URN_VIRTUAL_HEIGHT=1080 or 720 on HiDPI phones)
+  int32_t vw = dm.mon_w, vh = dm.mon_h;
+  clamp_virtual_display_size(dm.mon_w, dm.mon_h, &vw, &vh);
+  if (vw != dm.mon_w || vh != dm.mon_h) {
+    dm.mon_x = 0; dm.mon_y = 0; dm.mon_w = vw; dm.mon_h = vh;
+    dm.work_x = 0; dm.work_y = 0; dm.work_w = vw; dm.work_h = vh;
   }
   return dm;
 }

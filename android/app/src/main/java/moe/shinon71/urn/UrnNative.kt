@@ -21,6 +21,7 @@ object UrnNative {
         gameDir: String,
         saveRoot: String,
         targetFps: Int,
+        renderHeight: Int,
         traceLogs: Boolean,
         dxvkHud: Boolean,
         muteAudio: Boolean
