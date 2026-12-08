@@ -1,5 +1,6 @@
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
@@ -98,12 +99,15 @@ int main(int argc, char** argv) {
   bool force_bootstrap = false;
   bool no_bootstrap = false;
   bool run_self_test = false;
+  bool enable_profile = (std::getenv("URN_PROFILE") && std::getenv("URN_PROFILE")[0] == '1');
   for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
       urn::log::set_level(urn::log::Level::Trace);
     } else if (arg == "--trace-all") {
       urn::log::set_trace_all(true);
+    } else if (arg == "--profile") {
+      enable_profile = true;
     } else if (arg == "--skip-inspect") {
       skip_inspect = true;
     } else if (arg == "--self-test") {
@@ -184,6 +188,11 @@ int main(int argc, char** argv) {
           ? (fs::path(env_save) / t.product_name)
           : (fs::temp_directory_path() / "urn_saves" / t.product_name));
   urn::log::open_log_file(save_dir / "urn_latest.log");
+  urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
+  if (enable_profile) {
+    urn::perf::set_deep_profile(true);
+    urn::perf::start_cli_profile_reporter();
+  }
   URN_INFO("run", "Session log: %s (backend=%s)",
            (save_dir / "urn_latest.log").string().c_str(), urn::cpu::backend().name());
 

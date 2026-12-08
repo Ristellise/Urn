@@ -29,6 +29,7 @@ struct LaunchSettings {
   bool trace_logs = false;
   bool dxvk_hud = false;
   bool mute_audio = false;
+  bool deep_profile = false;
 };
 LaunchSettings g_settings;
 std::string g_pending_game_dir;
@@ -101,7 +102,8 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
                                                       jstring jGameDir, jstring jSaveRoot,
                                                       jint targetFps, jint renderHeight,
                                                       jboolean traceLogs,
-                                                      jboolean dxvkHud, jboolean muteAudio) {
+                                                      jboolean dxvkHud, jboolean muteAudio,
+                                                      jboolean deepProfile) {
   const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
   const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
   {
@@ -113,6 +115,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
     g_settings.trace_logs    = (traceLogs == JNI_TRUE);
     g_settings.dxvk_hud      = (dxvkHud == JNI_TRUE);
     g_settings.mute_audio    = (muteAudio == JNI_TRUE);
+    g_settings.deep_profile  = (deepProfile == JNI_TRUE);
   }
   if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
   if (c_save) env->ReleaseStringUTFChars(jSaveRoot, c_save);
@@ -121,7 +124,13 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
   Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(
-      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE);
+      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_FALSE);
+}
+
+JNIEXPORT void JNICALL
+Java_moe_shinon71_urn_UrnNative_nativeSetDeepProfile(JNIEnv*, jclass, jboolean enabled) {
+  urn::perf::set_deep_profile(enabled == JNI_TRUE);
+  if (enabled == JNI_FALSE) urn::perf::dump_profile_report();
 }
 
 JNIEXPORT void JNICALL
@@ -225,6 +234,8 @@ int SDL_main(int argc, char* argv[]) {
   setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
   setenv("DXVK_LOG_LEVEL", "warn", 0);
   urn::log::open_log_file(save_dir / "urn_latest.log");
+  urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
+  urn::perf::set_deep_profile(cfg.deep_profile);
   __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
                       p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());
 

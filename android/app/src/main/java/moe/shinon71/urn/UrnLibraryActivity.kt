@@ -398,6 +398,19 @@ private fun UrnLibraryScreen() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
+                            Text("Deep CPU / API Profiler", fontSize = 14.sp)
+                            Text("Show JIT vs Host API timing + top hotspots in HUD & urn_profile.txt", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = settings.deepProfile,
+                            onCheckedChange = {
+                                settings = settings.copy(deepProfile = it)
+                                SettingsStore.save(context, settings)
+                            }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
                             Text("Keep 16:9 Aspect Ratio", fontSize = 14.sp)
                             Text("Letterbox widescreen phones instead of stretching", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

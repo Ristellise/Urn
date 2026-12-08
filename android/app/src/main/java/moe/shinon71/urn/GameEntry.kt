@@ -25,7 +25,8 @@ data class UrnSettings(
     val traceLogs: Boolean = false,
     val dxvkHud: Boolean = false,
     val muteAudio: Boolean = false,
-    val keepAspectRatio: Boolean = true
+    val keepAspectRatio: Boolean = true,
+    val deepProfile: Boolean = false
 )
 
 object SettingsStore {
@@ -41,7 +42,8 @@ object SettingsStore {
             traceLogs = sp.getBoolean("traceLogs", false),
             dxvkHud = sp.getBoolean("dxvkHud", false),
             muteAudio = sp.getBoolean("muteAudio", false),
-            keepAspectRatio = sp.getBoolean("keepAspectRatio", true)
+            keepAspectRatio = sp.getBoolean("keepAspectRatio", true),
+            deepProfile = sp.getBoolean("deepProfile", false)
         )
     }
 
@@ -53,6 +55,7 @@ object SettingsStore {
             .putBoolean("dxvkHud", s.dxvkHud)
             .putBoolean("muteAudio", s.muteAudio)
             .putBoolean("keepAspectRatio", s.keepAspectRatio)
+            .putBoolean("deepProfile", s.deepProfile)
             .apply()
     }
 }

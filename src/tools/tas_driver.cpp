@@ -1,5 +1,6 @@
 #include "tools/tas_driver.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 #include "common/utf.hpp"
 #include "gpu/dxvk_capture.hpp"
 #include "dlls/user32/user32_win.hpp"
@@ -190,6 +191,7 @@ void on_frame_presented_impl(void* real_swapchain, uint64_t frame_num,
         URN_INFO("tas", "Frame #%llu: TAS quit reached, exiting cleanly.",
                  static_cast<unsigned long long>(frame_num));
         gpu::stop_video_recording();
+        if (urn::perf::is_deep_profile_enabled()) urn::perf::dump_profile_report();
         std::_Exit(0);
     }
   }

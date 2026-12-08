@@ -29,7 +29,6 @@ Thunk32HandlerFn g_handler = nullptr;
 } // namespace
 
 extern "C" void urn_win32_thunk_dispatch_c(Guest32Regs* regs) {
-  perf::record_syscall();
   uint32_t esp = regs->esp;
   uint32_t thunk_id = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp));
   uint32_t ret_eip  = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(esp + 4));

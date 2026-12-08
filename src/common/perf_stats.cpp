@@ -1,27 +1,36 @@
 #include "common/perf_stats.hpp"
+#include "common/log.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <fstream>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <unistd.h>
+#include <vector>
 
 namespace urn::perf {
+
+std::atomic<bool> g_deep_profile_enabled{false};
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-uint64_t now_ns() {
-  return static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+inline uint64_t now_ns() {
+  struct timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
 }
 
-uint64_t thread_cpu_ns() {
+inline uint64_t thread_cpu_ns() {
   struct timespec ts{};
   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
@@ -45,6 +54,25 @@ std::atomic<uint64_t> g_total_io_bytes{0};
 
 std::mutex g_stage_mtx;
 std::string g_staging_name;
+std::string g_profile_out_path;
+
+// Lock-free per-API profiling slots
+constexpr size_t kMaxApiSlots = 16384;
+
+struct ApiPerfSlot {
+  char label[48]{};
+  bool excluded_wait_or_cb = false;
+  std::atomic<bool>     registered{false};
+  std::atomic<uint64_t> win_calls{0};
+  std::atomic<uint64_t> win_ns{0};
+  std::atomic<uint64_t> tot_calls{0};
+  std::atomic<uint64_t> tot_ns{0};
+  std::atomic<uint64_t> max_ns{0};
+};
+
+ApiPerfSlot           g_api_slots[kMaxApiSlots];
+std::atomic<uint32_t> g_api_high_water{0};
+std::atomic<uint64_t> g_win_api_ns_sum{0};
 
 void atomic_add_relaxed(std::atomic<uint64_t>& a, uint64_t v) {
   a.fetch_add(v, std::memory_order_relaxed);
@@ -55,7 +83,6 @@ void read_proc_cpu_and_mem(uint64_t* out_cpu_ticks, int* out_threads, uint64_t* 
   *out_threads = 1;
   *out_rss_mb = 0;
 
-  // `/proc/self/stat`: pid (comm) state ppid ... [13]=utime [14]=stime ... [19]=num_threads ... [23]=rss_pages
   std::ifstream st("/proc/self/stat");
   std::string line;
   if (std::getline(st, line)) {
@@ -67,9 +94,6 @@ void read_proc_cpu_and_mem(uint64_t* out_cpu_ticks, int* out_threads, uint64_t* 
       char state = 'R';
       long dummy = 0;
       unsigned long udummy = 0;
-      // Fields after `(comm) `: 3:state 4:ppid 5:pgrp 6:session 7:tty 8:tpgid 9:flags
-      // 10:minflt 11:cminflt 12:majflt 13:cmajflt 14:utime 15:stime 16:cutime 17:cstime
-      // 18:priority 19:nice 20:num_threads 21:itrealvalue 22:starttime 23:vsize 24:rss
       if (std::sscanf(p, "%c %ld %ld %ld %ld %ld %lu %lu %lu %lu %lu %lu %lu %ld %ld %ld %ld %ld %ld %lu %lu %ld",
                       &state, &dummy, &dummy, &dummy, &dummy, &dummy, &udummy,
                       &udummy, &udummy, &udummy, &udummy, &utime, &stime,
@@ -85,7 +109,113 @@ void read_proc_cpu_and_mem(uint64_t* out_cpu_ticks, int* out_threads, uint64_t* 
   }
 }
 
+struct ThreadCpuSample {
+  int tid = 0;
+  std::string comm;
+  double pct = 0.0;
+};
+
+std::vector<ThreadCpuSample> sample_top_threads(double dt_s) {
+  static std::unordered_map<int, uint64_t> s_prev_ticks;
+  long clk_tck = sysconf(_SC_CLK_TCK);
+  if (clk_tck <= 0) clk_tck = 100;
+
+  std::unordered_map<int, uint64_t> cur_ticks;
+  std::vector<ThreadCpuSample> out;
+  DIR* dir = ::opendir("/proc/self/task");
+  if (!dir) return out;
+  while (dirent* ent = ::readdir(dir)) {
+    if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+    int tid = std::atoi(ent->d_name);
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+    std::ifstream f(path);
+    std::string line;
+    if (!std::getline(f, line)) continue;
+    auto lp = line.find('(');
+    auto rp = line.rfind(')');
+    if (lp == std::string::npos || rp == std::string::npos || rp <= lp || rp + 2 >= line.size()) continue;
+    std::string comm = line.substr(lp + 1, rp - lp - 1);
+    const char* p = line.c_str() + rp + 2;
+    char state = 'R';
+    long d = 0;
+    unsigned long ud = 0, ut = 0, st = 0;
+    if (std::sscanf(p, "%c %ld %ld %ld %ld %ld %lu %lu %lu %lu %lu %lu %lu",
+                    &state, &d, &d, &d, &d, &d, &ud, &ud, &ud, &ud, &ud, &ut, &st) >= 13) {
+      uint64_t ticks = static_cast<uint64_t>(ut + st);
+      cur_ticks[tid] = ticks;
+      if (auto it = s_prev_ticks.find(tid); it != s_prev_ticks.end() && ticks >= it->second) {
+        double pct = (static_cast<double>(ticks - it->second) / static_cast<double>(clk_tck) / dt_s) * 100.0;
+        if (pct >= 1.0) out.push_back(ThreadCpuSample{tid, std::move(comm), pct});
+      }
+    }
+  }
+  ::closedir(dir);
+  s_prev_ticks.swap(cur_ticks);
+  std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.pct > b.pct; });
+  return out;
+}
+
 } // namespace
+
+void set_deep_profile(bool enabled) {
+  g_deep_profile_enabled.store(enabled, std::memory_order_relaxed);
+  if (enabled) {
+    uint32_t hw = g_api_high_water.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < hw; ++i) {
+      g_api_slots[i].win_calls.store(0, std::memory_order_relaxed);
+      g_api_slots[i].win_ns.store(0, std::memory_order_relaxed);
+    }
+    g_win_api_ns_sum.store(0, std::memory_order_relaxed);
+  }
+}
+
+void set_profile_output_path(const std::string& path) {
+  std::lock_guard<std::mutex> lk(g_stage_mtx);
+  g_profile_out_path = path;
+}
+
+void register_api_slot(uint32_t slot_id, const char* dll, const char* func) {
+  if (slot_id >= kMaxApiSlots || !func) return;
+  auto& s = g_api_slots[slot_id];
+  if (s.registered.load(std::memory_order_relaxed)) return;
+  std::string_view fn(func);
+  s.excluded_wait_or_cb =
+      fn.starts_with("WaitFor") || fn.starts_with("MsgWait") || fn.starts_with("Sleep") ||
+      fn == "WaitMessage" || fn == "GetMessageW" || fn == "GetMessageA" ||
+      fn == "SwitchToThread" || fn.starts_with("NtWait") || fn.starts_with("ZwWait") ||
+      fn.starts_with("NtDelay") || fn == "DispatchMessageW" || fn == "DispatchMessageA" ||
+      fn == "SendMessageW" || fn == "SendMessageA" || fn == "SendMessageTimeoutW" ||
+      fn == "SendMessageTimeoutA" || fn.starts_with("CallWindowProc") ||
+      fn.starts_with("DialogBox") || fn == "InitOnceExecuteOnce";
+  // Compact label: strip ".dll" suffix for readable HUD output (e.g. "k32!HeapAlloc", "d2d1!__d2d_m25")
+  std::string d = dll ? dll : "";
+  if (d.size() > 4 && d.ends_with(".dll")) d.resize(d.size() - 4);
+  if (d == "kernel32") d = "k32";
+  else if (d == "user32") d = "u32";
+  else if (d == "gdi32") d = "gdi";
+  else if (d == "advapi32") d = "adv";
+  std::snprintf(s.label, sizeof(s.label), "%s!%s", d.c_str(), func);
+  s.registered.store(true, std::memory_order_release);
+  uint32_t hw = g_api_high_water.load(std::memory_order_relaxed);
+  while (slot_id + 1 > hw && !g_api_high_water.compare_exchange_weak(hw, slot_id + 1, std::memory_order_release)) {}
+}
+
+uint64_t api_enter_ns() { return now_ns(); }
+
+void api_leave(uint32_t slot_id, uint64_t t0_ns) {
+  if (slot_id >= kMaxApiSlots) return;
+  auto& s = g_api_slots[slot_id];
+  if (s.excluded_wait_or_cb) return;
+  uint64_t dt = now_ns() - t0_ns;
+  s.win_calls.fetch_add(1, std::memory_order_relaxed);
+  s.win_ns.fetch_add(dt, std::memory_order_relaxed);
+  s.tot_calls.fetch_add(1, std::memory_order_relaxed);
+  s.tot_ns.fetch_add(dt, std::memory_order_relaxed);
+  g_win_api_ns_sum.fetch_add(dt, std::memory_order_relaxed);
+  uint64_t prev_max = s.max_ns.load(std::memory_order_relaxed);
+  while (dt > prev_max && !s.max_ns.compare_exchange_weak(prev_max, dt, std::memory_order_relaxed)) {}
+}
 
 uint64_t on_present_begin() {
   return now_ns();
@@ -134,6 +264,49 @@ void set_staging_asset(const char* filename) {
   g_staging_name = filename ? filename : "";
 }
 
+void dump_profile_report() {
+  std::string out_path;
+  {
+    std::lock_guard<std::mutex> lk(g_stage_mtx);
+    out_path = g_profile_out_path;
+  }
+  if (out_path.empty()) return;
+
+  struct Row { const char* label; uint64_t calls; uint64_t ns; uint64_t max_ns; };
+  std::vector<Row> rows;
+  uint64_t grand_ns = 0, grand_calls = 0;
+  uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
+  for (uint32_t i = 0; i < hw; ++i) {
+    uint64_t c = g_api_slots[i].tot_calls.load(std::memory_order_relaxed);
+    if (c == 0) continue;
+    uint64_t ns = g_api_slots[i].tot_ns.load(std::memory_order_relaxed);
+    uint64_t mx = g_api_slots[i].max_ns.load(std::memory_order_relaxed);
+    rows.push_back(Row{g_api_slots[i].label, c, ns, mx});
+    grand_ns += ns;
+    grand_calls += c;
+  }
+  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ns > b.ns; });
+
+  std::FILE* f = std::fopen(out_path.c_str(), "w");
+  if (!f) return;
+  std::fprintf(f, "=== Urn Deep CPU & API Profile Report ===\n");
+  std::fprintf(f, "Total Profiled API Calls : %llu\n", static_cast<unsigned long long>(grand_calls));
+  std::fprintf(f, "Total Host API Time      : %.2f ms\n\n", static_cast<double>(grand_ns) * 1e-6);
+  std::fprintf(f, "%-36s %11s %10s %9s %9s %6s\n", "API", "Calls", "Total(ms)", "Avg(ns)", "Max(us)", "Share");
+  std::fprintf(f, "--------------------------------------------------------------------------------------\n");
+  size_t lim = std::min<size_t>(rows.size(), 40);
+  for (size_t i = 0; i < lim; ++i) {
+    const auto& r = rows[i];
+    double tot_ms = static_cast<double>(r.ns) * 1e-6;
+    double avg_ns = r.calls ? static_cast<double>(r.ns) / static_cast<double>(r.calls) : 0.0;
+    double max_us = static_cast<double>(r.max_ns) * 1e-3;
+    double pct    = grand_ns ? (100.0 * static_cast<double>(r.ns) / static_cast<double>(grand_ns)) : 0.0;
+    std::fprintf(f, "%-36s %11llu %10.2f %9.0f %9.1f %5.1f%%\n",
+                 r.label, static_cast<unsigned long long>(r.calls), tot_ms, avg_ns, max_us, pct);
+  }
+  std::fclose(f);
+}
+
 std::string sample_hud_text(float battery_temp_c) {
   static std::mutex s_sample_mtx;
   std::lock_guard<std::mutex> lk(s_sample_mtx);
@@ -144,6 +317,7 @@ std::string sample_hud_text(float battery_temp_c) {
   static uint64_t s_prev_shaders = 0;
   static uint64_t s_prev_syscalls = 0;
   static uint64_t s_prev_io_bytes = 0;
+  static uint32_t s_dump_tick = 0;
 
   uint64_t cur_wall_ns = now_ns();
   double dt_s = (s_prev_wall_ns != 0 && cur_wall_ns > s_prev_wall_ns)
@@ -198,13 +372,6 @@ std::string sample_hud_text(float battery_temp_c) {
   double api_ks   = (static_cast<double>(d_syscalls) / dt_s) * 1e-3;
   double io_mbs   = (static_cast<double>(d_io) / (1024.0 * 1024.0)) / dt_s;
 
-  std::string stage_file;
-  {
-    std::lock_guard<std::mutex> slk(g_stage_mtx);
-    stage_file = g_staging_name;
-  }
-
-  // Automatic bottleneck diagnosis tag (distinguishes event-driven VN idle from real CPU/GPU bound!)
   const char* tag = "PACED";
   if (frames == 0) {
     tag = (io_mbs > 5.0) ? "LOADING IO" : (cpu_pct < 50.0 ? "EVENT IDLE" : "BUSY / INIT");
@@ -235,8 +402,9 @@ std::string sample_hud_text(float battery_temp_c) {
                   fps, avg_ms, max_ms, tag);
   }
 
+  std::string out;
   char buf[512];
-  int off = std::snprintf(
+  std::snprintf(
       buf, sizeof(buf),
       "%s\n"
       "CPU %3.0f%% (%d thr)%s · RAM %llu MB\n"
@@ -248,12 +416,75 @@ std::string sample_hud_text(float battery_temp_c) {
       static_cast<unsigned long long>(draws_pf),
       static_cast<unsigned long long>(d_shaders),
       api_ks);
+  out = buf;
 
-  if (off > 0 && io_mbs >= 0.2) {
-    std::snprintf(buf + off, sizeof(buf) - static_cast<size_t>(off),
-                  "\nIO: %.1f MB/s", io_mbs);
+  if (io_mbs >= 0.2) {
+    std::snprintf(buf, sizeof(buf), "\nIO: %.1f MB/s", io_mbs);
+    out += buf;
   }
-  return buf;
+
+  if (is_deep_profile_enabled()) {
+    uint64_t win_api_ns = g_win_api_ns_sum.exchange(0, std::memory_order_relaxed);
+    double api_ms_pf = (frames > 0) ? (static_cast<double>(win_api_ns) * 1e-6 * inv_f) : 0.0;
+    double jit_ms_pf = std::max(0.0, work_ms - api_ms_pf);
+    double api_ms_ps = (static_cast<double>(win_api_ns) * 1e-6) / dt_s;
+    if (frames > 0) {
+      std::snprintf(buf, sizeof(buf), "\nDeep: JIT %.1fms | HostAPI %.1fms (%.0fms/s)",
+                    jit_ms_pf, api_ms_pf, api_ms_ps);
+    } else {
+      std::snprintf(buf, sizeof(buf), "\nDeep: HostAPI %.0fms/s", api_ms_ps);
+    }
+    out += buf;
+
+    struct HotRow { const char* label; uint64_t calls; uint64_t ns; };
+    std::vector<HotRow> hot;
+    uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
+    for (uint32_t i = 0; i < hw; ++i) {
+      uint64_t c = g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
+      uint64_t n = g_api_slots[i].win_ns.exchange(0, std::memory_order_relaxed);
+      if (c > 0) hot.push_back(HotRow{g_api_slots[i].label, c, n});
+    }
+    std::sort(hot.begin(), hot.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
+    size_t top_n = std::min<size_t>(hot.size(), 6);
+    for (size_t i = 0; i < top_n; ++i) {
+      double ms = static_cast<double>(hot[i].ns) * 1e-6;
+      double avg_ns = static_cast<double>(hot[i].ns) / static_cast<double>(hot[i].calls);
+      double cps_k = (static_cast<double>(hot[i].calls) / dt_s) * 1e-3;
+      std::snprintf(buf, sizeof(buf), "\n  %-22.22s %5.1fk/s %5.1fms (%4.0fns)",
+                    hot[i].label, cps_k, ms, avg_ns);
+      out += buf;
+    }
+
+    auto top_thr = sample_top_threads(dt_s);
+    if (!top_thr.empty()) {
+      out += "\nThr:";
+      for (size_t i = 0; i < std::min<size_t>(top_thr.size(), 3); ++i) {
+        std::snprintf(buf, sizeof(buf), " [%d:%s %.0f%%]",
+                      top_thr[i].tid, top_thr[i].comm.c_str(), top_thr[i].pct);
+        out += buf;
+      }
+    }
+
+    if ((++s_dump_tick % 8) == 0) {
+      dump_profile_report();
+    }
+  }
+
+  return out;
+}
+
+void start_cli_profile_reporter() {
+  static std::atomic<bool> started{false};
+  if (started.exchange(true)) return;
+  std::atexit([]() { dump_profile_report(); });
+  std::thread([]() {
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      if (!is_deep_profile_enabled()) continue;
+      std::string txt = sample_hud_text(-1.0f);
+      URN_INFO("prof", "\n%s", txt.c_str());
+    }
+  }).detach();
 }
 
 } // namespace urn::perf

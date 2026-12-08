@@ -38,6 +38,7 @@ class UrnGameActivity : SDLActivity() {
     }
 
     private var keepAspect16by9 = true
+    private var deepProfileEnabled = false
     private var gameSaveDir: File? = null
     private lateinit var touchProfileFile: File
     private lateinit var touchProfile: TouchProfile
@@ -71,6 +72,7 @@ class UrnGameActivity : SDLActivity() {
             ?: GameLibraryStore.saveRoot(this).absolutePath
         val cfg = SettingsStore.load(this)
         keepAspect16by9 = cfg.keepAspectRatio
+        deepProfileEnabled = cfg.deepProfile
         perfHudVisible = getSharedPreferences("urn_hud", Context.MODE_PRIVATE)
             .getBoolean("perf_hud_visible", true)
 
@@ -86,7 +88,7 @@ class UrnGameActivity : SDLActivity() {
         if (gameDir.isNotBlank()) {
             UrnNative.nativeSetLaunchConfig(
                 gameDir, saveRoot,
-                cfg.targetFps, cfg.renderHeight, cfg.traceLogs, cfg.dxvkHud, cfg.muteAudio
+                cfg.targetFps, cfg.renderHeight, cfg.traceLogs, cfg.dxvkHud, cfg.muteAudio, cfg.deepProfile
             )
         }
         super.onCreate(savedInstanceState)
@@ -368,12 +370,14 @@ class UrnGameActivity : SDLActivity() {
     private fun showQuickMenu() {
         val aspectLabel = if (keepAspect16by9) "Aspect Ratio: 16:9 (switch to Fill)" else "Aspect Ratio: Fill (switch to 16:9)"
         val presetLabel = "Touch Preset: ${touchProfile.preset.displayName}"
+        val profLabel   = if (deepProfileEnabled) "Deep CPU / API Profiler: ON" else "Deep CPU / API Profiler: OFF"
         val items = arrayOf(
             presetLabel,
             "Edit Touch Layout (Drag / Resize / Rebind)",
             "Touch Opacity & Look Sensitivity",
             "Toggle PC Mini-Keyboard",
             "Android System IME (CJK Text Input)",
+            profLabel,
             aspectLabel,
             "Quit Back to Urn"
         )
@@ -391,12 +395,19 @@ class UrnGameActivity : SDLActivity() {
                     3 -> togglePcKeyboard()
                     4 -> showTextInput(0, 0, 1, 1, 0)
                     5 -> {
+                        deepProfileEnabled = !deepProfileEnabled
+                        UrnNative.nativeSetDeepProfile(deepProfileEnabled)
+                        val cur = SettingsStore.load(this)
+                        SettingsStore.save(this, cur.copy(deepProfile = deepProfileEnabled))
+                        if (deepProfileEnabled && !perfHudVisible) togglePerfHud()
+                    }
+                    6 -> {
                         keepAspect16by9 = !keepAspect16by9
                         val cur = SettingsStore.load(this)
                         SettingsStore.save(this, cur.copy(keepAspectRatio = keepAspect16by9))
                         applySurfaceAspectRatio()
                     }
-                    6 -> {
+                    7 -> {
                         touchOverlay?.releaseAllInputs()
                         pcKeyboard?.releaseAll()
                         finishAndRemoveTask()

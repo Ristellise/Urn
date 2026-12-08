@@ -2,6 +2,7 @@
 #include "cpu/fex_arm64_signals.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "runtime/lowmem32.hpp"
+#include "runtime/runtime.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 
@@ -113,6 +114,11 @@ public:
 
   FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
       FEXCore::Core::InternalThreadState* /*Thread*/, uint64_t Address) override {
+    if (auto* mod = win32::Runtime::instance().find_module_containing_address(Address)) {
+      if (mod->base && mod->mapped_size > 0) {
+        return {reinterpret_cast<uint64_t>(mod->base), mod->mapped_size, false};
+      }
+    }
     return {Address & ~0xFFFULL, 0x1000, true};
   }
 
@@ -192,7 +198,9 @@ public:
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MAXINST, "5000");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_X87REDUCEDPRECISION, "1");
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, "1");
+    // Full scalar TSO (LDAPR/STLR on every mov) is essential for 64-bit Unity lock-free SPSC queues,
+    // while 32-bit VNs spend 95% of CPU in software pixel-blending loops (LOCK atomics still use LSE!).
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, is_32bit ? "0" : "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_HALFBARRIERTSOENABLED, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_VECTORTSOENABLED, "0");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MEMCPYSETTSOENABLED, "0");
@@ -203,21 +211,36 @@ public:
     features.ProcessFeatures.Is64BitMode = is_32bit ? 0 : 1;
     features.ProcessPID = static_cast<uint32_t>(getpid());
     features.CPUMIDRs.resize(8, 0);
+    features.Supports3DNow = 1;
+    features.SupportsAVXInst = 1;
 #if defined(__aarch64__)
     unsigned long hwcap  = getauxval(AT_HWCAP);
     unsigned long hwcap2 = getauxval(AT_HWCAP2);
-    if (hwcap & (1UL << 3))  features.SupportsAES = 1;
-    if (hwcap & (1UL << 4))  features.SupportsPMULL_128Bit = 1;
-    if (hwcap & (1UL << 6))  features.SupportsSHA = 1;
-    if (hwcap & (1UL << 7))  features.SupportsCRC = 1;
-    if (hwcap & (1UL << 8))  features.SupportsAtomics = 1;
-    if (hwcap & (1UL << 16)) features.SupportsFCMA = 1;
-    if (hwcap & (1UL << 17)) features.SupportsRCPC = 1;
-    if (hwcap & (1UL << 20)) features.SupportsDotProd = 1;
-    if (hwcap & (1UL << 23)) features.SupportsTSOImm9 = 1;
-    if (hwcap & (1UL << 27)) features.SupportsFlagM = 1;
-    if (hwcap2 & (1UL << 7)) features.SupportsFlagM2 = 1;
-    if (hwcap2 & (1UL << 8)) features.SupportsFRINTTS = 1;
+    if (hwcap & (1UL << 3))   features.SupportsAES = 1;
+    if (hwcap & (1UL << 4))   features.SupportsPMULL_128Bit = 1;
+    if (hwcap & (1UL << 6))   features.SupportsSHA = 1;
+    if (hwcap & (1UL << 7))   features.SupportsCRC = 1;
+    if (hwcap & (1UL << 8))   features.SupportsAtomics = 1;
+    if (hwcap & (1UL << 16))  features.SupportsFCMA = 1;
+    if (hwcap & (1UL << 17))  features.SupportsRCPC = 1;
+    if (hwcap & (1UL << 20))  features.SupportsDotProd = 1;
+    if (hwcap & (1UL << 23))  features.SupportsTSOImm9 = 1;
+    if (hwcap & (1UL << 27))  features.SupportsFlagM = 1;
+    if (hwcap2 & (1UL << 1))  features.ProcessFeatures.SupportsSVE128 = 1;
+    if (hwcap2 & (1UL << 4))  features.SupportsSVEBitPerm = 1;
+    if (hwcap2 & (1UL << 7))  features.SupportsFlagM2 = 1;
+    if (hwcap2 & (1UL << 8))  features.SupportsFRINTTS = 1;
+    if (hwcap2 & (1UL << 13)) features.SupportsI8MM = 1;
+    if (hwcap2 & (1UL << 14)) features.SupportsBF16 = 1;
+    if (hwcap2 & (1UL << 19)) features.SupportsECV = 1;
+    if (hwcap2 & (1UL << 20)) features.SupportsAFP = 1;
+    if (hwcap2 & (1UL << 21)) features.SupportsRPRES = 1;
+    if (hwcap2 & (1UL << 36)) features.SupportsSVE2_1 = 1;
+    features.SupportsAES256 = features.SupportsAVX() && features.SupportsAES;
+    URN_INFO("fex", "ARM64 features: AVX=%u SVE128=%u Atomics=%u RCPC=%u TSOImm9=%u FlagM=%u/%u AFP=%u I8MM=%u TSO=%d",
+             features.SupportsAVXInst, features.ProcessFeatures.SupportsSVE128, features.SupportsAtomics,
+             features.SupportsRCPC, features.SupportsTSOImm9, features.SupportsFlagM, features.SupportsFlagM2,
+             features.SupportsAFP, features.SupportsI8MM, is_32bit ? 0 : 1);
 #endif
     ctx_ = FEXCore::Context::Context::CreateNewContext(features);
     sig_delegator_ = std::make_unique<UrnFexSignalDelegator>(static_cast<uintptr_t>(ret_stub64_));
@@ -607,7 +630,6 @@ public:
   }
 
   void dispatch_syscall(FEXCore::Core::CpuStateFrame* Frame) {
-    perf::record_syscall();
     auto& st = Frame->State;
     uint32_t id = static_cast<uint32_t>(st.gregs[FEXCore::X86State::REG_RAX]);
     if (id == kFexReturnSentinel) {
@@ -616,6 +638,7 @@ public:
     }
 
     if (id >= kFexThunk64Base && id < kFexThunk32Base) {
+      perf::record_syscall();
       uint32_t idx = id - kFexThunk64Base;
       Host64ThunkEntry ent{};
       {
@@ -675,7 +698,7 @@ public:
         std::longjmp(target->jb, 1);
       }
 
-      FexRaise32Node rnode{};
+      FexRaise32Node rnode; // intentionally uninitialized unless is_raise == true (avoids 256B memset/call)
       for (;;) {
         auto* volatile cur_frame = t_fex_thread_->CurrentFrame;
         auto& cur_st = cur_frame->State;

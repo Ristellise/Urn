@@ -8,6 +8,7 @@
 #include "cpu/win64_ctx.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "common/perf_stats.hpp"
 #include "common/utf.hpp"
 
 #include <algorithm>
@@ -57,6 +58,19 @@ std::vector<Thunk32Entry> g_thunks;
 std::unordered_map<std::string, uint32_t> g_thunk_by_key;
 
 // 32-bit handle table bridging 64-bit host HANDLEs (FileObj*, SyncObj*, etc.) <-> 32-bit guest HANDLEs
+struct FastThunk32 {
+  Custom32Fn custom_fn = nullptr;
+  void*      host64_fn = nullptr;
+  uint32_t   pop_bytes = 0;
+  uint16_t   nargs = 0;
+  bool       returns_64 = false;
+  bool       quiet_trace = false;
+};
+
+constexpr size_t kMaxFastThunks = 16384;
+FastThunk32           g_fast_thunks[kMaxFastThunks]{};
+std::atomic<uint32_t> g_fast_thunk_count{0};
+
 std::mutex g_h32_mtx;
 std::vector<HANDLE> g_h32_table; // handle32 = 0x10000 + idx * 4
 
@@ -66,24 +80,45 @@ struct CRITICAL_SECTION32 {
   int32_t  LockCount;
   int32_t  RecursionCount;
   uint32_t OwningThread;
-  uint32_t LockSemaphore; // 1-based index into g_cs32_mutexes
+  uint32_t LockSemaphore; // 1-based index into g_cs32_slots
   uint32_t SpinCount;
 };
 static_assert(sizeof(CRITICAL_SECTION32) == 24);
 
+constexpr size_t kMaxFastCs32 = 32768;
 std::mutex g_cs32_mtx;
-std::vector<std::recursive_mutex*> g_cs32_mutexes;
+std::atomic<std::recursive_mutex*> g_cs32_slots[kMaxFastCs32]{};
+std::vector<uint32_t> g_cs32_free_ids;
+uint32_t g_cs32_high_water = 0;
 
-std::recursive_mutex* get_or_init_cs32(CRITICAL_SECTION32* cs) {
+inline std::recursive_mutex* get_or_init_cs32(CRITICAL_SECTION32* cs) {
   if (!cs) return nullptr;
+  // Lock-free hot path: 1 atomic acquire load + array lookup (zero g_cs32_mtx contention!)
+  uint32_t id = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_ACQUIRE);
+  if (id > 0 && id <= kMaxFastCs32) {
+    if (auto* m = g_cs32_slots[id - 1].load(std::memory_order_acquire)) [[likely]] {
+      return m;
+    }
+  }
   std::lock_guard<std::mutex> lock(g_cs32_mtx);
-  uint32_t id = cs->LockSemaphore;
-  if (id > 0 && id <= g_cs32_mutexes.size() && g_cs32_mutexes[id - 1]) {
-    return g_cs32_mutexes[id - 1];
+  id = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_RELAXED);
+  if (id > 0 && id <= kMaxFastCs32) {
+    if (auto* m = g_cs32_slots[id - 1].load(std::memory_order_relaxed)) {
+      return m;
+    }
+  }
+  uint32_t slot_id = 0;
+  if (!g_cs32_free_ids.empty()) {
+    slot_id = g_cs32_free_ids.back();
+    g_cs32_free_ids.pop_back();
+  } else if (g_cs32_high_water < kMaxFastCs32) {
+    slot_id = ++g_cs32_high_water;
+  } else {
+    return nullptr;
   }
   auto* m = new std::recursive_mutex();
-  g_cs32_mutexes.push_back(m);
-  cs->LockSemaphore = static_cast<uint32_t>(g_cs32_mutexes.size());
+  g_cs32_slots[slot_id - 1].store(m, std::memory_order_release);
+  __atomic_store_n(&cs->LockSemaphore, slot_id, __ATOMIC_RELEASE);
   return m;
 }
 
@@ -495,11 +530,13 @@ uint32_t w32_DeleteCS(const uint32_t* a, cpu::Guest32Regs*) {
   auto* cs = static_cast<CRITICAL_SECTION32*>(p32(a[0]));
   if (!cs) return 0;
   std::lock_guard<std::mutex> lock(g_cs32_mtx);
-  uint32_t id = cs->LockSemaphore;
-  if (id > 0 && id <= g_cs32_mutexes.size() && g_cs32_mutexes[id - 1]) {
-    delete g_cs32_mutexes[id - 1];
-    g_cs32_mutexes[id - 1] = nullptr;
-    cs->LockSemaphore = 0;
+  uint32_t id = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_RELAXED);
+  if (id > 0 && id <= kMaxFastCs32) {
+    if (auto* m = g_cs32_slots[id - 1].exchange(nullptr, std::memory_order_acq_rel)) {
+      delete m;
+      g_cs32_free_ids.push_back(id);
+    }
+    __atomic_store_n(&cs->LockSemaphore, 0u, __ATOMIC_RELEASE);
   }
   return 0;
 }
@@ -581,6 +618,41 @@ uint32_t w32_GetConsoleMode(const uint32_t* a, cpu::Guest32Regs*) {
 // ---------------------------------------------------------------------------
 
 void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
+  perf::record_syscall();
+  const bool do_prof = perf::is_deep_profile_enabled();
+  const uint64_t prof_t0 = do_prof ? perf::api_enter_ns() : 0;
+  const uint32_t* args = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(regs->esp + 8));
+
+  // Lock-free, zero-allocation fast dispatch path (critical when guests invoke 1M+ Win32 calls/sec!)
+  if (thunk_id < g_fast_thunk_count.load(std::memory_order_acquire)) [[likely]] {
+    const FastThunk32& f = g_fast_thunks[thunk_id];
+    if (urn::log::is_trace_enabled() && (!f.quiet_trace || urn::log::is_trace_all())) [[unlikely]] {
+      std::string dn, fn;
+      {
+        std::lock_guard<std::mutex> lock(g_w32_mtx);
+        dn = g_thunks[thunk_id].dll_name;
+        fn = g_thunks[thunk_id].func_name;
+      }
+      URN_TRACE("wow32", "%s!%s(0x%x, 0x%x, 0x%x) from %s",
+                dn.c_str(), fn.c_str(), args[0], args[1], args[2],
+                Runtime::instance().format_guest_address(regs->eip).c_str());
+    }
+    if (f.custom_fn) [[likely]] {
+      regs->esp += 8 + f.pop_bytes;
+      regs->eax = f.custom_fn(args, regs);
+      if (do_prof) [[unlikely]] perf::api_leave(thunk_id, prof_t0);
+      return;
+    }
+    if (f.host64_fn) {
+      regs->esp += 8 + f.pop_bytes;
+      uint64_t r = call_host64_ms_abi(f.host64_fn, args, f.nargs);
+      regs->eax = static_cast<uint32_t>(r & 0xFFFFFFFFULL);
+      if (f.returns_64) regs->edx = static_cast<uint32_t>(r >> 32);
+      if (do_prof) [[unlikely]] perf::api_leave(thunk_id, prof_t0);
+      return;
+    }
+  }
+
   Thunk32Entry entry;
   {
     std::lock_guard<std::mutex> lock(g_w32_mtx);
@@ -589,13 +661,6 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
       std::_Exit(42);
     }
     entry = g_thunks[thunk_id];
-  }
-
-  const uint32_t* args = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(regs->esp + 8));
-  if (urn::log::is_trace_enabled() && (!entry.quiet_trace || urn::log::is_trace_all())) [[unlikely]] {
-    URN_TRACE("wow32", "%s!%s(0x%x, 0x%x, 0x%x) from %s",
-              entry.dll_name.c_str(), entry.func_name.c_str(), args[0], args[1], args[2],
-              Runtime::instance().format_guest_address(regs->eip).c_str());
   }
 
   if (entry.custom_fn) {
@@ -1088,6 +1153,14 @@ void* resolve_wow32_import(std::string_view dll_lower,
   ent.stub_addr  = stub32;
 
   g_thunks.push_back(std::move(ent));
+  if (id < kMaxFastThunks) {
+    const auto& e = g_thunks[id];
+    g_fast_thunks[id] = FastThunk32{
+        e.custom_fn, e.host64_fn, e.pop_bytes,
+        static_cast<uint16_t>(e.nargs), e.returns_64, e.quiet_trace};
+    perf::register_api_slot(id, e.dll_name.c_str(), e.func_name.c_str());
+    g_fast_thunk_count.store(id + 1, std::memory_order_release);
+  }
   g_thunk_by_key[key] = id;
   if ((key == "kernel32.dll!RaiseException" || key == "ntdll.dll!KiUserExceptionDispatcher") && stub32) {
     cpu::backend().register_raise32_thunk_va(stub32);

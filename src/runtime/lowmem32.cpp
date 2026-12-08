@@ -37,16 +37,40 @@ uint8_t* g_bump_cur = nullptr;
 uint8_t* g_bump_end = nullptr;
 uintptr_t g_scan_cursor = 0x20000000ULL;
 
+constexpr uint16_t kTlsBinMax = 64;
+constexpr uint16_t kTlsBinFlush = 32;
+
+struct ThreadLow32Cache {
+  Low32Header* head[kNumBins]{};
+  uint16_t     count[kNumBins]{};
+
+  ~ThreadLow32Cache() {
+    std::lock_guard<std::mutex> lock(g_low32_mtx);
+    for (size_t i = 0; i < kNumBins; ++i) {
+      Low32Header* cur = head[i];
+      while (cur) {
+        Low32Header* nxt = cur->next_free;
+        cur->next_free = g_free_bins[i];
+        g_free_bins[i] = cur;
+        cur = nxt;
+      }
+      head[i] = nullptr;
+      count[i] = 0;
+    }
+  }
+};
+
+thread_local ThreadLow32Cache t_low32_cache;
+
 size_t align_up(size_t v, size_t a) {
   return (v + a - 1) & ~(a - 1);
 }
 
-int size_to_bin(size_t sz) {
-  size_t need = std::max<size_t>(sz, 1ULL << kMinBinShift);
-  for (size_t i = 0; i < kNumBins; ++i) {
-    if (need <= (1ULL << (kMinBinShift + i))) return static_cast<int>(i);
-  }
-  return -1;
+inline int size_to_bin(size_t sz) {
+  if (sz > kMaxBinSize) return -1;
+  if (sz <= (1ULL << kMinBinShift)) return 0;
+  int bits = 64 - __builtin_clzll(sz - 1);
+  return bits - static_cast<int>(kMinBinShift);
 }
 
 } // namespace
@@ -131,11 +155,30 @@ void* low32_malloc(size_t size) {
     return hdr + 1;
   }
 
+  // Lock-free per-thread slab cache hot path!
+  if (Low32Header* tblk = t_low32_cache.head[bin]) [[likely]] {
+    t_low32_cache.head[bin] = tblk->next_free;
+    --t_low32_cache.count[bin];
+    tblk->next_free = nullptr;
+    tblk->size = static_cast<uint32_t>(size);
+    return tblk + 1;
+  }
+
   std::lock_guard<std::mutex> lock(g_low32_mtx);
   if (Low32Header* blk = g_free_bins[bin]) {
     g_free_bins[bin] = blk->next_free;
     blk->next_free = nullptr;
     blk->size = static_cast<uint32_t>(size);
+    // Refill up to 15 additional blocks into thread-local cache in one lock acquisition
+    uint16_t moved = 0;
+    while (moved < 15 && g_free_bins[bin] && t_low32_cache.count[bin] < kTlsBinMax) {
+      Low32Header* extra = g_free_bins[bin];
+      g_free_bins[bin] = extra->next_free;
+      extra->next_free = t_low32_cache.head[bin];
+      t_low32_cache.head[bin] = extra;
+      ++t_low32_cache.count[bin];
+      ++moved;
+    }
     return blk + 1;
   }
 
@@ -178,9 +221,24 @@ void low32_free(void* ptr) {
   }
   uint32_t bin = hdr->bin_idx;
   if (bin >= kNumBins) return;
+  // Lock-free per-thread free cache hot path!
+  if (t_low32_cache.count[bin] < kTlsBinMax) [[likely]] {
+    hdr->next_free = t_low32_cache.head[bin];
+    t_low32_cache.head[bin] = hdr;
+    ++t_low32_cache.count[bin];
+    return;
+  }
+  // Flush half of the thread-local bin back to global free list in one lock acquisition
   std::lock_guard<std::mutex> lock(g_low32_mtx);
   hdr->next_free = g_free_bins[bin];
   g_free_bins[bin] = hdr;
+  for (uint16_t i = 0; i < kTlsBinFlush && t_low32_cache.head[bin]; ++i) {
+    Low32Header* move = t_low32_cache.head[bin];
+    t_low32_cache.head[bin] = move->next_free;
+    --t_low32_cache.count[bin];
+    move->next_free = g_free_bins[bin];
+    g_free_bins[bin] = move;
+  }
 }
 
 size_t low32_msize(void* ptr) {
