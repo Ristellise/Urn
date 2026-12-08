@@ -72,8 +72,11 @@ struct Host64ThunkEntry {
 // Per-thread active host->guest callback frame (`call_guest64` / `call_guest32`).
 // Allows non-local SEH unwinds (`__CxxFrameHandler3`, `RtlUnwind`, `longjmp`) that jump
 // out of an inner callback into an outer callback to unwind skipped C++ frames cleanly.
+struct FexRaise32Node;
+
 struct FexCallbackNode {
   FexCallbackNode* prev = nullptr;
+  FexRaise32Node* saved_raise32_head = nullptr;
   jmp_buf jb{};
   uint64_t caller_base_rsp = 0;
   uint32_t saved_refcount = 0;
@@ -434,11 +437,12 @@ public:
     if (t64) t64->Wow32SavedEsp32 = entry_esp;
 
     FexCallbackNode node{};
-    node.prev             = t_cb_head_;
-    node.caller_base_rsp  = base_esp;
-    node.saved_refcount   = frame->SignalHandlerRefCounter;
-    node.saved_callret_sp = st.callret_sp;
-    node.saved_wow32_esp  = prev_wow_esp;
+    node.prev               = t_cb_head_;
+    node.saved_raise32_head = t_raise32_head_;
+    node.caller_base_rsp    = base_esp;
+    node.saved_refcount     = frame->SignalHandlerRefCounter;
+    node.saved_callret_sp   = st.callret_sp;
+    node.saved_wow32_esp    = prev_wow_esp;
     t_cb_head_ = &node;
 
     if (setjmp(node.jb) == 0) {
@@ -460,11 +464,13 @@ public:
         // Non-local 32-bit SEH unwind skipped inner callback(s) and returned from `target`!
         frame->SignalHandlerRefCounter = target->saved_refcount;
         st.callret_sp = target->saved_callret_sp;
+        t_raise32_head_ = target->saved_raise32_head;
         std::longjmp(target->jb, 1);
       }
     }
 
     t_cb_head_ = node.prev;
+    t_raise32_head_ = node.saved_raise32_head;
     if (t64) t64->Wow32SavedEsp32 = node.saved_wow32_esp;
     if (out_edx) *out_edx = node.ret_edx;
     (void)is_cdecl;
