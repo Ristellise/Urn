@@ -103,6 +103,7 @@ struct FexRaise32Node {
   jmp_buf jb{};
   uint32_t entry_esp = 0;
   uint32_t saved_refcount = 0;
+  uint64_t saved_callret_sp = 0;
 };
 
 class FexArm64Backend;
@@ -272,14 +273,18 @@ public:
   void register_raise32_thunk_va(uint32_t thunk_va) override {
     if (!thunk_va) return;
     const auto* p = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(thunk_va));
+    uint32_t id = 0;
     if (p[0] == 0xB8) {
-      uint32_t id = 0;
       std::memcpy(&id, p + 1, 4);
-      raise32_fex_id_ = id;
     } else if (p[0] == 0x8B && p[1] == 0xFF && p[6] == 0xB8) {
-      uint32_t id = 0;
       std::memcpy(&id, p + 7, 4);
-      raise32_fex_id_ = id;
+    }
+    if (!id) return;
+    for (uint32_t i = 0; i < raise32_fex_id_count_; ++i) {
+      if (raise32_fex_ids_[i] == id) return;
+    }
+    if (raise32_fex_id_count_ < 8) {
+      raise32_fex_ids_[raise32_fex_id_count_++] = id;
     }
   }
 
@@ -695,6 +700,7 @@ public:
         t_raise32_head_ = target;
         t_cb_head_      = target->cb_top;
         Frame->SignalHandlerRefCounter = target->saved_refcount;
+        st.callret_sp   = target->saved_callret_sp;
         std::longjmp(target->jb, 1);
       }
 
@@ -705,13 +711,17 @@ public:
         uint32_t cur_id = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RAX]);
         orig_esp        = static_cast<uint32_t>(cur_st.gregs[FEXCore::X86State::REG_RSP]);
 
-        bool is_raise = (raise32_fex_id_ != 0 && cur_id == raise32_fex_id_);
+        bool is_raise = false;
+        for (uint32_t i = 0; i < raise32_fex_id_count_; ++i) {
+          if (cur_id == raise32_fex_ids_[i]) { is_raise = true; break; }
+        }
         if (is_raise) {
-          rnode.prev           = t_raise32_head_;
-          rnode.cb_top         = t_cb_head_;
-          rnode.entry_esp      = orig_esp;
-          rnode.saved_refcount = cur_frame->SignalHandlerRefCounter;
-          t_raise32_head_      = &rnode;
+          rnode.prev             = t_raise32_head_;
+          rnode.cb_top           = t_cb_head_;
+          rnode.entry_esp        = orig_esp;
+          rnode.saved_refcount   = cur_frame->SignalHandlerRefCounter;
+          rnode.saved_callret_sp = cur_st.callret_sp;
+          t_raise32_head_        = &rnode;
           if (setjmp(rnode.jb) != 0) {
             t_raise32_head_ = rnode.prev;
             continue;
@@ -809,7 +819,8 @@ private:
   uint64_t ret_stub64_ = 0;
   uint32_t ret_stub32_ = 0;
   uint32_t enter32_stub_ = 0;
-  uint32_t raise32_fex_id_ = 0;
+  uint32_t raise32_fex_ids_[8]{};
+  uint32_t raise32_fex_id_count_ = 0;
   fextl::unique_ptr<FEXCore::Context::Context> ctx_;
   std::unique_ptr<UrnFexSignalDelegator> sig_delegator_;
   std::unique_ptr<UrnFexSyscallHandler> syscall_handler_;

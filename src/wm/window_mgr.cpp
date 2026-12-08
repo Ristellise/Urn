@@ -80,7 +80,8 @@ void update_mouse_grab_locked() {
 void apply_window_geometry_locked(WindowObj* obj, int32_t cx, int32_t cy, bool has_size) {
   if (!obj || !obj->sdl_win) return;
 #ifdef __ANDROID__
-  SDL_SetWindowFullscreen(obj->sdl_win, true);
+  // Android windows are already created with SDL_WINDOW_FULLSCREEN; calling SDL_SetWindowFullscreen
+  // repeatedly triggers synchronous 500ms Android UI-thread JNI round-trips on ShowWindow/SetWindowPos!
   if (!obj->is_32bit) {
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(obj->sdl_win, &pw, &ph);
@@ -133,7 +134,17 @@ void apply_window_geometry_locked(WindowObj* obj, int32_t cx, int32_t cy, bool h
 
 } // namespace
 
+std::atomic<int> g_sdl_wait_depth{0};
+
+void set_sdl_wait_active(bool waiting) {
+  if (waiting) g_sdl_wait_depth.fetch_add(1, std::memory_order_seq_cst);
+  else         g_sdl_wait_depth.fetch_sub(1, std::memory_order_seq_cst);
+}
+
 void wake_sdl_event_loop() {
+  // Fast path: only push an SDL wake event if the primary thread is actually blocked inside
+  // SDL_WaitEventTimeout (avoids 250us/call Android SDL event lock overhead on every PostMessage/SetEvent!).
+  if (g_sdl_wait_depth.load(std::memory_order_seq_cst) <= 0) return;
   if (SDL_WasInit(SDL_INIT_EVENTS)) {
     SDL_Event wake{};
     wake.type = SDL_EVENT_USER;

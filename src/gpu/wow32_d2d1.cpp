@@ -124,12 +124,20 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
   Tex2D32* t = bmp->tex;
   if (!t->sdl_tex) {
     t->sdl_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, t->width, t->height);
-    t->dirty = true;
+    t->mark_dirty_full();
   }
   if (!t->sdl_tex) return 0;
   if (t->dirty) {
-    SDL_UpdateTexture(t->sdl_tex, nullptr, t->bits, t->pitch);
+    if (t->dirty_x1 > t->dirty_x0 && t->dirty_y1 > t->dirty_y0 &&
+        (t->dirty_x0 > 0 || t->dirty_y0 > 0 || t->dirty_x1 < t->width || t->dirty_y1 < t->height)) {
+      SDL_Rect ur{t->dirty_x0, t->dirty_y0, t->dirty_x1 - t->dirty_x0, t->dirty_y1 - t->dirty_y0};
+      const uint8_t* ptr = t->bits + static_cast<size_t>(ur.y) * t->pitch + static_cast<size_t>(ur.x) * 4;
+      SDL_UpdateTexture(t->sdl_tex, &ur, ptr, t->pitch);
+    } else {
+      SDL_UpdateTexture(t->sdl_tex, nullptr, t->bits, t->pitch);
+    }
     t->dirty = false;
+    t->dirty_x0 = t->dirty_y0 = t->dirty_x1 = t->dirty_y1 = 0;
   }
   float opacity = bits_to_f32(a[3]);
   SDL_SetTextureAlphaModFloat(t->sdl_tex, std::clamp(opacity, 0.0f, 1.0f));
@@ -164,7 +172,7 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
                       t->bits + (sy0 + y) * t->pitch + sx0 * 4,
                       static_cast<size_t>(cw) * 4);
         }
-        dst->dirty = true;
+        dst->mark_dirty_rect(dx0, dy0, dx0 + cw, dy0 + ch);
       } else if (cw > 0 && ch > 0) {
         for (int32_t y = 0; y < ch; ++y) {
           int32_t sy = std::clamp(sy0 + static_cast<int32_t>((y * sr.h) / dr.h), 0, t->height - 1);
@@ -175,7 +183,7 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
             drow[x] = srow[sx];
           }
         }
-        dst->dirty = true;
+        dst->mark_dirty_rect(dx0, dy0, dx0 + cw, dy0 + ch);
       }
     }
     return 0;

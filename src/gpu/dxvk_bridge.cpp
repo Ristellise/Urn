@@ -300,8 +300,11 @@ void pace_present_frame(uint32_t sync_interval) {
   if (now + guard < s_next_frame) {
     std::this_thread::sleep_until(s_next_frame - guard);
     s_next_frame += frame_dur;
+  } else if (now - s_next_frame < frame_dur * 2) {
+    // Slightly behind schedule (e.g. a 21ms fade frame): preserve cadence without penalizing the next frame!
+    s_next_frame += frame_dur;
   } else {
-    s_next_frame = Clock::now() + frame_dur;
+    s_next_frame = now + frame_dur;
   }
 }
 

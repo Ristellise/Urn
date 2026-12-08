@@ -187,7 +187,8 @@ void register_api_slot(uint32_t slot_id, const char* dll, const char* func) {
       fn.starts_with("NtDelay") || fn == "DispatchMessageW" || fn == "DispatchMessageA" ||
       fn == "SendMessageW" || fn == "SendMessageA" || fn == "SendMessageTimeoutW" ||
       fn == "SendMessageTimeoutA" || fn.starts_with("CallWindowProc") ||
-      fn.starts_with("DialogBox") || fn == "InitOnceExecuteOnce";
+      fn.starts_with("DialogBox") || fn == "InitOnceExecuteOnce" ||
+      fn == "__dxgisc_m8" || fn == "__dxgisc_m22" || fn == "__d3d9_dev_m17" || fn == "__dx11gsc_m8";
   // Compact label: strip ".dll" suffix for readable HUD output (e.g. "k32!HeapAlloc", "d2d1!__d2d_m25")
   std::string d = dll ? dll : "";
   if (d.size() > 4 && d.ends_with(".dll")) d.resize(d.size() - 4);

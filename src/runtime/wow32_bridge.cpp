@@ -1162,7 +1162,8 @@ void* resolve_wow32_import(std::string_view dll_lower,
     g_fast_thunk_count.store(id + 1, std::memory_order_release);
   }
   g_thunk_by_key[key] = id;
-  if ((key == "kernel32.dll!RaiseException" || key == "ntdll.dll!KiUserExceptionDispatcher") && stub32) {
+  if ((key == "kernel32.dll!RaiseException" || key == "ntdll.dll!RtlRaiseException" ||
+       key == "ntdll.dll!KiUserExceptionDispatcher") && stub32) {
     cpu::backend().register_raise32_thunk_va(stub32);
   }
   return reinterpret_cast<void*>(static_cast<uintptr_t>(stub32));

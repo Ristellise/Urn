@@ -150,7 +150,18 @@ void sleep_until_activity(uint32_t tid, uint64_t seq, uint32_t max_slice_ms) {
   uint32_t prim = primary_hwnd();
   bool is_sdl_thread = (prim != 0 && primary_sdl_window() != nullptr && get_window_owner_tid(prim) == tid);
   if (is_sdl_thread) {
-    SDL_WaitEventTimeout(nullptr, static_cast<int>(std::min<uint32_t>(wait_ms, 16u)));
+    set_sdl_wait_active(true);
+    // Re-check queue & wait sequence after publishing wait flag to guarantee zero missed wakeups!
+    bool ready = (kernel::current_wait_seq() != seq);
+    if (!ready) {
+      std::lock_guard<std::mutex> lk(g_mq_mtx);
+      ThreadMsgQueue* tq = get_tq_locked(tid);
+      ready = !tq->posted.empty() || !tq->incoming_sent.empty();
+    }
+    if (!ready) {
+      SDL_WaitEventTimeout(nullptr, static_cast<int>(std::min<uint32_t>(wait_ms, 16u)));
+    }
+    set_sdl_wait_active(false);
   } else {
     kernel::wait_on_bus_until(seq, std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms));
   }

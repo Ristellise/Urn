@@ -100,7 +100,7 @@ uint32_t d3d11ctx_Map(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 uint32_t d3d11ctx_Unmap(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) static_cast<Tex2D32*>(p32(a[1]))->dirty = true;
+  if (a[1]) static_cast<Tex2D32*>(p32(a[1]))->mark_dirty_full();
   return 0;
 }
 uint32_t d3d11ctx_UpdateSubresource(const uint32_t* a, cpu::Guest32Regs*) {
@@ -120,7 +120,7 @@ uint32_t d3d11ctx_UpdateSubresource(const uint32_t* a, cpu::Guest32Regs*) {
   for (int32_t y = ty; y < by; ++y) {
     std::memcpy(t->bits + y * t->pitch + lx * 4, src + (y - ty) * sp, static_cast<size_t>(row_bytes));
   }
-  t->dirty = true;
+  t->mark_dirty_rect(lx, ty, rx, by);
   return 0;
 }
 uint32_t d3d11ctx_Flush(const uint32_t*, cpu::Guest32Regs*) { return 0; }
@@ -507,7 +507,7 @@ Tex2D32* create_tex2d32(int32_t w, int32_t h, bool is_bb, const void* init_data,
       std::memcpy(t->bits + y * t->pitch, static_cast<const uint8_t*>(init_data) + y * sp, static_cast<size_t>(cp));
     }
   }
-  t->dirty = true;
+  t->mark_dirty_full();
   return t;
 }
 
