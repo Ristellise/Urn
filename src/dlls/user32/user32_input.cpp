@@ -1,5 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "input/input_sdl.hpp"
+#include "wm/wm_core.hpp"
 #include "common/log.hpp"
 
 #include <cstring>
@@ -338,8 +339,12 @@ URN_MS_ABI LONG dwm_DwmIsCompositionEnabled(BOOL* enabled) {
   return 0;
 }
 URN_MS_ABI LONG dwm_DwmFlush() { return 0; }
-URN_MS_ABI LONG dwm_DwmGetWindowAttribute(HANDLE, DWORD, void* pv, DWORD cb) {
+URN_MS_ABI LONG dwm_DwmGetWindowAttribute(HANDLE hwnd, DWORD attr, void* pv, DWORD cb) {
   if (pv && cb > 0) std::memset(pv, 0, cb);
+  if (attr == 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/ && pv && cb >= 16) {
+    auto* r = static_cast<int32_t*>(pv);
+    wm::get_window_rect(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwnd)), &r[0], &r[1], &r[2], &r[3]);
+  }
   return 0;
 }
 URN_MS_ABI LONG dwm_DwmSetWindowAttribute(HANDLE, DWORD, const void*, DWORD) { return 0; }

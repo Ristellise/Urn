@@ -107,5 +107,8 @@ uint32_t build_com_vtbl32(const char* dll, const char* iface, int num_slots,
                           const std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>>& methods);
 
 void register_wow32_d3d11_dxgi();
+void notify_d2d1_factory_created32();
+uint32_t create_dxvk_d3d11_device32(const uint32_t* a);
+uint32_t create_dxvk_dxgi_factory32(const uint32_t* a);
 
 } // namespace urn::win32::d2d32

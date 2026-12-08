@@ -947,6 +947,21 @@ uint32_t gdi32_GetCharABCWidthsW(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 1;
 }
+uint32_t gdi32_GetCharABCWidthsFloatW(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t first = a[1], last = a[2];
+  auto* out = static_cast<float*>(p32(a[3]));
+  if (!out || last < first || (last - first) > 65535u) return 0;
+  for (uint32_t c = first; c <= last; ++c) {
+    char16_t ch = static_cast<char16_t>(c);
+    int32_t wh[2]{};
+    gdi32_get_text_extent_w_impl(a[0], &ch, 1, wh);
+    size_t idx = (c - first) * 3;
+    out[idx + 0] = 0.0f;
+    out[idx + 1] = static_cast<float>(std::max(1, wh[0]));
+    out[idx + 2] = 0.0f;
+  }
+  return 1;
+}
 uint32_t gdi32_GetTextCharset(const uint32_t*, cpu::Guest32Regs*) { return 128u; /*SHIFTJIS_CHARSET*/ }
 uint32_t gdi32_GetTextCharsetInfo(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) std::memset(p32(a[1]), 0, 24);
@@ -967,6 +982,8 @@ void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "GetCharWidthA",           4, gdi32_GetCharWidth32W);
   reg32_custom("gdi32.dll", "GetCharABCWidthsW",       4, gdi32_GetCharABCWidthsW);
   reg32_custom("gdi32.dll", "GetCharABCWidthsA",       4, gdi32_GetCharABCWidthsW);
+  reg32_custom("gdi32.dll", "GetCharABCWidthsFloatW",  4, gdi32_GetCharABCWidthsFloatW);
+  reg32_custom("gdi32.dll", "GetCharABCWidthsFloatA",  4, gdi32_GetCharABCWidthsFloatW);
   reg32_custom("gdi32.dll", "GetTextCharset",          1, gdi32_GetTextCharset);
   reg32_custom("gdi32.dll", "GetTextCharsetInfo",      3, gdi32_GetTextCharsetInfo);
   reg32_custom("gdi32.dll", "TextOutW",                5, gdi32_TextOutW);

@@ -222,6 +222,8 @@ int64_t invoke_wndproc(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
 
 namespace {
 
+SDL_Window* g_host_sdl_win = nullptr;
+
 bool is_top_level_presentable(const WindowObj* obj) {
   return obj && ((obj->style & 0x40000000u /*WS_CHILD*/) == 0) &&
          obj->class_lower != "#32770";
@@ -230,8 +232,17 @@ bool is_top_level_presentable(const WindowObj* obj) {
 void attach_primary_sdl_window_locked(WindowObj* obj) {
   if (!obj) return;
   if (g_primary_win && g_primary_win != obj && g_primary_win->sdl_win) {
+#ifdef __ANDROID__
     obj->sdl_win = g_primary_win->sdl_win;
     g_primary_win->sdl_win = nullptr;
+#else
+    // Keep each top-level HWND on its own wl_surface on desktop Wayland so multiple
+    // live D3D9/D3D11 devices never collide on wp_surface_tearing_control_v1!
+    g_primary_win->sdl_win = nullptr;
+    g_host_sdl_win = nullptr;
+#endif
+  } else if (!obj->sdl_win && g_host_sdl_win) {
+    obj->sdl_win = g_host_sdl_win;
   } else if (!obj->sdl_win) {
     int init_w = (obj->width >= 160 && obj->height >= 120) ? obj->width : 1280;
     int init_h = (obj->width >= 160 && obj->height >= 120) ? obj->height : 720;
@@ -239,10 +250,10 @@ void attach_primary_sdl_window_locked(WindowObj* obj) {
 #ifdef __ANDROID__
     wf |= SDL_WINDOW_FULLSCREEN;
 #else
-    if (!obj->visible) wf |= SDL_WINDOW_HIDDEN;
     if (obj->style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
 #endif
     obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
+    g_host_sdl_win = obj->sdl_win;
     if (obj->sdl_win) {
 #ifndef __ANDROID__
       if (!obj->is_32bit) SDL_StartTextInput(obj->sdl_win);
@@ -353,7 +364,18 @@ bool destroy_window(uint32_t hwnd) {
     if (it == g_windows.end()) return false;
     was_primary = (g_primary_win == it->second);
     was_64 = !it->second->is_32bit;
-    if (it->second->sdl_win) SDL_DestroyWindow(it->second->sdl_win);
+    if (it->second->sdl_win) {
+#ifdef __ANDROID__
+      // Android has a single Activity ANativeWindow; park and reuse it!
+      g_host_sdl_win = it->second->sdl_win;
+#else
+      // On desktop Wayland, each VkSurfaceKHR binds singleton surface extensions
+      // (wp_surface_tearing_control_v1) to wl_surface, and hiding/destroying unmaps
+      // any live DXVK presenter surface, so simply detach and let the new HWND open a fresh window!
+      if (g_host_sdl_win == it->second->sdl_win) g_host_sdl_win = nullptr;
+#endif
+      it->second->sdl_win = nullptr;
+    }
     if (was_primary) g_primary_win = nullptr;
     delete it->second;
     g_windows.erase(it);
@@ -381,7 +403,8 @@ bool show_window(uint32_t hwnd, int32_t cmd) {
 
     if (cmd == 0 /*SW_HIDE*/) {
       obj->visible = false;
-      if (obj->sdl_win) SDL_HideWindow(obj->sdl_win);
+      // Do not call SDL_HideWindow on the host SDL_Window, as Wayland/Android unmap the
+      // underlying VkSurfaceKHR and cause DXVK VK_ERROR_SURFACE_LOST_KHR!
       win32::mark_gdi_scene_dirty();
       return true;
     }
@@ -747,7 +770,7 @@ uint32_t primary_hwnd() {
 }
 SDL_Window* primary_sdl_window() {
   std::lock_guard<std::mutex> lk(g_wm_mtx);
-  return g_primary_win ? g_primary_win->sdl_win : nullptr;
+  return g_primary_win && g_primary_win->sdl_win ? g_primary_win->sdl_win : g_host_sdl_win;
 }
 SDL_Window* sdl_window_for_hwnd(uint32_t hwnd) {
   std::lock_guard<std::mutex> lk(g_wm_mtx);

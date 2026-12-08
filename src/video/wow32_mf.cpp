@@ -574,6 +574,19 @@ void register_wow32_mf() {
 
   reg32_custom("propsys.dll", "PropVariantToDouble",                2, w32_PropVariantToDouble);
   reg32_custom("propsys.dll", "PropVariantToInt64",                 2, w32_PropVariantToInt64);
+
+  reg32_custom("mfplat.dll",  "MFCreateFile",                       5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0u;
+    return 0xC00D36C4u;
+  });
+  reg32_custom("mfplat.dll",  "MFCreateMFByteStreamOnStream",       2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0u;
+    return 0xC00D36C4u;
+  });
+  reg32_custom("wmvcore.dll", "WMCreateReader",                     3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0u;
+    return 0x80004002u; // E_NOINTERFACE
+  });
 }
 
 } // namespace urn::win32

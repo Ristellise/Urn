@@ -1,5 +1,7 @@
 #include "gpu/d3d9_internal.hpp"
+#include "gpu/gdi_internal.hpp"
 #include "runtime/runtime.hpp"
+#include "wm/wm_core.hpp"
 #include "common/log.hpp"
 
 #include <algorithm>
@@ -22,7 +24,9 @@ void pp32_to_dxvk(const D3DPRESENT_PARAMETERS32* src, D3DPRESENT_PARAMETERS* dst
   dst->MultiSampleType            = static_cast<D3DMULTISAMPLE_TYPE>(src->MultiSampleType);
   dst->MultiSampleQuality         = src->MultiSampleQuality;
   dst->SwapEffect                 = static_cast<D3DSWAPEFFECT>(src->SwapEffect);
-  dst->hDeviceWindow              = reinterpret_cast<HWND>(get_primary_sdl_window32());
+  uint32_t dev_hw = src->hDeviceWindow;
+  SDL_Window* sdl_win = dev_hw ? wm::sdl_window_for_hwnd(dev_hw) : wm::primary_sdl_window();
+  dst->hDeviceWindow              = reinterpret_cast<HWND>(sdl_win);
   dst->Windowed                   = src->Windowed;
   dst->EnableAutoDepthStencil     = src->EnableAutoDepthStencil;
   dst->AutoDepthStencilFormat     = static_cast<D3DFORMAT>(src->AutoDepthStencilFormat);
@@ -133,6 +137,56 @@ uint32_t d3d9_surf_UnlockRect(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t d3d9_surf_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
       ->GetDesc(static_cast<D3DSURFACE_DESC*>(p32(a[1]))));
+}
+uint32_t d3d9_surf_GetDC(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x8876086Cu;
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* s = static_cast<IDirect3DSurface9*>(px->real);
+  D3DSURFACE_DESC desc{};
+  s->GetDesc(&desc);
+  D3DLOCKED_RECT lr{};
+  HRESULT hr = s->LockRect(&lr, nullptr, 0);
+  if (hr < 0 || !lr.pBits) return static_cast<uint32_t>(hr);
+  uint32_t bmi[10]{};
+  bmi[0] = 40;
+  bmi[1] = desc.Width;
+  bmi[2] = static_cast<uint32_t>(-static_cast<int32_t>(desc.Height));
+  bmi[3] = (32u << 16) | 1u;
+  uint8_t* dib_bits = nullptr;
+  uint32_t hbmp = gdi32_impl::gdi_create_dib_section_core(bmi, &dib_bits);
+  uint32_t hdc  = gdi32_impl::gdi_create_compatible_dc_core();
+  if (!hbmp || !hdc || !dib_bits) {
+    s->UnlockRect();
+    return 0x8876086Cu;
+  }
+  gdi32_impl::gdi_select_object_core(hdc, hbmp);
+  for (uint32_t y = 0; y < desc.Height; ++y) {
+    std::memcpy(dib_bits + y * desc.Width * 4,
+                static_cast<const uint8_t*>(lr.pBits) + y * lr.Pitch,
+                desc.Width * 4);
+  }
+  px->surf_hdc = hdc; px->surf_hbmp = hbmp; px->surf_dib_bits = dib_bits;
+  px->surf_lr_bits = lr.pBits; px->surf_lr_pitch = lr.Pitch;
+  px->surf_w = desc.Width; px->surf_h = desc.Height;
+  *static_cast<uint32_t*>(p32(a[1])) = hdc;
+  return 0;
+}
+uint32_t d3d9_surf_ReleaseDC(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy32*>(p32(a[0]));
+  auto* s = static_cast<IDirect3DSurface9*>(px->real);
+  if (px->surf_dib_bits && px->surf_lr_bits) {
+    for (uint32_t y = 0; y < px->surf_h; ++y) {
+      std::memcpy(static_cast<uint8_t*>(px->surf_lr_bits) + y * px->surf_lr_pitch,
+                  px->surf_dib_bits + y * px->surf_w * 4,
+                  px->surf_w * 4);
+    }
+    s->UnlockRect();
+  }
+  if (px->surf_hdc) gdi32_impl::gdi_delete_dc_core(px->surf_hdc);
+  if (px->surf_hbmp) gdi32_impl::gdi_delete_object_core(px->surf_hbmp);
+  px->surf_hdc = px->surf_hbmp = 0;
+  px->surf_dib_bits = nullptr; px->surf_lr_bits = nullptr;
+  return 0;
 }
 
 uint32_t d3d9_res_GetDevice(const uint32_t* a, cpu::Guest32Regs*) {
@@ -296,6 +350,7 @@ uint32_t get_vtbl_d3d9_surf32() {
       {0,  {3, d3d9_QI}}, {1,  {1, d3d9_AddRef}}, {2,  {1, d3d9_Release}},
       {3,  {2, d3d9_res_GetDevice}}, {9,  {1, d3d9_res_PreLoad}}, {10, {1, d3d9_res_GetType}},
       {12, {2, d3d9_surf_GetDesc}}, {13, {4, d3d9_surf_LockRect}}, {14, {1, d3d9_surf_UnlockRect}},
+      {15, {2, d3d9_surf_GetDC}},   {16, {2, d3d9_surf_ReleaseDC}},
     });
   }
   return s_v;

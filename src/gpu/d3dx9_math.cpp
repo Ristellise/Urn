@@ -1,7 +1,11 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/win32_types.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/lowmem32.hpp"
+#include "gpu/d3d9_internal.hpp"
 
+#include <SDL3/SDL.h>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
@@ -108,15 +112,129 @@ uint32_t w32_D3DXVec3Project(const uint32_t* a, cpu::Guest32Regs*) {
   return a[0];
 }
 
+struct D3DXFontObj32 {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+  int32_t height = 16;
+};
+
+uint32_t d3dxf_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  static_cast<D3DXFontObj32*>(p32(a[0]))->refs.fetch_add(1);
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+uint32_t d3dxf_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<D3DXFontObj32*>(p32(a[0]))->refs.fetch_add(1) + 1;
+}
+uint32_t d3dxf_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* f = static_cast<D3DXFontObj32*>(p32(a[0]));
+  uint32_t r = f->refs.fetch_sub(1) - 1;
+  if (r == 0) { f->~D3DXFontObj32(); low32_free(f); }
+  return r;
+}
+uint32_t d3dxf_Ok(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t d3dxf_DrawText(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<D3DXFontObj32*>(p32(a[0]))->height);
+}
+uint32_t get_vtbl_d3dx_font32() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = d3d9_impl::build_d3d9_vtbl("d3dxfont", 18, {
+      {0, {3, d3dxf_QI}}, {1, {1, d3dxf_AddRef}}, {2, {1, d3dxf_Release}},
+      {3, {2, d3dxf_Ok}}, {4, {2, d3dxf_Ok}},     {5, {2, d3dxf_Ok}},
+      {6, {2, d3dxf_Ok}}, {7, {2, d3dxf_Ok}},     {8, {1, d3dxf_Ok}},
+      {9, {4, d3dxf_Ok}}, {10,{3, d3dxf_Ok}},     {11,{3, d3dxf_Ok}},
+      {12,{3, d3dxf_Ok}}, {13,{3, d3dxf_Ok}},     {14,{7, d3dxf_DrawText}},
+      {15,{7, d3dxf_DrawText}}, {16,{1, d3dxf_Ok}}, {17,{1, d3dxf_Ok}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t w32_D3DXCreateFontA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[11]) return 0x80070057u;
+  auto* f = new (low32_calloc(1, sizeof(D3DXFontObj32))) D3DXFontObj32();
+  f->vtbl32 = get_vtbl_d3dx_font32();
+  f->height = std::max(8, std::abs(static_cast<int32_t>(a[1])));
+  *static_cast<uint32_t*>(p32(a[11])) = to32(f);
+  return 0;
+}
+uint32_t w32_D3DXCreateFontIndirectA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80070057u;
+  auto* f = new (low32_calloc(1, sizeof(D3DXFontObj32))) D3DXFontObj32();
+  f->vtbl32 = get_vtbl_d3dx_font32();
+  if (a[1]) f->height = std::max(8, std::abs(*static_cast<const int32_t*>(p32(a[1]))));
+  *static_cast<uint32_t*>(p32(a[2])) = to32(f);
+  return 0;
+}
+
+SDL_Surface* decode_sdl_image_mem(const void* data, size_t sz) {
+  if (!data || sz < 8) return nullptr;
+  SDL_IOStream* io = SDL_IOFromConstMem(data, sz);
+  if (!io) return nullptr;
+  const auto* b = static_cast<const uint8_t*>(data);
+  if (b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return SDL_LoadPNG_IO(io, true);
+  return SDL_LoadBMP_IO(io, true);
+}
+
+uint32_t w32_D3DXGetImageInfoFromFileInMemory(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1] || !a[2]) return 0x8876086Cu;
+  SDL_Surface* s = decode_sdl_image_mem(p32(a[0]), a[1]);
+  if (!s) return 0x8876086Cu;
+  auto* inf = static_cast<uint32_t*>(p32(a[2]));
+  inf[0] = static_cast<uint32_t>(s->w);
+  inf[1] = static_cast<uint32_t>(s->h);
+  inf[2] = 1; inf[3] = 1; inf[4] = 21 /*D3DFMT_A8R8G8B8*/; inf[5] = 3 /*D3DRTYPE_TEXTURE*/; inf[6] = 3;
+  SDL_DestroySurface(s);
+  return 0;
+}
+
+uint32_t w32_D3DXLoadSurfaceFromFileInMemory(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[3] || !a[4]) return 0x8876086Cu;
+  SDL_Surface* raw = decode_sdl_image_mem(p32(a[3]), a[4]);
+  if (!raw) return 0x8876086Cu;
+  SDL_Surface* argb = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888);
+  SDL_DestroySurface(raw);
+  if (!argb) return 0x8876086Cu;
+  if (a[8]) {
+    auto* inf = static_cast<uint32_t*>(p32(a[8]));
+    inf[0] = static_cast<uint32_t>(argb->w); inf[1] = static_cast<uint32_t>(argb->h);
+    inf[2] = 1; inf[3] = 1; inf[4] = 21; inf[5] = 3; inf[6] = 3;
+  }
+  auto* surf = static_cast<IDirect3DSurface9*>(static_cast<d3d9_impl::ComProxy32*>(p32(a[0]))->real);
+  D3DSURFACE_DESC desc{};
+  surf->GetDesc(&desc);
+  D3DLOCKED_RECT lr{};
+  if (surf->LockRect(&lr, nullptr, 0) >= 0 && lr.pBits) {
+    int cw = std::min<int>(argb->w, static_cast<int>(desc.Width));
+    int ch = std::min<int>(argb->h, static_cast<int>(desc.Height));
+    for (int y = 0; y < ch; ++y) {
+      std::memcpy(static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch,
+                  static_cast<const uint8_t*>(argb->pixels) + y * argb->pitch,
+                  static_cast<size_t>(cw) * 4);
+    }
+    surf->UnlockRect();
+  }
+  SDL_DestroySurface(argb);
+  return 0;
+}
+
 } // namespace
 
 void register_wow32_d3dx9() {
   for (const char* dll : {"d3dx9_43.dll", "d3dx9_42.dll", "d3dx9_36.dll"}) {
-    reg32_custom(dll, "D3DXCheckVersion",    2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-    reg32_custom(dll, "D3DXMatrixMultiply",  3, w32_D3DXMatrixMultiply);
-    reg32_custom(dll, "D3DXMatrixTranspose", 2, w32_D3DXMatrixTranspose);
-    reg32_custom(dll, "D3DXMatrixLookAtLH",  4, w32_D3DXMatrixLookAtLH);
-    reg32_custom(dll, "D3DXVec3Project",     6, w32_D3DXVec3Project);
+    reg32_custom(dll, "D3DXCheckVersion",                 2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+    reg32_custom(dll, "D3DXMatrixMultiply",               3, w32_D3DXMatrixMultiply);
+    reg32_custom(dll, "D3DXMatrixTranspose",              2, w32_D3DXMatrixTranspose);
+    reg32_custom(dll, "D3DXMatrixLookAtLH",               4, w32_D3DXMatrixLookAtLH);
+    reg32_custom(dll, "D3DXVec3Project",                  6, w32_D3DXVec3Project);
+    reg32_custom(dll, "D3DXCreateFontA",                 12, w32_D3DXCreateFontA);
+    reg32_custom(dll, "D3DXCreateFontW",                 12, w32_D3DXCreateFontA);
+    reg32_custom(dll, "D3DXCreateFontIndirectA",          3, w32_D3DXCreateFontIndirectA);
+    reg32_custom(dll, "D3DXCreateFontIndirectW",          3, w32_D3DXCreateFontIndirectA);
+    reg32_custom(dll, "D3DXGetImageInfoFromFileInMemory", 3, w32_D3DXGetImageInfoFromFileInMemory);
+    reg32_custom(dll, "D3DXLoadSurfaceFromFileInMemory",  9, w32_D3DXLoadSurfaceFromFileInMemory);
   }
 }
 

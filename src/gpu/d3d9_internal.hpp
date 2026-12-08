@@ -40,6 +40,13 @@ struct ComProxy32 {
   void*    lock_low32_bits = nullptr;
   size_t   lock_bytes = 0;
   bool     lock_readonly = false;
+  uint32_t surf_hdc = 0;
+  uint32_t surf_hbmp = 0;
+  uint8_t* surf_dib_bits = nullptr;
+  void*    surf_lr_bits = nullptr;
+  int32_t  surf_lr_pitch = 0;
+  uint32_t surf_w = 0;
+  uint32_t surf_h = 0;
 };
 
 void   pp32_to_dxvk(const D3DPRESENT_PARAMETERS32* src, D3DPRESENT_PARAMETERS* dst);

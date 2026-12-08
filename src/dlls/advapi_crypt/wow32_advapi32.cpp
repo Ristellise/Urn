@@ -332,6 +332,30 @@ void register_wow32_advapi32() {
   reg32_custom("advapi32.dll", "OpenProcessToken",           3, adv32_OpenToken);
   reg32_custom("advapi32.dll", "OpenThreadToken",            4, adv32_OpenThreadToken);
   reg32_fwd("advapi32.dll",    "GetTokenInformation",        5);
+  reg32_custom("advapi32.dll", "AdjustTokenPrivileges",      6, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t {
+    cpu::set_last_error(0);
+    return 1u;
+  });
+  reg32_custom("advapi32.dll", "DuplicateTokenEx",           6, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0xCAFE0001u;
+    return 1u;
+  });
+  reg32_custom("advapi32.dll", "GetSecurityDescriptorOwner", 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0u;
+    if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0u;
+    return 1u;
+  });
+  reg32_custom("advapi32.dll", "ImpersonateLoggedOnUser",    1, adv32_Ret1);
+  reg32_custom("advapi32.dll", "IsValidSid",                 1, adv32_Ret1);
+  reg32_custom("advapi32.dll", "LookupPrivilegeValueA",      3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[2]) { auto* l = static_cast<uint32_t*>(p32(a[2])); l[0] = 1u; l[1] = 0u; }
+    return 1u;
+  });
+  reg32_custom("advapi32.dll", "LookupPrivilegeValueW",      3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[2]) { auto* l = static_cast<uint32_t*>(p32(a[2])); l[0] = 1u; l[1] = 0u; }
+    return 1u;
+  });
+  reg32_custom("advapi32.dll", "RevertToSelf",               0, adv32_Ret1);
   reg32_custom("advapi32.dll", "AllocateAndInitializeSid",  11, adv32_AllocateAndInitializeSid);
   reg32_custom("advapi32.dll", "EqualSid",                   2, adv32_Ret0);
   reg32_custom("advapi32.dll", "FreeSid",                    1, adv32_FreeSid);

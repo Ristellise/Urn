@@ -1,6 +1,7 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
+#include "audio/xaudio2_sdl.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -639,6 +640,9 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
     }
     if (g[0] == 0x3901CC3Fu || g[0] == 0x47D4D946u) {
       return create_dsound_instance32(a[4]);
+    }
+    if (g[0] == 0x5A508685u || g[0] == 0xDB05EA35u || g[0] == 0x3EDA9B49u || g[0] == 0x4C5E637Au) {
+      return audio::create_xaudio27_instance32(a[4]);
     }
     URN_INFO("ole32", "CoCreateInstance(32) CLSID={%08x-%04x-%04x-...} -> REGDB_E_CLASSNOTREG",
              g[0], g[1] & 0xFFFFu, g[1] >> 16);

@@ -528,6 +528,26 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "IsChild",                    2, u32_IsChild);
   reg32_custom("user32.dll", "SetParent",                  2, u32_SetParent);
   reg32_custom("user32.dll", "GetWindowTextLengthW",       1, u32_GetWindowTextLengthW);
+  reg32_custom("user32.dll", "GetWindowTextLengthA",       1, u32_GetWindowTextLengthW);
+  reg32_custom("user32.dll", "CloseWindow",                1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return wm::show_window(a[0], 6 /*SW_MINIMIZE*/) ? 1u : 0u;
+  });
+  reg32_custom("user32.dll", "GetCursorInfo",              1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[0]) return 0u;
+    auto* ci = static_cast<uint32_t*>(p32(a[0]));
+    ci[1] = 1u; // CURSOR_SHOWING
+    ci[2] = 0x10001u;
+    using Fn = BOOL (URN_MS_ABI*)(int32_t*);
+    int32_t pt[2]{};
+    if (auto fn = reinterpret_cast<Fn>(dll_host64("user32.dll", "GetCursorPos"))) fn(pt);
+    ci[3] = static_cast<uint32_t>(pt[0]);
+    ci[4] = static_cast<uint32_t>(pt[1]);
+    return 1u;
+  });
+  reg32_custom("user32.dll", "GetShellWindow",             0, u32_ret0);
+  reg32_custom("user32.dll", "GetUserObjectSecurity",      5, u32_ret0);
+  reg32_custom("user32.dll", "SwapMouseButton",            1, u32_ret0);
+  reg32_custom("user32.dll", "WaitForInputIdle",           2, u32_ret0);
   reg32_custom("user32.dll", "GetPropA",                   2, u32_GetPropA);
   reg32_custom("user32.dll", "SetPropA",                   3, u32_SetPropA);
   reg32_custom("user32.dll", "LockWindowUpdate",           1, u32_ret1);

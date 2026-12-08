@@ -50,7 +50,7 @@ data class TouchProfile(
     var preset: TouchPreset = TouchPreset.DIRECT_VN,
     var opacity: Float = 0.52f,
     var lookSensitivity: Float = 1.4f,
-    var floatingLeftStick: Boolean = true,
+    var floatingLeftStick: Boolean = false,
     var outerRingSprint: Boolean = true,
     var haptics: Boolean = true,
     var overlayVisible: Boolean = true,
@@ -188,7 +188,7 @@ object TouchDefaults {
                 preset = preset,
                 opacity = o.optDouble("opacity", 0.52).toFloat().coerceIn(0.15f, 0.95f),
                 lookSensitivity = o.optDouble("lookSensitivity", 1.4).toFloat().coerceIn(0.3f, 4.0f),
-                floatingLeftStick = o.optBoolean("floatingLeftStick", true),
+                floatingLeftStick = o.optBoolean("floatingStick", false),
                 outerRingSprint = o.optBoolean("outerRingSprint", true),
                 haptics = o.optBoolean("haptics", true),
                 overlayVisible = o.optBoolean("overlayVisible", true)
@@ -243,7 +243,7 @@ object TouchDefaults {
                 put("preset", p.preset.name)
                 put("opacity", p.opacity.toDouble())
                 put("lookSensitivity", p.lookSensitivity.toDouble())
-                put("floatingLeftStick", p.floatingLeftStick)
+                put("floatingStick", p.floatingLeftStick)
                 put("outerRingSprint", p.outerRingSprint)
                 put("haptics", p.haptics)
                 put("overlayVisible", p.overlayVisible)

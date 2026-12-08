@@ -240,23 +240,92 @@ uint32_t fs_PathFindFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return a[0] + static_cast<uint32_t>(pos * 2);
 }
+uint32_t fs_PathFindFileNameA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  const char* s = static_cast<const char*>(p32(a[0]));
+  size_t len = std::strlen(s), pos = 0;
+  for (size_t i = 0; i < len; ++i) {
+    if (s[i] == '\\' || s[i] == '/') pos = i + 1;
+  }
+  return a[0] + static_cast<uint32_t>(pos);
+}
+
+void write_win10_vs_version_info(uint8_t* dst, uint32_t cap) {
+  uint8_t blk[92]{};
+  uint16_t wlen = 92, wval = 52, wtype = 0;
+  std::memcpy(blk + 0, &wlen, 2);
+  std::memcpy(blk + 2, &wval, 2);
+  std::memcpy(blk + 4, &wtype, 2);
+  const char16_t key[] = u"VS_VERSION_INFO";
+  std::memcpy(blk + 6, key, sizeof(key));
+  uint32_t ffi[13] = {
+    0xFEEF04BDu, 0x00010000u,
+    0x000A0000u, 0x4A610001u, // 10.0.19041.1
+    0x000A0000u, 0x4A610001u,
+    0x3Fu, 0u, 0x00040004u, 2u, 0u, 0u, 0u
+  };
+  std::memcpy(blk + 40, ffi, sizeof(ffi));
+  std::memcpy(dst, blk, std::min<uint32_t>(cap, 92u));
+}
+
+pe::LoadedModule* find_disk_ver_module(const std::string& u8_name) {
+  if (u8_name.empty()) return nullptr;
+  auto& rt = Runtime::instance();
+  if (auto* m = rt.find_loaded_module(u8_name); m && m->base && !m->is_synthetic) return m;
+  return nullptr;
+}
 
 uint32_t fs_GetFileVersionInfoSizeW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
-  auto* mod = Runtime::instance().main_module();
-  const uint8_t* data = nullptr;
-  uint32_t sz = 0;
-  return (mod && find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) ? sz : 0u;
+  if (!a[0]) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::string name = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  if (auto* mod = find_disk_ver_module(name)) {
+    const uint8_t* data = nullptr;
+    uint32_t sz = 0;
+    if (find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) return sz;
+  }
+  return 92u;
 }
 uint32_t fs_GetFileVersionInfoW(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* mod = Runtime::instance().main_module();
-  const uint8_t* data = nullptr;
-  uint32_t sz = 0;
-  if (mod && a[3] && find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) {
-    std::memcpy(p32(a[3]), data, std::min<uint32_t>(a[2], sz));
-    return 1;
+  if (!a[0] || !a[3] || a[2] < 40) return 0;
+  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
+  std::string name = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  if (auto* mod = find_disk_ver_module(name)) {
+    const uint8_t* data = nullptr;
+    uint32_t sz = 0;
+    if (find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) {
+      std::memcpy(p32(a[3]), data, std::min<uint32_t>(a[2], sz));
+      return 1;
+    }
   }
-  return 0;
+  write_win10_vs_version_info(static_cast<uint8_t*>(p32(a[3])), a[2]);
+  return 1;
+}
+uint32_t fs_GetFileVersionInfoSizeA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  if (!a[0]) return 0;
+  std::string name = utf::ansi_to_utf8(static_cast<const char*>(p32(a[0])));
+  if (auto* mod = find_disk_ver_module(name)) {
+    const uint8_t* data = nullptr;
+    uint32_t sz = 0;
+    if (find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) return sz;
+  }
+  return 92u;
+}
+uint32_t fs_GetFileVersionInfoA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[3] || a[2] < 40) return 0;
+  std::string name = utf::ansi_to_utf8(static_cast<const char*>(p32(a[0])));
+  if (auto* mod = find_disk_ver_module(name)) {
+    const uint8_t* data = nullptr;
+    uint32_t sz = 0;
+    if (find_pe_rsrc_data(to32(mod->base), 16, 1, &data, &sz)) {
+      std::memcpy(p32(a[3]), data, std::min<uint32_t>(a[2], sz));
+      return 1;
+    }
+  }
+  write_win10_vs_version_info(static_cast<uint8_t*>(p32(a[3])), a[2]);
+  return 1;
 }
 uint32_t fs_VerQueryValueW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[1] || !a[2] || !a[3]) return 0;
@@ -468,6 +537,7 @@ void register_wow32_k32_fs() {
   reg32_custom("shlwapi.dll", "PathFileExistsW",             1, fs_PathFileExistsW);
   reg32_custom("shlwapi.dll", "PathIsDirectoryW",            1, fs_PathIsDirectoryW);
   reg32_custom("shlwapi.dll", "PathFindFileNameW",           1, fs_PathFindFileNameW);
+  reg32_custom("shlwapi.dll", "PathFindFileNameA",           1, fs_PathFindFileNameA);
   reg32_custom("shlwapi.dll", "PathMatchSpecW",              2, fs_PathMatchSpecW);
   reg32_custom("imagehlp.dll","MakeSureDirectoryPathExists", 1, fs_MakeSureDirectoryPathExists);
   reg32_custom("mpr.dll",     "WNetGetUniversalNameW",       4, fs_WNetNoShare);
@@ -478,8 +548,8 @@ void register_wow32_k32_fs() {
   reg32_custom("version.dll", "GetFileVersionInfoSizeW",     2, fs_GetFileVersionInfoSizeW);
   reg32_custom("version.dll", "GetFileVersionInfoW",        4, fs_GetFileVersionInfoW);
   reg32_custom("version.dll", "VerQueryValueW",             4, fs_VerQueryValueW);
-  reg32_custom("version.dll", "GetFileVersionInfoSizeA",     2, fs_GetFileVersionInfoSizeW);
-  reg32_custom("version.dll", "GetFileVersionInfoA",        4, fs_GetFileVersionInfoW);
+  reg32_custom("version.dll", "GetFileVersionInfoSizeA",     2, fs_GetFileVersionInfoSizeA);
+  reg32_custom("version.dll", "GetFileVersionInfoA",        4, fs_GetFileVersionInfoA);
   reg32_custom("version.dll", "VerQueryValueA",             4, fs_VerQueryValueA);
 }
 

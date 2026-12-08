@@ -143,6 +143,14 @@ uint32_t ms_GetTimeFormatW(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(copy + 1);
 }
 
+uint32_t ms_GetTimeFormatA(const uint32_t* a, cpu::Guest32Regs*) {
+  const char t[] = "12:00:00";
+  if (!a[4] || static_cast<int32_t>(a[5]) == 0) return sizeof(t);
+  uint32_t c = static_cast<uint32_t>(std::min<size_t>(sizeof(t) - 1, a[5] - 1));
+  std::memcpy(p32(a[4]), t, c);
+  static_cast<char*>(p32(a[4]))[c] = '\0';
+  return c + 1;
+}
 uint32_t ms_Ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t ms_Ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t ms_GlobalReAlloc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -265,6 +273,7 @@ void register_wow32_k32_str_nls() {
   reg32_custom("kernel32.dll", "GetConsoleOutputCP",      0, ms_GetConsoleCP);
   reg32_custom("kernel32.dll", "GetDateFormatW",          6, ms_GetDateFormatW);
   reg32_custom("kernel32.dll", "GetTimeFormatW",          6, ms_GetTimeFormatW);
+  reg32_custom("kernel32.dll", "GetTimeFormatA",          6, ms_GetTimeFormatA);
 
   reg32_fwd("kernel32.dll", "GetDateFormatEx",            7);
   reg32_fwd("kernel32.dll", "GetTimeFormatEx",            6);

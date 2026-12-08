@@ -1,7 +1,9 @@
 #include "gpu/d3d9_internal.hpp"
 #include "runtime/runtime.hpp"
+#include "wm/wm_core.hpp"
 #include "dlls/user32/user32_win.hpp"
 #include "gpu/dxvk_bridge.hpp"
+#include "tools/tas_driver.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 
@@ -91,16 +93,53 @@ uint32_t d3d9_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
   if (hr >= 0 && a[1]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[1])));
   return static_cast<uint32_t>(hr);
 }
+void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path) {
+  if (!dev || !path) return;
+  IDirect3DSurface9* bb = nullptr;
+  if (dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb) < 0 || !bb) return;
+  D3DSURFACE_DESC desc{};
+  bb->GetDesc(&desc);
+  IDirect3DSurface9* sys = nullptr;
+  if (dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr) >= 0 && sys) {
+    if (dev->GetRenderTargetData(bb, sys) >= 0) {
+      D3DLOCKED_RECT lr{};
+      if (sys->LockRect(&lr, nullptr, D3DLOCK_READONLY) >= 0 && lr.pBits) {
+        if (SDL_Surface* surf = SDL_CreateSurfaceFrom(
+                static_cast<int>(desc.Width), static_cast<int>(desc.Height),
+                SDL_PIXELFORMAT_XRGB8888, lr.pBits, lr.Pitch)) {
+          SDL_SavePNG(surf, path);
+          SDL_DestroySurface(surf);
+        }
+        sys->UnlockRect();
+      }
+    }
+    sys->Release();
+  }
+  bb->Release();
+}
+
 uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  static uint64_t s_d3d9_frames = 0;
+  ++s_d3d9_frames;
+  if (tas::is_active()) {
+    auto cb = [](void* ctx, const char* path) {
+      save_d3d9_backbuffer_png(static_cast<IDirect3DDevice9*>(ctx), path);
+    };
+    tas::on_frame_presented_sdl(s_d3d9_frames, cb, dev);
+  }
   uint64_t t_p0 = perf::on_present_begin();
   HRESULT hr = dev->Present(
       static_cast<const RECT*>(p32(a[1])), static_cast<const RECT*>(p32(a[2])),
       nullptr, static_cast<const RGNDATA*>(p32(a[4])));
   uint64_t t_p1 = perf::on_present_begin();
-  gpu::pace_present_frame(1);
+  if (!tas::is_active()) gpu::pace_present_frame(1);
   uint64_t t_p2 = perf::on_present_begin();
-  perf::on_present_end(t_p0, t_p1, t_p2, 0, 0);
+  perf::on_present_end(t_p0, t_p1, t_p2, s_d3d9_frames, 0);
+  if (s_d3d9_frames <= 5 || (s_d3d9_frames % 60) == 0) {
+    URN_INFO("d3d9", "IDirect3DDevice9::Present frame #%llu (hr=0x%x)",
+             static_cast<unsigned long long>(s_d3d9_frames), static_cast<unsigned>(hr));
+  }
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_dev_GetBackBuffer(const uint32_t* a, cpu::Guest32Regs*) {
@@ -540,6 +579,96 @@ uint32_t d3d9_dev_CreateQuery(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 
+uint32_t get_vtbl_d3d9_sc32();
+
+uint32_t d3d9_sc_Present(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* sc = static_cast<IDirect3DSwapChain9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  HRESULT hr = sc->Present(static_cast<const RECT*>(p32(a[1])), static_cast<const RECT*>(p32(a[2])),
+                           nullptr, static_cast<const RGNDATA*>(p32(a[4])), a[5]);
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_sc_GetFrontBufferData(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* sc = static_cast<IDirect3DSwapChain9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  auto* s = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
+  return static_cast<uint32_t>(sc->GetFrontBufferData(s));
+}
+uint32_t d3d9_sc_GetBackBuffer(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* sc = static_cast<IDirect3DSwapChain9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  IDirect3DSurface9* s = nullptr;
+  HRESULT hr = sc->GetBackBuffer(a[1], static_cast<D3DBACKBUFFER_TYPE>(a[2]), &s);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && s) ? wrap_d3d9_obj(s, get_vtbl_d3d9_surf32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_sc_GetRasterStatus(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) { auto* r = static_cast<uint32_t*>(p32(a[1])); r[0] = 1u; r[1] = 0u; }
+  return 0;
+}
+uint32_t d3d9_sc_GetDisplayMode(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DSwapChain9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->GetDisplayMode(static_cast<D3DDISPLAYMODE*>(p32(a[1]))));
+}
+uint32_t d3d9_sc_GetDevice(const uint32_t* a, cpu::Guest32Regs*) {
+  IDirect3DDevice9* dev = nullptr;
+  HRESULT hr = static_cast<IDirect3DSwapChain9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetDevice(&dev);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = (hr >= 0 && dev) ? wrap_d3d9_obj(dev, get_vtbl_d3d9_dev32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_sc_GetPresentParameters(const uint32_t* a, cpu::Guest32Regs*) {
+  D3DPRESENT_PARAMETERS pp{};
+  HRESULT hr = static_cast<IDirect3DSwapChain9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetPresentParameters(&pp);
+  if (hr >= 0 && a[1]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[1])));
+  return static_cast<uint32_t>(hr);
+}
+uint32_t get_vtbl_d3d9_sc32() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    s_v = build_d3d9_vtbl("sc", 10, {
+      {0, {3, d3d9_QI}}, {1, {1, d3d9_AddRef}}, {2, {1, d3d9_Release}},
+      {3, {6, d3d9_sc_Present}}, {4, {2, d3d9_sc_GetFrontBufferData}}, {5, {4, d3d9_sc_GetBackBuffer}},
+      {6, {2, d3d9_sc_GetRasterStatus}}, {7, {2, d3d9_sc_GetDisplayMode}}, {8, {2, d3d9_sc_GetDevice}},
+      {9, {2, d3d9_sc_GetPresentParameters}},
+    });
+  }
+  return s_v;
+}
+
+uint32_t d3d9_dev_CursorNoop4(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t d3d9_dev_ShowCursor(const uint32_t* a, cpu::Guest32Regs*) { return a[1]; }
+uint32_t d3d9_dev_CreateAdditionalSwapChain(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* dev = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  D3DPRESENT_PARAMETERS pp{};
+  if (a[1]) pp32_to_dxvk(static_cast<const D3DPRESENT_PARAMETERS32*>(p32(a[1])), &pp);
+  IDirect3DSwapChain9* sc = nullptr;
+  HRESULT hr = dev->CreateAdditionalSwapChain(&pp, &sc);
+  if (hr >= 0 && a[1]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[1])));
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && sc) ? wrap_d3d9_obj(sc, get_vtbl_d3d9_sc32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_dev_GetSwapChain(const uint32_t* a, cpu::Guest32Regs*) {
+  IDirect3DSwapChain9* sc = nullptr;
+  HRESULT hr = static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetSwapChain(a[1], &sc);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && sc) ? wrap_d3d9_obj(sc, get_vtbl_d3d9_sc32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d3d9_dev_GetNumberOfSwapChains(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)->GetNumberOfSwapChains();
+}
+uint32_t d3d9_dev_GetRasterStatus(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) { auto* r = static_cast<uint32_t*>(p32(a[2])); r[0] = 1u; r[1] = 0u; }
+  return 0;
+}
+uint32_t d3d9_dev_SetDialogBoxMode(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t d3d9_dev_SetGammaRamp(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[3]) static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->SetGammaRamp(a[1], a[2], static_cast<const D3DGAMMARAMP*>(p32(a[3])));
+  return 0;
+}
+uint32_t d3d9_dev_GetGammaRamp(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->GetGammaRamp(a[1], static_cast<D3DGAMMARAMP*>(p32(a[2])));
+  return 0;
+}
+
 } // namespace
 
 namespace d3d9_impl {
@@ -557,9 +686,19 @@ uint32_t get_vtbl_d3d9_dev32() {
       {7,   {2, d3d9_dev_GetDeviceCaps}},
       {8,   {3, d3d9_dev_GetDisplayMode}},
       {9,   {2, d3d9_dev_GetCreationParameters}},
+      {10,  {4, d3d9_dev_CursorNoop4}},
+      {11,  {4, d3d9_dev_CursorNoop4}},
+      {12,  {2, d3d9_dev_ShowCursor}},
+      {13,  {3, d3d9_dev_CreateAdditionalSwapChain}},
+      {14,  {3, d3d9_dev_GetSwapChain}},
+      {15,  {1, d3d9_dev_GetNumberOfSwapChains}},
       {16,  {2, d3d9_dev_Reset}},
       {17,  {5, d3d9_dev_Present}},
       {18,  {5, d3d9_dev_GetBackBuffer}},
+      {19,  {3, d3d9_dev_GetRasterStatus}},
+      {20,  {2, d3d9_dev_SetDialogBoxMode}},
+      {21,  {4, d3d9_dev_SetGammaRamp}},
+      {22,  {3, d3d9_dev_GetGammaRamp}},
       {23,  {9, d3d9_dev_CreateTexture}},
       {26,  {7, d3d9_dev_CreateVertexBuffer}},
       {27,  {7, d3d9_dev_CreateIndexBuffer}},
@@ -704,11 +843,21 @@ uint32_t d3d9_GetDeviceCaps(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t d3d9_GetAdapterMonitor(const uint32_t*, cpu::Guest32Regs*) { return 0x00010001u; }
 uint32_t d3d9_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
   auto* d3d = static_cast<IDirect3D9*>(static_cast<ComProxy32*>(p32(a[0]))->real);
+  uint32_t focus_hw = a[3];
   D3DPRESENT_PARAMETERS pp{};
   if (a[5]) pp32_to_dxvk(static_cast<const D3DPRESENT_PARAMETERS32*>(p32(a[5])), &pp);
+  SDL_Window* sdl_win = reinterpret_cast<SDL_Window*>(pp.hDeviceWindow);
+  if (!sdl_win && focus_hw) sdl_win = wm::sdl_window_for_hwnd(focus_hw);
+  if (!sdl_win) sdl_win = wm::primary_sdl_window();
+  pp.hDeviceWindow = reinterpret_cast<HWND>(sdl_win);
+#ifndef __ANDROID__
+  if (sdl_win && pp.Windowed && pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
+    SDL_SetWindowSize(sdl_win, static_cast<int>(pp.BackBufferWidth), static_cast<int>(pp.BackBufferHeight));
+  }
+#endif
   IDirect3DDevice9* dev = nullptr;
   HRESULT hr = d3d->CreateDevice(a[1], static_cast<D3DDEVTYPE>(a[2]),
-                                 reinterpret_cast<HWND>(get_primary_sdl_window32()),
+                                 reinterpret_cast<HWND>(sdl_win),
                                  a[4], &pp, &dev);
   if (hr >= 0 && a[5]) pp_dxvk_to_32(&pp, static_cast<D3DPRESENT_PARAMETERS32*>(p32(a[5])));
   if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = (hr >= 0 && dev) ? wrap_d3d9_obj(dev, get_vtbl_d3d9_dev32()) : 0;

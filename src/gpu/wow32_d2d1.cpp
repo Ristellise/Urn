@@ -351,6 +351,7 @@ uint32_t get_vtbl_d2d_factory32() {
 
 uint32_t w32_D2D1CreateFactory(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[3]) return 0x80070057u;
+  d2d32::notify_d2d1_factory_created32();
   auto* fac = new (low32_calloc(1, sizeof(D2DFactory32))) D2DFactory32();
   fac->vtbl32 = get_vtbl_d2d_factory32();
   *static_cast<uint32_t*>(p32(a[3])) = to32(fac);

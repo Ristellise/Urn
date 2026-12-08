@@ -169,6 +169,7 @@ urn_core_sources = files(
   'src/gpu/dxvk_capture.cpp',
   'src/gpu/wow32_d2d1.cpp',
   'src/gpu/wow32_d2d1_dxgi.cpp',
+  'src/gpu/dxvk_d3d11_32.cpp',
   'src/gpu/wow32_ddraw7.cpp',
   'src/gpu/dxvk_d3d9_bridge.cpp',
   'src/gpu/dxvk_d3d9_resources.cpp',

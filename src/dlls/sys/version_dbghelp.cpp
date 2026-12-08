@@ -91,8 +91,10 @@ URN_MS_ABI BOOL ver_GetFileVersionInfoA(LPCSTR filename, DWORD, DWORD len, LPVOI
   std::memset(vb, 0, sizeof(*vb));
   vb->sig = 0xFEEF04BDu;
   vb->struc_ver = 0x00010000u;
-  vb->file_ver_ms = 0x00010000u;
-  vb->prod_ver_ms = 0x00010000u;
+  vb->file_ver_ms = 0x000A0000u; // 10.0.19041.1
+  vb->file_ver_ls = 0x4A610001u;
+  vb->prod_ver_ms = 0x000A0000u;
+  vb->prod_ver_ls = 0x4A610001u;
   vb->file_os = 0x00040004u;
   vb->file_type = 1;
   return 1;

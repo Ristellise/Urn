@@ -217,6 +217,24 @@ uint32_t sh32_SHGetPathFromIDListW(const uint32_t* a, cpu::Guest32Regs*) {
   return (fn && fn(nullptr, csidl, nullptr, 0, static_cast<LPWSTR>(p32(a[1]))) == 0) ? 1u : 0u;
 }
 
+uint32_t sh32_SHGetPathFromIDListA(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[0] || !a[1]) return 0;
+  char16_t wbuf[260]{};
+  void* low = low32_malloc(sizeof(wbuf));
+  if (!low) return 0;
+  std::memset(low, 0, sizeof(wbuf));
+  uint32_t wa[2] = {a[0], to32(low)};
+  uint32_t ok = sh32_SHGetPathFromIDListW(wa, r);
+  if (ok) {
+    const auto* ws = static_cast<const char16_t*>(low);
+    size_t len = 0;
+    while (len < 259 && ws[len]) ++len;
+    std::string u8 = utf::utf16_to_utf8(std::u16string_view(ws, len));
+    std::memcpy(p32(a[1]), u8.c_str(), std::min<size_t>(u8.size() + 1, 260));
+  }
+  low32_free(low);
+  return ok;
+}
 uint32_t sh32_ShellExecuteExA(const uint32_t* a, cpu::Guest32Regs*) {
   // SHELLEXECUTEINFOA32: [0]=cbSize, [1]=fMask, [2]=hwnd, [3]=lpVerb, [4]=lpFile, [5]=lpParams, [6]=lpDir, [7]=nShow, [8]=hInstApp
   if (!a[0]) return 0;
@@ -251,6 +269,8 @@ void register_wow32_shell_comdlg() {
   reg32_fwd("shell32.dll",     "SHGetSpecialFolderPathA",    4);
   reg32_custom("shell32.dll",  "SHGetSpecialFolderLocation", 3, sh32_SHGetSpecialFolderLocation);
   reg32_custom("shell32.dll",  "SHGetPathFromIDListW",       2, sh32_SHGetPathFromIDListW);
+  reg32_custom("shell32.dll",  "SHGetPathFromIDListA",       2, sh32_SHGetPathFromIDListA);
+  reg32_custom("shell32.dll",  "SHChangeNotify",             4, sh32_Ret0);
   reg32_fwd("shell32.dll",     "SHCreateDirectoryExW",       3);
   reg32_custom("shell32.dll",  "DragAcceptFiles",            2, sh32_Ret0);
   reg32_fwd("shell32.dll",     "SHGetFolderPathW",           5);

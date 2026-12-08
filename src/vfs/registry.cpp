@@ -156,6 +156,45 @@ void init_default_registry_keys() {
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
 
+  // Auto-seed portable registry entries from standard IHS `Install.ifo` manifests if present
+  {
+    std::error_code ec;
+    auto ifo_path = Runtime::instance().vfs.to_host_path("C:\\Game\\Install.ifo");
+    if (std::filesystem::is_regular_file(ifo_path, ec)) {
+      std::ifstream ifo(ifo_path, std::ios::binary);
+      std::string reg_root, reg_key, dir_val = "Install folder", type_val = "Type", line;
+      auto trim = [](std::string s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        return s;
+      };
+      while (std::getline(ifo, line)) {
+        line = trim(line);
+        if (!line.starts_with("$")) continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = trim(line.substr(1, eq - 1));
+        std::string v = utf::ansi_to_utf8(trim(line.substr(eq + 1)));
+        if (k == "RegistryRoot") reg_root = v;
+        else if (k == "RegistryKey") reg_key = v;
+        else if (k == "RegistryInstallDirValue" && !v.empty()) dir_val = v;
+        else if (k == "RegistryInstallTypeValue" && !v.empty()) type_val = v;
+      }
+      if (!reg_root.empty() && !reg_key.empty()) {
+        uint32_t inst_type = 1u;
+        for (const char* hive : {"HKCU\\Software\\", "HKLM\\Software\\", "HKLM\\Software\\Wow6432Node\\", "HKU\\Software\\"}) {
+          auto* ko = get_or_create_key(std::string(hive) + reg_root + "\\" + reg_key);
+          set_reg_sz(ko, dir_val, "C:\\Game");
+          RegValue tv{type_val, 4 /*REG_DWORD*/, {}};
+          tv.data.resize(4);
+          std::memcpy(tv.data.data(), &inst_type, 4);
+          ko->values[utf::ascii_lower(type_val)] = std::move(tv);
+        }
+        URN_INFO("reg", "Seeded portable IHS registry Software\\%s\\%s -> C:\\Game", reg_root.c_str(), reg_key.c_str());
+      }
+    }
+  }
+
   load_hkcu_registry();
 }
 

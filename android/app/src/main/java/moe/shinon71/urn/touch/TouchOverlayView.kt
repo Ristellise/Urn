@@ -351,7 +351,10 @@ class TouchOverlayView(
                     emitButtonAction(c, true)
                 }
             }
-            ControlKind.DPAD_ARROWS -> onControlMove(c, c.x * width, c.y * height, px, py)
+            ControlKind.DPAD_ARROWS,
+            ControlKind.STICK_WASD,
+            ControlKind.STICK_XINPUT_L,
+            ControlKind.STICK_XINPUT_R -> onControlMove(c, c.x * width, c.y * height, px, py)
             else -> {}
         }
     }
@@ -525,8 +528,10 @@ class TouchOverlayView(
         for (c in profile.controls) {
             val active = activePointers.values.firstOrNull { it.control?.id == c.id }
             val latched = latchedButtons.contains(c.id)
-            val cx = if (active != null && (c.kind == ControlKind.STICK_WASD || c.kind == ControlKind.STICK_XINPUT_L)) active.originX else c.x * w
-            val cy = if (active != null && (c.kind == ControlKind.STICK_WASD || c.kind == ControlKind.STICK_XINPUT_L)) active.originY else c.y * h
+            val useFloatOrigin = profile.floatingLeftStick && active != null &&
+                (c.kind == ControlKind.STICK_WASD || c.kind == ControlKind.STICK_XINPUT_L)
+            val cx = if (useFloatOrigin) active!!.originX else c.x * w
+            val cy = if (useFloatOrigin) active!!.originY else c.y * h
             val sz = c.sizeDp * dp
             val r = sz * 0.5f
             val isPressed = active != null || latched

@@ -25,6 +25,7 @@ echo "==> Building Android ${ANDROID_ABI} native core (liburn_android.so)..."
 meson compile -C "${BUILD_DIR}" -j "$(nproc)"
 
 echo "==> Staging ${ANDROID_ABI} shared libraries & SDL3 Java bridge..."
+rm -rf "${ROOT_DIR}/android/app/src/main/jniLibs"
 mkdir -p "${JNI_DIR}" "${SDL_JAVA_DST}"
 cp -f "${BUILD_DIR}/liburn_android.so"          "${JNI_DIR}/"
 cp -f "${DEPS_DIR}/libSDL3.so"                  "${JNI_DIR}/"

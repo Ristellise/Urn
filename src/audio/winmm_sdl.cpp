@@ -641,6 +641,10 @@ void register_wow32_winmm_extra() {
   reg32_fwd("winmm.dll",    "waveInGetDevCapsW", 3);
   reg32_custom("winmm.dll", "mciSendCommandA",   4, w32_mmRet0);
   reg32_custom("winmm.dll", "mciSendCommandW",   4, w32_mmRet0);
+  reg32_custom("winmm.dll", "PlaySoundW",        3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+  reg32_custom("winmm.dll", "PlaySoundA",        3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+  reg32_custom("winmm.dll", "sndPlaySoundW",     2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+  reg32_custom("winmm.dll", "sndPlaySoundA",     2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
   reg32_custom("winmm.dll", "mciSendStringA",    4, w32_mmRet0);
   reg32_custom("winmm.dll", "mciSendStringW",    4, w32_mmRet0);
   reg32_custom("winmm.dll", "mixerGetNumDevs",   0, w32_mmRet0);

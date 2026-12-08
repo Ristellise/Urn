@@ -330,6 +330,19 @@ void register_wow32_ws2() {
 
   reg32_fwd("iphlpapi.dll", "if_nametoindex", 1);
   reg32_fwd("iphlpapi.dll", "if_indextoname", 2);
+
+  auto inet_fail0 = [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t {
+    cpu::set_last_error(12007u /*ERROR_INTERNET_NAME_NOT_RESOLVED*/);
+    return 0u;
+  };
+  reg32_custom("wininet.dll", "InternetOpenA",              5, inet_fail0);
+  reg32_custom("wininet.dll", "InternetOpenW",              5, inet_fail0);
+  reg32_custom("wininet.dll", "InternetOpenUrlA",           6, inet_fail0);
+  reg32_custom("wininet.dll", "InternetOpenUrlW",           6, inet_fail0);
+  reg32_custom("wininet.dll", "InternetCloseHandle",        1, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+  reg32_custom("wininet.dll", "InternetQueryDataAvailable", 4, inet_fail0);
+  reg32_custom("wininet.dll", "InternetReadFile",           4, inet_fail0);
+  reg32_custom("wininet.dll", "InternetSetFilePointer",     5, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0xFFFFFFFFu; });
 }
 
 } // namespace urn::win32

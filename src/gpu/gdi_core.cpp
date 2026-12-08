@@ -556,7 +556,8 @@ void flush_pending_gdi_present_impl() {
 
 void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t bw, int32_t bh, int32_t stride,
                               int32_t src_x, int32_t top_src_y, int32_t dst_x, int32_t dst_y,
-                              int32_t w, int32_t h, bool bottom_up, int32_t start_scan = 0, int32_t avail_lines = 0) {
+                              int32_t w, int32_t h, bool bottom_up, int32_t start_scan = 0, int32_t avail_lines = 0,
+                              uint16_t bpp = 32) {
   if (!bits || bw <= 0 || bh <= 0 || w <= 0 || h <= 0) return;
   if (avail_lines <= 0) avail_lines = bh;
 
@@ -576,12 +577,14 @@ void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t
     bool is_full_frame = (dst_x == 0 && dst_y == 0 && w == bw && h == bh && bh >= 120);
     int32_t target_w = surf.w;
     int32_t target_h = surf.h;
+    int32_t max_w = std::clamp(std::max(cw, bw), 1, 4096);
+    int32_t max_h = std::clamp(std::max(ch, bh), 1, 4096);
     if (is_full_frame || target_w <= 0 || target_h <= 0) {
-      target_w = is_full_frame ? bw : std::max({cw, dst_x + w, bw});
-      target_h = is_full_frame ? bh : std::max({ch, dst_y + h, bh});
+      target_w = is_full_frame ? std::min(bw, 4096) : max_w;
+      target_h = is_full_frame ? std::min(bh, 4096) : max_h;
     } else {
-      target_w = std::max(target_w, dst_x + w);
-      target_h = std::max(target_h, dst_y + h);
+      target_w = std::clamp(std::max(target_w, std::min(dst_x + w, max_w)), 1, 4096);
+      target_h = std::clamp(std::max(target_h, std::min(dst_y + h, max_h)), 1, 4096);
     }
     if (target_w != surf.w || target_h != surf.h) {
       std::vector<uint8_t> resized(static_cast<size_t>(target_w) * static_cast<size_t>(target_h) * 4, 0);
@@ -607,9 +610,28 @@ void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t
       if (sx0 < 0) { dx0 -= sx0; copy_w += sx0; sx0 = 0; }
       copy_w = std::min({copy_w, surf.w - dx0, bw - sx0});
       if (copy_w <= 0) continue;
-      const uint8_t* src_p = bits + static_cast<size_t>(sy_idx) * stride + sx0 * 4;
-      uint8_t*       dst_p = surf.bgra.data() + (static_cast<size_t>(dy) * surf.w + dx0) * 4;
-      std::memcpy(dst_p, src_p, static_cast<size_t>(copy_w) * 4);
+      uint8_t* dst_p = surf.bgra.data() + (static_cast<size_t>(dy) * surf.w + dx0) * 4;
+      if (bpp == 24) {
+        const uint8_t* src_p = bits + static_cast<size_t>(sy_idx) * stride + sx0 * 3;
+        for (int32_t x = 0; x < copy_w; ++x) {
+          dst_p[x * 4 + 0] = src_p[x * 3 + 0];
+          dst_p[x * 4 + 1] = src_p[x * 3 + 1];
+          dst_p[x * 4 + 2] = src_p[x * 3 + 2];
+          dst_p[x * 4 + 3] = 0xFF;
+        }
+      } else if (bpp == 16) {
+        const auto* src_p = reinterpret_cast<const uint16_t*>(bits + static_cast<size_t>(sy_idx) * stride) + sx0;
+        for (int32_t x = 0; x < copy_w; ++x) {
+          uint16_t p = src_p[x];
+          dst_p[x * 4 + 0] = static_cast<uint8_t>((p & 0x1F) << 3);
+          dst_p[x * 4 + 1] = static_cast<uint8_t>(((p >> 5) & 0x1F) << 3);
+          dst_p[x * 4 + 2] = static_cast<uint8_t>(((p >> 10) & 0x1F) << 3);
+          dst_p[x * 4 + 3] = 0xFF;
+        }
+      } else {
+        const uint8_t* src_p = bits + static_cast<size_t>(sy_idx) * stride + sx0 * 4;
+        std::memcpy(dst_p, src_p, static_cast<size_t>(copy_w) * 4);
+      }
     }
     flush_now = is_full_frame;
   }
@@ -645,7 +667,7 @@ uint32_t gdi32_StretchBlt(const uint32_t* a, cpu::Guest32Regs*) {
     present_bgra32_to_window(dst_hwnd, sb.bits, sb.width, sb.height, sb.stride,
                              static_cast<int32_t>(a[6]), static_cast<int32_t>(a[7]),
                              static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                             static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), sb.bottom_up);
+                             static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]), sb.bottom_up, 0, 0, sb.bpp);
   }
   return 1;
 }
@@ -655,14 +677,17 @@ uint32_t gdi32_SetDIBitsToDevice(const uint32_t* a, cpu::Guest32Regs*) {
   if (is_window_dc32(a[0], &dst_hwnd) && a[9] && a[10]) {
     const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
     int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+    uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
+    if (!bpp) bpp = 32;
+    int32_t stride = ((bw * bpp + 31) / 32) * 4;
     int32_t h = static_cast<int32_t>(a[4]);
     int32_t src_y = static_cast<int32_t>(a[6]);
     int32_t top_src_y = (raw_h > 0) ? (bh - src_y - h) : src_y;
-    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(p32(a[9])), bw, bh, bw * 4,
+    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(p32(a[9])), bw, bh, stride,
                              static_cast<int32_t>(a[5]), top_src_y,
                              static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
                              static_cast<int32_t>(a[3]), h,
-                             raw_h > 0, static_cast<int32_t>(a[7]), static_cast<int32_t>(a[8]));
+                             raw_h > 0, static_cast<int32_t>(a[7]), static_cast<int32_t>(a[8]), bpp);
   }
   return a[8];
 }
@@ -672,13 +697,16 @@ uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
   if (is_window_dc32(a[0], &dst_hwnd) && a[9] && a[10]) {
     const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
     int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+    uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
+    if (!bpp) bpp = 32;
+    int32_t stride = ((bw * bpp + 31) / 32) * 4;
     int32_t sh = static_cast<int32_t>(a[8]);
     int32_t src_y = static_cast<int32_t>(a[6]);
     int32_t top_src_y = (raw_h > 0) ? (bh - src_y - sh) : src_y;
-    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(p32(a[9])), bw, bh, bw * 4,
+    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(p32(a[9])), bw, bh, stride,
                              static_cast<int32_t>(a[5]), top_src_y,
                              static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                             static_cast<int32_t>(a[7]), sh, raw_h > 0);
+                             static_cast<int32_t>(a[7]), sh, raw_h > 0, 0, 0, bpp);
   }
   return a[8];
 }
@@ -760,7 +788,7 @@ bool gdi_bitblt_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t w, int32_
 
   uint32_t dst_hwnd = 0;
   if (is_window_dc32(hdc_dst, &dst_hwnd)) {
-    present_bgra32_to_window(dst_hwnd, sb.bits, sb.width, sb.height, sb.stride, sx, sy, dx, dy, w, h, sb.bottom_up);
+    present_bgra32_to_window(dst_hwnd, sb.bits, sb.width, sb.height, sb.stride, sx, sy, dx, dy, w, h, sb.bottom_up, 0, 0, sb.bpp);
     return true;
   }
   if (auto* ddc = find_gdi_dc_locked(hdc_dst); ddc && ddc->selected_bmp) {

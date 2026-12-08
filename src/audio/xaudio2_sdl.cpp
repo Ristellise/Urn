@@ -1,5 +1,6 @@
 #include "audio/xaudio2_sdl.hpp"
 #include "runtime/wow32_bridge.hpp"
+#include "runtime/lowmem32.hpp"
 #include "cpu/exec_backend.hpp"
 
 #include "common/log.hpp"
@@ -490,6 +491,284 @@ void register_wow32_x3daudio() {
       return 0x80004002u; // E_NOINTERFACE
     });
   }
+}
+
+namespace {
+using namespace win32;
+
+struct XA27BufItem { uint32_t ctx32; uint64_t end_byte; uint32_t flags; };
+
+struct XA27Voice32 {
+  uint32_t vtbl32 = 0;
+  bool is_master = false;
+  uint32_t ch = 2, sr = 48000, bps = 16, tag = 1;
+  float vol = 1.0f, freq = 1.0f;
+  uint32_t cb32 = 0;
+  SDL_AudioStream* stream = nullptr;
+  std::mutex mtx;
+  uint64_t submitted = 0, played = 0;
+  std::deque<XA27BufItem> queue;
+};
+
+struct XA27Engine32 {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+};
+
+#pragma pack(push, 1)
+struct XA27_BUFFER32 {
+  uint32_t Flags, AudioBytes, pAudioData, PlayBegin, PlayLength, LoopBegin, LoopLength, LoopCount, pContext;
+};
+struct XA27_STATE32 {
+  uint32_t pCurrentBufferContext;
+  uint32_t BuffersQueued;
+  uint64_t SamplesPlayed;
+};
+#pragma pack(pop)
+static_assert(sizeof(XA27_BUFFER32) == 36);
+static_assert(sizeof(XA27_STATE32) == 16);
+
+void pump_xa27_voice(XA27Voice32* v) {
+  std::vector<std::pair<uint32_t, uint32_t>> done;
+  uint32_t cb = 0;
+  {
+    std::lock_guard<std::mutex> lk(v->mtx);
+    cb = v->cb32;
+    int avail = v->stream ? std::max(0, SDL_GetAudioStreamAvailable(v->stream)) : 0;
+    uint64_t cur = (v->submitted > static_cast<uint64_t>(avail)) ? (v->submitted - static_cast<uint64_t>(avail)) : 0;
+    if (cur > v->played) v->played = cur;
+    while (!v->queue.empty() && v->played >= v->queue.front().end_byte) {
+      done.emplace_back(v->queue.front().ctx32, v->queue.front().flags);
+      v->queue.pop_front();
+    }
+  }
+  if (cb) {
+    const auto* vt = static_cast<const uint32_t*>(p32(*static_cast<const uint32_t*>(p32(cb))));
+    for (auto [ctx32, fl] : done) {
+      if (vt[4]) { uint32_t args[2] = {cb, ctx32}; cpu::call_guest32(vt[4], args, 2); }
+      if ((fl & 0x40u) && vt[2]) { uint32_t args[1] = {cb}; cpu::call_guest32(vt[2], args, 1); }
+    }
+  }
+}
+
+uint32_t xa27_v_Ok(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t xa27_v_Details(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (a[1]) { auto* d = static_cast<uint32_t*>(p32(a[1])); d[0] = 0; d[1] = v->ch; d[2] = v->sr; }
+  return 0;
+}
+uint32_t xa27_v_SetVol(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  std::memcpy(&v->vol, &a[1], 4);
+  if (v->stream) SDL_SetAudioStreamGain(v->stream, std::clamp(v->vol, 0.0f, 4.0f));
+  return 0;
+}
+uint32_t xa27_v_GetVol(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (a[1]) std::memcpy(p32(a[1]), &v->vol, 4);
+  return 0;
+}
+uint32_t xa27_v_GetChVol(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[2]) for (uint32_t i = 0; i < std::min(a[1], 8u); ++i) static_cast<float*>(p32(a[2]))[i] = 1.0f;
+  return 0;
+}
+uint32_t xa27_v_Destroy(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (v->stream) SDL_DestroyAudioStream(v->stream);
+  v->~XA27Voice32();
+  low32_free(v);
+  return 0;
+}
+uint32_t xa27_sv_Start(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (v->stream) SDL_ResumeAudioStreamDevice(v->stream);
+  return 0;
+}
+uint32_t xa27_sv_Stop(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (v->stream) SDL_PauseAudioStreamDevice(v->stream);
+  return 0;
+}
+uint32_t xa27_sv_Submit(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (!a[1]) return 0x80070057u;
+  pump_xa27_voice(v);
+  const auto* b = static_cast<const XA27_BUFFER32*>(p32(a[1]));
+  const uint8_t* ptr = static_cast<const uint8_t*>(p32(b->pAudioData));
+  uint32_t len = b->AudioBytes;
+  uint32_t fb = std::max(1u, (v->bps / 8u) * std::max(1u, v->ch));
+  if (b->PlayBegin * fb < len) { ptr += b->PlayBegin * fb; len -= b->PlayBegin * fb; }
+  if (b->PlayLength > 0 && b->PlayLength * fb < len) len = b->PlayLength * fb;
+  {
+    std::lock_guard<std::mutex> lk(v->mtx);
+    if (v->stream && ptr && len > 0) SDL_PutAudioStreamData(v->stream, ptr, static_cast<int>(len));
+    v->submitted += len;
+    v->queue.push_back(XA27BufItem{b->pContext, v->submitted, b->Flags});
+  }
+  if (v->cb32) {
+    const auto* vt = static_cast<const uint32_t*>(p32(*static_cast<const uint32_t*>(p32(v->cb32))));
+    if (vt[3]) { uint32_t args[2] = {v->cb32, b->pContext}; cpu::call_guest32(vt[3], args, 2); }
+  }
+  return 0;
+}
+uint32_t xa27_sv_Flush(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  std::lock_guard<std::mutex> lk(v->mtx);
+  if (v->stream) SDL_ClearAudioStream(v->stream);
+  v->played = v->submitted;
+  v->queue.clear();
+  return 0;
+}
+uint32_t xa27_sv_GetState(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (!a[1]) return 0;
+  pump_xa27_voice(v);
+  std::lock_guard<std::mutex> lk(v->mtx);
+  auto* st = static_cast<XA27_STATE32*>(p32(a[1]));
+  uint32_t fb = std::max(1u, (v->bps / 8u) * std::max(1u, v->ch));
+  st->pCurrentBufferContext = v->queue.empty() ? 0u : v->queue.front().ctx32;
+  st->BuffersQueued = static_cast<uint32_t>(v->queue.size());
+  st->SamplesPlayed = v->played / fb;
+  return 0;
+}
+uint32_t xa27_sv_SetFreq(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  std::memcpy(&v->freq, &a[1], 4);
+  if (v->stream) SDL_SetAudioStreamFrequencyRatio(v->stream, std::clamp(v->freq, 0.05f, 4.0f));
+  return 0;
+}
+uint32_t xa27_sv_GetFreq(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* v = static_cast<XA27Voice32*>(p32(a[0]));
+  if (a[1]) std::memcpy(p32(a[1]), &v->freq, 4);
+  return 0;
+}
+
+uint32_t build_xa27_vtbl(const char* tag, int n, const std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>>& m) {
+  auto* v = static_cast<uint32_t*>(low32_calloc(static_cast<size_t>(n), sizeof(uint32_t)));
+  for (int i = 0; i < n; ++i) {
+    std::string nm = std::string("__xa27_") + tag + "_s" + std::to_string(i);
+    v[i] = to32(resolve_wow32_import("xaudio2_7.dll", nm, 0, false, true));
+  }
+  for (const auto& [slot, sp] : m) {
+    std::string nm = std::string("__xa27_") + tag + "_m" + std::to_string(slot);
+    reg32_custom("xaudio2_7.dll", nm, sp.first, sp.second);
+    v[slot] = to32(resolve_wow32_import("xaudio2_7.dll", nm, 0, false, true));
+  }
+  return to32(v);
+}
+
+uint32_t vtbl_xa27_voice(bool is_src) {
+  static uint32_t s_mv = 0, s_sv = 0;
+  if (!s_mv) {
+    std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>> base = {
+      {0,{2,xa27_v_Details}}, {1,{2,xa27_v_Ok}}, {2,{2,xa27_v_Ok}}, {3,{3,xa27_v_Ok}},
+      {4,{3,xa27_v_Ok}}, {5,{3,xa27_v_Ok}}, {6,{5,xa27_v_Ok}}, {7,{4,xa27_v_Ok}},
+      {8,{3,xa27_v_Ok}}, {9,{2,xa27_v_Ok}}, {10,{4,xa27_v_Ok}}, {11,{3,xa27_v_Ok}},
+      {12,{3,xa27_v_SetVol}}, {13,{2,xa27_v_GetVol}}, {14,{4,xa27_v_Ok}}, {15,{3,xa27_v_GetChVol}},
+      {16,{6,xa27_v_Ok}}, {17,{5,xa27_v_Ok}}, {18,{1,xa27_v_Destroy}},
+    };
+    s_mv = build_xa27_vtbl("mv", 20, base);
+    auto sv = base;
+    sv.push_back({19,{3,xa27_sv_Start}});  sv.push_back({20,{3,xa27_sv_Stop}});
+    sv.push_back({21,{3,xa27_sv_Submit}}); sv.push_back({22,{1,xa27_sv_Flush}});
+    sv.push_back({23,{1,xa27_v_Ok}});      sv.push_back({24,{2,xa27_v_Ok}});
+    sv.push_back({25,{2,xa27_sv_GetState}});
+    sv.push_back({26,{3,xa27_sv_SetFreq}}); sv.push_back({27,{2,xa27_sv_GetFreq}});
+    sv.push_back({28,{2,xa27_v_Ok}});
+    s_sv = build_xa27_vtbl("sv", 29, sv);
+  }
+  return is_src ? s_sv : s_mv;
+}
+
+uint32_t xa27_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  static_cast<XA27Engine32*>(p32(a[0]))->refs.fetch_add(1);
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+uint32_t xa27_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<XA27Engine32*>(p32(a[0]))->refs.fetch_add(1) + 1;
+}
+uint32_t xa27_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* e = static_cast<XA27Engine32*>(p32(a[0]));
+  uint32_t r = e->refs.fetch_sub(1) - 1;
+  if (r == 0) { e->~XA27Engine32(); low32_free(e); }
+  return r;
+}
+uint32_t xa27_GetDevCount(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1u;
+  return 0;
+}
+uint32_t xa27_GetDevDetails(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80070057u;
+  auto* d = static_cast<uint8_t*>(p32(a[2]));
+  std::memset(d, 0, 1068);
+  const char16_t id[] = u"default", nm[] = u"Urn SDL3 Audio Output";
+  std::memcpy(d + 0, id, sizeof(id));
+  std::memcpy(d + 512, nm, sizeof(nm));
+  uint32_t role = 0xFu;
+  std::memcpy(d + 1024, &role, 4);
+  struct { uint16_t tag, ch; uint32_t sr, avg; uint16_t align, bps, cb, valid; uint32_t mask; uint32_t g[4]; } wfx = {
+    0xFFFEu, 2, 48000, 384000, 8, 32, 22, 32, 3u, {0x00000003u, 0x00100000u, 0xAA000080u, 0x719B3800u}
+  };
+  std::memcpy(d + 1028, &wfx, 40);
+  return 0;
+}
+uint32_t xa27_CreateSrcVoice(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x80070057u;
+  ensure_sdl_audio();
+  auto* v = new (low32_calloc(1, sizeof(XA27Voice32))) XA27Voice32();
+  v->vtbl32 = vtbl_xa27_voice(true);
+  v->cb32 = a[5];
+  if (a[2]) {
+    const auto* fmt = static_cast<const XA2_WAVEFORMATEX*>(p32(a[2]));
+    v->tag = fmt->wFormatTag; v->ch = std::max<uint32_t>(1, fmt->nChannels);
+    v->sr = std::max<uint32_t>(8000, fmt->nSamplesPerSec); v->bps = std::max<uint32_t>(8, fmt->wBitsPerSample);
+  }
+  SDL_AudioSpec spec{pick_sdl_format(static_cast<uint16_t>(v->tag), static_cast<uint16_t>(v->bps)), static_cast<int>(v->ch), static_cast<int>(v->sr)};
+  v->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+  *static_cast<uint32_t*>(p32(a[1])) = to32(v);
+  return 0;
+}
+uint32_t xa27_CreateSubVoice(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x80070057u;
+  auto* v = new (low32_calloc(1, sizeof(XA27Voice32))) XA27Voice32();
+  v->vtbl32 = vtbl_xa27_voice(false);
+  v->is_master = true; v->ch = a[2] ? a[2] : 2; v->sr = a[3] ? a[3] : 48000;
+  *static_cast<uint32_t*>(p32(a[1])) = to32(v);
+  return 0;
+}
+uint32_t xa27_CreateMstVoice(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 0x80070057u;
+  ensure_sdl_audio();
+  auto* v = new (low32_calloc(1, sizeof(XA27Voice32))) XA27Voice32();
+  v->vtbl32 = vtbl_xa27_voice(false);
+  v->is_master = true; v->ch = a[2] ? a[2] : 2; v->sr = a[3] ? a[3] : 48000;
+  *static_cast<uint32_t*>(p32(a[1])) = to32(v);
+  URN_INFO("xaudio2", "XAudio2.7 CreateMasteringVoice(%u Hz, %u ch) -> 0x%08x", v->sr, v->ch, to32(v));
+  return 0;
+}
+uint32_t xa27_GetPerf(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) std::memset(p32(a[1]), 0, 64);
+  return 0;
+}
+
+} // namespace
+
+uint32_t create_xaudio27_instance32(uint32_t ppv32) {
+  if (!ppv32) return 0x80070057u;
+  static uint32_t s_vt = build_xa27_vtbl("eng", 16, {
+    {0,{3,xa27_QI}}, {1,{1,xa27_AddRef}}, {2,{1,xa27_Release}},
+    {3,{2,xa27_GetDevCount}}, {4,{3,xa27_GetDevDetails}}, {5,{3,xa27_v_Ok}},
+    {6,{2,xa27_v_Ok}}, {7,{2,xa27_v_Ok}},
+    {8,{8,xa27_CreateSrcVoice}}, {9,{8,xa27_CreateSubVoice}}, {10,{7,xa27_CreateMstVoice}},
+    {11,{1,xa27_v_Ok}}, {12,{1,xa27_v_Ok}}, {13,{2,xa27_v_Ok}}, {14,{2,xa27_GetPerf}}, {15,{3,xa27_v_Ok}},
+  });
+  auto* eng = new (low32_calloc(1, sizeof(XA27Engine32))) XA27Engine32();
+  eng->vtbl32 = s_vt;
+  *static_cast<uint32_t*>(p32(ppv32)) = to32(eng);
+  URN_INFO("xaudio2", "CoCreateInstance(CLSID_XAudio2_7) -> 0x%08x (SDL3 audio)", to32(eng));
+  return 0;
 }
 
 } // namespace urn::audio

@@ -134,8 +134,47 @@ SDL_AudioDeviceID ensure_shared_dsound_device() {
 // IDirectSoundBuffer COM methods (21 slots)
 // ---------------------------------------------------------------------------
 
+struct DSoundNotifyObj {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+};
+uint32_t dsn_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<DSoundNotifyObj*>(p32(a[0]))->refs.fetch_add(1) + 1;
+}
+uint32_t dsn_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* n = static_cast<DSoundNotifyObj*>(p32(a[0]));
+  uint32_t r = n->refs.fetch_sub(1) - 1;
+  if (r == 0) { n->~DSoundNotifyObj(); low32_free(n); }
+  return r;
+}
+uint32_t dsn_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  static_cast<DSoundNotifyObj*>(p32(a[0]))->refs.fetch_add(1);
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+uint32_t dsn_SetNotificationPositions(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t get_dsn_vtable32() {
+  static uint32_t s_v = 0;
+  if (!s_v) {
+    auto* v = static_cast<uint32_t*>(low32_calloc(4, sizeof(uint32_t)));
+    v[0] = to32(resolve_wow32_import("dsound.dll", "__dsn_QI", 0, false, true));
+    v[1] = to32(resolve_wow32_import("dsound.dll", "__dsn_AddRef", 0, false, true));
+    v[2] = to32(resolve_wow32_import("dsound.dll", "__dsn_Release", 0, false, true));
+    v[3] = to32(resolve_wow32_import("dsound.dll", "__dsn_SetNotify", 0, false, true));
+    s_v = to32(v);
+  }
+  return s_v;
+}
+
 uint32_t dsb_QueryInterface(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[2]) return 0x80004003u;
+  if (a[1] && *static_cast<const uint32_t*>(p32(a[1])) == 0xB0210783u /*IID_IDirectSoundNotify*/) {
+    auto* n = new (low32_calloc(1, sizeof(DSoundNotifyObj))) DSoundNotifyObj();
+    n->vtbl32 = get_dsn_vtable32();
+    *static_cast<uint32_t*>(p32(a[2])) = to32(n);
+    return 0;
+  }
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   b->refs.fetch_add(1);
   *static_cast<uint32_t*>(p32(a[2])) = a[0];
@@ -543,6 +582,11 @@ void register_wow32_dsound() {
   reg32_custom("dsound.dll", "__dsb_Stop",               1, dsb_Stop);
   reg32_custom("dsound.dll", "__dsb_Unlock",             5, dsb_Unlock);
   reg32_custom("dsound.dll", "__dsb_Restore",            1, dsb_Restore);
+
+  reg32_custom("dsound.dll", "__dsn_QI",                 3, dsn_QI);
+  reg32_custom("dsound.dll", "__dsn_AddRef",             1, dsn_AddRef);
+  reg32_custom("dsound.dll", "__dsn_Release",            1, dsn_Release);
+  reg32_custom("dsound.dll", "__dsn_SetNotify",          3, dsn_SetNotificationPositions);
 }
 
 } // namespace urn::win32

@@ -56,10 +56,47 @@ std::string parse_unity_version_from_ggm(const fs::path& ggm_path) {
 
 bool is_helper_exe(const std::string& lower_name) {
   return lower_name.find("unitycrashhandler") != std::string::npos ||
-         lower_name.find("unins000") != std::string::npos ||
+         lower_name.find("unins") != std::string::npos ||
          lower_name.find("modlauncher") != std::string::npos ||
          lower_name.find("vc_redist") != std::string::npos ||
-         lower_name.find("dxsetup") != std::string::npos;
+         lower_name.find("vcredist") != std::string::npos ||
+         lower_name.find("dxsetup") != std::string::npos ||
+         lower_name.find("crashreport") != std::string::npos;
+}
+
+std::string normalize_alnum_lower(std::string_view s) {
+  std::string out;
+  for (unsigned char c : s) {
+    if (c >= 'A' && c <= 'Z') out.push_back(static_cast<char>(c + 32));
+    else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80) out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+bool is_utility_stem(std::string_view low_stem) {
+  return low_stem == "config" || low_stem == "syscfg" || low_stem == "settings" ||
+         low_stem == "setting" || low_stem == "setup" || low_stem == "bhvc" ||
+         low_stem == "ihs" || low_stem == "update" || low_stem == "updater" ||
+         low_stem == "patch" || low_stem == "manual" || low_stem == "support" ||
+         low_stem == "check" || low_stem.ends_with("_config") || low_stem.ends_with("config");
+}
+
+int score_candidate_exe(const fs::path& root_dir, const fs::path& exe) {
+  std::error_code ec;
+  std::string stem_low = utf::ascii_lower(exe.stem().string());
+  int score = 0;
+  if (fs::is_directory(root_dir / (exe.stem().string() + "_Data"), ec)) score += 50000;
+  if (is_utility_stem(stem_low)) score -= 10000;
+  if (stem_low == "tvpwin32") score -= 50;
+  std::string norm_dir = normalize_alnum_lower(root_dir.filename().string());
+  std::string norm_exe = normalize_alnum_lower(exe.stem().string());
+  if (norm_dir.size() >= 3 && norm_exe.size() >= 3 &&
+      (norm_dir.find(norm_exe) != std::string::npos || norm_exe.find(norm_dir) != std::string::npos)) {
+    score += 500;
+  }
+  auto sz = fs::file_size(exe, ec);
+  if (!ec) score += static_cast<int>(std::min<uintmax_t>(sz / 32768, 400));
+  return score;
 }
 
 } // namespace
@@ -81,20 +118,49 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
   bool has_pfs = false;
   bool has_int = false;
 
-  for (const auto& entry : fs::directory_iterator(prof.root_dir, ec)) {
-    if (!entry.is_regular_file(ec)) continue;
-    std::string fname = entry.path().filename().string();
-    std::string lower = utf::ascii_lower(fname);
-    if (lower.ends_with(".exe") && !is_helper_exe(lower)) {
-      root_exes.push_back(entry.path());
-    } else if (lower.ends_with(".xp3")) {
-      has_xp3 = true;
-    } else if (lower.ends_with(".pfs")) {
-      has_pfs = true;
-    } else if (lower.ends_with(".int")) {
-      has_int = true;
+  auto scan_dir_files = [&](const fs::path& dir) {
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fname = entry.path().filename().string();
+      std::string lower = utf::ascii_lower(fname);
+      if (lower.ends_with(".exe") && !is_helper_exe(lower)) {
+        root_exes.push_back(entry.path());
+      } else if (lower.ends_with(".xp3")) {
+        has_xp3 = true;
+      } else if (lower.ends_with(".pfs")) {
+        has_pfs = true;
+      } else if (lower.ends_with(".int")) {
+        has_int = true;
+      }
+    }
+  };
+  scan_dir_files(prof.root_dir);
+  if (root_exes.empty()) {
+    fs::path cur = prof.root_dir;
+    for (int depth = 0; depth < 2 && root_exes.empty(); ++depth) {
+      std::vector<fs::path> subdirs;
+      for (const auto& entry : fs::directory_iterator(cur, ec)) {
+        if (entry.is_directory(ec)) subdirs.push_back(entry.path());
+      }
+      std::sort(subdirs.begin(), subdirs.end());
+      for (const auto& sub : subdirs) {
+        scan_dir_files(sub);
+        if (!root_exes.empty()) {
+          prof.root_dir = sub;
+          break;
+        }
+      }
+      if (root_exes.empty() && subdirs.size() == 1) cur = subdirs[0];
+      else break;
     }
   }
+
+  std::sort(root_exes.begin(), root_exes.end(), [&](const fs::path& a, const fs::path& b) {
+    int sa = score_candidate_exe(prof.root_dir, a);
+    int sb = score_candidate_exe(prof.root_dir, b);
+    if (sa != sb) return sa > sb;
+    return a.filename().string() < b.filename().string();
+  });
 
   for (const auto& exe : root_exes) {
     std::string stem = exe.stem().string();
@@ -203,6 +269,8 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
   collect_dlls_in(prof.root_dir, false);
   collect_dlls_in(prof.root_dir / "plugin", true);
   collect_dlls_in(prof.root_dir / "plugins", true);
+  collect_dlls_in(prof.root_dir / "DLL", true);
+  collect_dlls_in(prof.root_dir / "dll", true);
   if (!prof.data_dir.empty()) {
     collect_dlls_in(prof.data_dir / "Plugins", true);
     collect_dlls_in(prof.root_dir / "MonoBleedingEdge" / "EmbedRuntime", false);

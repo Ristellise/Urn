@@ -445,7 +445,12 @@ uint32_t get_vtbl_swapchain32() {
   return s_v;
 }
 
+bool g_d2d1_factory_active = false;
+
 uint32_t w32_D3D11CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!g_d2d1_factory_active) {
+    return create_dxvk_d3d11_device32(a);
+  }
   auto* ctx = new (low32_calloc(1, sizeof(D3D11Ctx32))) D3D11Ctx32();
   ctx->vtbl32 = get_vtbl_d3d11_ctx32();
   auto* dev = new (low32_calloc(1, sizeof(D3D11Dev32))) D3D11Dev32();
@@ -542,8 +547,16 @@ uint32_t build_com_vtbl32(const char* dll, const char* iface, int num_slots,
   return to32(v);
 }
 
+void notify_d2d1_factory_created32() { g_d2d1_factory_active = true; }
+
 void register_wow32_d3d11_dxgi() {
   reg32_custom("d3d11.dll", "D3D11CreateDevice", 10, w32_D3D11CreateDevice);
+  reg32_custom("dxgi.dll",  "CreateDXGIFactory",  2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return create_dxvk_dxgi_factory32(a);
+  });
+  reg32_custom("dxgi.dll",  "CreateDXGIFactory1", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return create_dxvk_dxgi_factory32(a);
+  });
 }
 
 } // namespace urn::win32::d2d32
