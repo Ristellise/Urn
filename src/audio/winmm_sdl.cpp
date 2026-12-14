@@ -707,6 +707,19 @@ void register_wow32_winmm_extra() {
   reg32_custom("winmm.dll", "joyGetDevCapsA", 3, w32_joyGetDevCapsW);
   reg32_custom("winmm.dll", "joyGetPos",      2, w32_joyGetPos);
   reg32_custom("winmm.dll", "joyGetPosEx",    2, w32_joyGetPosEx);
+  reg32_custom("winmm.dll", "mmioStringToFOURCCW", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[0]) return 0;
+    const auto* w = static_cast<const char16_t*>(p32(a[0]));
+    bool upper = (a[1] & 0x10u /*MMIO_TOUPPER*/) != 0;
+    uint8_t ch[4] = {' ', ' ', ' ', ' '};
+    for (int i = 0; i < 4 && w[i]; ++i) {
+      uint8_t c = static_cast<uint8_t>(w[i] & 0xFFu);
+      if (upper && c >= 'a' && c <= 'z') c = static_cast<uint8_t>(c - 32);
+      ch[i] = c;
+    }
+    return static_cast<uint32_t>(ch[0]) | (static_cast<uint32_t>(ch[1]) << 8) |
+           (static_cast<uint32_t>(ch[2]) << 16) | (static_cast<uint32_t>(ch[3]) << 24);
+  });
 }
 
 } // namespace urn::win32

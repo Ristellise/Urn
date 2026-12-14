@@ -176,7 +176,33 @@ uint32_t crt_nop0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
 } // namespace
 
+uint32_t vcomp_nop(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t vcomp_one(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+uint32_t vcomp_for_static_simple_init(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = a[0];
+  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = a[1];
+  return 0;
+}
+uint32_t vcomp_fork(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t nargs = a[1];
+  uint32_t fn = a[2];
+  if (fn && nargs <= 64) {
+    cpu::call_guest32(fn, nargs > 0 ? &a[3] : nullptr, nargs);
+  }
+  return 0;
+}
+
 void register_wow32_msvcrt() {
+  for (const char* vc : {"vcomp90.dll", "vcomp100.dll", "vcomp110.dll", "vcomp120.dll", "vcomp140.dll"}) {
+    reg32_custom(vc, "_vcomp_fork",                   0, vcomp_fork);
+    reg32_custom(vc, "_vcomp_for_static_simple_init", 0, vcomp_for_static_simple_init);
+    reg32_custom(vc, "_vcomp_for_static_end",         0, vcomp_nop);
+    reg32_custom(vc, "_vcomp_barrier",                0, vcomp_nop);
+    reg32_custom(vc, "omp_get_thread_num",            0, vcomp_nop);
+    reg32_custom(vc, "omp_get_num_threads",           0, vcomp_one);
+    reg32_custom(vc, "omp_get_max_threads",           0, vcomp_one);
+    reg32_custom(vc, "omp_get_num_procs",             0, vcomp_one);
+  }
   reg32_data("msvcrt.dll",   "_iob",          get_msvcrt_iob32());
   reg32_custom("msvcrt.dll", "__iob_func",    0, crt_iob_func);
   reg32_custom("msvcrt.dll", "_errno",        0, crt_errno);

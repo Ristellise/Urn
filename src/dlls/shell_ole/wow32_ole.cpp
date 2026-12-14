@@ -1,4 +1,7 @@
 #include "runtime/wow32_bridge.hpp"
+#include "script/jscript_qjs.hpp"
+#include "gpu/wow32_wic.hpp"
+#include "script/typelib_msft.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
 #include "audio/xaudio2_sdl.hpp"
@@ -317,6 +320,15 @@ uint32_t w32_CLSIDFromString(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_CLSIDFromProgID(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) std::memset(p32(a[1]), 0, 16);
+  if (!a[0] || !a[1]) return 0x80070057u;
+  std::string prog = utf::ascii_lower(utf::utf16_to_utf8(static_cast<const char16_t*>(p32(a[0]))));
+  if (prog == "jscript" || prog == "jscript.encode" || prog == "javascript" || prog == "ecmascript") {
+    // CLSID_JScript {f414c260-6ac0-11cf-b6d1-00aa00bbbb58}
+    const uint32_t clsid[4] = {0xf414c260u, 0x11cf6ac0u, 0xaa00d1b6u, 0x58bbbb00u};
+    std::memcpy(p32(a[1]), clsid, 16);
+    return 0;
+  }
+  URN_INFO("ole32", "CLSIDFromProgID(%s) -> CO_E_CLASSSTRING", prog.c_str());
   return 0x800401F3u;
 }
 
@@ -441,6 +453,13 @@ uint32_t w32_VariantClear(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t ptr32 = 0;
   std::memcpy(&ptr32, v + 8, 4);
   if (vt == 8 && ptr32) { uint32_t fa[1] = {ptr32}; w32_SysFreeString(fa, nullptr); }
+  else if ((vt == 9 || vt == 13) && ptr32) {
+    uint32_t vtbl = *static_cast<const uint32_t*>(p32(ptr32));
+    if (vtbl) {
+      uint32_t rel_fn = static_cast<const uint32_t*>(p32(vtbl))[2];
+      if (rel_fn) { uint32_t ra[1] = {ptr32}; cpu::call_guest32(rel_fn, ra, 1); }
+    }
+  }
   else if ((vt & 0x2000u) && ptr32) { uint32_t fa[1] = {ptr32}; w32_SafeArrayDestroy(fa, nullptr); }
   std::memset(v, 0, 16);
   return 0;
@@ -648,6 +667,12 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
     if (g[0] == 0x5A508685u || g[0] == 0xDB05EA35u || g[0] == 0x3EDA9B49u || g[0] == 0x4C5E637Au) {
       return audio::create_xaudio27_instance32(a[4]);
     }
+    if (g[0] == 0xF414C260u) {
+      return create_jscript_instance32(a[3], a[4]);
+    }
+    if (g[0] == 0xCACAF262u || g[0] == 0x317D06E8u) {
+      return create_wic_factory32(a[4]);
+    }
     URN_INFO("ole32", "CoCreateInstance(32) CLSID={%08x-%04x-%04x-...} -> REGDB_E_CLASSNOTREG",
              g[0], g[1] & 0xFFFFu, g[1] >> 16);
   }
@@ -721,7 +746,7 @@ void register_wow32_ole() {
   reg_oa32("SafeArrayPtrOfIndex",   "ord_148", 3, w32_SafeArrayPtrOfIndex);
   reg_oa32("GetErrorInfo",          "ord_200", 2, w32_GetErrorInfo);
   reg_oa32("SysStringByteLen",      "ord_149", 1, w32_SysStringByteLen);
-  reg_oa32("LoadTypeLib",           "ord_161", 2, w32_out0_notimpl);
+  reg_oa32("LoadTypeLib",           "ord_161", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t { return load_typelib32(a[0], a[1]); });
   reg_oa32("LoadRegTypeLib",        "ord_162", 5, w32_ole_notimpl);
   reg_oa32("VarCmp",                "ord_277", 4, w32_VarCmp);
   reg_oa32("OleLoadPicture",        "ord_420", 5, w32_OleLoadPicture);

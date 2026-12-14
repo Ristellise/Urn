@@ -88,7 +88,52 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
 #endif
   }
 
-  // 2. Try MAP_32BIT (kernel allocates strictly < 2GB on x86_64 Linux)
+  // 2. Keep small/medium allocations (<64MB) in the upper low-2GB band (0x60000000..0x7E000000)
+  // so 0x04000000..0x60000000 (~1.44 GB) remains contiguous for large game buffers (e.g. >1 GB archives).
+  {
+    static uintptr_t g_hi_cursor = 0x60000000ULL;
+    std::lock_guard<std::mutex> lock(g_scan_mtx);
+    if (map_sz < (64ULL << 20)) {
+      for (int pass = 0; pass < 2; ++pass) {
+        uintptr_t addr = (pass == 0) ? g_hi_cursor : 0x60000000ULL;
+        while (addr + map_sz <= kLow32Limit) {
+#ifdef MAP_FIXED_NOREPLACE
+          void* p = mmap(reinterpret_cast<void*>(addr), map_sz, prot,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+          if (p != MAP_FAILED) {
+            g_hi_cursor = align_up(addr + map_sz, 65536);
+            return p;
+          }
+#endif
+          addr += 65536;
+        }
+      }
+    }
+  }
+
+  // 3. Explicit low-2GB address scan (from 0x04000000 upward)
+  {
+    std::lock_guard<std::mutex> lock(g_scan_mtx);
+    uintptr_t start_addr = (map_sz >= (64ULL << 20)) ? 0x04000000ULL : g_scan_cursor;
+    for (int pass = 0; pass < 2; ++pass) {
+      uintptr_t addr = (pass == 0) ? start_addr : 0x04000000ULL;
+      while (addr + map_sz <= kLow32Limit) {
+#ifdef MAP_FIXED_NOREPLACE
+        void* p = mmap(reinterpret_cast<void*>(addr), map_sz, prot,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p != MAP_FAILED) {
+          if (map_sz < (64ULL << 20)) {
+            g_scan_cursor = align_up(addr + map_sz, 65536);
+          }
+          return p;
+        }
+#endif
+        addr += 65536;
+      }
+    }
+  }
+
+  // 4. Last-resort MAP_32BIT
 #ifdef MAP_32BIT
   {
     void* p = mmap(nullptr, map_sz, prot,
@@ -99,23 +144,6 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
     if (p != MAP_FAILED) munmap(p, map_sz);
   }
 #endif
-
-  // 3. Explicit low-2GB address scan fallback (works on ARM64 too!)
-  std::lock_guard<std::mutex> lock(g_scan_mtx);
-  for (int pass = 0; pass < 2; ++pass) {
-    uintptr_t addr = (pass == 0) ? g_scan_cursor : 0x04000000ULL;
-    while (addr + map_sz <= kLow32Limit) {
-#ifdef MAP_FIXED_NOREPLACE
-      void* p = mmap(reinterpret_cast<void*>(addr), map_sz, prot,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-      if (p != MAP_FAILED) {
-        g_scan_cursor = align_up(addr + map_sz, 65536);
-        return p;
-      }
-#endif
-      addr += 65536;
-    }
-  }
   URN_ERROR("lowmem32", "Failed to allocate %zu bytes below 2GB (errno=%d)!", map_sz, errno);
   return nullptr;
 }

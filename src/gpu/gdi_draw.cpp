@@ -483,6 +483,7 @@ void register_wow32_gdi32_draw() {
   reg32_custom("gdi32.dll", "CopyEnhMetaFileW",             2, g_Ret0);
   reg32_custom("gdi32.dll", "GetWinMetaFileBits",           5, g_Ret0);
   reg32_custom("gdi32.dll", "SetWinMetaFileBits",           4, g_Ret0);
+  reg32_custom("gdi32.dll", "LineDDA",                      6, g_Ret1);
 }
 
 } // namespace urn::win32::gdi32_impl

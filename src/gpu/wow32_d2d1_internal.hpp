@@ -111,6 +111,11 @@ struct D2DContext32 {
   Matrix3x2F transform{1, 0, 0, 1, 0, 0};
   std::vector<SDL_Rect> clip_stack;
   bool in_draw = false;
+  uint32_t hwnd32 = 0;
+  int32_t width = 0;
+  int32_t height = 0;
+  uint32_t factory32 = 0;
+  uint64_t frame_count = 0;
 };
 
 std::mutex&   d2d_mutex();

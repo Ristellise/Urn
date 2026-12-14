@@ -34,6 +34,11 @@ URN_MS_ABI BOOL sp_SetupDiGetDeviceInterfaceDetailW(HANDLE, void*, void*, DWORD,
   cpu::set_last_error(259);
   return 0;
 }
+URN_MS_ABI BOOL sp_SetupDiGetDeviceInstanceIdW(HANDLE, void*, LPWSTR, DWORD, DWORD* req) {
+  if (req) *req = 0;
+  cpu::set_last_error(259);
+  return 0;
+}
 
 struct HIDD_ATTRIBUTES_W {
   ULONG    Size;
@@ -129,6 +134,7 @@ void register_hid_setupapi(Runtime& rt) {
   rt.register_api("setupapi.dll", "SetupDiDestroyDeviceInfoList",     &sp_SetupDiDestroyDeviceInfoList);
   rt.register_api("setupapi.dll", "SetupDiEnumDeviceInfo",            &sp_SetupDiEnumDeviceInfo);
   rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", &sp_SetupDiGetDeviceInterfaceDetailW);
+  rt.register_api("setupapi.dll", "SetupDiGetDeviceInstanceIdW",      &sp_SetupDiGetDeviceInstanceIdW);
   rt.register_api("hid.dll",      "HidD_GetHidGuid",                  &hid_GetHidGuid);
   rt.register_api("hid.dll",      "HidD_GetAttributes",               &hid_GetAttributes);
   rt.register_api("hid.dll",      "HidD_GetManufacturerString",       &hid_GetRawString);

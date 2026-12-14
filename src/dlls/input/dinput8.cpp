@@ -384,6 +384,14 @@ void register_wow32_dinput() {
   reg32_custom("dinput8.dll", "__did8_BuildActionMap",           4, did_Ok);
   reg32_custom("dinput8.dll", "__did8_SetActionMap",             4, did_Ok);
   reg32_custom("dinput8.dll", "__did8_GetImageInfo",             2, did_NotImpl);
+
+  reg32_fwd("setupapi.dll", "SetupDiGetClassDevsW",             4);
+  reg32_fwd("setupapi.dll", "SetupDiGetClassDevsA",             4);
+  reg32_fwd("setupapi.dll", "SetupDiEnumDeviceInterfaces",      5);
+  reg32_fwd("setupapi.dll", "SetupDiDestroyDeviceInfoList",     1);
+  reg32_fwd("setupapi.dll", "SetupDiEnumDeviceInfo",            3);
+  reg32_fwd("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", 6);
+  reg32_fwd("setupapi.dll", "SetupDiGetDeviceInstanceIdW",      5);
 }
 
 } // namespace urn::win32
