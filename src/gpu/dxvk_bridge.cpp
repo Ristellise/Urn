@@ -303,14 +303,11 @@ void pace_present_frame(uint32_t sync_interval) {
   if (now + guard < s_next_frame) {
     auto target = s_next_frame - guard;
     if (s_spin_pace) {
-      // Hybrid Special K-style sleep + yield + 150us precision spin tail (~0.02ms frametime accuracy, <1% CPU)
-      auto sleep_until_t = target - std::chrono::microseconds(1200);
+      // Sleep cleanly until 250us before target (avoids 1ms sched_yield kernel syscall storm),
+      // then finish with a brief user-space spin tail for ~0.02ms frametime precision.
+      auto sleep_until_t = target - std::chrono::microseconds(250);
       if (now < sleep_until_t) {
         std::this_thread::sleep_until(sleep_until_t);
-      }
-      auto spin_start = target - std::chrono::microseconds(150);
-      while (Clock::now() < spin_start) {
-        ::sched_yield();
       }
       while (Clock::now() < target) {
 #if defined(__aarch64__)
