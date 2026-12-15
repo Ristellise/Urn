@@ -285,7 +285,11 @@ void on_present_end(uint64_t t_enter_ns,
 }
 
 void record_syscall() {
-  g_total_syscalls.fetch_add(1, std::memory_order_relaxed);
+  static thread_local uint32_t t_batch = 0;
+  if (++t_batch >= 256u) {
+    g_total_syscalls.fetch_add(t_batch, std::memory_order_relaxed);
+    t_batch = 0;
+  }
 }
 
 void record_io_bytes(size_t bytes) {

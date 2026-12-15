@@ -224,7 +224,25 @@ void Runtime::register_api_marshaled(std::string_view dll_name,
                                      std::string_view func_name,
                                      void* fn_ptr,
                                      cpu::Win64MarshalFn marshaler) {
-  void* guest_callable = cpu::backend().alloc_host64_thunk(fn_ptr, marshaler);
+  static const auto is_leaf_no_seh_api = [](std::string_view fn) -> bool {
+    return fn == "EnterCriticalSection" || fn == "LeaveCriticalSection" || fn == "TryEnterCriticalSection" ||
+           fn == "RtlEnterCriticalSection" || fn == "RtlLeaveCriticalSection" || fn == "RtlTryEnterCriticalSection" ||
+           fn == "AcquireSRWLockExclusive" || fn == "ReleaseSRWLockExclusive" ||
+           fn == "AcquireSRWLockShared" || fn == "ReleaseSRWLockShared" ||
+           fn == "TlsGetValue" || fn == "TlsSetValue" || fn == "FlsGetValue" || fn == "FlsSetValue" ||
+           fn == "GetLastError" || fn == "SetLastError" || fn == "GetCurrentThreadId" || fn == "GetCurrentProcessId" ||
+           fn == "QueryPerformanceCounter" || fn == "QueryPerformanceFrequency" ||
+           fn == "GetTickCount" || fn == "GetTickCount64" || fn == "GetSystemTimeAsFileTime" || fn == "timeGetTime" ||
+           fn == "HeapAlloc" || fn == "HeapFree" || fn == "HeapReAlloc" || fn == "HeapSize" ||
+           fn == "RtlAllocateHeap" || fn == "RtlFreeHeap" || fn == "RtlReAllocateHeap" ||
+           fn == "WaitForSingleObject" || fn == "WaitForSingleObjectEx" || fn == "WaitForMultipleObjects" ||
+           fn == "SetEvent" || fn == "ResetEvent" || fn == "ReleaseSemaphore" || fn == "Sleep" || fn == "SwitchToThread" ||
+           fn == "SleepConditionVariableCS" || fn == "SleepConditionVariableSRW" ||
+           fn == "WakeConditionVariable" || fn == "WakeAllConditionVariable" ||
+           fn == "ReadFile" || fn == "WriteFile" || fn == "SetFilePointer" || fn == "SetFilePointerEx" || fn == "CloseHandle" ||
+           fn == "EncodePointer" || fn == "DecodePointer" || fn == "GetAsyncKeyState" || fn == "GetKeyState";
+  };
+  void* guest_callable = cpu::backend().alloc_host64_thunk(fn_ptr, marshaler, !is_leaf_no_seh_api(func_name));
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   std::string key = normalize_dll_key(dll_name);
   api_table_[key][std::string(func_name)] = guest_callable ? guest_callable : fn_ptr;

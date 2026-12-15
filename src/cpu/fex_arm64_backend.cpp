@@ -60,6 +60,7 @@ namespace {
 constexpr uint32_t kFexReturnSentinel = 0xFFFFFFFFu;
 constexpr uint32_t kFexThunk64Base    = 0x00010000u;
 constexpr uint32_t kFexThunk32Base    = 0x00020000u;
+constexpr uint32_t kMaxThunks64       = 16384u;
 constexpr size_t   kFexStubArenaSize  = 2 * 1024 * 1024;
 constexpr size_t   kFexStubStride     = 32;
 
@@ -67,6 +68,7 @@ struct Host64ThunkEntry {
   void* host_fn = nullptr;
   Win64MarshalFn marshaler = nullptr;
   void* stub_va = nullptr;
+  bool needs_seh = true;
 };
 
 // Per-thread active host->guest callback frame (`call_guest64` / `call_guest32`).
@@ -481,11 +483,12 @@ public:
     return static_cast<uint32_t>(node.ret_rax);
   }
 
-  void* alloc_host64_thunk(void* host_fn, Win64MarshalFn marshaler) override {
+  void* alloc_host64_thunk(void* host_fn, Win64MarshalFn marshaler, bool needs_seh = true) override {
     std::lock_guard<std::mutex> lock(mtx_);
     ensure_stub_arena();
-    if (!stub_arena_ || stub_used_ + kFexStubStride > kFexStubArenaSize - 0x40000) return nullptr;
-    uint32_t id = kFexThunk64Base + static_cast<uint32_t>(thunks64_.size());
+    uint32_t count = thunk64_count_.load(std::memory_order_relaxed);
+    if (!stub_arena_ || count >= kMaxThunks64 || stub_used_ + kFexStubStride > kFexStubArenaSize - 0x40000) return nullptr;
+    uint32_t id = kFexThunk64Base + count;
     uint8_t* p = stub_arena_ + stub_used_;
     stub_used_ += kFexStubStride;
 
@@ -500,7 +503,8 @@ public:
     p[22] = 0x0F; p[23] = 0x05;
     p[24] = 0xC3;
 
-    thunks64_.push_back(Host64ThunkEntry{host_fn, marshaler, p});
+    thunks64_[count] = Host64ThunkEntry{host_fn, marshaler, p, needs_seh};
+    thunk64_count_.store(count + 1u, std::memory_order_release);
     return p;
   }
 
@@ -651,43 +655,47 @@ public:
     if (id >= kFexThunk64Base && id < kFexThunk32Base) {
       perf::record_syscall();
       uint32_t idx = id - kFexThunk64Base;
-      Host64ThunkEntry ent{};
-      {
-        std::lock_guard<std::mutex> lock(mtx_);
-        if (idx < thunks64_.size()) ent = thunks64_[idx];
-      }
-      if (ent.host_fn && ent.marshaler) {
-        uint64_t guest_rsp = st.gregs[FEXCore::X86State::REG_RSP];
-        Win64CallFrame in{};
-        in.gpr[0] = st.gregs[FEXCore::X86State::REG_R10]; // original RCX
-        in.gpr[1] = st.gregs[FEXCore::X86State::REG_RDX];
-        in.gpr[2] = st.gregs[FEXCore::X86State::REG_R8];
-        in.gpr[3] = st.gregs[FEXCore::X86State::REG_R9];
-        for (int i = 0; i < 4; ++i) in.xmm[i] = st.xmm.sse.data[i][0];
-        in.stack = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(guest_rsp + 40ULL));
+      if (idx < thunk64_count_.load(std::memory_order_acquire)) {
+        const Host64ThunkEntry& ent = thunks64_[idx];
+        if (ent.host_fn && ent.marshaler) {
+          uint64_t guest_rsp = st.gregs[FEXCore::X86State::REG_RSP];
+          Win64CallFrame in{};
+          in.gpr[0] = st.gregs[FEXCore::X86State::REG_R10]; // original RCX
+          in.gpr[1] = st.gregs[FEXCore::X86State::REG_RDX];
+          in.gpr[2] = st.gregs[FEXCore::X86State::REG_R8];
+          in.gpr[3] = st.gregs[FEXCore::X86State::REG_R9];
+          for (int i = 0; i < 4; ++i) in.xmm[i] = st.xmm.sse.data[i][0];
+          in.stack = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(guest_rsp + 40ULL));
 
-        FexSyscallNode snode{};
-        snode.prev             = t_syscall_head_;
-        snode.cb_top           = t_cb_head_;
-        snode.entry_guest_rsp  = guest_rsp;
-        snode.saved_refcount   = Frame->SignalHandlerRefCounter;
-        snode.saved_callret_sp = st.callret_sp;
-        t_syscall_head_ = &snode;
+          Win64CallRet out{};
+          if (!ent.needs_seh) {
+            // Fast leaf path (all D3D11/DXGI COM thunks & non-SEH Win32 APIs):
+            // zero mutex lock, zero 256B FexSyscallNode zero-init, zero Bionic setjmp!
+            ent.marshaler(ent.host_fn, in, out);
+          } else {
+            FexSyscallNode snode;
+            snode.prev             = t_syscall_head_;
+            snode.cb_top           = t_cb_head_;
+            snode.entry_guest_rsp  = guest_rsp;
+            snode.saved_refcount   = Frame->SignalHandlerRefCounter;
+            snode.saved_callret_sp = st.callret_sp;
+            t_syscall_head_ = &snode;
 
-        if (setjmp(snode.jb) != 0) {
-          // Returned via restore_guest64_seh_context() -> Frame->State already holds catch RIP/regs!
-          t_syscall_head_ = snode.prev;
-          return;
-        }
+            if (setjmp(snode.jb) != 0) {
+              // Returned via restore_guest64_seh_context() -> Frame->State already holds catch RIP/regs!
+              t_syscall_head_ = snode.prev;
+              return;
+            }
 
-        Win64CallRet out{};
-        ent.marshaler(ent.host_fn, in, out);
-        t_syscall_head_ = snode.prev;
+            ent.marshaler(ent.host_fn, in, out);
+            t_syscall_head_ = snode.prev;
+          }
 
-        st.gregs[FEXCore::X86State::REG_RAX] = out.rax;
-        if (out.returns_float) {
-          st.xmm.sse.data[0][0] = out.xmm0;
-          st.xmm.sse.data[0][1] = 0;
+          st.gregs[FEXCore::X86State::REG_RAX] = out.rax;
+          if (out.returns_float) {
+            st.xmm.sse.data[0][0] = out.xmm0;
+            st.xmm.sse.data[0][1] = 0;
+          }
         }
       }
       // Resume at the `ret` instruction right after `syscall` (saved in RCX by FEX SyscallOp)
@@ -831,7 +839,8 @@ private:
   std::unique_ptr<UrnFexSignalDelegator> sig_delegator_;
   std::unique_ptr<UrnFexSyscallHandler> syscall_handler_;
   FEXCore::Core::CPUState::gdt_segment gdt_[32]{};
-  std::vector<Host64ThunkEntry> thunks64_;
+  Host64ThunkEntry thunks64_[kMaxThunks64]{};
+  std::atomic<uint32_t> thunk64_count_{0};
 
   static thread_local FEXCore::Core::InternalThreadState* t_fex_thread_;
   static thread_local fex_detail::GuardedCallRetStack     t_callret_stack_;

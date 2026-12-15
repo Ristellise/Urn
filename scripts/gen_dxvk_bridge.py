@@ -271,12 +271,14 @@ def emit():
                 elif com_base and star_count == 1:
                     call_args.append(f"static_cast<{ptype}>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>({pname}))))")
                 elif com_base and star_count == 2 and "*const *" in ptype:
-                    # Input array of COM pointers
+                    # Input array of COM pointers (zero-allocation stack fast path up to 64 elements!)
                     cnt_info = find_count_param(params, i)
                     cnt_expr = cnt_info[1] if cnt_info else "0"
-                    pre_lines.append(f"  std::vector<{com_base}*> arr_{pname};")
-                    pre_lines.append(f"  if ({pname} && {cnt_expr} > 0 && {cnt_expr} < 256) {{ arr_{pname}.resize({cnt_expr}); for (UINT k = 0; k < {cnt_expr}; ++k) arr_{pname}[k] = static_cast<{com_base}*>(unwrap_com_ptr({pname}[k])); }}")
-                    call_args.append(f"arr_{pname}.empty() ? nullptr : arr_{pname}.data()")
+                    pre_lines.append(f"  {com_base}* stack_{pname}[64];")
+                    pre_lines.append(f"  std::vector<{com_base}*> heap_{pname};")
+                    pre_lines.append(f"  {com_base}** ptr_{pname} = nullptr;")
+                    pre_lines.append(f"  if ({pname} && {cnt_expr} > 0 && {cnt_expr} < 256) {{ ptr_{pname} = ({cnt_expr} <= 64) ? stack_{pname} : (heap_{pname}.resize({cnt_expr}), heap_{pname}.data()); for (UINT k = 0; k < {cnt_expr}; ++k) ptr_{pname}[k] = static_cast<{com_base}*>(unwrap_com_ptr({pname}[k])); }}")
+                    call_args.append(f"ptr_{pname}")
                 elif com_base and star_count == 2:
                     # Out-array vs single out-ptr
                     cnt_info = find_count_param(params, i)

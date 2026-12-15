@@ -20,8 +20,48 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unistd.h>
 
 namespace {
+void start_stderr_logcat_forwarder() {
+  static std::once_flag s_once;
+  std::call_once(s_once, [] {
+    int fds[2]{-1, -1};
+    if (pipe(fds) != 0) return;
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    std::thread([rfd = fds[0]] {
+      char buf[1024];
+      std::string line;
+      int presenter_lines = 0;
+      for (;;) {
+        ssize_t n = read(rfd, buf, sizeof(buf));
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n; ++i) {
+          if (buf[i] == '\n') {
+            if (!line.empty()) {
+              bool is_pres = (line.find("Presenter:") != std::string::npos ||
+                              line.find("  Format:") != std::string::npos ||
+                              line.find("  Color space:") != std::string::npos ||
+                              line.find("  Present mode:") != std::string::npos ||
+                              line.find("  Buffer size:") != std::string::npos ||
+                              line.find("  Image count:") != std::string::npos ||
+                              line.find("  Timing:") != std::string::npos);
+              if (line[0] != '[' && (!is_pres || ++presenter_lines <= 16)) {
+                __android_log_print(ANDROID_LOG_INFO, "UrnDxvk", "%s", line.c_str());
+              }
+              line.clear();
+            }
+          } else if (buf[i] != '\r') {
+            if (line.size() < 900) line.push_back(buf[i]);
+          }
+        }
+      }
+      close(rfd);
+    }).detach();
+  });
+}
 std::mutex g_launch_mtx;
 struct LaunchSettings {
   int target_fps = 60;
@@ -244,8 +284,12 @@ int SDL_main(int argc, char* argv[]) {
   std::error_code ec;
   fs::remove_all(app_cache / "f2fs_assets", ec);
   fs::create_directories(dxvk_cache, ec);
+  start_stderr_logcat_forwarder();
   setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
+  setenv("DXVK_SHADER_CACHE_PATH", dxvk_cache.c_str(), 1);
   setenv("DXVK_LOG_LEVEL", "warn", 0);
+  // Stop 60Hz AdrenoVK vkGetCalibratedTimestampsKHR warning spam + relax redundant D3D11 barriers on mobile tilers
+  setenv("DXVK_CONFIG", "dxvk.enablePresentTiming = False; d3d11.relaxedBarriers = True; d3d11.relaxedGraphicsBarriers = True", 0);
   urn::log::open_log_file(save_dir / "urn_latest.log");
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
   urn::perf::set_deep_profile(cfg.deep_profile);

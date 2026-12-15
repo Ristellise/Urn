@@ -60,7 +60,7 @@ public:
     return urn::cpu::call_guest32(entry_va, args, nargs, is_cdecl, out_edx);
   }
 
-  void* alloc_host64_thunk(void* host_fn, Win64MarshalFn /*marshaler*/) override {
+  void* alloc_host64_thunk(void* host_fn, Win64MarshalFn /*marshaler*/, bool /*needs_seh*/ = true) override {
     if (!host_fn) return nullptr;
     std::lock_guard<std::mutex> lock(stub_mtx_);
     if (!stub_arena_) {

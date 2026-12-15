@@ -95,6 +95,59 @@ index 3033b33f..82db569e 100644
        }
  
        iter++;
+diff --git a/src/dxvk/dxvk_device_info.cpp b/src/dxvk/dxvk_device_info.cpp
+--- a/src/dxvk/dxvk_device_info.cpp
++++ b/src/dxvk/dxvk_device_info.cpp
+@@ -576,8 +576,12 @@ namespace dxvk {
+       m_featuresSupported.nvLowLatency2 = VK_FALSE;
+ 
+     // EXT_multi_draw is broken on proprietary qcom on some devices
+-    if (m_properties.vk12.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY)
++    // Also disable shaderFloatControls2 & shaderFloat16 on proprietary Adreno: avoids FP16/FastMath NaN->black corruption in 3D PBR/HDR shaders.
++    if (m_properties.vk12.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
+       m_featuresSupported.extMultiDraw.multiDraw = VK_FALSE;
++      m_featuresSupported.khrShaderFloatControls2.shaderFloatControls2 = VK_FALSE;
++      m_featuresSupported.vk12.shaderFloat16 = VK_FALSE;
++    }
+ 
+     // If we're running off a device without a sparse binding queue,
+     // disable all the sparse binding features as well
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -107,6 +107,10 @@ namespace dxvk {
+       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+         m_swapchain, std::numeric_limits<uint64_t>::max(),
+         sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++#ifdef __ANDROID__
++      if (m_acquireStatus == VK_SUBOPTIMAL_KHR)
++        m_acquireStatus = VK_SUCCESS;
++#endif
+     }
+ 
+     // This is a normal occurence, but may be useful for
+@@ -293,6 +297,10 @@ namespace dxvk {
+     VkResult status = m_vkd->vkQueuePresentKHR(
+       m_device->queues().graphics.queueHandle, &info);
+ 
++#ifdef __ANDROID__
++    if (status == VK_SUBOPTIMAL_KHR)
++      status = VK_SUCCESS;
++#endif
+     if (latencyFrameId)
+       setLatencyMarker(latencyFrameId, VK_LATENCY_MARKER_PRESENT_END_NV);
+ 
+@@ -343,6 +351,10 @@ namespace dxvk {
+       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+         m_swapchain, std::numeric_limits<uint64_t>::max(),
+         nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++#ifdef __ANDROID__
++      if (m_acquireStatus == VK_SUBOPTIMAL_KHR)
++        m_acquireStatus = VK_SUCCESS;
++#endif
+     }
+ 
+     // Recreate the swapchain on the next acquire, even if we get suboptimal.
 diff --git a/src/wsi/sdl3/wsi_platform_sdl3.cpp b/src/wsi/sdl3/wsi_platform_sdl3.cpp
 index 9975cdac..55dbfbbb 100644
 --- a/src/wsi/sdl3/wsi_platform_sdl3.cpp
