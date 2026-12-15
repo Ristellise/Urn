@@ -18,13 +18,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
@@ -44,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +75,8 @@ class UrnLibraryActivity : ComponentActivity() {
         }
     }
 }
+
+private val iconBitmapCache = ConcurrentHashMap<String, ImageBitmap>()
 
 private enum class UrnTab(val label: String) {
     LIBRARY("Library"),
@@ -111,6 +121,7 @@ private fun treeUriToFilesystemPath(uri: Uri): String? {
 @Composable
 private fun UrnAppShell() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(UrnTab.LIBRARY) }
     var games by remember { mutableStateOf(GameLibraryStore.load(context)) }
     var hasAllFiles by remember { mutableStateOf(GameLibraryStore.hasAllFilesAccess()) }
@@ -127,7 +138,7 @@ private fun UrnAppShell() {
 
     fun updateSettings(next: UrnSettings) {
         settings = next
-        SettingsStore.save(context, next)
+        scope.launch(Dispatchers.IO) { SettingsStore.save(context, next) }
     }
 
     fun scanFolderToEntry(folderPath: String): GameEntry? {
@@ -156,22 +167,28 @@ private fun UrnAppShell() {
 
     fun refreshUrnGamesFolder(showStatus: Boolean = true) {
         if (!GameLibraryStore.hasAllFilesAccess()) return
-        val root = GameLibraryStore.gamesRoot()
-        if (!root.exists()) root.mkdirs()
-        val discovered = mutableListOf<GameEntry>()
-        root.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { sub ->
-            if (sub.isDirectory && !sub.name.startsWith("_") && !sub.name.startsWith(".")) {
-                scanFolderToEntry(sub.absolutePath)?.let { discovered.add(it) }
+        val currentSnapshot = games
+        scope.launch {
+            val (merged, foundCount, rootPath) = withContext(Dispatchers.IO) {
+                val root = GameLibraryStore.gamesRoot()
+                if (!root.exists()) root.mkdirs()
+                val discovered = mutableListOf<GameEntry>()
+                root.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { sub ->
+                    if (sub.isDirectory && !sub.name.startsWith("_") && !sub.name.startsWith(".")) {
+                        scanFolderToEntry(sub.absolutePath)?.let { discovered.add(it) }
+                    }
+                }
+                val existingManual = currentSnapshot.filter { e ->
+                    File(e.folderPath).isDirectory && discovered.none { it.folderPath == e.folderPath }
+                }
+                val res = discovered + existingManual
+                GameLibraryStore.save(context, res)
+                Triple(res, discovered.size, root.absolutePath)
             }
-        }
-        val existingManual = games.filter { e ->
-            File(e.folderPath).isDirectory && discovered.none { it.folderPath == e.folderPath }
-        }
-        val merged = discovered + existingManual
-        games = merged
-        GameLibraryStore.save(context, merged)
-        if (showStatus) {
-            statusMessage = "Scanned ${root.absolutePath} · found ${discovered.size} game(s)"
+            games = merged
+            if (showStatus) {
+                statusMessage = "Scanned $rootPath · found $foundCount game(s)"
+            }
         }
     }
 
@@ -181,19 +198,20 @@ private fun UrnAppShell() {
 
     fun addGameByPath(folderPath: String) {
         val clean = folderPath.trimEnd('/')
-        if (!File(clean).isDirectory) {
-            statusMessage = "Folder not accessible: $clean"
-            return
+        val currentSnapshot = games
+        scope.launch {
+            val entry = withContext(Dispatchers.IO) {
+                if (!File(clean).isDirectory) null else scanFolderToEntry(clean)
+            }
+            if (entry == null) {
+                statusMessage = "No Windows game executable found in: $clean"
+                return@launch
+            }
+            val updated = listOf(entry) + currentSnapshot.filterNot { it.folderPath == entry.folderPath }
+            games = updated
+            withContext(Dispatchers.IO) { GameLibraryStore.save(context, updated) }
+            statusMessage = "Added ${entry.productName} (${entry.engine} · ${entry.arch})"
         }
-        val entry = scanFolderToEntry(clean)
-        if (entry == null) {
-            statusMessage = "No Windows game executable found in: $clean"
-            return
-        }
-        val updated = listOf(entry) + games.filterNot { it.folderPath == entry.folderPath }
-        games = updated
-        GameLibraryStore.save(context, updated)
-        statusMessage = "Added ${entry.productName} (${entry.engine} · ${entry.arch})"
     }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -519,7 +537,6 @@ private fun LibraryPage(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsPage(
     modifier: Modifier,
@@ -533,156 +550,161 @@ private fun SettingsPage(
     onViewCrashLog: () -> Unit,
     onRunSelfTest: () -> Unit
 ) {
-    Column(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // 1. Graphics & Display
-        SettingsSectionCard(title = "Graphics & Display") {
-            SegmentedSettingRow(
-                title = "D3D9 Renderer",
-                subtitle = "Auto selects GLES 3.0 on Mali GPUs and DXVK (Vulkan) on Adreno",
-                options = listOf("auto" to "Auto", "dxvk" to "DXVK", "gles3" to "GLES 3.0"),
-                selectedKey = settings.d3d9Backend,
-                onSelect = { onSettingsChanged(settings.copy(d3d9Backend = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            SegmentedSettingRow(
-                title = "Virtual Resolution",
-                subtitle = "720p cuts software-rendered pixel load by 2.25× vs 1080p",
-                options = listOf(720 to "720p", 900 to "900p", 1080 to "1080p", 0 to "Native"),
-                selectedKey = settings.renderHeight,
-                onSelect = { onSettingsChanged(settings.copy(renderHeight = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            SegmentedSettingRow(
-                title = "Target FPS",
-                subtitle = "Frame rate cap enforced by the frame pacer",
-                options = listOf(30 to "30", 60 to "60", 120 to "120", 0 to "Max"),
-                selectedKey = settings.targetFps,
-                onSelect = { onSettingsChanged(settings.copy(targetFps = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            SwitchSettingRow(
-                title = "Keep 16:9 Aspect Ratio",
-                subtitle = "Letterbox ultrawide phone displays instead of stretching",
-                checked = settings.keepAspectRatio,
-                onCheckedChange = { onSettingsChanged(settings.copy(keepAspectRatio = it)) }
-            )
+        item(key = "gfx") {
+            SettingsSectionCard(title = "Graphics & Display") {
+                SegmentedSettingRow(
+                    title = "D3D9 Renderer",
+                    subtitle = "Auto selects GLES 3.0 on Mali GPUs and DXVK (Vulkan) on Adreno",
+                    options = listOf("auto" to "Auto", "dxvk" to "DXVK", "gles3" to "GLES 3.0"),
+                    selectedKey = settings.d3d9Backend,
+                    onSelect = { onSettingsChanged(settings.copy(d3d9Backend = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SegmentedSettingRow(
+                    title = "Virtual Resolution",
+                    subtitle = "720p cuts software-rendered pixel load by 2.25× vs 1080p",
+                    options = listOf(720 to "720p", 900 to "900p", 1080 to "1080p", 0 to "Native"),
+                    selectedKey = settings.renderHeight,
+                    onSelect = { onSettingsChanged(settings.copy(renderHeight = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SegmentedSettingRow(
+                    title = "Target FPS",
+                    subtitle = "Frame rate cap enforced by the frame pacer",
+                    options = listOf(30 to "30", 60 to "60", 120 to "120", 0 to "Max"),
+                    selectedKey = settings.targetFps,
+                    onSelect = { onSettingsChanged(settings.copy(targetFps = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SwitchSettingRow(
+                    title = "Keep 16:9 Aspect Ratio",
+                    subtitle = "Letterbox ultrawide phone displays instead of stretching",
+                    checked = settings.keepAspectRatio,
+                    onCheckedChange = { onSettingsChanged(settings.copy(keepAspectRatio = it)) }
+                )
+            }
         }
 
         // 2. Performance & Audio
-        SettingsSectionCard(title = "Performance & Audio") {
-            SwitchSettingRow(
-                title = "Precision Frame Pacer",
-                subtitle = "Hybrid sleep + yield/spin tail for flat frametimes",
-                checked = settings.spinPace,
-                onCheckedChange = { onSettingsChanged(settings.copy(spinPace = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            SwitchSettingRow(
-                title = "Mute Audio",
-                subtitle = "Use dummy SDL audio driver (zero audio mixer overhead)",
-                checked = settings.muteAudio,
-                onCheckedChange = { onSettingsChanged(settings.copy(muteAudio = it)) }
-            )
+        item(key = "perf") {
+            SettingsSectionCard(title = "Performance & Audio") {
+                SwitchSettingRow(
+                    title = "Precision Frame Pacer",
+                    subtitle = "Hybrid sleep + yield/spin tail for flat frametimes",
+                    checked = settings.spinPace,
+                    onCheckedChange = { onSettingsChanged(settings.copy(spinPace = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SwitchSettingRow(
+                    title = "Mute Audio",
+                    subtitle = "Use dummy SDL audio driver (zero audio mixer overhead)",
+                    checked = settings.muteAudio,
+                    onCheckedChange = { onSettingsChanged(settings.copy(muteAudio = it)) }
+                )
+            }
         }
 
         // 3. Diagnostics & Profiling
-        SettingsSectionCard(title = "Diagnostics & Profiling") {
-            SwitchSettingRow(
-                title = "Deep CPU / API Profiler",
-                subtitle = "Track JIT vs Host API time and top hotspots in HUD & logcat",
-                checked = settings.deepProfile,
-                onCheckedChange = { onSettingsChanged(settings.copy(deepProfile = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            SwitchSettingRow(
-                title = "DXVK Vulkan HUD",
-                subtitle = "Overlay Vulkan driver info and live DXVK FPS",
-                checked = settings.dxvkHud,
-                onCheckedChange = { onSettingsChanged(settings.copy(dxvkHud = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            SwitchSettingRow(
-                title = "Verbose Trace Logs",
-                subtitle = "Record full Win32/VFS API traces to urn_latest.log",
-                checked = settings.traceLogs,
-                onCheckedChange = { onSettingsChanged(settings.copy(traceLogs = it)) }
-            )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onViewCrashLog,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 12.dp)
+        item(key = "diag") {
+            SettingsSectionCard(title = "Diagnostics & Profiling") {
+                SwitchSettingRow(
+                    title = "Deep CPU / API Profiler",
+                    subtitle = "Track JIT vs Host API time and top hotspots in HUD & logcat",
+                    checked = settings.deepProfile,
+                    onCheckedChange = { onSettingsChanged(settings.copy(deepProfile = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SwitchSettingRow(
+                    title = "DXVK Vulkan HUD",
+                    subtitle = "Overlay Vulkan driver info and live DXVK FPS",
+                    checked = settings.dxvkHud,
+                    onCheckedChange = { onSettingsChanged(settings.copy(dxvkHud = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SwitchSettingRow(
+                    title = "Verbose Trace Logs",
+                    subtitle = "Record full Win32/VFS API traces to urn_latest.log",
+                    checked = settings.traceLogs,
+                    onCheckedChange = { onSettingsChanged(settings.copy(traceLogs = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Crash Logs", fontSize = 13.sp)
-                }
-                OutlinedButton(
-                    onClick = onRunSelfTest,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Self-Test", fontSize = 13.sp)
+                    OutlinedButton(
+                        onClick = onViewCrashLog,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Crash Logs", fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onRunSelfTest,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Self-Test", fontSize = 13.sp)
+                    }
                 }
             }
         }
 
         // 4. Storage & Library
-        SettingsSectionCard(title = "Storage & Library") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Default Games Folder", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    gamesRootPath,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onRefreshLibrary,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Rescan", fontSize = 13.sp)
+        item(key = "storage") {
+            SettingsSectionCard(title = "Storage & Library") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Default Games Folder", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        gamesRootPath,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                OutlinedButton(
-                    onClick = onAddByPath,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 12.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add Path", fontSize = 13.sp)
+                    OutlinedButton(
+                        onClick = onRefreshLibrary,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Rescan", fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onAddByPath,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp)
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Path", fontSize = 13.sp)
+                    }
                 }
-            }
-            if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Button(
-                    onClick = onGrantStorage,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Grant All Files Storage Access")
+                if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Button(
+                        onClick = onGrantStorage,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Grant All Files Storage Access")
+                    }
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -714,7 +736,6 @@ private fun SettingsSectionCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun <T> SegmentedSettingRow(
     title: String,
@@ -723,19 +744,45 @@ private fun <T> SegmentedSettingRow(
     selectedKey: T,
     onSelect: (T) -> Unit
 ) {
+    val pillShape = RoundedCornerShape(10.dp)
+    val selectedColor = MaterialTheme.colorScheme.primary
+    val onSelectedColor = MaterialTheme.colorScheme.onPrimary
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val textColor = MaterialTheme.colorScheme.onSurface
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            options.forEachIndexed { idx, (key, label) ->
-                SegmentedButton(
-                    selected = selectedKey == key,
-                    onClick = { onSelect(key) },
-                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
-                    label = { Text(label, fontSize = 12.sp, maxLines = 1) }
-                )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(pillShape)
+                .background(trackColor)
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), pillShape)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            options.forEach { (key, label) ->
+                val isSel = selectedKey == key
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSel) selectedColor else Color.Transparent)
+                        .clickable { onSelect(key) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSel) onSelectedColor else textColor,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -770,9 +817,19 @@ private fun GameCard(
     onLogs: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val bmp = remember(game.iconPath) {
-        game.iconPath?.let { p ->
-            try { BitmapFactory.decodeFile(p) } catch (_: Throwable) { null }
+    val bmp by produceState<ImageBitmap?>(initialValue = game.iconPath?.let { iconBitmapCache[it] }, game.iconPath) {
+        val path = game.iconPath ?: return@produceState
+        val cached = iconBitmapCache[path]
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            try { BitmapFactory.decodeFile(path)?.asImageBitmap() } catch (_: Throwable) { null }
+        }
+        if (decoded != null) {
+            iconBitmapCache[path] = decoded
+            value = decoded
         }
     }
     Card(
@@ -788,9 +845,10 @@ private fun GameCard(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                if (bmp != null) {
+                val iconBmp = bmp
+                if (iconBmp != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = iconBmp,
                         contentDescription = game.productName,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(72.dp)
