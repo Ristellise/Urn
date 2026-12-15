@@ -68,6 +68,7 @@ struct Host64ThunkEntry {
   void* host_fn = nullptr;
   Win64MarshalFn marshaler = nullptr;
   void* stub_va = nullptr;
+  uint32_t perf_slot = 0xFFFFFFFFu;
   bool needs_seh = true;
 };
 
@@ -483,7 +484,11 @@ public:
     return static_cast<uint32_t>(node.ret_rax);
   }
 
-  void* alloc_host64_thunk(void* host_fn, Win64MarshalFn marshaler, bool needs_seh = true) override {
+  void* alloc_host64_thunk(void* host_fn,
+                           Win64MarshalFn marshaler,
+                           bool needs_seh = true,
+                           const char* dll_tag = nullptr,
+                           const char* fn_tag = nullptr) override {
     std::lock_guard<std::mutex> lock(mtx_);
     ensure_stub_arena();
     uint32_t count = thunk64_count_.load(std::memory_order_relaxed);
@@ -503,7 +508,8 @@ public:
     p[22] = 0x0F; p[23] = 0x05;
     p[24] = 0xC3;
 
-    thunks64_[count] = Host64ThunkEntry{host_fn, marshaler, p, needs_seh};
+    uint32_t pslot = (fn_tag && *fn_tag) ? perf::alloc_api_slot(dll_tag ? dll_tag : "win64", fn_tag) : 0xFFFFFFFFu;
+    thunks64_[count] = Host64ThunkEntry{host_fn, marshaler, p, pslot, needs_seh};
     thunk64_count_.store(count + 1u, std::memory_order_release);
     return p;
   }
@@ -668,6 +674,8 @@ public:
           in.stack = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(guest_rsp + 40ULL));
 
           Win64CallRet out{};
+          const bool do_prof = (ent.perf_slot != 0xFFFFFFFFu) && perf::is_deep_profile_enabled();
+          const uint64_t t_api0 = do_prof ? perf::api_enter_ns() : 0;
           if (!ent.needs_seh) {
             // Fast leaf path (all D3D11/DXGI COM thunks & non-SEH Win32 APIs):
             // zero mutex lock, zero 256B FexSyscallNode zero-init, zero Bionic setjmp!
@@ -690,6 +698,7 @@ public:
             ent.marshaler(ent.host_fn, in, out);
             t_syscall_head_ = snode.prev;
           }
+          if (do_prof) perf::api_leave(ent.perf_slot, t_api0);
 
           st.gregs[FEXCore::X86State::REG_RAX] = out.rax;
           if (out.returns_float) {

@@ -242,7 +242,10 @@ void Runtime::register_api_marshaled(std::string_view dll_name,
            fn == "ReadFile" || fn == "WriteFile" || fn == "SetFilePointer" || fn == "SetFilePointerEx" || fn == "CloseHandle" ||
            fn == "EncodePointer" || fn == "DecodePointer" || fn == "GetAsyncKeyState" || fn == "GetKeyState";
   };
-  void* guest_callable = cpu::backend().alloc_host64_thunk(fn_ptr, marshaler, !is_leaf_no_seh_api(func_name));
+  std::string dll_s(dll_name);
+  std::string fn_s(func_name);
+  void* guest_callable = cpu::backend().alloc_host64_thunk(
+      fn_ptr, marshaler, !is_leaf_no_seh_api(func_name), dll_s.c_str(), fn_s.c_str());
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   std::string key = normalize_dll_key(dll_name);
   api_table_[key][std::string(func_name)] = guest_callable ? guest_callable : fn_ptr;

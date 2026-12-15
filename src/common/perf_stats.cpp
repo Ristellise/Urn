@@ -70,8 +70,9 @@ std::mutex g_stage_mtx;
 std::string g_staging_name;
 std::string g_profile_out_path;
 
-// Lock-free per-API profiling slots
-constexpr size_t kMaxApiSlots = 16384;
+// Lock-free per-API profiling slots (0..8191 = 32-bit WoW32 thunks, 8192..24575 = 64-bit host/COM thunks)
+constexpr size_t   kMaxApiSlots     = 24576;
+constexpr uint32_t kDynApiSlotBase  = 8192;
 
 struct ApiPerfSlot {
   char label[48]{};
@@ -86,14 +87,16 @@ struct ApiPerfSlot {
 
 ApiPerfSlot           g_api_slots[kMaxApiSlots];
 std::atomic<uint32_t> g_api_high_water{0};
+std::atomic<uint32_t> g_dyn_api_next{kDynApiSlotBase};
 std::atomic<uint64_t> g_win_api_ns_sum{0};
 
 void atomic_add_relaxed(std::atomic<uint64_t>& a, uint64_t v) {
   a.fetch_add(v, std::memory_order_relaxed);
 }
 
-void read_proc_cpu_and_mem(uint64_t* out_cpu_ticks, int* out_threads, uint64_t* out_rss_mb) {
-  *out_cpu_ticks = 0;
+void read_proc_cpu_and_mem(uint64_t* out_utime, uint64_t* out_stime, int* out_threads, uint64_t* out_rss_mb) {
+  *out_utime = 0;
+  *out_stime = 0;
   *out_threads = 1;
   *out_rss_mb = 0;
 
@@ -112,7 +115,8 @@ void read_proc_cpu_and_mem(uint64_t* out_cpu_ticks, int* out_threads, uint64_t* 
                       &state, &dummy, &dummy, &dummy, &dummy, &dummy, &udummy,
                       &udummy, &udummy, &udummy, &udummy, &utime, &stime,
                       &dummy, &dummy, &dummy, &dummy, &num_threads, &dummy, &udummy, &vsize, &rss_pages) >= 22) {
-        *out_cpu_ticks = static_cast<uint64_t>(utime + stime);
+        *out_utime = static_cast<uint64_t>(utime);
+        *out_stime = static_cast<uint64_t>(stime);
         *out_threads = static_cast<int>(num_threads);
         const long page_sz = sysconf(_SC_PAGESIZE);
         if (rss_pages > 0 && page_sz > 0) {
@@ -127,15 +131,25 @@ struct ThreadCpuSample {
   int tid = 0;
   std::string comm;
   double pct = 0.0;
+  double usr_pct = 0.0;
+  double sys_pct = 0.0;
 };
 
-std::vector<ThreadCpuSample> sample_top_threads(double dt_s) {
-  static std::unordered_map<int, uint64_t> s_prev_ticks;
+struct ThreadTicks {
+  uint64_t ut = 0;
+  uint64_t st = 0;
+};
+
+std::vector<ThreadCpuSample> sample_top_threads(double dt_s, uint64_t* out_vol_csw = nullptr, uint64_t* out_inv_csw = nullptr) {
+  static std::unordered_map<int, ThreadTicks> s_prev_ticks;
+  static std::unordered_map<int, std::pair<uint64_t, uint64_t>> s_prev_csw;
   long clk_tck = sysconf(_SC_CLK_TCK);
   if (clk_tck <= 0) clk_tck = 100;
 
-  std::unordered_map<int, uint64_t> cur_ticks;
+  std::unordered_map<int, ThreadTicks> cur_ticks;
+  std::unordered_map<int, std::pair<uint64_t, uint64_t>> cur_csw;
   std::vector<ThreadCpuSample> out;
+  uint64_t d_vol_total = 0, d_inv_total = 0;
   DIR* dir = ::opendir("/proc/self/task");
   if (!dir) return out;
   while (dirent* ent = ::readdir(dir)) {
@@ -156,16 +170,41 @@ std::vector<ThreadCpuSample> sample_top_threads(double dt_s) {
     unsigned long ud = 0, ut = 0, st = 0;
     if (std::sscanf(p, "%c %ld %ld %ld %ld %ld %lu %lu %lu %lu %lu %lu %lu",
                     &state, &d, &d, &d, &d, &d, &ud, &ud, &ud, &ud, &ud, &ut, &st) >= 13) {
-      uint64_t ticks = static_cast<uint64_t>(ut + st);
-      cur_ticks[tid] = ticks;
-      if (auto it = s_prev_ticks.find(tid); it != s_prev_ticks.end() && ticks >= it->second) {
-        double pct = (static_cast<double>(ticks - it->second) / static_cast<double>(clk_tck) / dt_s) * 100.0;
-        if (pct >= 1.0) out.push_back(ThreadCpuSample{tid, std::move(comm), pct});
+      cur_ticks[tid] = ThreadTicks{static_cast<uint64_t>(ut), static_cast<uint64_t>(st)};
+      if (auto it = s_prev_ticks.find(tid); it != s_prev_ticks.end() && ut >= it->second.ut && st >= it->second.st) {
+        double up = (static_cast<double>(ut - it->second.ut) / static_cast<double>(clk_tck) / dt_s) * 100.0;
+        double sp = (static_cast<double>(st - it->second.st) / static_cast<double>(clk_tck) / dt_s) * 100.0;
+        double pct = up + sp;
+        if (pct >= 1.0) out.push_back(ThreadCpuSample{tid, std::move(comm), pct, up, sp});
+      }
+    }
+    if (out_vol_csw || out_inv_csw) {
+      std::snprintf(path, sizeof(path), "/proc/self/task/%d/status", tid);
+      std::ifstream sf(path);
+      std::string sline;
+      uint64_t vc = 0, ic = 0;
+      int got = 0;
+      while (got < 2 && std::getline(sf, sline)) {
+        if (sline.rfind("voluntary_ctxt_switches:", 0) == 0) {
+          vc = std::strtoull(sline.c_str() + 24, nullptr, 10); ++got;
+        } else if (sline.rfind("nonvoluntary_ctxt_switches:", 0) == 0) {
+          ic = std::strtoull(sline.c_str() + 27, nullptr, 10); ++got;
+        }
+      }
+      cur_csw[tid] = {vc, ic};
+      if (auto it = s_prev_csw.find(tid); it != s_prev_csw.end()) {
+        if (vc >= it->second.first)  d_vol_total += (vc - it->second.first);
+        if (ic >= it->second.second) d_inv_total += (ic - it->second.second);
       }
     }
   }
   ::closedir(dir);
   s_prev_ticks.swap(cur_ticks);
+  if (out_vol_csw || out_inv_csw) {
+    s_prev_csw.swap(cur_csw);
+    if (out_vol_csw) *out_vol_csw = d_vol_total;
+    if (out_inv_csw) *out_inv_csw = d_inv_total;
+  }
   std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.pct > b.pct; });
   return out;
 }
@@ -203,6 +242,7 @@ void register_api_slot(uint32_t slot_id, const char* dll, const char* func) {
       fn == "SendMessageW" || fn == "SendMessageA" || fn == "SendMessageTimeoutW" ||
       fn == "SendMessageTimeoutA" || fn.starts_with("CallWindowProc") ||
       fn.starts_with("DialogBox") || fn == "InitOnceExecuteOnce" ||
+      fn.find("::Present") != std::string_view::npos ||
       fn == "__dxgisc_m8" || fn == "__dxgisc_m22" || fn == "__d3d9_dev_m17" || fn == "__dx11gsc_m8";
   // Compact label: strip ".dll" suffix for readable HUD output (e.g. "k32!HeapAlloc", "d2d1!__d2d_m25")
   std::string d = dll ? dll : "";
@@ -215,6 +255,14 @@ void register_api_slot(uint32_t slot_id, const char* dll, const char* func) {
   s.registered.store(true, std::memory_order_release);
   uint32_t hw = g_api_high_water.load(std::memory_order_relaxed);
   while (slot_id + 1 > hw && !g_api_high_water.compare_exchange_weak(hw, slot_id + 1, std::memory_order_release)) {}
+}
+
+uint32_t alloc_api_slot(const char* dll, const char* func) {
+  if (!func || !*func) return 0xFFFFFFFFu;
+  uint32_t slot = g_dyn_api_next.fetch_add(1, std::memory_order_relaxed);
+  if (slot >= kMaxApiSlots) return 0xFFFFFFFFu;
+  register_api_slot(slot, dll, func);
+  return slot;
 }
 
 uint64_t api_enter_ns() { return now_ns(); }
@@ -384,17 +432,23 @@ std::string sample_hud_text(float battery_temp_c) {
   s_prev_syscalls = cur_syscalls;
   s_prev_io_bytes = cur_io;
 
-  uint64_t cpu_ticks = 0, rss_mb = 0;
+  static uint64_t s_prev_utime = 0, s_prev_stime = 0;
+  uint64_t cur_utime = 0, cur_stime = 0, rss_mb = 0;
   int threads = 1;
-  read_proc_cpu_and_mem(&cpu_ticks, &threads, &rss_mb);
+  read_proc_cpu_and_mem(&cur_utime, &cur_stime, &threads, &rss_mb);
   long clk_tck = sysconf(_SC_CLK_TCK);
   if (clk_tck <= 0) clk_tck = 100;
-  double cpu_pct = 0.0;
-  if (s_prev_cpu_ticks != 0 && cpu_ticks >= s_prev_cpu_ticks) {
-    double cpu_sec = static_cast<double>(cpu_ticks - s_prev_cpu_ticks) / static_cast<double>(clk_tck);
-    cpu_pct = (cpu_sec / dt_s) * 100.0;
+  long ncores = sysconf(_SC_NPROCESSORS_ONLN);
+  if (ncores <= 0) ncores = 1;
+  double usr_pct = 0.0, sys_pct = 0.0, cpu_pct = 0.0;
+  if ((s_prev_utime != 0 || s_prev_stime != 0) && cur_utime >= s_prev_utime && cur_stime >= s_prev_stime) {
+    usr_pct = (static_cast<double>(cur_utime - s_prev_utime) / static_cast<double>(clk_tck) / dt_s) * 100.0;
+    sys_pct = (static_cast<double>(cur_stime - s_prev_stime) / static_cast<double>(clk_tck) / dt_s) * 100.0;
+    cpu_pct = usr_pct + sys_pct;
   }
-  s_prev_cpu_ticks = cpu_ticks;
+  s_prev_utime = cur_utime;
+  s_prev_stime = cur_stime;
+  double soc_pct = cpu_pct / static_cast<double>(ncores);
 
   double fps = static_cast<double>(frames) / dt_s;
   double inv_f = (frames > 0) ? (1.0 / static_cast<double>(frames)) : 0.0;
@@ -444,11 +498,11 @@ std::string sample_hud_text(float battery_temp_c) {
   std::snprintf(
       buf, sizeof(buf),
       "%s\n"
-      "CPU %3.0f%% (%d thr)%s · RAM %llu MB\n"
+      "CPU %2.0f%% (%.1f/%ldc · u%.0f%% s%.0f%%) · %d thr%s · RAM %llu MB\n"
       "Frame: Work %.1fms | GPU %.1fms | Wait %.1fms\n"
       "GPU: %llu draw/f · +%llu shd | API: %.1fk/s",
       line1,
-      cpu_pct, threads, temp_str, static_cast<unsigned long long>(rss_mb),
+      soc_pct, cpu_pct * 0.01, ncores, usr_pct, sys_pct, threads, temp_str, static_cast<unsigned long long>(rss_mb),
       work_ms, gpu_ms, wait_ms,
       static_cast<unsigned long long>(draws_pf),
       static_cast<unsigned long long>(d_shaders),
@@ -492,12 +546,27 @@ std::string sample_hud_text(float battery_temp_c) {
       out += buf;
     }
 
-    auto top_thr = sample_top_threads(dt_s);
+    uint64_t vol_csw = 0, inv_csw = 0;
+    auto top_thr = sample_top_threads(dt_s, &vol_csw, &inv_csw);
     if (!top_thr.empty()) {
+      double vol_ks = (static_cast<double>(vol_csw) / dt_s) * 1e-3;
+      double inv_ks = (static_cast<double>(inv_csw) / dt_s) * 1e-3;
+      std::snprintf(buf, sizeof(buf), "\nCSW: %.1fk/s (vol %.1fk inv %.1fk)", vol_ks + inv_ks, vol_ks, inv_ks);
+      out += buf;
       out += "\nThr:";
-      for (size_t i = 0; i < std::min<size_t>(top_thr.size(), 3); ++i) {
-        std::snprintf(buf, sizeof(buf), " [%d:%s %.0f%%]",
-                      top_thr[i].tid, top_thr[i].comm.c_str(), top_thr[i].pct);
+      double top_sum = 0.0;
+      size_t show_n = std::min<size_t>(top_thr.size(), 6);
+      for (size_t i = 0; i < show_n; ++i) {
+        top_sum += top_thr[i].pct;
+        if (i == 3) out += "\n    ";
+        std::snprintf(buf, sizeof(buf), " [%s %.0f%%(u%.0f/s%.0f)]",
+                      top_thr[i].comm.c_str(), top_thr[i].pct, top_thr[i].usr_pct, top_thr[i].sys_pct);
+        out += buf;
+      }
+      double rest_pct = 0.0;
+      for (size_t i = show_n; i < top_thr.size(); ++i) rest_pct += top_thr[i].pct;
+      if (rest_pct >= 2.0) {
+        std::snprintf(buf, sizeof(buf), " [+rest %.0f%%]", rest_pct);
         out += buf;
       }
     }

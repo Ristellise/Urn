@@ -358,9 +358,11 @@ def emit():
         out.append("  return kVtbl;")
         out.append("#else")
         out.append("  static void* s_vtbl[] = {")
-        for ve in vtable_entries:
-            fn_expr = ve.replace("reinterpret_cast<const void*>(&", "").rstrip(")")
-            out.append(f"    ::urn::cpu::wrap_com64_slot(&{fn_expr}),")
+        dll_tag = "dxgi" if iface.startswith("IDXGI") else "d3d11"
+        short_iface = iface.replace("ID3D11DeviceContext", "Ctx").replace("ID3D11Device", "Dev").replace("IDXGISwapChain", "SC").replace("ID3D11", "")
+        for midx, (_, mname, _) in enumerate(methods):
+            fn_sym = f"thunk_{iface}_{mname}_{midx}"
+            out.append(f'    ::urn::cpu::wrap_com64_slot(&{fn_sym}, "{dll_tag}", "{short_iface}::{mname}"),')
         out.append("  };")
         out.append("  return s_vtbl;")
         out.append("#endif")

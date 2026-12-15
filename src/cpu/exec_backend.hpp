@@ -144,7 +144,11 @@ public:
   // On ARM64/FEX, emits an 11-byte x86_64 trampoline invoking `marshaler(host_fn, frame, ret)`.
   // Set `needs_seh = false` for leaf host/COM functions that never invoke guest callbacks or
   // `restore_guest64_seh_context()` to skip per-call `setjmp` overhead on emulated backends.
-  virtual void* alloc_host64_thunk(void* host_fn, Win64MarshalFn marshaler, bool needs_seh = true) = 0;
+  virtual void* alloc_host64_thunk(void* host_fn,
+                                   Win64MarshalFn marshaler,
+                                   bool needs_seh = true,
+                                   const char* dll_tag = nullptr,
+                                   const char* fn_tag = nullptr) = 0;
 
   // Allocates a < 2 GB x86_32 guest->host trampoline invoking `wow32_thunk_dispatch(thunk_id, regs)`.
   virtual uint32_t alloc_host32_thunk(uint32_t thunk_id) = 0;
@@ -188,16 +192,18 @@ ExecutionBackend& backend();
 //  - On x86_64: zero-overhead direct pointer (already URN_MS_ABI).
 //  - On ARM64/FEX: allocates an 11-byte x86_64 guest->host thunk with compile-time marshaling!
 template <typename Ret, typename... Args>
-inline void* wrap_com64_slot(Ret (*fn)(Args...)) {
+inline void* wrap_com64_slot(Ret (*fn)(Args...), const char* dll_tag = nullptr, const char* fn_tag = nullptr) {
   using FnPtr = Ret (*)(Args...);
   return backend().alloc_host64_thunk(
       reinterpret_cast<void*>(fn),
       &win64_marshal_trampoline<FnPtr, Ret, Args...>,
-      /*needs_seh=*/false);
+      /*needs_seh=*/false,
+      dll_tag,
+      fn_tag);
 }
 #if defined(URN_HOST_X86_64)
 template <typename Ret, typename... Args>
-inline void* wrap_com64_slot(Ret (__attribute__((ms_abi)) *fn)(Args...)) {
+inline void* wrap_com64_slot(Ret (__attribute__((ms_abi)) *fn)(Args...), const char* = nullptr, const char* = nullptr) {
   return reinterpret_cast<void*>(fn);
 }
 #endif

@@ -32,8 +32,9 @@ void record_syscall();
 void record_io_bytes(size_t bytes);
 void set_staging_asset(const char* filename);
 
-// Lock-free per-API profiler slots (0..16383). Zero overhead when `is_deep_profile_enabled()` is false.
+// Lock-free per-API profiler slots (0..24575). Zero overhead when `is_deep_profile_enabled()` is false.
 void     register_api_slot(uint32_t slot_id, const char* dll, const char* func);
+uint32_t alloc_api_slot(const char* dll, const char* func);
 uint64_t api_enter_ns();
 void     api_leave(uint32_t slot_id, uint64_t t0_ns);
 
