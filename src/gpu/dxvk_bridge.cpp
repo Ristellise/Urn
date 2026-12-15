@@ -242,15 +242,6 @@ void* wrap_com_by_iid(const void* riid_guid, void* real_obj) {
   return wrap_com_ptr(real_obj, id);
 }
 
-void* unwrap_com_ptr(void* guest_obj) {
-  if (!guest_obj) return nullptr;
-  auto* p = static_cast<GuestComProxy*>(guest_obj);
-  if (p->magic == kComProxyMagic) {
-    return p->real;
-  }
-  return guest_obj;
-}
-
 void notify_com_released(GuestComProxy* proxy, uint32_t remaining_refs) {
   if (remaining_refs != 0 || !proxy) return;
   std::lock_guard<std::mutex> lock(g_com_mtx);

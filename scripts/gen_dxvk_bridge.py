@@ -271,13 +271,12 @@ def emit():
                 elif com_base and star_count == 1:
                     call_args.append(f"static_cast<{ptype}>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>({pname}))))")
                 elif com_base and star_count == 2 and "*const *" in ptype:
-                    # Input array of COM pointers (zero-allocation stack fast path up to 64 elements!)
+                    # Input array of COM pointers (pure stack buffer up to 128 elements — D3D11 max slots is 128!)
                     cnt_info = find_count_param(params, i)
                     cnt_expr = cnt_info[1] if cnt_info else "0"
-                    pre_lines.append(f"  {com_base}* stack_{pname}[64];")
-                    pre_lines.append(f"  std::vector<{com_base}*> heap_{pname};")
+                    pre_lines.append(f"  {com_base}* stack_{pname}[128];")
                     pre_lines.append(f"  {com_base}** ptr_{pname} = nullptr;")
-                    pre_lines.append(f"  if ({pname} && {cnt_expr} > 0 && {cnt_expr} < 256) {{ ptr_{pname} = ({cnt_expr} <= 64) ? stack_{pname} : (heap_{pname}.resize({cnt_expr}), heap_{pname}.data()); for (UINT k = 0; k < {cnt_expr}; ++k) ptr_{pname}[k] = static_cast<{com_base}*>(unwrap_com_ptr({pname}[k])); }}")
+                    pre_lines.append(f"  if ({pname} && {cnt_expr} > 0) {{ UINT n_ = ({cnt_expr} <= 128u) ? {cnt_expr} : 128u; for (UINT k = 0; k < n_; ++k) stack_{pname}[k] = static_cast<{com_base}*>(unwrap_com_ptr({pname}[k])); ptr_{pname} = stack_{pname}; }}")
                     call_args.append(f"ptr_{pname}")
                 elif com_base and star_count == 2:
                     # Out-array vs single out-ptr

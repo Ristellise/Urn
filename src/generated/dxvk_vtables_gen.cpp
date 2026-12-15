@@ -4017,10 +4017,9 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain3_SetColorSpace1_38(GuestComProxy* self, 
 
 URN_MS_ABI HRESULT thunk_IDXGISwapChain3_ResizeBuffers1_39(GuestComProxy* self, UINT buffer_count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, const UINT * node_mask, IUnknown *const * present_queue) {
   auto* real = static_cast<IDXGISwapChain3*>(self->real);
-  IUnknown* stack_present_queue[64];
-  std::vector<IUnknown*> heap_present_queue;
+  IUnknown* stack_present_queue[128];
   IUnknown** ptr_present_queue = nullptr;
-  if (present_queue && 0 > 0 && 0 < 256) { ptr_present_queue = (0 <= 64) ? stack_present_queue : (heap_present_queue.resize(0), heap_present_queue.data()); for (UINT k = 0; k < 0; ++k) ptr_present_queue[k] = static_cast<IUnknown*>(unwrap_com_ptr(present_queue[k])); }
+  if (present_queue && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_present_queue[k] = static_cast<IUnknown*>(unwrap_com_ptr(present_queue[k])); ptr_present_queue = stack_present_queue; }
   HRESULT res = real->ResizeBuffers1(buffer_count, width, height, format, flags, node_mask, ptr_present_queue);
   return res;
 }
@@ -4382,10 +4381,9 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain4_SetColorSpace1_38(GuestComProxy* self, 
 
 URN_MS_ABI HRESULT thunk_IDXGISwapChain4_ResizeBuffers1_39(GuestComProxy* self, UINT buffer_count, UINT width, UINT height, DXGI_FORMAT format, UINT flags, const UINT * node_mask, IUnknown *const * present_queue) {
   auto* real = static_cast<IDXGISwapChain4*>(self->real);
-  IUnknown* stack_present_queue[64];
-  std::vector<IUnknown*> heap_present_queue;
+  IUnknown* stack_present_queue[128];
   IUnknown** ptr_present_queue = nullptr;
-  if (present_queue && 0 > 0 && 0 < 256) { ptr_present_queue = (0 <= 64) ? stack_present_queue : (heap_present_queue.resize(0), heap_present_queue.data()); for (UINT k = 0; k < 0; ++k) ptr_present_queue[k] = static_cast<IUnknown*>(unwrap_com_ptr(present_queue[k])); }
+  if (present_queue && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_present_queue[k] = static_cast<IUnknown*>(unwrap_com_ptr(present_queue[k])); ptr_present_queue = stack_present_queue; }
   HRESULT res = real->ResizeBuffers1(buffer_count, width, height, format, flags, node_mask, ptr_present_queue);
   return res;
 }
@@ -6338,10 +6336,9 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice_CreateSurface_8(GuestComProxy* self, const 
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice_QueryResourceResidency_9(GuestComProxy* self, IUnknown *const * resources, DXGI_RESIDENCY * residency, UINT resource_count) {
   auto* real = static_cast<IDXGIDevice*>(self->real);
-  IUnknown* stack_resources[64];
-  std::vector<IUnknown*> heap_resources;
+  IUnknown* stack_resources[128];
   IUnknown** ptr_resources = nullptr;
-  if (resources && 0 > 0 && 0 < 256) { ptr_resources = (0 <= 64) ? stack_resources : (heap_resources.resize(0), heap_resources.data()); for (UINT k = 0; k < 0; ++k) ptr_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); }
+  if (resources && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->QueryResourceResidency(ptr_resources, residency, resource_count);
   return res;
 }
@@ -6454,10 +6451,9 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice1_CreateSurface_8(GuestComProxy* self, const
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice1_QueryResourceResidency_9(GuestComProxy* self, IUnknown *const * resources, DXGI_RESIDENCY * residency, UINT resource_count) {
   auto* real = static_cast<IDXGIDevice1*>(self->real);
-  IUnknown* stack_resources[64];
-  std::vector<IUnknown*> heap_resources;
+  IUnknown* stack_resources[128];
   IUnknown** ptr_resources = nullptr;
-  if (resources && 0 > 0 && 0 < 256) { ptr_resources = (0 <= 64) ? stack_resources : (heap_resources.resize(0), heap_resources.data()); for (UINT k = 0; k < 0; ++k) ptr_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); }
+  if (resources && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->QueryResourceResidency(ptr_resources, residency, resource_count);
   return res;
 }
@@ -6586,10 +6582,9 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice2_CreateSurface_8(GuestComProxy* self, const
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice2_QueryResourceResidency_9(GuestComProxy* self, IUnknown *const * resources, DXGI_RESIDENCY * residency, UINT resource_count) {
   auto* real = static_cast<IDXGIDevice2*>(self->real);
-  IUnknown* stack_resources[64];
-  std::vector<IUnknown*> heap_resources;
+  IUnknown* stack_resources[128];
   IUnknown** ptr_resources = nullptr;
-  if (resources && 0 > 0 && 0 < 256) { ptr_resources = (0 <= 64) ? stack_resources : (heap_resources.resize(0), heap_resources.data()); for (UINT k = 0; k < 0; ++k) ptr_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); }
+  if (resources && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->QueryResourceResidency(ptr_resources, residency, resource_count);
   return res;
 }
@@ -6620,20 +6615,18 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice2_GetMaximumFrameLatency_13(GuestComProxy* s
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice2_OfferResources_14(GuestComProxy* self, UINT NumResources, IDXGIResource *const * ppResources, DXGI_OFFER_RESOURCE_PRIORITY Priority) {
   auto* real = static_cast<IDXGIDevice2*>(self->real);
-  IDXGIResource* stack_ppResources[64];
-  std::vector<IDXGIResource*> heap_ppResources;
+  IDXGIResource* stack_ppResources[128];
   IDXGIResource** ptr_ppResources = nullptr;
-  if (ppResources && NumResources > 0 && NumResources < 256) { ptr_ppResources = (NumResources <= 64) ? stack_ppResources : (heap_ppResources.resize(NumResources), heap_ppResources.data()); for (UINT k = 0; k < NumResources; ++k) ptr_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); }
+  if (ppResources && NumResources > 0) { UINT n_ = (NumResources <= 128u) ? NumResources : 128u; for (UINT k = 0; k < n_; ++k) stack_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); ptr_ppResources = stack_ppResources; }
   HRESULT res = real->OfferResources(NumResources, ptr_ppResources, Priority);
   return res;
 }
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice2_ReclaimResources_15(GuestComProxy* self, UINT NumResources, IDXGIResource *const * ppResources, WINBOOL * pDiscarded) {
   auto* real = static_cast<IDXGIDevice2*>(self->real);
-  IDXGIResource* stack_ppResources[64];
-  std::vector<IDXGIResource*> heap_ppResources;
+  IDXGIResource* stack_ppResources[128];
   IDXGIResource** ptr_ppResources = nullptr;
-  if (ppResources && NumResources > 0 && NumResources < 256) { ptr_ppResources = (NumResources <= 64) ? stack_ppResources : (heap_ppResources.resize(NumResources), heap_ppResources.data()); for (UINT k = 0; k < NumResources; ++k) ptr_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); }
+  if (ppResources && NumResources > 0) { UINT n_ = (NumResources <= 128u) ? NumResources : 128u; for (UINT k = 0; k < n_; ++k) stack_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); ptr_ppResources = stack_ppResources; }
   HRESULT res = real->ReclaimResources(NumResources, ptr_ppResources, pDiscarded);
   return res;
 }
@@ -6750,10 +6743,9 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice3_CreateSurface_8(GuestComProxy* self, const
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice3_QueryResourceResidency_9(GuestComProxy* self, IUnknown *const * resources, DXGI_RESIDENCY * residency, UINT resource_count) {
   auto* real = static_cast<IDXGIDevice3*>(self->real);
-  IUnknown* stack_resources[64];
-  std::vector<IUnknown*> heap_resources;
+  IUnknown* stack_resources[128];
   IUnknown** ptr_resources = nullptr;
-  if (resources && 0 > 0 && 0 < 256) { ptr_resources = (0 <= 64) ? stack_resources : (heap_resources.resize(0), heap_resources.data()); for (UINT k = 0; k < 0; ++k) ptr_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); }
+  if (resources && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->QueryResourceResidency(ptr_resources, residency, resource_count);
   return res;
 }
@@ -6784,20 +6776,18 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice3_GetMaximumFrameLatency_13(GuestComProxy* s
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice3_OfferResources_14(GuestComProxy* self, UINT NumResources, IDXGIResource *const * ppResources, DXGI_OFFER_RESOURCE_PRIORITY Priority) {
   auto* real = static_cast<IDXGIDevice3*>(self->real);
-  IDXGIResource* stack_ppResources[64];
-  std::vector<IDXGIResource*> heap_ppResources;
+  IDXGIResource* stack_ppResources[128];
   IDXGIResource** ptr_ppResources = nullptr;
-  if (ppResources && NumResources > 0 && NumResources < 256) { ptr_ppResources = (NumResources <= 64) ? stack_ppResources : (heap_ppResources.resize(NumResources), heap_ppResources.data()); for (UINT k = 0; k < NumResources; ++k) ptr_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); }
+  if (ppResources && NumResources > 0) { UINT n_ = (NumResources <= 128u) ? NumResources : 128u; for (UINT k = 0; k < n_; ++k) stack_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); ptr_ppResources = stack_ppResources; }
   HRESULT res = real->OfferResources(NumResources, ptr_ppResources, Priority);
   return res;
 }
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice3_ReclaimResources_15(GuestComProxy* self, UINT NumResources, IDXGIResource *const * ppResources, WINBOOL * pDiscarded) {
   auto* real = static_cast<IDXGIDevice3*>(self->real);
-  IDXGIResource* stack_ppResources[64];
-  std::vector<IDXGIResource*> heap_ppResources;
+  IDXGIResource* stack_ppResources[128];
   IDXGIResource** ptr_ppResources = nullptr;
-  if (ppResources && NumResources > 0 && NumResources < 256) { ptr_ppResources = (NumResources <= 64) ? stack_ppResources : (heap_ppResources.resize(NumResources), heap_ppResources.data()); for (UINT k = 0; k < NumResources; ++k) ptr_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); }
+  if (ppResources && NumResources > 0) { UINT n_ = (NumResources <= 128u) ? NumResources : 128u; for (UINT k = 0; k < n_; ++k) stack_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); ptr_ppResources = stack_ppResources; }
   HRESULT res = real->ReclaimResources(NumResources, ptr_ppResources, pDiscarded);
   return res;
 }
@@ -6921,10 +6911,9 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice4_CreateSurface_8(GuestComProxy* self, const
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice4_QueryResourceResidency_9(GuestComProxy* self, IUnknown *const * resources, DXGI_RESIDENCY * residency, UINT resource_count) {
   auto* real = static_cast<IDXGIDevice4*>(self->real);
-  IUnknown* stack_resources[64];
-  std::vector<IUnknown*> heap_resources;
+  IUnknown* stack_resources[128];
   IUnknown** ptr_resources = nullptr;
-  if (resources && 0 > 0 && 0 < 256) { ptr_resources = (0 <= 64) ? stack_resources : (heap_resources.resize(0), heap_resources.data()); for (UINT k = 0; k < 0; ++k) ptr_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); }
+  if (resources && 0 > 0) { UINT n_ = (0 <= 128u) ? 0 : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IUnknown*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->QueryResourceResidency(ptr_resources, residency, resource_count);
   return res;
 }
@@ -6955,20 +6944,18 @@ URN_MS_ABI HRESULT thunk_IDXGIDevice4_GetMaximumFrameLatency_13(GuestComProxy* s
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice4_OfferResources_14(GuestComProxy* self, UINT NumResources, IDXGIResource *const * ppResources, DXGI_OFFER_RESOURCE_PRIORITY Priority) {
   auto* real = static_cast<IDXGIDevice4*>(self->real);
-  IDXGIResource* stack_ppResources[64];
-  std::vector<IDXGIResource*> heap_ppResources;
+  IDXGIResource* stack_ppResources[128];
   IDXGIResource** ptr_ppResources = nullptr;
-  if (ppResources && NumResources > 0 && NumResources < 256) { ptr_ppResources = (NumResources <= 64) ? stack_ppResources : (heap_ppResources.resize(NumResources), heap_ppResources.data()); for (UINT k = 0; k < NumResources; ++k) ptr_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); }
+  if (ppResources && NumResources > 0) { UINT n_ = (NumResources <= 128u) ? NumResources : 128u; for (UINT k = 0; k < n_; ++k) stack_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); ptr_ppResources = stack_ppResources; }
   HRESULT res = real->OfferResources(NumResources, ptr_ppResources, Priority);
   return res;
 }
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice4_ReclaimResources_15(GuestComProxy* self, UINT NumResources, IDXGIResource *const * ppResources, WINBOOL * pDiscarded) {
   auto* real = static_cast<IDXGIDevice4*>(self->real);
-  IDXGIResource* stack_ppResources[64];
-  std::vector<IDXGIResource*> heap_ppResources;
+  IDXGIResource* stack_ppResources[128];
   IDXGIResource** ptr_ppResources = nullptr;
-  if (ppResources && NumResources > 0 && NumResources < 256) { ptr_ppResources = (NumResources <= 64) ? stack_ppResources : (heap_ppResources.resize(NumResources), heap_ppResources.data()); for (UINT k = 0; k < NumResources; ++k) ptr_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); }
+  if (ppResources && NumResources > 0) { UINT n_ = (NumResources <= 128u) ? NumResources : 128u; for (UINT k = 0; k < n_; ++k) stack_ppResources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(ppResources[k])); ptr_ppResources = stack_ppResources; }
   HRESULT res = real->ReclaimResources(NumResources, ptr_ppResources, pDiscarded);
   return res;
 }
@@ -6986,20 +6973,18 @@ URN_MS_ABI void thunk_IDXGIDevice4_Trim_17(GuestComProxy* self) {
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice4_OfferResources1_18(GuestComProxy* self, UINT resource_count, IDXGIResource *const * resources, DXGI_OFFER_RESOURCE_PRIORITY priority, UINT flags) {
   auto* real = static_cast<IDXGIDevice4*>(self->real);
-  IDXGIResource* stack_resources[64];
-  std::vector<IDXGIResource*> heap_resources;
+  IDXGIResource* stack_resources[128];
   IDXGIResource** ptr_resources = nullptr;
-  if (resources && resource_count > 0 && resource_count < 256) { ptr_resources = (resource_count <= 64) ? stack_resources : (heap_resources.resize(resource_count), heap_resources.data()); for (UINT k = 0; k < resource_count; ++k) ptr_resources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(resources[k])); }
+  if (resources && resource_count > 0) { UINT n_ = (resource_count <= 128u) ? resource_count : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->OfferResources1(resource_count, ptr_resources, priority, flags);
   return res;
 }
 
 URN_MS_ABI HRESULT thunk_IDXGIDevice4_ReclaimResources1_19(GuestComProxy* self, UINT resource_count, IDXGIResource *const * resources, DXGI_RECLAIM_RESOURCE_RESULTS * results) {
   auto* real = static_cast<IDXGIDevice4*>(self->real);
-  IDXGIResource* stack_resources[64];
-  std::vector<IDXGIResource*> heap_resources;
+  IDXGIResource* stack_resources[128];
   IDXGIResource** ptr_resources = nullptr;
-  if (resources && resource_count > 0 && resource_count < 256) { ptr_resources = (resource_count <= 64) ? stack_resources : (heap_resources.resize(resource_count), heap_resources.data()); for (UINT k = 0; k < resource_count; ++k) ptr_resources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(resources[k])); }
+  if (resources && resource_count > 0) { UINT n_ = (resource_count <= 128u) ? resource_count : 128u; for (UINT k = 0; k < n_; ++k) stack_resources[k] = static_cast<IDXGIResource*>(unwrap_com_ptr(resources[k])); ptr_resources = stack_resources; }
   HRESULT res = real->ReclaimResources1(resource_count, ptr_resources, results);
   return res;
 }
@@ -10246,46 +10231,41 @@ URN_MS_ABI HRESULT thunk_ID3D11DeviceContext_SetPrivateDataInterface_6(GuestComP
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetConstantBuffers_7(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -10314,10 +10294,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_Unmap_15(GuestComProxy* self, ID3D11Re
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetConstantBuffers_16(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -10328,10 +10307,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_IASetInputLayout_17(GuestComProxy* sel
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppVertexBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppVertexBuffers;
+  ID3D11Buffer* stack_ppVertexBuffers[128];
   ID3D11Buffer** ptr_ppVertexBuffers = nullptr;
-  if (ppVertexBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppVertexBuffers = (NumBuffers <= 64) ? stack_ppVertexBuffers : (heap_ppVertexBuffers.resize(NumBuffers), heap_ppVertexBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); }
+  if (ppVertexBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); ptr_ppVertexBuffers = stack_ppVertexBuffers; }
   real->IASetVertexBuffers(StartSlot, NumBuffers, ptr_ppVertexBuffers, pStrides, pOffsets);
 }
 
@@ -10354,19 +10332,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_DrawInstanced_21(GuestComProxy* self, 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_GSSetConstantBuffers_22(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_GSSetShader_23(GuestComProxy* self, ID3D11GeometryShader * pShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->GSSetShader(static_cast<ID3D11GeometryShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -10377,19 +10353,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_IASetPrimitiveTopology_24(GuestComProx
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
@@ -10416,41 +10390,36 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_SetPredication_30(GuestComProxy* self,
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_GSSetShaderResources_31(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->GSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_GSSetSamplers_32(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->GSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetRenderTargets_33(GuestComProxy* self, UINT NumViews, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumViews > 0 && NumViews < 256) { ptr_ppRenderTargetViews = (NumViews <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumViews), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
+  if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumRTVs > 0 && NumRTVs < 256) { ptr_ppRenderTargetViews = (NumRTVs <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumRTVs), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumRTVs; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  if (ppRenderTargetViews && NumRTVs > 0) { UINT n_ = (NumRTVs <= 128u) ? NumRTVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
@@ -10466,10 +10435,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetDepthStencilState_36(GuestComProx
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_SOSetTargets_37(GuestComProxy* self, UINT NumBuffers, ID3D11Buffer *const * ppSOTargets, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppSOTargets[64];
-  std::vector<ID3D11Buffer*> heap_ppSOTargets;
+  ID3D11Buffer* stack_ppSOTargets[128];
   ID3D11Buffer** ptr_ppSOTargets = nullptr;
-  if (ppSOTargets && NumBuffers > 0 && NumBuffers < 256) { ptr_ppSOTargets = (NumBuffers <= 64) ? stack_ppSOTargets : (heap_ppSOTargets.resize(NumBuffers), heap_ppSOTargets.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); }
+  if (ppSOTargets && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); ptr_ppSOTargets = stack_ppSOTargets; }
   real->SOSetTargets(NumBuffers, ptr_ppSOTargets, pOffsets);
 }
 
@@ -10582,118 +10550,105 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_ExecuteCommandList_58(GuestComProxy* s
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->HSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_HSSetShader_60(GuestComProxy* self, ID3D11HullShader * pHullShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->HSSetShader(static_cast<ID3D11HullShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pHullShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_HSSetSamplers_61(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->HSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_HSSetConstantBuffers_62(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_DSSetShaderResources_63(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->DSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_DSSetShader_64(GuestComProxy* self, ID3D11DomainShader * pDomainShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->DSSetShader(static_cast<ID3D11DomainShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDomainShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_DSSetSamplers_65(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->DSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_DSSetConstantBuffers_66(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetShaderResources_67(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->CSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetUnorderedAccessViews_68(GuestComProxy* self, UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->CSSetShader(static_cast<ID3D11ComputeShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pComputeShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetSamplers_70(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->CSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetConstantBuffers_71(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -11323,46 +11278,41 @@ URN_MS_ABI HRESULT thunk_ID3D11DeviceContext1_SetPrivateDataInterface_6(GuestCom
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetConstantBuffers_7(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -11391,10 +11341,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_Unmap_15(GuestComProxy* self, ID3D11R
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetConstantBuffers_16(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -11405,10 +11354,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_IASetInputLayout_17(GuestComProxy* se
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppVertexBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppVertexBuffers;
+  ID3D11Buffer* stack_ppVertexBuffers[128];
   ID3D11Buffer** ptr_ppVertexBuffers = nullptr;
-  if (ppVertexBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppVertexBuffers = (NumBuffers <= 64) ? stack_ppVertexBuffers : (heap_ppVertexBuffers.resize(NumBuffers), heap_ppVertexBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); }
+  if (ppVertexBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); ptr_ppVertexBuffers = stack_ppVertexBuffers; }
   real->IASetVertexBuffers(StartSlot, NumBuffers, ptr_ppVertexBuffers, pStrides, pOffsets);
 }
 
@@ -11431,19 +11379,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_DrawInstanced_21(GuestComProxy* self,
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_GSSetConstantBuffers_22(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_GSSetShader_23(GuestComProxy* self, ID3D11GeometryShader * pShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->GSSetShader(static_cast<ID3D11GeometryShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -11454,19 +11400,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_IASetPrimitiveTopology_24(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
@@ -11493,41 +11437,36 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_SetPredication_30(GuestComProxy* self
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_GSSetShaderResources_31(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->GSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_GSSetSamplers_32(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->GSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetRenderTargets_33(GuestComProxy* self, UINT NumViews, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumViews > 0 && NumViews < 256) { ptr_ppRenderTargetViews = (NumViews <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumViews), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
+  if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumRTVs > 0 && NumRTVs < 256) { ptr_ppRenderTargetViews = (NumRTVs <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumRTVs), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumRTVs; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  if (ppRenderTargetViews && NumRTVs > 0) { UINT n_ = (NumRTVs <= 128u) ? NumRTVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
@@ -11543,10 +11482,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetDepthStencilState_36(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_SOSetTargets_37(GuestComProxy* self, UINT NumBuffers, ID3D11Buffer *const * ppSOTargets, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppSOTargets[64];
-  std::vector<ID3D11Buffer*> heap_ppSOTargets;
+  ID3D11Buffer* stack_ppSOTargets[128];
   ID3D11Buffer** ptr_ppSOTargets = nullptr;
-  if (ppSOTargets && NumBuffers > 0 && NumBuffers < 256) { ptr_ppSOTargets = (NumBuffers <= 64) ? stack_ppSOTargets : (heap_ppSOTargets.resize(NumBuffers), heap_ppSOTargets.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); }
+  if (ppSOTargets && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); ptr_ppSOTargets = stack_ppSOTargets; }
   real->SOSetTargets(NumBuffers, ptr_ppSOTargets, pOffsets);
 }
 
@@ -11659,118 +11597,105 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_ExecuteCommandList_58(GuestComProxy* 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->HSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetShader_60(GuestComProxy* self, ID3D11HullShader * pHullShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->HSSetShader(static_cast<ID3D11HullShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pHullShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetSamplers_61(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->HSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetConstantBuffers_62(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_DSSetShaderResources_63(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->DSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_DSSetShader_64(GuestComProxy* self, ID3D11DomainShader * pDomainShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->DSSetShader(static_cast<ID3D11DomainShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDomainShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_DSSetSamplers_65(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->DSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_DSSetConstantBuffers_66(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetShaderResources_67(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->CSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetUnorderedAccessViews_68(GuestComProxy* self, UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->CSSetShader(static_cast<ID3D11ComputeShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pComputeShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetSamplers_70(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->CSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetConstantBuffers_71(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -12136,55 +12061,49 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_DiscardView_118(GuestComProxy* self, 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetConstantBuffers1_119(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_DSSetConstantBuffers1_121(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_GSSetConstantBuffers1_122(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetConstantBuffers1_123(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
@@ -12575,46 +12494,41 @@ URN_MS_ABI HRESULT thunk_ID3D11DeviceContext2_SetPrivateDataInterface_6(GuestCom
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetConstantBuffers_7(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -12643,10 +12557,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_Unmap_15(GuestComProxy* self, ID3D11R
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetConstantBuffers_16(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -12657,10 +12570,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_IASetInputLayout_17(GuestComProxy* se
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppVertexBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppVertexBuffers;
+  ID3D11Buffer* stack_ppVertexBuffers[128];
   ID3D11Buffer** ptr_ppVertexBuffers = nullptr;
-  if (ppVertexBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppVertexBuffers = (NumBuffers <= 64) ? stack_ppVertexBuffers : (heap_ppVertexBuffers.resize(NumBuffers), heap_ppVertexBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); }
+  if (ppVertexBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); ptr_ppVertexBuffers = stack_ppVertexBuffers; }
   real->IASetVertexBuffers(StartSlot, NumBuffers, ptr_ppVertexBuffers, pStrides, pOffsets);
 }
 
@@ -12683,19 +12595,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_DrawInstanced_21(GuestComProxy* self,
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_GSSetConstantBuffers_22(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_GSSetShader_23(GuestComProxy* self, ID3D11GeometryShader * pShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->GSSetShader(static_cast<ID3D11GeometryShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -12706,19 +12616,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_IASetPrimitiveTopology_24(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
@@ -12745,41 +12653,36 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_SetPredication_30(GuestComProxy* self
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_GSSetShaderResources_31(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->GSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_GSSetSamplers_32(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->GSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetRenderTargets_33(GuestComProxy* self, UINT NumViews, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumViews > 0 && NumViews < 256) { ptr_ppRenderTargetViews = (NumViews <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumViews), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
+  if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumRTVs > 0 && NumRTVs < 256) { ptr_ppRenderTargetViews = (NumRTVs <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumRTVs), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumRTVs; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  if (ppRenderTargetViews && NumRTVs > 0) { UINT n_ = (NumRTVs <= 128u) ? NumRTVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
@@ -12795,10 +12698,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetDepthStencilState_36(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_SOSetTargets_37(GuestComProxy* self, UINT NumBuffers, ID3D11Buffer *const * ppSOTargets, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppSOTargets[64];
-  std::vector<ID3D11Buffer*> heap_ppSOTargets;
+  ID3D11Buffer* stack_ppSOTargets[128];
   ID3D11Buffer** ptr_ppSOTargets = nullptr;
-  if (ppSOTargets && NumBuffers > 0 && NumBuffers < 256) { ptr_ppSOTargets = (NumBuffers <= 64) ? stack_ppSOTargets : (heap_ppSOTargets.resize(NumBuffers), heap_ppSOTargets.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); }
+  if (ppSOTargets && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); ptr_ppSOTargets = stack_ppSOTargets; }
   real->SOSetTargets(NumBuffers, ptr_ppSOTargets, pOffsets);
 }
 
@@ -12911,118 +12813,105 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_ExecuteCommandList_58(GuestComProxy* 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->HSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetShader_60(GuestComProxy* self, ID3D11HullShader * pHullShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->HSSetShader(static_cast<ID3D11HullShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pHullShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetSamplers_61(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->HSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetConstantBuffers_62(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_DSSetShaderResources_63(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->DSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_DSSetShader_64(GuestComProxy* self, ID3D11DomainShader * pDomainShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->DSSetShader(static_cast<ID3D11DomainShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDomainShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_DSSetSamplers_65(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->DSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_DSSetConstantBuffers_66(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetShaderResources_67(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->CSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetUnorderedAccessViews_68(GuestComProxy* self, UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->CSSetShader(static_cast<ID3D11ComputeShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pComputeShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetSamplers_70(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->CSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetConstantBuffers_71(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -13388,55 +13277,49 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_DiscardView_118(GuestComProxy* self, 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetConstantBuffers1_119(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_DSSetConstantBuffers1_121(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_GSSetConstantBuffers1_122(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetConstantBuffers1_123(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
@@ -13903,46 +13786,41 @@ URN_MS_ABI HRESULT thunk_ID3D11DeviceContext3_SetPrivateDataInterface_6(GuestCom
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetConstantBuffers_7(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -13971,10 +13849,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_Unmap_15(GuestComProxy* self, ID3D11R
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetConstantBuffers_16(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -13985,10 +13862,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_IASetInputLayout_17(GuestComProxy* se
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppVertexBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppVertexBuffers;
+  ID3D11Buffer* stack_ppVertexBuffers[128];
   ID3D11Buffer** ptr_ppVertexBuffers = nullptr;
-  if (ppVertexBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppVertexBuffers = (NumBuffers <= 64) ? stack_ppVertexBuffers : (heap_ppVertexBuffers.resize(NumBuffers), heap_ppVertexBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); }
+  if (ppVertexBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); ptr_ppVertexBuffers = stack_ppVertexBuffers; }
   real->IASetVertexBuffers(StartSlot, NumBuffers, ptr_ppVertexBuffers, pStrides, pOffsets);
 }
 
@@ -14011,19 +13887,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_DrawInstanced_21(GuestComProxy* self,
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_GSSetConstantBuffers_22(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_GSSetShader_23(GuestComProxy* self, ID3D11GeometryShader * pShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->GSSetShader(static_cast<ID3D11GeometryShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -14034,19 +13908,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_IASetPrimitiveTopology_24(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
@@ -14073,41 +13945,36 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_SetPredication_30(GuestComProxy* self
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_GSSetShaderResources_31(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->GSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_GSSetSamplers_32(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->GSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetRenderTargets_33(GuestComProxy* self, UINT NumViews, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumViews > 0 && NumViews < 256) { ptr_ppRenderTargetViews = (NumViews <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumViews), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
+  if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumRTVs > 0 && NumRTVs < 256) { ptr_ppRenderTargetViews = (NumRTVs <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumRTVs), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumRTVs; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  if (ppRenderTargetViews && NumRTVs > 0) { UINT n_ = (NumRTVs <= 128u) ? NumRTVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
@@ -14123,10 +13990,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetDepthStencilState_36(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_SOSetTargets_37(GuestComProxy* self, UINT NumBuffers, ID3D11Buffer *const * ppSOTargets, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppSOTargets[64];
-  std::vector<ID3D11Buffer*> heap_ppSOTargets;
+  ID3D11Buffer* stack_ppSOTargets[128];
   ID3D11Buffer** ptr_ppSOTargets = nullptr;
-  if (ppSOTargets && NumBuffers > 0 && NumBuffers < 256) { ptr_ppSOTargets = (NumBuffers <= 64) ? stack_ppSOTargets : (heap_ppSOTargets.resize(NumBuffers), heap_ppSOTargets.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); }
+  if (ppSOTargets && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); ptr_ppSOTargets = stack_ppSOTargets; }
   real->SOSetTargets(NumBuffers, ptr_ppSOTargets, pOffsets);
 }
 
@@ -14239,118 +14105,105 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_ExecuteCommandList_58(GuestComProxy* 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->HSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetShader_60(GuestComProxy* self, ID3D11HullShader * pHullShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->HSSetShader(static_cast<ID3D11HullShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pHullShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetSamplers_61(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->HSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetConstantBuffers_62(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_DSSetShaderResources_63(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->DSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_DSSetShader_64(GuestComProxy* self, ID3D11DomainShader * pDomainShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->DSSetShader(static_cast<ID3D11DomainShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDomainShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_DSSetSamplers_65(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->DSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_DSSetConstantBuffers_66(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetShaderResources_67(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->CSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetUnorderedAccessViews_68(GuestComProxy* self, UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->CSSetShader(static_cast<ID3D11ComputeShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pComputeShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetSamplers_70(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->CSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetConstantBuffers_71(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -14716,55 +14569,49 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_DiscardView_118(GuestComProxy* self, 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetConstantBuffers1_119(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_DSSetConstantBuffers1_121(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_GSSetConstantBuffers1_122(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetConstantBuffers1_123(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
@@ -15252,46 +15099,41 @@ URN_MS_ABI HRESULT thunk_ID3D11DeviceContext4_SetPrivateDataInterface_6(GuestCom
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetConstantBuffers_7(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -15320,10 +15162,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_Unmap_15(GuestComProxy* self, ID3D11R
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetConstantBuffers_16(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -15334,10 +15175,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_IASetInputLayout_17(GuestComProxy* se
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppVertexBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppVertexBuffers;
+  ID3D11Buffer* stack_ppVertexBuffers[128];
   ID3D11Buffer** ptr_ppVertexBuffers = nullptr;
-  if (ppVertexBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppVertexBuffers = (NumBuffers <= 64) ? stack_ppVertexBuffers : (heap_ppVertexBuffers.resize(NumBuffers), heap_ppVertexBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); }
+  if (ppVertexBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppVertexBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppVertexBuffers[k])); ptr_ppVertexBuffers = stack_ppVertexBuffers; }
   real->IASetVertexBuffers(StartSlot, NumBuffers, ptr_ppVertexBuffers, pStrides, pOffsets);
 }
 
@@ -15360,19 +15200,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_DrawInstanced_21(GuestComProxy* self,
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_GSSetConstantBuffers_22(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_GSSetShader_23(GuestComProxy* self, ID3D11GeometryShader * pShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->GSSetShader(static_cast<ID3D11GeometryShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
@@ -15383,19 +15221,17 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_IASetPrimitiveTopology_24(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
@@ -15422,41 +15258,36 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_SetPredication_30(GuestComProxy* self
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_GSSetShaderResources_31(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->GSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_GSSetSamplers_32(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->GSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetRenderTargets_33(GuestComProxy* self, UINT NumViews, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumViews > 0 && NumViews < 256) { ptr_ppRenderTargetViews = (NumViews <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumViews), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
+  if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11RenderTargetView* stack_ppRenderTargetViews[64];
-  std::vector<ID3D11RenderTargetView*> heap_ppRenderTargetViews;
+  ID3D11RenderTargetView* stack_ppRenderTargetViews[128];
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
-  if (ppRenderTargetViews && NumRTVs > 0 && NumRTVs < 256) { ptr_ppRenderTargetViews = (NumRTVs <= 64) ? stack_ppRenderTargetViews : (heap_ppRenderTargetViews.resize(NumRTVs), heap_ppRenderTargetViews.data()); for (UINT k = 0; k < NumRTVs; ++k) ptr_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); }
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  if (ppRenderTargetViews && NumRTVs > 0) { UINT n_ = (NumRTVs <= 128u) ? NumRTVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
@@ -15472,10 +15303,9 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetDepthStencilState_36(GuestComPro
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_SOSetTargets_37(GuestComProxy* self, UINT NumBuffers, ID3D11Buffer *const * ppSOTargets, const UINT * pOffsets) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppSOTargets[64];
-  std::vector<ID3D11Buffer*> heap_ppSOTargets;
+  ID3D11Buffer* stack_ppSOTargets[128];
   ID3D11Buffer** ptr_ppSOTargets = nullptr;
-  if (ppSOTargets && NumBuffers > 0 && NumBuffers < 256) { ptr_ppSOTargets = (NumBuffers <= 64) ? stack_ppSOTargets : (heap_ppSOTargets.resize(NumBuffers), heap_ppSOTargets.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); }
+  if (ppSOTargets && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSOTargets[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppSOTargets[k])); ptr_ppSOTargets = stack_ppSOTargets; }
   real->SOSetTargets(NumBuffers, ptr_ppSOTargets, pOffsets);
 }
 
@@ -15588,118 +15418,105 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_ExecuteCommandList_58(GuestComProxy* 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->HSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetShader_60(GuestComProxy* self, ID3D11HullShader * pHullShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->HSSetShader(static_cast<ID3D11HullShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pHullShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetSamplers_61(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->HSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetConstantBuffers_62(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_DSSetShaderResources_63(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->DSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_DSSetShader_64(GuestComProxy* self, ID3D11DomainShader * pDomainShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->DSSetShader(static_cast<ID3D11DomainShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDomainShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_DSSetSamplers_65(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->DSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_DSSetConstantBuffers_66(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetShaderResources_67(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ShaderResourceView* stack_ppShaderResourceViews[64];
-  std::vector<ID3D11ShaderResourceView*> heap_ppShaderResourceViews;
+  ID3D11ShaderResourceView* stack_ppShaderResourceViews[128];
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
-  if (ppShaderResourceViews && NumViews > 0 && NumViews < 256) { ptr_ppShaderResourceViews = (NumViews <= 64) ? stack_ppShaderResourceViews : (heap_ppShaderResourceViews.resize(NumViews), heap_ppShaderResourceViews.data()); for (UINT k = 0; k < NumViews; ++k) ptr_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); }
+  if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->CSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetUnorderedAccessViews_68(GuestComProxy* self, UINT StartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[64];
-  std::vector<ID3D11UnorderedAccessView*> heap_ppUnorderedAccessViews;
+  ID3D11UnorderedAccessView* stack_ppUnorderedAccessViews[128];
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
-  if (ppUnorderedAccessViews && NumUAVs > 0 && NumUAVs < 256) { ptr_ppUnorderedAccessViews = (NumUAVs <= 64) ? stack_ppUnorderedAccessViews : (heap_ppUnorderedAccessViews.resize(NumUAVs), heap_ppUnorderedAccessViews.data()); for (UINT k = 0; k < NumUAVs; ++k) ptr_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); }
+  if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11ClassInstance* stack_ppClassInstances[64];
-  std::vector<ID3D11ClassInstance*> heap_ppClassInstances;
+  ID3D11ClassInstance* stack_ppClassInstances[128];
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
-  if (ppClassInstances && NumClassInstances > 0 && NumClassInstances < 256) { ptr_ppClassInstances = (NumClassInstances <= 64) ? stack_ppClassInstances : (heap_ppClassInstances.resize(NumClassInstances), heap_ppClassInstances.data()); for (UINT k = 0; k < NumClassInstances; ++k) ptr_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); }
+  if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->CSSetShader(static_cast<ID3D11ComputeShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pComputeShader)))), ptr_ppClassInstances, NumClassInstances);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetSamplers_70(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11SamplerState* stack_ppSamplers[64];
-  std::vector<ID3D11SamplerState*> heap_ppSamplers;
+  ID3D11SamplerState* stack_ppSamplers[128];
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
-  if (ppSamplers && NumSamplers > 0 && NumSamplers < 256) { ptr_ppSamplers = (NumSamplers <= 64) ? stack_ppSamplers : (heap_ppSamplers.resize(NumSamplers), heap_ppSamplers.data()); for (UINT k = 0; k < NumSamplers; ++k) ptr_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); }
+  if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->CSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetConstantBuffers_71(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
 }
 
@@ -16065,55 +15882,49 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_DiscardView_118(GuestComProxy* self, 
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetConstantBuffers1_119(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->HSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_DSSetConstantBuffers1_121(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->DSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_GSSetConstantBuffers1_122(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->GSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetConstantBuffers1_123(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
-  ID3D11Buffer* stack_ppConstantBuffers[64];
-  std::vector<ID3D11Buffer*> heap_ppConstantBuffers;
+  ID3D11Buffer* stack_ppConstantBuffers[128];
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
-  if (ppConstantBuffers && NumBuffers > 0 && NumBuffers < 256) { ptr_ppConstantBuffers = (NumBuffers <= 64) ? stack_ppConstantBuffers : (heap_ppConstantBuffers.resize(NumBuffers), heap_ppConstantBuffers.data()); for (UINT k = 0; k < NumBuffers; ++k) ptr_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); }
+  if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->CSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
 }
 

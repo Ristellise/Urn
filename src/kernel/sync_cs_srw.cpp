@@ -31,6 +31,9 @@ struct alignas(8) RtlCritSecDebug {
 };
 
 struct CsState {
+  static constexpr uint64_t kMagic = 0x55524E43533634ULL; // "URNCS64"
+  uint64_t magic = kMagic;
+  CRITICAL_SECTION* owner_cs = nullptr;
   std::recursive_mutex mtx;
   RtlCritSecDebug debug_info;
 };
@@ -38,14 +41,34 @@ struct CsState {
 std::mutex g_cs_map_mtx;
 std::unordered_map<CRITICAL_SECTION*, CsState*> g_cs_map;
 
-CsState* get_or_create_cs_state(CRITICAL_SECTION* cs) {
+CsState* get_or_create_cs_state_slow(CRITICAL_SECTION* cs) {
   std::lock_guard<std::mutex> lock(g_cs_map_mtx);
   auto it = g_cs_map.find(cs);
-  if (it != g_cs_map.end()) return it->second;
-  auto* st = new CsState();
-  st->debug_info.CriticalSection = cs;
-  g_cs_map[cs] = st;
+  CsState* st = nullptr;
+  if (it != g_cs_map.end()) {
+    st = it->second;
+  } else {
+    st = new CsState();
+    st->owner_cs = cs;
+    st->debug_info.CriticalSection = cs;
+    g_cs_map[cs] = st;
+  }
+  cs->DebugInfo = &st->debug_info;
+  __atomic_store_n(&cs->LockSemaphore, static_cast<HANDLE>(st), __ATOMIC_RELEASE);
   return st;
+}
+
+inline CsState* get_or_create_cs_state(CRITICAL_SECTION* cs) {
+  // Lock-free O(1) fast path: avoids global g_cs_map_mtx + unordered_map on 500k+ calls/sec!
+  void* cached = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_ACQUIRE);
+  if (cached && reinterpret_cast<uintptr_t>(cached) > 0x10000ULL &&
+      (reinterpret_cast<uintptr_t>(cached) & 7ULL) == 0) {
+    auto* st = static_cast<CsState*>(cached);
+    if (st->magic == CsState::kMagic && st->owner_cs == cs) {
+      return st;
+    }
+  }
+  return get_or_create_cs_state_slow(cs);
 }
 
 std::recursive_mutex* get_or_create_cs_mutex(CRITICAL_SECTION* cs) {
@@ -56,8 +79,7 @@ URN_MS_ABI void k32_InitializeCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
   std::memset(cs, 0, sizeof(CRITICAL_SECTION));
   cs->LockCount = -1;
-  auto* st = get_or_create_cs_state(cs);
-  cs->DebugInfo = &st->debug_info;
+  (void)get_or_create_cs_state_slow(cs);
 }
 
 URN_MS_ABI BOOL k32_InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION* cs, DWORD spin) {
@@ -85,37 +107,109 @@ URN_MS_ABI void k32_LeaveCriticalSection(CRITICAL_SECTION* cs) {
 URN_MS_ABI void k32_DeleteCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
   std::lock_guard<std::mutex> lock(g_cs_map_mtx);
+  __atomic_store_n(&cs->LockSemaphore, static_cast<HANDLE>(nullptr), __ATOMIC_RELEASE);
+  cs->DebugInfo = nullptr;
   if (auto it = g_cs_map.find(cs); it != g_cs_map.end()) {
+    it->second->magic = 0;
+    it->second->owner_cs = nullptr;
     delete it->second;
     g_cs_map.erase(it);
   }
-  cs->DebugInfo = nullptr;
 }
 
-std::mutex g_srw_map_mtx;
-std::unordered_map<void*, std::shared_mutex*> g_srw_map;
+// Lock-free in-place 32-bit futex SRWLOCK (0 = unlocked, bits 0..29 = shared readers,
+// bit 30 = exclusive writer, bit 31 = futex waiter(s)). Matches Windows SRWLOCK_INIT={0},
+// works identically for 64-bit & 32-bit guests with zero global map, zero mutex, zero leaks!
+constexpr uint32_t kSrwReadersMask = 0x3FFFFFFFu;
+constexpr uint32_t kSrwExclusive   = 0x40000000u;
+constexpr uint32_t kSrwWaiters     = 0x80000000u;
 
-std::shared_mutex* get_or_create_srw(void* srw) {
-  std::lock_guard<std::mutex> lock(g_srw_map_mtx);
-  auto it = g_srw_map.find(srw);
-  if (it != g_srw_map.end()) return it->second;
-  auto* m = new std::shared_mutex();
-  g_srw_map[srw] = m;
-  return m;
+inline void srw_lock_shared(uint32_t* w) {
+  for (;;) {
+    uint32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
+    if ((cur & kSrwExclusive) == 0u && (cur & kSrwReadersMask) < (kSrwReadersMask - 1u)) {
+      if (__atomic_compare_exchange_n(w, &cur, cur + 1u, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return;
+      continue;
+    }
+    if ((cur & kSrwWaiters) == 0u) {
+      if (!__atomic_compare_exchange_n(w, &cur, cur | kSrwWaiters, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        continue;
+      cur |= kSrwWaiters;
+    }
+    syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, cur, nullptr, nullptr, 0);
+  }
 }
+
+inline void srw_unlock_shared(uint32_t* w) {
+  uint32_t prev = __atomic_fetch_sub(w, 1u, __ATOMIC_RELEASE);
+  if ((prev & kSrwReadersMask) == 1u && (prev & kSrwWaiters) != 0u) {
+    __atomic_fetch_and(w, ~kSrwWaiters, __ATOMIC_RELAXED);
+    syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+  }
+}
+
+inline bool srw_try_lock_shared(uint32_t* w) {
+  for (;;) {
+    uint32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
+    if ((cur & kSrwExclusive) != 0u || (cur & kSrwReadersMask) >= (kSrwReadersMask - 1u)) return false;
+    if (__atomic_compare_exchange_n(w, &cur, cur + 1u, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return true;
+  }
+}
+
+inline void srw_lock_exclusive(uint32_t* w) {
+  for (;;) {
+    uint32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
+    if ((cur & (kSrwExclusive | kSrwReadersMask)) == 0u) {
+      uint32_t next = (cur & kSrwWaiters) | kSrwExclusive;
+      if (__atomic_compare_exchange_n(w, &cur, next, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return;
+      continue;
+    }
+    if ((cur & kSrwWaiters) == 0u) {
+      if (!__atomic_compare_exchange_n(w, &cur, cur | kSrwWaiters, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        continue;
+      cur |= kSrwWaiters;
+    }
+    syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, cur, nullptr, nullptr, 0);
+  }
+}
+
+inline void srw_unlock_exclusive(uint32_t* w) {
+  uint32_t prev = __atomic_exchange_n(w, 0u, __ATOMIC_RELEASE);
+  if ((prev & kSrwWaiters) != 0u) {
+    syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+  }
+}
+
+inline bool srw_try_lock_exclusive(uint32_t* w) {
+  uint32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
+  if ((cur & (kSrwExclusive | kSrwReadersMask)) != 0u) return false;
+  uint32_t next = (cur & kSrwWaiters) | kSrwExclusive;
+  return __atomic_compare_exchange_n(w, &cur, next, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+struct SrwExLockAdapter {
+  uint32_t* w;
+  void lock()   { srw_lock_exclusive(w); }
+  void unlock() { srw_unlock_exclusive(w); }
+};
+struct SrwShLockAdapter {
+  uint32_t* w;
+  void lock()   { srw_lock_shared(w); }
+  void unlock() { srw_unlock_shared(w); }
+};
 
 URN_MS_ABI void k32_InitializeSRWLock(void* srw) {
-  if (!srw) return;
-  std::memset(srw, 0, sizeof(void*));
-  get_or_create_srw(srw);
+  if (srw) __atomic_store_n(static_cast<uint32_t*>(srw), 0u, __ATOMIC_RELEASE);
 }
 
-URN_MS_ABI void k32_AcquireSRWLockExclusive(void* srw)    { get_or_create_srw(srw)->lock(); }
-URN_MS_ABI void k32_ReleaseSRWLockExclusive(void* srw)    { get_or_create_srw(srw)->unlock(); }
-URN_MS_ABI void k32_AcquireSRWLockShared(void* srw)       { get_or_create_srw(srw)->lock_shared(); }
-URN_MS_ABI void k32_ReleaseSRWLockShared(void* srw)       { get_or_create_srw(srw)->unlock_shared(); }
-URN_MS_ABI BYTE k32_TryAcquireSRWLockExclusive(void* srw) { return get_or_create_srw(srw)->try_lock() ? 1 : 0; }
-URN_MS_ABI BYTE k32_TryAcquireSRWLockShared(void* srw)    { return get_or_create_srw(srw)->try_lock_shared() ? 1 : 0; }
+URN_MS_ABI void k32_AcquireSRWLockExclusive(void* srw)    { if (srw) srw_lock_exclusive(static_cast<uint32_t*>(srw)); }
+URN_MS_ABI void k32_ReleaseSRWLockExclusive(void* srw)    { if (srw) srw_unlock_exclusive(static_cast<uint32_t*>(srw)); }
+URN_MS_ABI void k32_AcquireSRWLockShared(void* srw)       { if (srw) srw_lock_shared(static_cast<uint32_t*>(srw)); }
+URN_MS_ABI void k32_ReleaseSRWLockShared(void* srw)       { if (srw) srw_unlock_shared(static_cast<uint32_t*>(srw)); }
+URN_MS_ABI BYTE k32_TryAcquireSRWLockExclusive(void* srw) { return (srw && srw_try_lock_exclusive(static_cast<uint32_t*>(srw))) ? 1 : 0; }
+URN_MS_ABI BYTE k32_TryAcquireSRWLockShared(void* srw)    { return (srw && srw_try_lock_shared(static_cast<uint32_t*>(srw))) ? 1 : 0; }
 
 std::mutex g_init_once_mtx;
 std::condition_variable g_init_once_cv;
@@ -203,10 +297,11 @@ URN_MS_ABI BOOL k32_SleepConditionVariableCS(void* cv, CRITICAL_SECTION* cs, DWO
 URN_MS_ABI BOOL k32_SleepConditionVariableSRW(void* cv, void* srw, DWORD ms, ULONG flags) {
   if (!cv || !srw) return 0;
   auto* c = get_or_create_cv(cv);
-  auto* m = get_or_create_srw(srw);
+  auto* w = static_cast<uint32_t*>(srw);
   bool ok = true;
   if (flags & 1) {
-    std::shared_lock<std::shared_mutex> lk(*m, std::adopt_lock);
+    SrwShLockAdapter adapter{w};
+    std::unique_lock<SrwShLockAdapter> lk(adapter, std::adopt_lock);
     if (ms == 0xFFFFFFFFu) c->wait(lk);
     else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
       cpu::set_last_error(kErrorTimeout);
@@ -214,7 +309,8 @@ URN_MS_ABI BOOL k32_SleepConditionVariableSRW(void* cv, void* srw, DWORD ms, ULO
     }
     lk.release();
   } else {
-    std::unique_lock<std::shared_mutex> lk(*m, std::adopt_lock);
+    SrwExLockAdapter adapter{w};
+    std::unique_lock<SrwExLockAdapter> lk(adapter, std::adopt_lock);
     if (ms == 0xFFFFFFFFu) c->wait(lk);
     else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
       cpu::set_last_error(kErrorTimeout);
@@ -333,7 +429,7 @@ bool sleep_cv_on_recursive_mutex(void* cv, std::recursive_mutex* m, DWORD ms) {
 void init_srw_or_cv_map_entry(void* ptr, bool is_cv) {
   if (!ptr) return;
   if (is_cv) get_or_create_cv(ptr);
-  else get_or_create_srw(ptr);
+  else k32_InitializeSRWLock(ptr);
 }
 
 void register_k32_cs_srw(Runtime& rt) {

@@ -22,7 +22,11 @@ void register_dxvk_apis(win32::Runtime& rt);
 // Proxy management used by generated COM vtable thunks.
 void* wrap_com_ptr(void* real_obj, uint32_t iface_id);
 void* wrap_com_by_iid(const void* riid_guid, void* real_obj);
-void* unwrap_com_ptr(void* guest_obj);
+inline void* unwrap_com_ptr(void* guest_obj) {
+  if (!guest_obj) return nullptr;
+  auto* p = static_cast<GuestComProxy*>(guest_obj);
+  return (p->magic == kComProxyMagic) ? p->real : guest_obj;
+}
 void  notify_com_released(GuestComProxy* proxy, uint32_t remaining_refs);
 
 // Generated IID -> iface_id + vtable lookup (defined in dxvk_vtables_gen.cpp).
