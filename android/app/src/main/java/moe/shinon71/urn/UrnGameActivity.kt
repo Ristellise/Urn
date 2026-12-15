@@ -95,6 +95,7 @@ class UrnGameActivity : SDLActivity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyGameRefreshRate(cfg.targetFps)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -131,6 +132,26 @@ class UrnGameActivity : SDLActivity() {
         touchOverlay?.releaseAllInputs()
         pcKeyboard?.releaseAll()
         super.onDestroy()
+    }
+
+    private fun applyGameRefreshRate(targetFps: Int) {
+        val disp = display ?: return
+        val cur = disp.mode ?: return
+        val sameRes = disp.supportedModes.filter {
+            it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight
+        }
+        if (sameRes.isEmpty()) return
+        // Match panel Hz to Target FPS: 30/60 -> 60 Hz (saves battery & gives exact 1:1 VSync),
+        // 120 / Max (0) -> highest available Hz (120 Hz).
+        val chosen = if (targetFps in 1..60) {
+            sameRes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
+        } else {
+            sameRes.maxByOrNull { it.refreshRate }
+        } ?: return
+        window.attributes = window.attributes.apply {
+            preferredDisplayModeId = chosen.modeId
+            preferredRefreshRate = chosen.refreshRate
+        }
     }
 
     private fun applyImmersiveFullscreen() {
