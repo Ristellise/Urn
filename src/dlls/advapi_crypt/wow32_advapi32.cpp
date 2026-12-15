@@ -292,6 +292,35 @@ uint32_t adv32_CryptDestroyHash(const uint32_t* a, cpu::Guest32Regs*) {
   release_h32(a[0]);
   return fn ? static_cast<uint32_t>(fn(h)) : 1;
 }
+uint32_t adv32_CryptDeriveKey(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, DWORD, HANDLE, DWORD, HANDLE*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "CryptDeriveKey"));
+  HANDLE h64 = nullptr;
+  BOOL ok = fn ? fn(nullptr, a[1], unwrap_h32(a[2]), a[3], &h64) : 0;
+  if (ok && a[4]) *static_cast<uint32_t*>(p32(a[4])) = wrap_h32(h64);
+  return static_cast<uint32_t>(ok);
+}
+uint32_t adv32_CryptDecrypt(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, HANDLE, BOOL, DWORD, BYTE*, DWORD*);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "CryptDecrypt"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), a[1] ? unwrap_h32(a[1]) : nullptr,
+                                       a[2], a[3], static_cast<BYTE*>(p32(a[4])),
+                                       static_cast<DWORD*>(p32(a[5])))) : 0;
+}
+uint32_t adv32_CryptEncrypt(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE, HANDLE, BOOL, DWORD, BYTE*, DWORD*, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "CryptEncrypt"));
+  return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), a[1] ? unwrap_h32(a[1]) : nullptr,
+                                       a[2], a[3], static_cast<BYTE*>(p32(a[4])),
+                                       static_cast<DWORD*>(p32(a[5])), a[6])) : 0;
+}
+uint32_t adv32_CryptDestroyKey(const uint32_t* a, cpu::Guest32Regs*) {
+  using Fn = BOOL (URN_MS_ABI *)(HANDLE);
+  auto fn = reinterpret_cast<Fn>(dll_host64("advapi32.dll", "CryptDestroyKey"));
+  HANDLE h = unwrap_h32(a[0]);
+  release_h32(a[0]);
+  return fn ? static_cast<uint32_t>(fn(h)) : 1;
+}
 
 uint32_t adv32_Ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t adv32_Ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
@@ -384,6 +413,11 @@ void register_wow32_advapi32() {
   reg32_custom("advapi32.dll", "CryptHashData",              4, adv32_CryptHashData);
   reg32_custom("advapi32.dll", "CryptGetHashParam",          5, adv32_CryptGetHashParam);
   reg32_custom("advapi32.dll", "CryptDestroyHash",           1, adv32_CryptDestroyHash);
+  reg32_custom("advapi32.dll", "CryptDeriveKey",             5, adv32_CryptDeriveKey);
+  reg32_custom("advapi32.dll", "CryptDecrypt",               6, adv32_CryptDecrypt);
+  reg32_custom("advapi32.dll", "CryptEncrypt",               7, adv32_CryptEncrypt);
+  reg32_custom("advapi32.dll", "CryptDestroyKey",            1, adv32_CryptDestroyKey);
+  reg32_fwd("advapi32.dll",    "IsTextUnicode",              3);
   reg32_fwd("bcrypt.dll",      "BCryptGenRandom",            4);
 }
 

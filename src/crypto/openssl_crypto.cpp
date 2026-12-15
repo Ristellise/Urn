@@ -5,6 +5,7 @@
 #include <cstring>
 #include <mutex>
 #include <openssl/evp.h>
+#include <openssl/provider.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <string>
@@ -112,6 +113,217 @@ URN_MS_ABI BOOL adv_CryptDestroyHash(HANDLE hHash) {
   delete it->second;
   g_hashes.erase(it);
   return 1;
+}
+
+struct CryptoKeyObj {
+  DWORD alg_id = 0;
+  std::vector<uint8_t> raw_key;
+  // RC4 state
+  uint8_t rc4_s[256]{};
+  uint8_t rc4_i = 0;
+  uint8_t rc4_j = 0;
+
+  void reset_rc4() {
+    for (int k = 0; k < 256; ++k) rc4_s[k] = static_cast<uint8_t>(k);
+    uint8_t j = 0;
+    size_t kl = raw_key.size();
+    for (int k = 0; k < 256; ++k) {
+      j = static_cast<uint8_t>(j + rc4_s[k] + (kl ? raw_key[k % kl] : 0));
+      std::swap(rc4_s[k], rc4_s[j]);
+    }
+    rc4_i = 0;
+    rc4_j = 0;
+  }
+
+  void apply_rc4(uint8_t* data, size_t len) {
+    for (size_t n = 0; n < len; ++n) {
+      rc4_i = static_cast<uint8_t>(rc4_i + 1);
+      rc4_j = static_cast<uint8_t>(rc4_j + rc4_s[rc4_i]);
+      std::swap(rc4_s[rc4_i], rc4_s[rc4_j]);
+      uint8_t t = static_cast<uint8_t>(rc4_s[rc4_i] + rc4_s[rc4_j]);
+      data[n] ^= rc4_s[t];
+    }
+  }
+};
+
+std::unordered_map<HANDLE, CryptoKeyObj*> g_keys;
+
+URN_MS_ABI BOOL adv_CryptDeriveKey(HANDLE /*hProv*/, DWORD alg_id, HANDLE hBaseData,
+                                   DWORD dwFlags, HANDLE* phKey) {
+  if (!phKey) return 0;
+  if (alg_id != 0x00006801u /*CALG_RC4*/ &&
+      alg_id != 0x00006602u /*CALG_RC2*/ &&
+      alg_id != 0x0000660Eu /*CALG_AES_128*/ &&
+      alg_id != 0x0000660Fu /*CALG_AES_192*/ &&
+      alg_id != 0x00006610u /*CALG_AES_256*/) {
+    URN_WARN("crypto", "CryptDeriveKey: unsupported Algid=0x%08x", alg_id);
+    cpu::set_last_error(kErrorInvalidParameter);
+    return 0;
+  }
+  uint8_t digest[EVP_MAX_MD_SIZE]{};
+  unsigned int digest_len = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_crypto_mtx);
+    auto it = g_hashes.find(hBaseData);
+    if (it == g_hashes.end()) {
+      cpu::set_last_error(kErrorInvalidParameter);
+      return 0;
+    }
+    CryptoHashObj* h = it->second;
+    if (!h->finalized) {
+      if (EVP_DigestFinal_ex(h->ctx, h->digest, &h->digest_len) != 1) return 0;
+      h->finalized = true;
+    }
+    digest_len = h->digest_len;
+    std::memcpy(digest, h->digest, digest_len);
+  }
+
+  uint32_t req_bits = (dwFlags >> 16) & 0xFFFFu;
+  size_t key_len = 16;
+  if (req_bits != 0) key_len = (req_bits + 7) / 8;
+  else if (alg_id == 0x00006602u) key_len = 5;
+  else if (alg_id == 0x0000660Fu) key_len = 24;
+  else if (alg_id == 0x00006610u) key_len = 32;
+
+  auto* key = new CryptoKeyObj();
+  key->alg_id = alg_id;
+  key->raw_key.resize(key_len, 0);
+  if (digest_len >= key_len) {
+    std::memcpy(key->raw_key.data(), digest, key_len);
+  } else {
+    // CryptoAPI key expansion when hash < requested key length
+    uint8_t b1[64], b2[64];
+    std::memset(b1, 0x36, 64);
+    std::memset(b2, 0x5C, 64);
+    for (size_t i = 0; i < digest_len && i < 64; ++i) {
+      b1[i] ^= digest[i];
+      b2[i] ^= digest[i];
+    }
+    std::memcpy(key->raw_key.data(), digest, digest_len);
+  }
+  if (alg_id == 0x00006801u) key->reset_rc4();
+  std::lock_guard<std::mutex> lock(g_crypto_mtx);
+  g_keys[key] = key;
+  *phKey = key;
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_CryptDecrypt(HANDLE hKey, HANDLE hHash, BOOL Final, DWORD /*dwFlags*/,
+                                 BYTE* pbData, DWORD* pdwDataLen) {
+  if (!pdwDataLen) return 0;
+  DWORD len = *pdwDataLen;
+  if (!pbData && len > 0) return 0;
+  {
+    std::lock_guard<std::mutex> lock(g_crypto_mtx);
+    auto it = g_keys.find(hKey);
+    if (it == g_keys.end()) return 0;
+    CryptoKeyObj* key = it->second;
+    if (key->alg_id == 0x00006801u) {
+      if (len > 0) key->apply_rc4(pbData, len);
+      if (Final) key->reset_rc4();
+    } else {
+      static std::once_flag s_prov_once;
+      std::call_once(s_prov_once, []() {
+        OSSL_PROVIDER_load(nullptr, "default");
+        OSSL_PROVIDER_load(nullptr, "legacy");
+      });
+      const EVP_CIPHER* cipher = (key->alg_id == 0x00006602u) ? EVP_rc2_cbc()
+                               : (key->alg_id == 0x0000660Eu) ? EVP_aes_128_cbc()
+                               : (key->alg_id == 0x0000660Fu) ? EVP_aes_192_cbc()
+                                                              : EVP_aes_256_cbc();
+      uint8_t iv[16]{};
+      EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+      int out1 = 0, out2 = 0;
+      std::vector<uint8_t> out(len + 32);
+      bool init_ok = ctx && EVP_DecryptInit_ex(ctx, cipher, nullptr, nullptr, nullptr) == 1;
+      if (init_ok && key->alg_id == 0x00006602u) {
+        int bits = static_cast<int>(key->raw_key.size() * 8);
+        EVP_CIPHER_CTX_set_key_length(ctx, static_cast<int>(key->raw_key.size()));
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_SET_RC2_KEY_BITS, bits, nullptr);
+      }
+      if (!init_ok || EVP_DecryptInit_ex(ctx, nullptr, nullptr, key->raw_key.data(), iv) != 1 ||
+          EVP_DecryptUpdate(ctx, out.data(), &out1, pbData, static_cast<int>(len)) != 1 ||
+          (Final && EVP_DecryptFinal_ex(ctx, out.data() + out1, &out2) != 1)) {
+        EVP_CIPHER_CTX_free(ctx);
+        return 0;
+      }
+      EVP_CIPHER_CTX_free(ctx);
+      DWORD total = static_cast<DWORD>(out1 + out2);
+      std::memcpy(pbData, out.data(), total);
+      *pdwDataLen = total;
+    }
+  }
+  if (hHash && *pdwDataLen > 0) adv_CryptHashData(hHash, pbData, *pdwDataLen, 0);
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_CryptEncrypt(HANDLE hKey, HANDLE hHash, BOOL Final, DWORD /*dwFlags*/,
+                                 BYTE* pbData, DWORD* pdwDataLen, DWORD dwBufLen) {
+  if (!pdwDataLen) return 0;
+  DWORD len = *pdwDataLen;
+  if (!pbData) return 1;
+  if (dwBufLen < len) {
+    cpu::set_last_error(kErrorInsufficientBuffer);
+    return 0;
+  }
+  if (hHash && len > 0) adv_CryptHashData(hHash, pbData, len, 0);
+  std::lock_guard<std::mutex> lock(g_crypto_mtx);
+  auto it = g_keys.find(hKey);
+  if (it == g_keys.end()) return 0;
+  CryptoKeyObj* key = it->second;
+  if (key->alg_id == 0x00006801u) {
+    if (len > 0) key->apply_rc4(pbData, len);
+    if (Final) key->reset_rc4();
+  } else {
+    const EVP_CIPHER* cipher = (key->alg_id == 0x0000660Eu) ? EVP_aes_128_cbc()
+                             : (key->alg_id == 0x0000660Fu) ? EVP_aes_192_cbc()
+                                                            : EVP_aes_256_cbc();
+    uint8_t iv[16]{};
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    int out1 = 0, out2 = 0;
+    std::vector<uint8_t> out(len + 32);
+    if (!ctx || EVP_EncryptInit_ex(ctx, cipher, nullptr, key->raw_key.data(), iv) != 1 ||
+        EVP_EncryptUpdate(ctx, out.data(), &out1, pbData, static_cast<int>(len)) != 1 ||
+        (Final && EVP_EncryptFinal_ex(ctx, out.data() + out1, &out2) != 1)) {
+      EVP_CIPHER_CTX_free(ctx);
+      return 0;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    DWORD total = static_cast<DWORD>(out1 + out2);
+    *pdwDataLen = total;
+    if (dwBufLen < total) {
+      cpu::set_last_error(kErrorInsufficientBuffer);
+      return 0;
+    }
+    std::memcpy(pbData, out.data(), total);
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_CryptDestroyKey(HANDLE hKey) {
+  std::lock_guard<std::mutex> lock(g_crypto_mtx);
+  auto it = g_keys.find(hKey);
+  if (it == g_keys.end()) return 0;
+  delete it->second;
+  g_keys.erase(it);
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_IsTextUnicode(const void* lpv, int iSize, int* lpiResult) {
+  int flags = lpiResult ? *lpiResult : 0xFFFF;
+  int res = 0;
+  if (lpv && iSize >= 2) {
+    const uint8_t* b = static_cast<const uint8_t*>(lpv);
+    if ((flags & 0x0008) && b[0] == 0xFF && b[1] == 0xFE) res |= 0x0008;
+    if ((flags & 0x0080) && b[0] == 0xFE && b[1] == 0xFF) res |= 0x0080;
+    int null_odd = 0;
+    for (int i = 1; i < iSize; i += 2) {
+      if (b[i] == 0) ++null_odd;
+    }
+    if ((flags & 0x0001) && null_odd > iSize / 6) res |= 0x0001;
+  }
+  if (lpiResult) *lpiResult = res;
+  return res != 0 ? 1 : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +612,11 @@ void register_crypt32_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "CryptHashData",                    &adv_CryptHashData);
   rt.register_api("advapi32.dll", "CryptGetHashParam",                &adv_CryptGetHashParam);
   rt.register_api("advapi32.dll", "CryptDestroyHash",                 &adv_CryptDestroyHash);
+  rt.register_api("advapi32.dll", "CryptDeriveKey",                   &adv_CryptDeriveKey);
+  rt.register_api("advapi32.dll", "CryptDecrypt",                     &adv_CryptDecrypt);
+  rt.register_api("advapi32.dll", "CryptEncrypt",                     &adv_CryptEncrypt);
+  rt.register_api("advapi32.dll", "CryptDestroyKey",                  &adv_CryptDestroyKey);
+  rt.register_api("advapi32.dll", "IsTextUnicode",                    &adv_IsTextUnicode);
   rt.register_api("crypt32.dll",  "CertOpenStore",                    &crypt32_CertOpenStore);
   rt.register_api("crypt32.dll",  "CertCloseStore",                   &crypt32_CertCloseStore);
   rt.register_api("crypt32.dll",  "CertAddEncodedCertificateToStore", &crypt32_CertAddEncodedCertificateToStore);

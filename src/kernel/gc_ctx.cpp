@@ -209,8 +209,21 @@ DWORD gc_suspend_thread_handle(HANDLE h) {
   ensure_gc_sig_installed();
   pthread_t pt = 0;
   bool start_susp = false;
-  if (!get_thread_pthread(h, &pt, &start_susp) || !pt || pthread_equal(pt, pthread_self())) {
+  if (h == kCurrentThreadPseudo) {
+    pt = pthread_self();
+  } else if (!get_thread_pthread(h, &pt, &start_susp) || !pt) {
     return 0;
+  }
+  if (pthread_equal(pt, pthread_self())) {
+    auto* st = get_susp_state(pt);
+    while (sem_trywait(&st->resume_sem) == 0) {}
+    st->in_signal.store(true, std::memory_order_seq_cst);
+    int prev = st->count.fetch_add(1, std::memory_order_seq_cst);
+    while (st->count.load(std::memory_order_seq_cst) > 0) {
+      if (sem_wait(&st->resume_sem) != 0 && errno == EINTR) continue;
+    }
+    st->in_signal.store(false, std::memory_order_seq_cst);
+    return static_cast<DWORD>(prev);
   }
   auto* st = get_susp_state(pt);
   int prev = st->count.fetch_add(1);

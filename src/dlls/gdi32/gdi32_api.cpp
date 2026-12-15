@@ -128,6 +128,7 @@ void register_gdi32_apis(Runtime& rt) {
   reg("RemoveFontResourceExW",  &g64_Ret1);
   reg("GdiFlush",               &g64_GdiFlush);
 
+  reg("LineDDA",                &g64_Ret1);
   rt.register_api("msimg32.dll", "AlphaBlend",     &g64_AlphaBlend);
   rt.register_api("msimg32.dll", "TransparentBlt", &g64_BitBlt);
   rt.register_api("msimg32.dll", "GradientFill",   &g64_Ret1);

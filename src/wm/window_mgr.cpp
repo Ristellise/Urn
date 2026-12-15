@@ -268,6 +268,9 @@ void attach_primary_sdl_window_locked(WindowObj* obj) {
     if (obj->style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
 #endif
     obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
+    if (!obj->sdl_win && (wf & SDL_WINDOW_VULKAN)) {
+      obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf & ~SDL_WINDOW_VULKAN);
+    }
     g_host_sdl_win = obj->sdl_win;
     if (obj->sdl_win) {
 #ifndef __ANDROID__

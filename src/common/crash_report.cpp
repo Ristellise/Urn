@@ -189,17 +189,43 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
     // Raw stack scan fallback (helpful if RSP crossed a host thunk)
     if (ctx.regs.rsp > 0x10000 && (ctx.regs.rsp & 7) == 0) {
       out << "\n--- Stack Return Candidates ---\n";
-      const auto* sp = reinterpret_cast<const uint64_t*>(ctx.regs.rsp);
-      int printed = 0;
-      for (int i = 0; i < 96 && printed < 12; ++i) {
-        uint64_t cand = sp[i];
-        if (rt.find_module_containing_address(cand)) {
-          char sl[256];
-          std::snprintf(sl, sizeof(sl), "  [RSP+0x%03x]  0x%016llx  %s\n",
-                        i * 8, static_cast<unsigned long long>(cand),
-                        rt.format_guest_address(cand).c_str());
-          out << sl;
-          ++printed;
+      if (ctx.regs.rip < 0x100000000ULL) {
+        uint32_t bp = static_cast<uint32_t>(ctx.regs.rbp);
+        for (int f = 0; f < 16 && bp >= 0x10000u && bp < 0x7FFF0000u; ++f) {
+          uint32_t next_bp = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(bp));
+          uint32_t ret_ip  = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(bp + 4));
+          char fl[256];
+          std::snprintf(fl, sizeof(fl), "  [EBP#%02d] ebp=0x%08x ret=0x%08x %s\n",
+                        f, bp, ret_ip, rt.format_guest_address(ret_ip).c_str());
+          out << fl;
+          if (next_bp <= bp) break;
+          bp = next_bp;
+        }
+        const auto* sp32 = reinterpret_cast<const uint32_t*>(ctx.regs.rsp);
+        int printed = 0;
+        for (int i = 0; i < 384 && printed < 20; ++i) {
+          uint32_t cand = sp32[i];
+          if (cand >= 0x400000u && rt.find_module_containing_address(cand)) {
+            char sl[256];
+            std::snprintf(sl, sizeof(sl), "  [ESP+0x%03x]  0x%08x  %s\n",
+                          i * 4, cand, rt.format_guest_address(cand).c_str());
+            out << sl;
+            ++printed;
+          }
+        }
+      } else {
+        const auto* sp = reinterpret_cast<const uint64_t*>(ctx.regs.rsp);
+        int printed = 0;
+        for (int i = 0; i < 96 && printed < 12; ++i) {
+          uint64_t cand = sp[i];
+          if (rt.find_module_containing_address(cand)) {
+            char sl[256];
+            std::snprintf(sl, sizeof(sl), "  [RSP+0x%03x]  0x%016llx  %s\n",
+                          i * 8, static_cast<unsigned long long>(cand),
+                          rt.format_guest_address(cand).c_str());
+            out << sl;
+            ++printed;
+          }
         }
       }
     }

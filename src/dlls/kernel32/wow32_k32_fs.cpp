@@ -539,6 +539,18 @@ void register_wow32_k32_fs() {
   reg32_custom("shlwapi.dll", "PathFindFileNameW",           1, fs_PathFindFileNameW);
   reg32_custom("shlwapi.dll", "PathFindFileNameA",           1, fs_PathFindFileNameA);
   reg32_custom("shlwapi.dll", "PathMatchSpecW",              2, fs_PathMatchSpecW);
+  reg32_custom("shlwapi.dll", "StrToIntExW",                 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[0] || !a[2]) return 0;
+    std::string str = utf::utf16_to_utf8(static_cast<const char16_t*>(p32(a[0])));
+    const char* p = str.c_str();
+    while (*p == ' ' || *p == '	') ++p;
+    int base = (a[1] & 1 /*STIF_SUPPORT_HEX*/) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') ? 16 : 10;
+    char* end = nullptr;
+    long v = std::strtol(p, &end, base);
+    if (end == p) return 0;
+    *static_cast<int32_t*>(p32(a[2])) = static_cast<int32_t>(v);
+    return 1;
+  });
   reg32_custom("imagehlp.dll","MakeSureDirectoryPathExists", 1, fs_MakeSureDirectoryPathExists);
   reg32_custom("mpr.dll",     "WNetGetUniversalNameW",       4, fs_WNetNoShare);
   reg32_custom("mpr.dll",     "WNetGetUniversalNameA",       4, fs_WNetNoShare);

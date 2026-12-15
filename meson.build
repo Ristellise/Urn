@@ -71,6 +71,11 @@ dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
 crypto_dep = dependency('libcrypto', required : true)
 freetype_dep = dependency('freetype2', required : true)
+qjs_dep = cpp.find_library('qjs', required : false)
+if qjs_dep.found()
+  add_project_arguments('-DURN_WITH_QUICKJS=1', language : ['c', 'cpp'])
+  redist_deps += [qjs_dep]
+endif
 cairo_dep = dependency('cairo', required : true)
 avformat_dep   = dependency('libavformat',   required : true)
 avcodec_dep    = dependency('libavcodec',    required : true)
@@ -102,7 +107,7 @@ if is_android
     urn_inc = include_directories('src', 'out/android-arm64/include/dxvk')
   endif
 else
-  urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk')
+  urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk', '/usr/include/qjs')
 endif
 
 urn_core_sources = files(
@@ -155,6 +160,8 @@ urn_core_sources = files(
   'src/net/winhttp_inet.cpp',
   'src/shell/shell_folders.cpp',
   'src/shell/ole_com.cpp',
+  'src/script/jscript_qjs.cpp',
+  'src/script/typelib_msft.cpp',
 
   # Host Media & GPU Engines (+ Auto-Generated COM Vtables)
   'src/audio/wasapi_sdl.cpp',
@@ -169,6 +176,8 @@ urn_core_sources = files(
   'src/gpu/dxvk_bridge.cpp',
   'src/gpu/dxvk_capture.cpp',
   'src/gpu/wow32_d2d1.cpp',
+  'src/gpu/wow32_wic.cpp',
+  'src/gpu/wow32_dwrite.cpp',
   'src/gpu/wow32_d2d1_dxgi.cpp',
   'src/gpu/dxvk_d3d11_32.cpp',
   'src/gpu/wow32_ddraw7.cpp',

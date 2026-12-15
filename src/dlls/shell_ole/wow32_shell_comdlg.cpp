@@ -309,6 +309,8 @@ void register_wow32_shell_comdlg() {
   reg32_custom("comctl32.dll", "PropertySheetA",       1, sh32_Ret0);
   reg32_custom("comctl32.dll", "InitCommonControls",   0, sh32_Ret0);
   reg32_custom("comctl32.dll", "ord_17",               0, sh32_Ret0);
+  reg32_custom("comctl32.dll", "ord_16",               12, sh32_Ret0);
+  reg32_custom("comctl32.dll", "CreateUpDownControl",  12, sh32_Ret0);
   reg32_custom("comctl32.dll", "InitCommonControlsEx", 1, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1; });
 }
 
