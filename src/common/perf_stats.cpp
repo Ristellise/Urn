@@ -235,7 +235,7 @@ void register_api_slot(uint32_t slot_id, const char* dll, const char* func) {
   if (s.registered.load(std::memory_order_relaxed)) return;
   std::string_view fn(func);
   s.excluded_wait_or_cb =
-      fn.starts_with("WaitFor") || fn.starts_with("MsgWait") || fn.starts_with("Sleep") ||
+      fn.starts_with("WaitFor") || fn.starts_with("MsgWait") || fn == "WaitOnAddress" || fn.starts_with("Sleep") ||
       fn == "WaitMessage" || fn == "GetMessageW" || fn == "GetMessageA" ||
       fn == "SwitchToThread" || fn.starts_with("NtWait") || fn.starts_with("ZwWait") ||
       fn.starts_with("NtDelay") || fn == "DispatchMessageW" || fn == "DispatchMessageA" ||
@@ -397,7 +397,6 @@ std::string sample_hud_text(float battery_temp_c) {
   std::lock_guard<std::mutex> lk(s_sample_mtx);
 
   static uint64_t s_prev_wall_ns = 0;
-  static uint64_t s_prev_cpu_ticks = 0;
   static uint64_t s_prev_draws = 0;
   static uint64_t s_prev_shaders = 0;
   static uint64_t s_prev_syscalls = 0;
@@ -554,10 +553,8 @@ std::string sample_hud_text(float battery_temp_c) {
       std::snprintf(buf, sizeof(buf), "\nCSW: %.1fk/s (vol %.1fk inv %.1fk)", vol_ks + inv_ks, vol_ks, inv_ks);
       out += buf;
       out += "\nThr:";
-      double top_sum = 0.0;
       size_t show_n = std::min<size_t>(top_thr.size(), 6);
       for (size_t i = 0; i < show_n; ++i) {
-        top_sum += top_thr[i].pct;
         if (i == 3) out += "\n    ";
         std::snprintf(buf, sizeof(buf), " [%s %.0f%%(u%.0f/s%.0f)]",
                       top_thr[i].comm.c_str(), top_thr[i].pct, top_thr[i].usr_pct, top_thr[i].sys_pct);

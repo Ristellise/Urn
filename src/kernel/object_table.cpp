@@ -166,11 +166,11 @@ void notify_wait_bus() {
       g_bus_seq.fetch_add(1, std::memory_order_release);
     }
     g_bus_cv.notify_all();
+    if (auto fn = g_sdl_wake_hook.load(std::memory_order_acquire)) {
+      fn();
+    }
   } else {
     g_bus_seq.fetch_add(1, std::memory_order_release);
-  }
-  if (auto fn = g_sdl_wake_hook.load(std::memory_order_acquire)) {
-    fn();
   }
 }
 

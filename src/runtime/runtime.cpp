@@ -236,6 +236,7 @@ void Runtime::register_api_marshaled(std::string_view dll_name,
            fn == "HeapAlloc" || fn == "HeapFree" || fn == "HeapReAlloc" || fn == "HeapSize" ||
            fn == "RtlAllocateHeap" || fn == "RtlFreeHeap" || fn == "RtlReAllocateHeap" ||
            fn == "WaitForSingleObject" || fn == "WaitForSingleObjectEx" || fn == "WaitForMultipleObjects" ||
+           fn == "WaitOnAddress" || fn == "WakeByAddressSingle" || fn == "WakeByAddressAll" ||
            fn == "SetEvent" || fn == "ResetEvent" || fn == "ReleaseSemaphore" || fn == "Sleep" || fn == "SwitchToThread" ||
            fn == "SleepConditionVariableCS" || fn == "SleepConditionVariableSRW" ||
            fn == "WakeConditionVariable" || fn == "WakeAllConditionVariable" ||
