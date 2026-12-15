@@ -94,9 +94,11 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
     static uintptr_t g_hi_cursor = 0x60000000ULL;
     std::lock_guard<std::mutex> lock(g_scan_mtx);
     if (map_sz < (64ULL << 20)) {
+      uintptr_t start = g_hi_cursor;
       for (int pass = 0; pass < 2; ++pass) {
-        uintptr_t addr = (pass == 0) ? g_hi_cursor : 0x60000000ULL;
-        while (addr + map_sz <= kLow32Limit) {
+        uintptr_t addr = (pass == 0) ? start : 0x60000000ULL;
+        uintptr_t end  = (pass == 0) ? kLow32Limit : start;
+        while (addr + map_sz <= end) {
 #ifdef MAP_FIXED_NOREPLACE
           void* p = mmap(reinterpret_cast<void*>(addr), map_sz, prot,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
@@ -117,7 +119,8 @@ void* alloc_low32_pages(size_t size, uintptr_t preferred_hint, int prot) {
     uintptr_t start_addr = (map_sz >= (64ULL << 20)) ? 0x04000000ULL : g_scan_cursor;
     for (int pass = 0; pass < 2; ++pass) {
       uintptr_t addr = (pass == 0) ? start_addr : 0x04000000ULL;
-      while (addr + map_sz <= kLow32Limit) {
+      uintptr_t end  = (pass == 0) ? kLow32Limit : start_addr;
+      while (addr + map_sz <= end) {
 #ifdef MAP_FIXED_NOREPLACE
         void* p = mmap(reinterpret_cast<void*>(addr), map_sz, prot,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);

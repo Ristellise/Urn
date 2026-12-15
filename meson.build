@@ -66,15 +66,32 @@ if not is_android
   endif
 endif
 
+fs = import('fs')
 threads_dep = dependency('threads')
 dl_dep = cpp.find_library('dl', required : false)
 vulkan_dep = dependency('vulkan', required : false)
 crypto_dep = dependency('libcrypto', required : true)
 freetype_dep = dependency('freetype2', required : true)
-qjs_dep = cpp.find_library('qjs', required : false)
-if qjs_dep.found()
-  add_project_arguments('-DURN_WITH_QUICKJS=1', language : ['c', 'cpp'])
-  redist_deps += [qjs_dep]
+qjs_inc = []
+if not is_android
+  qjs_dep = dependency('quickjs-ng', required : false)
+  if not qjs_dep.found()
+    qjs_dep = cpp.find_library('qjs', required : false)
+  endif
+  if qjs_dep.found()
+    if cpp.has_header('quickjs.h')
+      add_project_arguments('-DURN_WITH_QUICKJS=1', language : ['c', 'cpp'])
+      redist_deps += [qjs_dep]
+    elif fs.is_dir('/usr/include/qjs') and cpp.has_header('quickjs.h', args : ['-I/usr/include/qjs'])
+      add_project_arguments('-DURN_WITH_QUICKJS=1', language : ['c', 'cpp'])
+      qjs_inc = include_directories('/usr/include/qjs')
+      redist_deps += [qjs_dep]
+    elif fs.is_dir('/usr/include/quickjs') and cpp.has_header('quickjs.h', args : ['-I/usr/include/quickjs'])
+      add_project_arguments('-DURN_WITH_QUICKJS=1', language : ['c', 'cpp'])
+      qjs_inc = include_directories('/usr/include/quickjs')
+      redist_deps += [qjs_dep]
+    endif
+  endif
 endif
 cairo_dep = dependency('cairo', required : true)
 avformat_dep   = dependency('libavformat',   required : true)
@@ -107,7 +124,7 @@ if is_android
     urn_inc = include_directories('src', 'out/android-arm64/include/dxvk')
   endif
 else
-  urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk', '/usr/include/qjs')
+  urn_inc = include_directories('src', 'out/dxvk-native/include/dxvk')
 endif
 
 urn_core_sources = files(
@@ -234,13 +251,13 @@ urn_core_sources = files(
 
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
-  include_directories : [urn_inc, fex_inc],
+  include_directories : [urn_inc, fex_inc, qjs_inc],
   dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
-  include_directories : [urn_inc, fex_inc],
+  include_directories : [urn_inc, fex_inc, qjs_inc],
   dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
 )
 

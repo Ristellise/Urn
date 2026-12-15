@@ -12,6 +12,7 @@
 #include <mutex>
 #include <sstream>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #ifndef __ANDROID__
 #include <execinfo.h>
@@ -190,21 +191,27 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
     if (ctx.regs.rsp > 0x10000 && (ctx.regs.rsp & 7) == 0) {
       out << "\n--- Stack Return Candidates ---\n";
       if (ctx.regs.rip < 0x100000000ULL) {
+        auto safe_read_u32 = [](uintptr_t addr, uint32_t* dst) -> bool {
+          if (addr < 0x10000u || (addr & 3u) != 0) return false;
+          struct iovec loc{dst, sizeof(uint32_t)};
+          struct iovec rem{reinterpret_cast<void*>(addr), sizeof(uint32_t)};
+          return process_vm_readv(getpid(), &loc, 1, &rem, 1, 0) == static_cast<ssize_t>(sizeof(uint32_t));
+        };
         uint32_t bp = static_cast<uint32_t>(ctx.regs.rbp);
         for (int f = 0; f < 16 && bp >= 0x10000u && bp < 0x7FFF0000u; ++f) {
-          uint32_t next_bp = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(bp));
-          uint32_t ret_ip  = *reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(bp + 4));
+          uint32_t next_bp = 0, ret_ip = 0;
+          if (!safe_read_u32(bp, &next_bp) || !safe_read_u32(bp + 4, &ret_ip)) break;
           char fl[256];
           std::snprintf(fl, sizeof(fl), "  [EBP#%02d] ebp=0x%08x ret=0x%08x %s\n",
                         f, bp, ret_ip, rt.format_guest_address(ret_ip).c_str());
           out << fl;
-          if (next_bp <= bp) break;
+          if (next_bp <= bp || next_bp - bp > 0x100000u) break;
           bp = next_bp;
         }
-        const auto* sp32 = reinterpret_cast<const uint32_t*>(ctx.regs.rsp);
         int printed = 0;
         for (int i = 0; i < 384 && printed < 20; ++i) {
-          uint32_t cand = sp32[i];
+          uint32_t cand = 0;
+          if (!safe_read_u32(static_cast<uintptr_t>(ctx.regs.rsp) + static_cast<size_t>(i) * 4, &cand)) break;
           if (cand >= 0x400000u && rt.find_module_containing_address(cand)) {
             char sl[256];
             std::snprintf(sl, sizeof(sl), "  [ESP+0x%03x]  0x%08x  %s\n",

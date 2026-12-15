@@ -5,7 +5,10 @@
 #include <cstring>
 #include <mutex>
 #include <openssl/evp.h>
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
 #include <openssl/provider.h>
+#endif
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <string>
@@ -222,11 +225,13 @@ URN_MS_ABI BOOL adv_CryptDecrypt(HANDLE hKey, HANDLE hHash, BOOL Final, DWORD /*
       if (len > 0) key->apply_rc4(pbData, len);
       if (Final) key->reset_rc4();
     } else {
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
       static std::once_flag s_prov_once;
       std::call_once(s_prov_once, []() {
         OSSL_PROVIDER_load(nullptr, "default");
         OSSL_PROVIDER_load(nullptr, "legacy");
       });
+#endif
       const EVP_CIPHER* cipher = (key->alg_id == 0x00006602u) ? EVP_rc2_cbc()
                                : (key->alg_id == 0x0000660Eu) ? EVP_aes_128_cbc()
                                : (key->alg_id == 0x0000660Fu) ? EVP_aes_192_cbc()

@@ -1,10 +1,27 @@
 #include "script/jscript_qjs.hpp"
+#include "common/log.hpp"
+
+#ifndef URN_WITH_QUICKJS
+
+namespace urn::win32 {
+
+uint32_t create_jscript_instance32(uint32_t /*riid32*/, uint32_t ppv32) {
+  if (ppv32) {
+    *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ppv32)) = 0;
+  }
+  URN_WARN("jscript", "CoCreateInstance(CLSID_JScript) requested, but Urn was built without QuickJS-ng");
+  return 0x80004001u; // E_NOTIMPL
+}
+
+} // namespace urn::win32
+
+#else
+
 #include "runtime/lowmem32.hpp"
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/win32_types.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "gpu/wow32_d2d1_internal.hpp"
-#include "common/log.hpp"
 #include "common/utf.hpp"
 
 #include <quickjs.h>
@@ -950,3 +967,5 @@ uint32_t create_jscript_instance32(uint32_t riid32, uint32_t ppv32) {
 }
 
 } // namespace urn::win32
+
+#endif // URN_WITH_QUICKJS

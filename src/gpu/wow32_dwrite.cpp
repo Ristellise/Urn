@@ -40,23 +40,31 @@ FT_Face g_dw_default_face = nullptr;
 
 std::string find_any_host_font() {
   static const char* kCandidates[] = {
+    // Linux desktop CJK / Latin fonts
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    // Android system CJK / Latin fonts
+    "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/DroidSansFallback.ttf",
+    "/system/fonts/Roboto-Regular.ttf",
+    "/system/fonts/NotoSans-Regular.ttf",
   };
-  for (const char* p : kCandidates) {
-    if (std::filesystem::exists(p)) return p;
-  }
   std::error_code ec;
-  if (std::filesystem::exists("/usr/share/fonts", ec)) {
-    for (auto& e : std::filesystem::recursive_directory_iterator("/usr/share/fonts", ec)) {
-      if (!e.is_regular_file()) continue;
-      auto ext = e.path().extension().string();
-      if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") {
-        return e.path().string();
+  for (const char* p : kCandidates) {
+    if (std::filesystem::exists(p, ec)) return p;
+  }
+  for (const char* dir : {"/usr/share/fonts", "/system/fonts"}) {
+    if (std::filesystem::exists(dir, ec)) {
+      for (auto& e : std::filesystem::recursive_directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        auto ext = e.path().extension().string();
+        if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") {
+          return e.path().string();
+        }
       }
     }
   }
