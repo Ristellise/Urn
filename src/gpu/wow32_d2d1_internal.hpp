@@ -93,18 +93,34 @@ struct D2DDevice32 {
   std::atomic<uint32_t> refs{1};
 };
 
+struct D2DLayerEntry32 {
+  bool pushed_clip = false;
+  float prev_opacity = 1.0f;
+};
+
 struct D2DContext32 {
   uint32_t vtbl32 = 0;
   std::atomic<uint32_t> refs{1};
   D2DBitmap32* target = nullptr;
   Matrix3x2F transform{1, 0, 0, 1, 0, 0};
   std::vector<SDL_Rect> clip_stack;
+  std::vector<D2DLayerEntry32> layer_stack;
+  float layer_opacity = 1.0f;
   bool in_draw = false;
-  uint32_t primitive_blend = 0; // 0=SOURCE_OVER, 1=COPY
+  uint32_t primitive_blend = 0; // 0=SOURCE_OVER, 1=COPY, 2=MIN, 3=ADD
+  uint32_t unit_mode = 0;       // 0=DIPS, 1=PIXELS
+  uint32_t antialias_mode = 0;
+  uint32_t text_antialias_mode = 0;
+  uint32_t text_rendering_params32 = 0;
+  uint64_t tag1 = 0;
+  uint64_t tag2 = 0;
+  float dpi_x = 96.0f;
+  float dpi_y = 96.0f;
   uint32_t hwnd32 = 0;
   int32_t width = 0;
   int32_t height = 0;
   uint32_t factory32 = 0;
+  uint32_t device32 = 0;
   uint64_t frame_count = 0;
 };
 
