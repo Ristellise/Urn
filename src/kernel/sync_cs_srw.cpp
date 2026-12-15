@@ -266,10 +266,13 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
     }
     return 1;
   }
+  b.cv_waiters.fetch_add(1, std::memory_order_seq_cst);
   std::unique_lock<std::mutex> lock(b.mtx);
   auto equals = [&]() { return std::memcmp(const_cast<const void*>(addr), cmp, sz) == 0; };
-  if (!equals()) return 1;
-  b.cv_waiters.fetch_add(1, std::memory_order_seq_cst);
+  if (!equals()) {
+    b.cv_waiters.fetch_sub(1, std::memory_order_release);
+    return 1;
+  }
   bool timed_out = false;
   if (timeout_ms == 0xFFFFFFFFu) {
     b.cv.wait(lock);
