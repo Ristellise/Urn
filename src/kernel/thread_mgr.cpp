@@ -2,13 +2,17 @@
 #include "kernel/object_table.hpp"
 
 #include "cpu/exec_backend.hpp"
+#include "cpu/win32_ctx.hpp"
 #include "runtime/runtime.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <vector>
 
 namespace urn::win32 {
 void run_thread_fls_destructors();
+void reset_thread_tls_fls_slots();
 }
 
 namespace urn::kernel {
@@ -23,9 +27,129 @@ struct ThreadStartCtx {
   std::condition_variable boot_cv;
 };
 
+// Warm 32-bit guest thread pool: recycles OS pthread + 4MB host stack + 4MB lowmem32 stack +
+// FEX-Core/LDT TEB32 state for games that call CreateThread() every frame (avoids 650us+ per-frame
+// pthread_create + mmap(8MB) + FEXCore::CreateThread/DestroyThread overhead!).
+struct PooledWorker32 {
+  std::mutex mtx;
+  std::condition_variable cv;
+  bool ready = false;
+  bool has_job = false;
+  GuestThreadSpec spec{};
+  SyncObject* sync = nullptr;
+  pthread_t pt{};
+  uint32_t win_tid = 0;
+};
+
+constexpr size_t kMaxIdlePool32 = 4;
+std::mutex g_pool32_mtx;
+std::vector<PooledWorker32*> g_idle_pool32;
+
 thread_local SyncObject* t_self_sync = nullptr;
 thread_local bool t_exit_done = false;
 thread_local bool t_is_32bit_thread = false;
+thread_local PooledWorker32* t_pooled_worker = nullptr;
+
+void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* out_code) {
+  // Caller (`create_guest_thread`) already added the worker's internal reference on `sync`.
+  t_self_sync = sync;
+  t_exit_done = false;
+  t_is_32bit_thread = true;
+
+  win32::Runtime::instance().notify_thread_attach();
+
+  // Wait if created with `CREATE_SUSPENDED`
+  for (;;) {
+    uint64_t seq = current_wait_seq();
+    bool susp = false;
+    {
+      std::lock_guard<std::mutex> lk(sync->mtx);
+      susp = sync->started_suspended;
+    }
+    if (!susp) break;
+    wait_on_bus_until(seq, std::chrono::steady_clock::now() + std::chrono::hours(24));
+  }
+
+  uint32_t arg32 = static_cast<uint32_t>(spec.param);
+  *out_code = cpu::backend().call_guest32(static_cast<uint32_t>(spec.start_va), &arg32, 1);
+}
+
+void* pooled_guest32_pthread(void* raw) {
+  auto* w = static_cast<PooledWorker32*>(raw);
+  t_pooled_worker = w;
+  t_is_32bit_thread = true;
+
+  auto* teb64 = cpu::backend().init_thread_teb64();
+  (void)cpu::backend().init_thread_teb32();
+
+  {
+    std::lock_guard<std::mutex> lk(w->mtx);
+    w->pt = pthread_self();
+    w->win_tid = static_cast<uint32_t>(teb64->ClientIdUniqueThread);
+    w->ready = true;
+  }
+  w->cv.notify_all();
+
+  struct PoolAbortGuard {
+    PooledWorker32* w = nullptr;
+    bool normal_return = false;
+    ~PoolAbortGuard() {
+      if (!normal_return) {
+        // Guest called ExitThread() / pthread_exit(): clean up fully & do not return worker to pool.
+        on_current_guest_thread_exit(0);
+        delete w;
+      }
+    }
+  } abort_guard{w, false};
+
+  for (;;) {
+    GuestThreadSpec spec{};
+    SyncObject* sync = nullptr;
+    {
+      std::unique_lock<std::mutex> lk(w->mtx);
+      w->cv.wait(lk, [&] { return w->has_job; });
+      spec = w->spec;
+      sync = w->sync;
+      w->sync = nullptr;
+      w->has_job = false;
+    }
+
+    uint32_t code = 0;
+    run_guest32_job(spec, sync, &code);
+
+    // Clean per-thread Win32 state while keeping OS pthread + 4MB stacks + FEX/TEB32 warm!
+    win32::Runtime::instance().notify_thread_detach();
+    win32::run_thread_fls_destructors();
+    win32::reset_thread_tls_fls_slots();
+
+    if (SyncObject* s = t_self_sync) {
+      t_self_sync = nullptr;
+      {
+        std::lock_guard<std::mutex> lk(s->mtx);
+        s->exit_code = code;
+        s->signaled = true;
+      }
+      s->cv.notify_all();
+      notify_wait_bus();
+      put_sync_object(s);
+    }
+
+    bool keep_pooled = false;
+    {
+      std::lock_guard<std::mutex> plk(g_pool32_mtx);
+      if (g_idle_pool32.size() < kMaxIdlePool32) {
+        g_idle_pool32.push_back(w);
+        keep_pooled = true;
+      }
+    }
+    if (!keep_pooled) {
+      abort_guard.normal_return = true;
+      cpu::backend().cleanup_thread_teb32();
+      delete w;
+      return nullptr;
+    }
+  }
+}
 
 void* guest_pthread_entry(void* raw) {
   auto* ctx = static_cast<ThreadStartCtx*>(raw);
@@ -90,6 +214,53 @@ void* create_guest_thread(const GuestThreadSpec& spec, uint32_t* out_tid) {
   sync->manual_reset = true;
   sync->is_32bit_thread = spec.is_32bit;
   sync->started_suspended = spec.create_suspended;
+
+  // Fast path: reuse a warm 32-bit worker thread (OS pthread + FEX/TEB32 already live!)
+  if (spec.is_32bit) {
+    PooledWorker32* w = nullptr;
+    {
+      std::lock_guard<std::mutex> plk(g_pool32_mtx);
+      if (!g_idle_pool32.empty()) {
+        w = g_idle_pool32.back();
+        g_idle_pool32.pop_back();
+      }
+    }
+    if (!w) {
+      w = new PooledWorker32();
+      pthread_attr_t attr;
+      pthread_attr_init(&attr);
+      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+      pthread_attr_setstacksize(&attr, 4 * 1024 * 1024);
+      pthread_t pt{};
+      int rc = pthread_create(&pt, &attr, pooled_guest32_pthread, w);
+      pthread_attr_destroy(&attr);
+      if (rc != 0) {
+        delete w;
+        close_object_handle(id_to_handle(id));
+        return nullptr;
+      }
+      std::unique_lock<std::mutex> lk(w->mtx);
+      w->cv.wait(lk, [&] { return w->ready; });
+    }
+
+    {
+      std::lock_guard<std::mutex> slk(sync->mtx);
+      sync->pthread_id = w->pt;
+      sync->win_tid = w->win_tid;
+      sync->tid_ready = true;
+    }
+    // Add worker's internal reference BEFORE waking worker so immediate CloseHandle by parent is safe!
+    sync->refs.fetch_add(1, std::memory_order_relaxed);
+    if (out_tid) *out_tid = w->win_tid;
+    {
+      std::lock_guard<std::mutex> lk(w->mtx);
+      w->spec = spec;
+      w->sync = sync;
+      w->has_job = true;
+    }
+    w->cv.notify_one();
+    return id_to_handle(id);
+  }
 
   ThreadStartCtx start_ctx{spec, sync, {}};
   pthread_attr_t attr;

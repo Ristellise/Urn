@@ -204,6 +204,20 @@ void run_thread_fls_destructors() {
   }
 }
 
+void reset_thread_tls_fls_slots() {
+  std::memset(t_tls_ext, 0, sizeof(t_tls_ext));
+  std::memset(t_fls_vals, 0, sizeof(t_fls_vals));
+  if (auto* teb64 = cpu::current_teb()) {
+    std::memset(teb64->TlsSlots, 0, sizeof(teb64->TlsSlots));
+    teb64->LastErrorValue = 0;
+  }
+  if (auto* teb32 = cpu::current_teb32()) {
+    std::memset(teb32->TlsSlots, 0, sizeof(teb32->TlsSlots));
+    teb32->ExceptionList = 0xFFFFFFFFu;
+    teb32->LastErrorValue = 0;
+  }
+}
+
 void register_k32_tls(Runtime& rt) {
   URN_REG_K32(rt, "TlsAlloc",            k32_TlsAlloc);
   URN_REG_K32(rt, "TlsGetValue",         k32_TlsGetValue);
