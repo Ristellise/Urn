@@ -41,15 +41,26 @@ if [[ -x "${STRIP}" ]]; then
 fi
 ls -lh "${JNI_DIR}"
 
-echo "==> Building Urn Android APK (assembleDebug, abi=${ANDROID_ABI})..."
+BUILD_VARIANT="Release"
+APK_REL="release/app-release.apk"
+DO_INSTALL=0
+for arg in "$@"; do
+  case "${arg}" in
+    --debug)   BUILD_VARIANT="Debug"; APK_REL="debug/app-debug.apk" ;;
+    --release) BUILD_VARIANT="Release"; APK_REL="release/app-release.apk" ;;
+    --install) DO_INSTALL=1 ;;
+  esac
+done
+
+echo "==> Building Urn Android APK (assemble${BUILD_VARIANT}, abi=${ANDROID_ABI})..."
 echo "sdk.dir=${SDK_DIR}" > "${ROOT_DIR}/android/local.properties"
 ANDROID_HOME="${SDK_DIR}" ANDROID_SDK_ROOT="${SDK_DIR}" \
-  "${GRADLE}" -p "${ROOT_DIR}/android" assembleDebug "-PurnAbis=${ANDROID_ABI}" --no-daemon
+  "${GRADLE}" -p "${ROOT_DIR}/android" "assemble${BUILD_VARIANT}" "-PurnAbis=${ANDROID_ABI}" --no-daemon
 
-APK="${ROOT_DIR}/android/app/build/outputs/apk/debug/app-debug.apk"
+APK="${ROOT_DIR}/android/app/build/outputs/apk/${APK_REL}"
 ls -lh "${APK}"
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ "${DO_INSTALL}" == "1" ]]; then
   echo "==> Installing APK onto connected Android device..."
   "${ADB}" install -r "${APK}"
   echo "==> Launching Urn..."
