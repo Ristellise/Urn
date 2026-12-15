@@ -42,14 +42,19 @@ static const char* kVertSrc =
     "  vUv0 = aUv0;\n"
     "  vUv1 = aUv1;\n"
     "  if (uTransformed != 0) {\n"
+    "    // D3D9 pre-transformed (XYZRHW) pixel centers are at integer coords (0,0), so games\n"
+    "    // offset quads by (-0.5, -0.5). OpenGL pixel centers are at (0.5, 0.5) -> add +0.5!\n"
     "    // Top-down FBO: y=0 -> NDC -1.0, y=H -> NDC +1.0 (matches D3D9 textures 1:1)\n"
-    "    float nx = ((aPos.x - uVp.x) / max(1.0, uVp.z)) * 2.0 - 1.0;\n"
-    "    float ny = ((aPos.y - uVp.y) / max(1.0, uVp.w)) * 2.0 - 1.0;\n"
+    "    float nx = ((aPos.x + 0.5 - uVp.x) / max(1.0, uVp.z)) * 2.0 - 1.0;\n"
+    "    float ny = ((aPos.y + 0.5 - uVp.y) / max(1.0, uVp.w)) * 2.0 - 1.0;\n"
     "    float nz = clamp(aPos.z, 0.0, 1.0) * 2.0 - 1.0;\n"
     "    gl_Position = vec4(nx, ny, nz, 1.0);\n"
     "  } else {\n"
     "    vec4 p = uMvp * vec4(aPos.xyz, 1.0);\n"
     "    p.y = -p.y;\n"
+    "    // D3D9 half-pixel center offset in clip space (+0.5 px = +1.0/W in NDC)\n"
+    "    p.x += (1.0 / max(1.0, uVp.z)) * p.w;\n"
+    "    p.y += (1.0 / max(1.0, uVp.w)) * p.w;\n"
     "    gl_Position = p;\n"
     "  }\n"
     "}\n";
@@ -324,8 +329,8 @@ public:
     for (int s = 0; s < 16; ++s) {
       samp[s][D3DSAMP_ADDRESSU]  = D3DTADDRESS_WRAP;
       samp[s][D3DSAMP_ADDRESSV]  = D3DTADDRESS_WRAP;
-      samp[s][D3DSAMP_MAGFILTER] = D3DTEXF_LINEAR;
-      samp[s][D3DSAMP_MINFILTER] = D3DTEXF_LINEAR;
+      samp[s][D3DSAMP_MAGFILTER] = D3DTEXF_POINT;
+      samp[s][D3DSAMP_MINFILTER] = D3DTEXF_POINT;
     }
     vp = {0, 0, pp.BackBufferWidth, pp.BackBufferHeight, 0.0f, 1.0f};
     scissor = {0, 0, static_cast<LONG>(pp.BackBufferWidth), static_cast<LONG>(pp.BackBufferHeight)};
@@ -515,8 +520,8 @@ public:
       if (bound_tex[idx]) {
         bound_tex[idx]->ensure_ready();
         g.BindTexture(GL_TEXTURE_2D, bound_tex[idx]->gl_tex);
-        GLint mag = (samp[idx][D3DSAMP_MAGFILTER] == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
-        GLint min = (samp[idx][D3DSAMP_MINFILTER] == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+        GLint mag = (samp[idx][D3DSAMP_MAGFILTER] <= D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
+        GLint min = (samp[idx][D3DSAMP_MINFILTER] <= D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
         g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
         g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
         g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, map_tex_addr(samp[idx][D3DSAMP_ADDRESSU]));
@@ -647,20 +652,47 @@ public:
     SDL_GetWindowSizeInPixels(sdl_win, &pw, &ph);
     if (pw <= 0 || ph <= 0) { pw = static_cast<int>(pp.BackBufferWidth); ph = static_cast<int>(pp.BackBufferHeight); }
 
+    int32_t cli_w = 0, cli_h = 0;
+    uint32_t prim_hw = wm::primary_hwnd();
+    if (prim_hw) wm::get_client_rect(prim_hw, &cli_w, &cli_h);
+    if (cli_w <= 0 || cli_h <= 0) { cli_w = pw; cli_h = ph; }
+
     GLint sx0 = src_rc ? src_rc->left   : 0;
     GLint sy0 = src_rc ? src_rc->top    : 0;
     GLint sx1 = src_rc ? src_rc->right  : static_cast<GLint>(backbuffer->width);
     GLint sy1 = src_rc ? src_rc->bottom : static_cast<GLint>(backbuffer->height);
-    GLint dx0 = dst_rc ? dst_rc->left   : 0;
-    GLint dy0 = dst_rc ? dst_rc->top    : 0;
-    GLint dx1 = dst_rc ? dst_rc->right  : pw;
-    GLint dy1 = dst_rc ? dst_rc->bottom : ph;
+
+    // Map top-down Win32 client dst_rc into bottom-up physical GL default framebuffer (FBO 0).
+    // Scaling by (pw/cli_w, ph/cli_h) handles HiDPI, resized desktop windows, and Android fullscreen.
+    GLint dx0 = 0, dx1 = pw, dy0 = 0, dy1 = ph;
+    if (dst_rc && dst_rc->right > dst_rc->left && dst_rc->bottom > dst_rc->top) {
+      double sx = static_cast<double>(pw) / static_cast<double>(cli_w);
+      double sy = static_cast<double>(ph) / static_cast<double>(cli_h);
+      dx0 = static_cast<GLint>(std::lround(dst_rc->left   * sx));
+      dx1 = static_cast<GLint>(std::lround(dst_rc->right  * sx));
+      dy0 = static_cast<GLint>(std::lround(dst_rc->top    * sy));
+      dy1 = static_cast<GLint>(std::lround(dst_rc->bottom * sy));
+    }
+    GLint gl_dy_top = ph - dy0;
+    GLint gl_dy_bot = ph - dy1;
+
+    static int s_present_log = 0;
+    if (++s_present_log <= 3) {
+      URN_INFO("d3d9_gl", "Present #%d: bb=%ux%u src=(%d,%d)-(%d,%d) dst_win=(%d,%d)-(%d,%d) cli=%dx%d px=%dx%d",
+               s_present_log, backbuffer->width, backbuffer->height,
+               sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, cli_w, cli_h, pw, ph);
+    }
 
     g.Disable(GL_SCISSOR_TEST);
     g.BindFramebuffer(GL_READ_FRAMEBUFFER, backbuffer->gl_fbo);
     g.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    // Flip Y once on presentation (top-down FBO -> bottom-up default GL framebuffer)
-    g.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy1, dx1, dy0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    if (dx0 > 0 || dy0 > 0 || dx1 < pw || dy1 < ph) {
+      g.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+      g.Clear(GL_COLOR_BUFFER_BIT);
+    }
+    // Flip Y once on presentation: FBO top (sy0) -> GL top (ph - dy0), FBO bottom (sy1) -> GL bottom (ph - dy1).
+    GLenum blit_filter = ((sx1 - sx0) == (dx1 - dx0) && (sy1 - sy0) == (dy1 - dy0)) ? GL_NEAREST : GL_LINEAR;
+    g.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, gl_dy_top, dx1, gl_dy_bot, GL_COLOR_BUFFER_BIT, blit_filter);
     SDL_GL_SwapWindow(sdl_win);
     g.BindFramebuffer(GL_FRAMEBUFFER, cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo);
     return D3D_OK;

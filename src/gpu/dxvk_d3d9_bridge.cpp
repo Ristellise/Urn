@@ -1,5 +1,6 @@
 #include "gpu/d3d9_internal.hpp"
 #include "gpu/d3d9_gles3.hpp"
+#include <algorithm>
 #include "runtime/runtime.hpp"
 #include "wm/wm_core.hpp"
 #include "dlls/user32/user32_win.hpp"
@@ -161,7 +162,7 @@ uint32_t d3d9_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return static_cast<uint32_t>(hr);
 }
-void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path) {
+void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path, const RECT* src_rc = nullptr) {
   if (!dev || !path) return;
   IDirect3DSurface9* bb = nullptr;
   if (dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb) < 0 || !bb) return;
@@ -172,9 +173,15 @@ void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path) {
     if (dev->GetRenderTargetData(bb, sys) >= 0) {
       D3DLOCKED_RECT lr{};
       if (sys->LockRect(&lr, nullptr, D3DLOCK_READONLY) >= 0 && lr.pBits) {
-        if (SDL_Surface* surf = SDL_CreateSurfaceFrom(
-                static_cast<int>(desc.Width), static_cast<int>(desc.Height),
-                SDL_PIXELFORMAT_XRGB8888, lr.pBits, lr.Pitch)) {
+        int x0 = 0, y0 = 0, w = static_cast<int>(desc.Width), h = static_cast<int>(desc.Height);
+        if (src_rc && src_rc->right > src_rc->left && src_rc->bottom > src_rc->top) {
+          x0 = std::clamp<int>(src_rc->left, 0, w);
+          y0 = std::clamp<int>(src_rc->top, 0, h);
+          w  = std::clamp<int>(src_rc->right, x0, w) - x0;
+          h  = std::clamp<int>(src_rc->bottom, y0, h) - y0;
+        }
+        auto* base = static_cast<uint8_t*>(lr.pBits) + static_cast<size_t>(y0) * lr.Pitch + static_cast<size_t>(x0) * 4u;
+        if (SDL_Surface* surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_XRGB8888, base, lr.Pitch)) {
           SDL_SavePNG(surf, path);
           SDL_DestroySurface(surf);
         }
@@ -215,14 +222,18 @@ uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
   {
     std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
     g_active_d3d9_dev = dev;
+    const auto* src_rc = static_cast<const RECT*>(p32(a[1]));
     if (tas::is_active()) {
+      struct ShotCtx { IDirect3DDevice9* dev; const RECT* src; };
+      ShotCtx sctx{dev, src_rc};
       auto cb = [](void* ctx, const char* path) {
-        save_d3d9_backbuffer_png(static_cast<IDirect3DDevice9*>(ctx), path);
+        auto* sc = static_cast<ShotCtx*>(ctx);
+        save_d3d9_backbuffer_png(sc->dev, path, sc->src);
       };
-      tas::on_frame_presented_sdl(s_d3d9_frames, cb, dev);
+      tas::on_frame_presented_sdl(s_d3d9_frames, cb, &sctx);
     }
     hr = dev->Present(
-        static_cast<const RECT*>(p32(a[1])), static_cast<const RECT*>(p32(a[2])),
+        src_rc, static_cast<const RECT*>(p32(a[2])),
         nullptr, static_cast<const RGNDATA*>(p32(a[4])));
   }
   uint64_t t_p1 = perf::on_present_begin();

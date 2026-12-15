@@ -822,6 +822,7 @@ SDL_Window* ensure_sdl_window_for_gl(uint32_t hwnd) {
 #endif
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+  bool was_fullscreen = obj->sdl_win && ((SDL_GetWindowFlags(obj->sdl_win) & SDL_WINDOW_FULLSCREEN) != 0);
   if (obj->sdl_win) {
     if (g_host_sdl_win == obj->sdl_win) g_host_sdl_win = nullptr;
     SDL_DestroyWindow(obj->sdl_win);
@@ -833,14 +834,21 @@ SDL_Window* ensure_sdl_window_for_gl(uint32_t hwnd) {
 #ifdef __ANDROID__
   wf |= SDL_WINDOW_FULLSCREEN;
 #else
+  if (was_fullscreen) wf |= SDL_WINDOW_FULLSCREEN;
   if (obj->style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
 #endif
   obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
   g_host_sdl_win = obj->sdl_win;
   g_primary_win = obj;
   if (obj->sdl_win) {
+    SDL_SetWindowTitle(obj->sdl_win, obj->title.c_str());
     win32::apply_main_exe_window_icon(obj->sdl_win);
+    if (!was_fullscreen && obj->width >= 160 && obj->height >= 120) {
+      apply_window_geometry_locked(obj, obj->width, obj->height, true);
+    }
     if (obj->visible) SDL_ShowWindow(obj->sdl_win);
+    URN_INFO("wm", "Created SDL3 OpenGL window '%s' (%dx%d, hwnd=0x%x)",
+             obj->title.c_str(), init_w, init_h, obj->hwnd);
   }
   return obj->sdl_win;
 }
