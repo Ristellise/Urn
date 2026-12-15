@@ -23,6 +23,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
@@ -368,55 +369,206 @@ class UrnGameActivity : SDLActivity() {
     }
 
     private fun showQuickMenu() {
-        val aspectLabel = if (keepAspect16by9) "Aspect Ratio: 16:9 (switch to Fill)" else "Aspect Ratio: Fill (switch to 16:9)"
-        val presetLabel = "Touch Preset: ${touchProfile.preset.displayName}"
-        val profLabel   = if (deepProfileEnabled) "Deep CPU / API Profiler: ON" else "Deep CPU / API Profiler: OFF"
-        val items = arrayOf(
-            presetLabel,
-            "Edit Touch Layout (Drag / Resize / Rebind)",
-            "Touch Opacity & Look Sensitivity",
-            "Toggle PC Mini-Keyboard",
-            "Android System IME (CJK Text Input)",
-            profLabel,
-            aspectLabel,
-            "Quit Back to Urn"
-        )
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Urn Controls")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showPresetPicker()
-                    1 -> {
-                        touchProfile.overlayVisible = true
-                        chevronBtn?.text = "‹"
-                        setEditMode(true)
-                    }
-                    2 -> showTouchTuningDialog()
-                    3 -> togglePcKeyboard()
-                    4 -> showTextInput(0, 0, 1, 1, 0)
-                    5 -> {
-                        deepProfileEnabled = !deepProfileEnabled
-                        UrnNative.nativeSetDeepProfile(deepProfileEnabled)
-                        val cur = SettingsStore.load(this)
-                        SettingsStore.save(this, cur.copy(deepProfile = deepProfileEnabled))
-                        if (deepProfileEnabled && !perfHudVisible) togglePerfHud()
-                    }
-                    6 -> {
-                        keepAspect16by9 = !keepAspect16by9
-                        val cur = SettingsStore.load(this)
-                        SettingsStore.save(this, cur.copy(keepAspectRatio = keepAspect16by9))
-                        applySurfaceAspectRatio()
-                    }
-                    7 -> {
-                        touchOverlay?.releaseAllInputs()
-                        pcKeyboard?.releaseAll()
-                        finishAndRemoveTask()
-                        Process.killProcess(Process.myPid())
-                    }
+        val dp = resources.displayMetrics.density
+        fun d(v: Int) = (v * dp).toInt()
+
+        lateinit var dlg: AlertDialog
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(22), d(18), d(22), d(18))
+            setBackgroundColor(Color.rgb(21, 25, 34))
+        }
+
+        fun addSectionHeader(label: String, topPad: Int = 14) {
+            root.addView(TextView(this).apply {
+                text = label.uppercase()
+                setTextColor(Color.rgb(224, 159, 62))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.08f
+                setPadding(d(4), d(topPad), 0, d(8))
+            })
+        }
+
+        fun addActionRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(d(14), d(12), d(14), d(12))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(31, 37, 49))
+                    cornerRadius = 10 * dp
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = d(8) }
+                setOnClickListener {
+                    dlg.dismiss()
+                    onClick()
                 }
             }
+            row.addView(TextView(this).apply {
+                text = title
+                setTextColor(Color.rgb(236, 239, 244))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            })
+            if (!subtitle.isNullOrBlank()) {
+                row.addView(TextView(this).apply {
+                    text = subtitle
+                    setTextColor(Color.rgb(154, 164, 184))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setPadding(0, d(2), 0, 0)
+                })
+            }
+            root.addView(row)
+        }
+
+        fun addToggleRow(title: String, subtitle: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(d(14), d(10), d(12), d(10))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(31, 37, 49))
+                    cornerRadius = 10 * dp
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = d(8) }
+            }
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = d(12)
+                }
+            }
+            textCol.addView(TextView(this).apply {
+                text = title
+                setTextColor(Color.rgb(236, 239, 244))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            })
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.rgb(154, 164, 184))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(0, d(2), 0, 0)
+            })
+            val sw = Switch(this).apply {
+                isChecked = checked
+                setOnCheckedChangeListener { _, v -> onToggle(v) }
+            }
+            row.addView(textCol)
+            row.addView(sw)
+            row.setOnClickListener { sw.toggle() }
+            root.addView(row)
+        }
+
+        // Header
+        root.addView(TextView(this).apply {
+            text = "Urn Menu"
+            setTextColor(Color.rgb(236, 239, 244))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(d(4), 0, 0, d(4))
+        })
+
+        // Section 1: Controls & Input
+        addSectionHeader("Controls & Input", topPad = 10)
+        addActionRow("Touch Preset", "Current: ${touchProfile.preset.displayName}") { showPresetPicker() }
+        addActionRow("Edit Touch Layout", "Drag, resize, add or rebind on-screen buttons") {
+            touchProfile.overlayVisible = true
+            chevronBtn?.text = "◉"
+            setEditMode(true)
+        }
+        addActionRow("Touch Opacity & Sensitivity", "Opacity ${(touchProfile.opacity * 100).toInt()}% · Look ${"%.1f".format(touchProfile.lookSensitivity)}x") {
+            showTouchTuningDialog()
+        }
+        addToggleRow("Show Touch Overlay", "Display on-screen virtual controls", touchProfile.overlayVisible) { v ->
+            touchProfile.overlayVisible = v
+            if (!v) touchOverlay?.releaseAllInputs()
+            chevronBtn?.text = if (v) "◉" else "◎"
+            TouchDefaults.saveProfile(touchProfileFile, touchProfile)
+            touchOverlay?.invalidate()
+        }
+        addActionRow("PC Mini-Keyboard", "Toggle translucent QWERTY + Function keys") { togglePcKeyboard() }
+        addActionRow("System Keyboard (IME)", "CJK / Android native text input") { showTextInput(0, 0, 1, 1, 0) }
+
+        // Section 2: Display & Performance
+        addSectionHeader("Display & Performance")
+        addToggleRow("Keep 16:9 Aspect Ratio", if (keepAspect16by9) "Letterboxed 16:9" else "Stretched to fill screen", keepAspect16by9) { v ->
+            keepAspect16by9 = v
+            val cur = SettingsStore.load(this)
+            SettingsStore.save(this, cur.copy(keepAspectRatio = v))
+            applySurfaceAspectRatio()
+        }
+        addToggleRow("Live Performance HUD", "Show FPS, frame time, CPU & thermals", perfHudVisible) { v ->
+            if (v != perfHudVisible) togglePerfHud()
+        }
+        addToggleRow("Deep CPU / API Profiler", "Track JIT vs Host API time & hotspots", deepProfileEnabled) { v ->
+            deepProfileEnabled = v
+            UrnNative.nativeSetDeepProfile(v)
+            val cur = SettingsStore.load(this)
+            SettingsStore.save(this, cur.copy(deepProfile = v))
+            if (v && !perfHudVisible) togglePerfHud()
+        }
+
+        // Section 3: Session buttons
+        addSectionHeader("Session")
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = d(4) }
+        }
+        val resumeBtn = TextView(this).apply {
+            text = "Resume"
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(236, 239, 244))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(d(16), d(12), d(16), d(12))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(42, 50, 66))
+                cornerRadius = 10 * dp
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = d(10)
+            }
+            setOnClickListener { dlg.dismiss() }
+        }
+        val quitBtn = TextView(this).apply {
+            text = "Quit Game"
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(255, 224, 224))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(d(16), d(12), d(16), d(12))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(138, 42, 46))
+                cornerRadius = 10 * dp
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                dlg.dismiss()
+                touchOverlay?.releaseAllInputs()
+                pcKeyboard?.releaseAll()
+                finishAndRemoveTask()
+                Process.killProcess(Process.myPid())
+            }
+        }
+        btnRow.addView(resumeBtn)
+        btnRow.addView(quitBtn)
+        root.addView(btnRow)
+
+        val scroll = ScrollView(this).apply { addView(root) }
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setView(scroll)
             .setOnDismissListener { applyImmersiveFullscreen() }
-            .show()
+            .create()
+        dlg.show()
     }
 
     private fun showPresetPicker() {
@@ -426,7 +578,7 @@ class UrnGameActivity : SDLActivity() {
             .setTitle("Select Touch Preset")
             .setSingleChoiceItems(names, presets.indexOf(touchProfile.preset)) { dlg, idx ->
                 touchProfile.overlayVisible = true
-                chevronBtn?.text = "‹"
+                chevronBtn?.text = "◉"
                 touchOverlay?.applyPreset(presets[idx])
                 dlg.dismiss()
             }
@@ -436,14 +588,22 @@ class UrnGameActivity : SDLActivity() {
 
     private fun showTouchTuningDialog() {
         val dp = resources.displayMetrics.density
+        fun d(v: Int) = (v * dp).toInt()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding((20 * dp).toInt(), (12 * dp).toInt(), (20 * dp).toInt(), (8 * dp).toInt())
+            setPadding(d(22), d(16), d(22), d(12))
         }
-        val opLabel = TextView(this).apply { text = "Opacity: ${(touchProfile.opacity * 100).toInt()}%"; setTextColor(Color.WHITE) }
+        val opLabel = TextView(this).apply {
+            text = "Opacity: ${(touchProfile.opacity * 100).toInt()}%"
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, d(6))
+        }
         val opSeek = SeekBar(this).apply {
             max = 80
             progress = ((touchProfile.opacity - 0.15f) * 100f).toInt().coerceIn(0, 80)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = d(14)
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
                     touchProfile.opacity = 0.15f + p / 100f
@@ -454,10 +614,17 @@ class UrnGameActivity : SDLActivity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         }
-        val sensLabel = TextView(this).apply { text = "Camera Look Sensitivity: ${"%.1f".format(touchProfile.lookSensitivity)}x"; setTextColor(Color.WHITE) }
+        val sensLabel = TextView(this).apply {
+            text = "Camera Look Sensitivity: ${"%.1f".format(touchProfile.lookSensitivity)}x"
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, d(6))
+        }
         val sensSeek = SeekBar(this).apply {
             max = 37
             progress = ((touchProfile.lookSensitivity - 0.3f) * 10f).toInt().coerceIn(0, 37)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = d(14)
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
                     touchProfile.lookSensitivity = 0.3f + p / 10f
@@ -470,12 +637,14 @@ class UrnGameActivity : SDLActivity() {
         val floatSw = Switch(this).apply {
             text = "Floating Left Stick"
             setTextColor(Color.WHITE)
+            setPadding(0, d(6), 0, d(6))
             isChecked = touchProfile.floatingLeftStick
             setOnCheckedChangeListener { _, v -> touchProfile.floatingLeftStick = v }
         }
         val sprintSw = Switch(this).apply {
             text = "Outer-Ring Auto-Sprint (WASD)"
             setTextColor(Color.WHITE)
+            setPadding(0, d(6), 0, d(6))
             isChecked = touchProfile.outerRingSprint
             setOnCheckedChangeListener { _, v -> touchProfile.outerRingSprint = v }
         }

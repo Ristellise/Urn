@@ -1,5 +1,8 @@
 package moe.shinon71.urn
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -9,6 +12,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,12 +28,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -55,10 +62,15 @@ class UrnLibraryActivity : ComponentActivity() {
         UrnNative.ensureLoaded()
         setContent {
             UrnTheme {
-                UrnLibraryScreen()
+                UrnAppShell()
             }
         }
     }
+}
+
+private enum class UrnTab(val label: String) {
+    LIBRARY("Library"),
+    SETTINGS("Settings")
 }
 
 @Composable
@@ -67,12 +79,13 @@ private fun UrnTheme(content: @Composable () -> Unit) {
         primary = Color(0xFFE09F3E),
         onPrimary = Color(0xFF1A1205),
         secondary = Color(0xFF8AB4F8),
-        background = Color(0xFF0F1116),
-        surface = Color(0xFF171A22),
-        surfaceVariant = Color(0xFF212633),
+        background = Color(0xFF0E1015),
+        surface = Color(0xFF161A23),
+        surfaceVariant = Color(0xFF222836),
+        outline = Color(0xFF323A4D),
         onBackground = Color(0xFFECEFF4),
         onSurface = Color(0xFFECEFF4),
-        onSurfaceVariant = Color(0xFF9BA4B5)
+        onSurfaceVariant = Color(0xFF9AA4B8)
     )
     MaterialTheme(colorScheme = colors, content = content)
 }
@@ -96,17 +109,26 @@ private fun treeUriToFilesystemPath(uri: Uri): String? {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun UrnLibraryScreen() {
+private fun UrnAppShell() {
     val context = LocalContext.current
+    var activeTab by remember { mutableStateOf(UrnTab.LIBRARY) }
     var games by remember { mutableStateOf(GameLibraryStore.load(context)) }
     var hasAllFiles by remember { mutableStateOf(GameLibraryStore.hasAllFilesAccess()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showPathDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(SettingsStore.load(context)) }
     var manualPath by remember { mutableStateOf("${GameLibraryStore.gamesRoot().absolutePath}/") }
     var logDialogTitle by remember { mutableStateOf<String?>(null) }
     var logDialogText by remember { mutableStateOf("") }
+
+    BackHandler(enabled = activeTab != UrnTab.LIBRARY) {
+        activeTab = UrnTab.LIBRARY
+    }
+
+    fun updateSettings(next: UrnSettings) {
+        settings = next
+        SettingsStore.save(context, next)
+    }
 
     fun scanFolderToEntry(folderPath: String): GameEntry? {
         val clean = folderPath.trimEnd('/')
@@ -142,7 +164,6 @@ private fun UrnLibraryScreen() {
                 scanFolderToEntry(sub.absolutePath)?.let { discovered.add(it) }
             }
         }
-        // Keep still-existing manual entries outside UrnGames, deduplicating by folderPath
         val existingManual = games.filter { e ->
             File(e.folderPath).isDirectory && discovered.none { it.folderPath == e.folderPath }
         }
@@ -188,40 +209,40 @@ private fun UrnLibraryScreen() {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Urn", fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                        Spacer(Modifier.width(10.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                "FEX · DXVK · ARM64",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                        Text(
+                            if (activeTab == UrnTab.LIBRARY) "Urn" else "Settings",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp
+                        )
+                        if (activeTab == UrnTab.LIBRARY) {
+                            Spacer(Modifier.width(10.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    "FEX · DXVK · ARM64",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { refreshUrnGamesFolder(showStatus = true) }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh UrnGames")
-                    }
-                    IconButton(onClick = {
-                        logDialogTitle = "Latest Crash Log"
-                        logDialogText = GameLibraryStore.readLatestCrashAcrossAll(context)
-                    }) {
-                        Icon(Icons.Default.BugReport, contentDescription = "Crash Logs")
-                    }
-                    IconButton(onClick = { showPathDialog = true }) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = "Add by path")
-                    }
-                    IconButton(onClick = { showSettingsDialog = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    if (activeTab == UrnTab.LIBRARY) {
+                        IconButton(onClick = { refreshUrnGamesFolder(showStatus = true) }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Library")
+                        }
+                        IconButton(onClick = { showPathDialog = true }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Add by Path")
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -229,109 +250,99 @@ private fun UrnLibraryScreen() {
                 )
             )
         },
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp
+            ) {
+                NavigationBarItem(
+                    selected = activeTab == UrnTab.LIBRARY,
+                    onClick = { activeTab = UrnTab.LIBRARY },
+                    icon = { Icon(Icons.Default.VideogameAsset, contentDescription = "Library") },
+                    label = { Text("Library") }
+                )
+                NavigationBarItem(
+                    selected = activeTab == UrnTab.SETTINGS,
+                    onClick = { activeTab = UrnTab.SETTINGS },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                    label = { Text("Settings") }
+                )
+            }
+        },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { folderPicker.launch(null) },
-                icon = { Icon(Icons.Default.Add, contentDescription = "Add Game") },
-                text = { Text("Add Game") }
-            )
+            if (activeTab == UrnTab.LIBRARY) {
+                ExtendedFloatingActionButton(
+                    onClick = { folderPicker.launch(null) },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    icon = { Icon(Icons.Default.Add, contentDescription = "Add Game") },
+                    text = { Text("Add Game", fontWeight = FontWeight.SemiBold) }
+                )
+            }
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp)
-        ) {
-            if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2112)),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("All Files Access Needed", fontWeight = FontWeight.SemiBold, color = Color(0xFFF6C667))
-                            Text(
-                                "Grant storage access so Urn can load unmodified Windows game folders directly.",
-                                fontSize = 12.sp,
-                                color = Color(0xFFD6C7A9)
-                            )
+        when (activeTab) {
+            UrnTab.LIBRARY -> {
+                LibraryPage(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    games = games,
+                    hasAllFiles = hasAllFiles,
+                    statusMessage = statusMessage,
+                    onDismissStatus = { statusMessage = null },
+                    onGrantStorage = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        permLauncher.launch(intent)
+                    },
+                    onPlay = { game ->
+                        val intent = Intent(context, UrnGameActivity::class.java).apply {
+                            putExtra(UrnGameActivity.EXTRA_GAME_DIR, game.folderPath)
+                            putExtra(UrnGameActivity.EXTRA_SAVE_ROOT, GameLibraryStore.saveRoot(context).absolutePath)
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Button(onClick = {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:${context.packageName}")
-                            )
-                            permLauncher.launch(intent)
-                        }) {
-                            Text("Grant")
-                        }
+                        context.startActivity(intent)
+                    },
+                    onLogs = { game ->
+                        logDialogTitle = game.productName
+                        logDialogText = GameLibraryStore.readLatestLog(context, game)
+                    },
+                    onDelete = { game ->
+                        val updated = games.filterNot { it.id == game.id }
+                        games = updated
+                        GameLibraryStore.save(context, updated)
                     }
-                }
+                )
             }
 
-            statusMessage?.let { msg ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                ) {
-                    Text(msg, modifier = Modifier.padding(12.dp), fontSize = 13.sp)
-                }
-            }
-
-            if (games.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Default.VideogameAsset,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            UrnTab.SETTINGS -> {
+                SettingsPage(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    settings = settings,
+                    hasAllFiles = hasAllFiles,
+                    gamesRootPath = GameLibraryStore.gamesRoot().absolutePath,
+                    onSettingsChanged = { updateSettings(it) },
+                    onRefreshLibrary = {
+                        refreshUrnGamesFolder(showStatus = true)
+                        activeTab = UrnTab.LIBRARY
+                    },
+                    onAddByPath = { showPathDialog = true },
+                    onGrantStorage = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
                         )
-                        Spacer(Modifier.height(12.dp))
-                        Text("No games added yet", fontSize = 18.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Drop Windows game folders into /sdcard/UrnGames and tap Refresh, or tap \"Add Game\".",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        permLauncher.launch(intent)
+                    },
+                    onViewCrashLog = {
+                        logDialogTitle = "Latest Crash Log"
+                        logDialogText = GameLibraryStore.readLatestCrashAcrossAll(context)
+                    },
+                    onRunSelfTest = {
+                        logDialogTitle = "FEX / ABI Self-Test"
+                        logDialogText = UrnNative.nativeRunSelfTest()
                     }
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 175.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp)
-                ) {
-                    items(games, key = { it.id }) { game ->
-                        GameCard(
-                            game = game,
-                            onPlay = {
-                                val intent = Intent(context, UrnGameActivity::class.java).apply {
-                                    putExtra(UrnGameActivity.EXTRA_GAME_DIR, game.folderPath)
-                                    putExtra(UrnGameActivity.EXTRA_SAVE_ROOT, GameLibraryStore.saveRoot(context).absolutePath)
-                                }
-                                context.startActivity(intent)
-                            },
-                            onLogs = {
-                                logDialogTitle = game.productName
-                                logDialogText = GameLibraryStore.readLatestLog(context, game)
-                            },
-                            onDelete = {
-                                val updated = games.filterNot { it.id == game.id }
-                                games = updated
-                                GameLibraryStore.save(context, updated)
-                            }
-                        )
-                    }
-                }
+                )
             }
         }
     }
@@ -341,13 +352,20 @@ private fun UrnLibraryScreen() {
             onDismissRequest = { showPathDialog = false },
             title = { Text("Add Game Folder Path") },
             text = {
-                OutlinedTextField(
-                    value = manualPath,
-                    onValueChange = { manualPath = it },
-                    label = { Text("Folder Path") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter the full path to a Windows game folder containing the game executable.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = manualPath,
+                        onValueChange = { manualPath = it },
+                        label = { Text("Folder Path") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -361,162 +379,387 @@ private fun UrnLibraryScreen() {
         )
     }
 
-    if (showSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog = false },
-            title = { Text("Urn Settings") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                ) {
-                    Text("Target FPS", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(30 to "30", 60 to "60", 120 to "120", 0 to "Max").forEach { (fps, label) ->
-                            FilterChip(
-                                selected = settings.targetFps == fps,
-                                onClick = {
-                                    settings = settings.copy(targetFps = fps)
-                                    SettingsStore.save(context, settings)
-                                },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-                    Text("Virtual Resolution", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(720 to "720p", 900 to "900p", 1080 to "1080p", 0 to "Native").forEach { (rh, label) ->
-                            FilterChip(
-                                selected = settings.renderHeight == rh,
-                                onClick = {
-                                    settings = settings.copy(renderHeight = rh)
-                                    SettingsStore.save(context, settings)
-                                },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-                    Text("D3D9 Renderer (Auto picks GLES 3.0 on Mali)", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("auto" to "Auto", "dxvk" to "DXVK", "gles3" to "GLES 3.0").forEach { (key, label) ->
-                            FilterChip(
-                                selected = settings.d3d9Backend == key,
-                                onClick = {
-                                    settings = settings.copy(d3d9Backend = key)
-                                    SettingsStore.save(context, settings)
-                                },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Precision Frame Pacer", fontSize = 14.sp)
-                            Text("Hybrid sleep + yield/spin tail for flat frametimes (Special K style)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.spinPace,
-                            onCheckedChange = {
-                                settings = settings.copy(spinPace = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Deep CPU / API Profiler", fontSize = 14.sp)
-                            Text("Show JIT vs Host API timing + top hotspots in HUD & urn_profile.txt", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.deepProfile,
-                            onCheckedChange = {
-                                settings = settings.copy(deepProfile = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Keep 16:9 Aspect Ratio", fontSize = 14.sp)
-                            Text("Letterbox widescreen phones instead of stretching", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.keepAspectRatio,
-                            onCheckedChange = {
-                                settings = settings.copy(keepAspectRatio = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("DXVK Vulkan HUD", fontSize = 14.sp)
-                            Text("Show live FPS & Adreno GPU info", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.dxvkHud,
-                            onCheckedChange = {
-                                settings = settings.copy(dxvkHud = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Verbose Trace Logs", fontSize = 14.sp)
-                            Text("Write detailed VFS/API logs for debugging", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.traceLogs,
-                            onCheckedChange = {
-                                settings = settings.copy(traceLogs = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Mute Audio", fontSize = 14.sp)
-                            Text("Use dummy SDL audio driver", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = settings.muteAudio,
-                            onCheckedChange = {
-                                settings = settings.copy(muteAudio = it)
-                                SettingsStore.save(context, settings)
-                            }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSettingsDialog = false }) { Text("Done") }
-            }
-        )
-    }
-
     if (logDialogTitle != null) {
         AlertDialog(
             onDismissRequest = { logDialogTitle = null },
-            title = { Text("Logs · $logDialogTitle") },
+            title = { Text("Logs · $logDialogTitle", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
-                Text(
-                    logDialogText,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
-                )
+                Surface(
+                    color = Color(0xFF0B0D12),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        logDialogText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
             },
             dismissButton = {
                 TextButton(onClick = {
-                    logDialogTitle = "FEX / ABI Self-Test"
-                    logDialogText = UrnNative.nativeRunSelfTest()
-                }) { Text("⚡ Run Self-Test") }
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Urn Log", logDialogText))
+                    statusMessage = "Copied log to clipboard"
+                }) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy")
+                }
             },
             confirmButton = {
                 TextButton(onClick = { logDialogTitle = null }) { Text("Close") }
             }
         )
+    }
+}
+
+@Composable
+private fun LibraryPage(
+    modifier: Modifier,
+    games: List<GameEntry>,
+    hasAllFiles: Boolean,
+    statusMessage: String?,
+    onDismissStatus: () -> Unit,
+    onGrantStorage: () -> Unit,
+    onPlay: (GameEntry) -> Unit,
+    onLogs: (GameEntry) -> Unit,
+    onDelete: (GameEntry) -> Unit
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2112)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("All Files Access Needed", fontWeight = FontWeight.SemiBold, color = Color(0xFFF6C667))
+                        Text(
+                            "Grant storage access so Urn can load unmodified Windows game folders directly.",
+                            fontSize = 12.sp,
+                            color = Color(0xFFD6C7A9)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Button(onClick = onGrantStorage) { Text("Grant") }
+                }
+            }
+        }
+
+        statusMessage?.let { msg ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(msg, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismissStatus, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("OK", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        if (games.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Icon(
+                        Icons.Default.VideogameAsset,
+                        contentDescription = null,
+                        modifier = Modifier.size(64.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text("No games added yet", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Drop Windows game folders into /sdcard/UrnGames and tap Refresh, or tap \"Add Game\".",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 175.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
+            ) {
+                items(games, key = { it.id }) { game ->
+                    GameCard(
+                        game = game,
+                        onPlay = { onPlay(game) },
+                        onLogs = { onLogs(game) },
+                        onDelete = { onDelete(game) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsPage(
+    modifier: Modifier,
+    settings: UrnSettings,
+    hasAllFiles: Boolean,
+    gamesRootPath: String,
+    onSettingsChanged: (UrnSettings) -> Unit,
+    onRefreshLibrary: () -> Unit,
+    onAddByPath: () -> Unit,
+    onGrantStorage: () -> Unit,
+    onViewCrashLog: () -> Unit,
+    onRunSelfTest: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        // 1. Graphics & Display
+        SettingsSectionCard(title = "Graphics & Display") {
+            SegmentedSettingRow(
+                title = "D3D9 Renderer",
+                subtitle = "Auto selects GLES 3.0 on Mali GPUs and DXVK (Vulkan) on Adreno",
+                options = listOf("auto" to "Auto", "dxvk" to "DXVK", "gles3" to "GLES 3.0"),
+                selectedKey = settings.d3d9Backend,
+                onSelect = { onSettingsChanged(settings.copy(d3d9Backend = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SegmentedSettingRow(
+                title = "Virtual Resolution",
+                subtitle = "720p cuts software-rendered pixel load by 2.25× vs 1080p",
+                options = listOf(720 to "720p", 900 to "900p", 1080 to "1080p", 0 to "Native"),
+                selectedKey = settings.renderHeight,
+                onSelect = { onSettingsChanged(settings.copy(renderHeight = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SegmentedSettingRow(
+                title = "Target FPS",
+                subtitle = "Frame rate cap enforced by the frame pacer",
+                options = listOf(30 to "30", 60 to "60", 120 to "120", 0 to "Max"),
+                selectedKey = settings.targetFps,
+                onSelect = { onSettingsChanged(settings.copy(targetFps = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SwitchSettingRow(
+                title = "Keep 16:9 Aspect Ratio",
+                subtitle = "Letterbox ultrawide phone displays instead of stretching",
+                checked = settings.keepAspectRatio,
+                onCheckedChange = { onSettingsChanged(settings.copy(keepAspectRatio = it)) }
+            )
+        }
+
+        // 2. Performance & Audio
+        SettingsSectionCard(title = "Performance & Audio") {
+            SwitchSettingRow(
+                title = "Precision Frame Pacer",
+                subtitle = "Hybrid sleep + yield/spin tail for flat frametimes",
+                checked = settings.spinPace,
+                onCheckedChange = { onSettingsChanged(settings.copy(spinPace = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SwitchSettingRow(
+                title = "Mute Audio",
+                subtitle = "Use dummy SDL audio driver (zero audio mixer overhead)",
+                checked = settings.muteAudio,
+                onCheckedChange = { onSettingsChanged(settings.copy(muteAudio = it)) }
+            )
+        }
+
+        // 3. Diagnostics & Profiling
+        SettingsSectionCard(title = "Diagnostics & Profiling") {
+            SwitchSettingRow(
+                title = "Deep CPU / API Profiler",
+                subtitle = "Track JIT vs Host API time and top hotspots in HUD & logcat",
+                checked = settings.deepProfile,
+                onCheckedChange = { onSettingsChanged(settings.copy(deepProfile = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SwitchSettingRow(
+                title = "DXVK Vulkan HUD",
+                subtitle = "Overlay Vulkan driver info and live DXVK FPS",
+                checked = settings.dxvkHud,
+                onCheckedChange = { onSettingsChanged(settings.copy(dxvkHud = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SwitchSettingRow(
+                title = "Verbose Trace Logs",
+                subtitle = "Record full Win32/VFS API traces to urn_latest.log",
+                checked = settings.traceLogs,
+                onCheckedChange = { onSettingsChanged(settings.copy(traceLogs = it)) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onViewCrashLog,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Crash Logs", fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = onRunSelfTest,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Self-Test", fontSize = 13.sp)
+                }
+            }
+        }
+
+        // 4. Storage & Library
+        SettingsSectionCard(title = "Storage & Library") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Default Games Folder", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    gamesRootPath,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRefreshLibrary,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rescan", fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = onAddByPath,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Path", fontSize = 13.sp)
+                }
+            }
+            if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Button(
+                    onClick = onGrantStorage,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Grant All Files Storage Access")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            title.uppercase(),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> SegmentedSettingRow(
+    title: String,
+    subtitle: String,
+    options: List<Pair<T, String>>,
+    selectedKey: T,
+    onSelect: (T) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            options.forEachIndexed { idx, (key, label) ->
+                SegmentedButton(
+                    selected = selectedKey == key,
+                    onClick = { onSelect(key) },
+                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                    label = { Text(label, fontSize = 12.sp, maxLines = 1) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -534,14 +777,14 @@ private fun GameCard(
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(108.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
@@ -561,7 +804,7 @@ private fun GameCard(
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
                 game.productName,
                 fontWeight = FontWeight.SemiBold,
@@ -569,6 +812,7 @@ private fun GameCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 "${game.engine} · ${game.arch}",
                 fontSize = 11.sp,
@@ -576,21 +820,24 @@ private fun GameCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Button(
                     onClick = onPlay,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Play", fontSize = 13.sp)
+                    Text("Play", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-                IconButton(onClick = onLogs, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onLogs, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Terminal, contentDescription = "Logs", modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(18.dp))
                 }
             }
