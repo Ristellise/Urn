@@ -55,6 +55,9 @@ ninja -C build-android
 # Regenerate DXGI/D3D11 COM bridge after editing scripts/gen_dxvk_bridge.py
 python3 scripts/gen_dxvk_bridge.py
 
+# Verify all 32-bit Win32 exports & COM vtable slots against MIT Win32Metadata (.winmd)
+python3 tools/verify_abi_winmd.py [--inspect <InterfaceOrWin32Func>]
+
 # Triage PE32/PE64 architecture, subsystems, entropy & commercial packers/protectors
 python3 tools/pe_probe.py -s -r <game_dir_or_exe>
 

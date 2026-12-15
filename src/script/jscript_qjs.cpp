@@ -938,7 +938,7 @@ uint32_t get_vtbl_activescript_parse32() {
       {1, {1, asp_AddRef}},
       {2, {1, asp_Release}},
       {3, {1, asp_InitNew}},
-      {4, {11, asp_AddScriptlet}},
+      {4, {12, asp_AddScriptlet}},
       {5, {10, asp_ParseScriptText}},
     });
   }

@@ -371,10 +371,10 @@ uint32_t get_vtbl_dw_text_layout32() {
       {27, {3, dwtf_GetLocaleName}},
       {28, {2, dwtl_SetMaxWidth}},
       {29, {2, dwtl_SetMaxHeight}},
-      {60, {4, dwtl_GetLineMetrics}},
-      {61, {2, dwtl_GetMetrics}},
-      {62, {2, dwtl_GetOverhangMetrics}},
-      {64, {2, dwtl_DetermineMinWidth}},
+      {59, {4, dwtl_GetLineMetrics}},
+      {60, {2, dwtl_GetMetrics}},
+      {61, {2, dwtl_GetOverhangMetrics}},
+      {63, {2, dwtl_DetermineMinWidth}},
     });
   }
   return s_v;
@@ -520,7 +520,7 @@ uint32_t get_vtbl_dw_font32() {
       {1,  {1, com_AddRef}},
       {2,  {1, dw_release<DWSimpleObj32>}},
       {8,  {2, dwfont_GetFaceNames}},
-      {12, {2, dwfont_GetMetrics}},
+      {11, {2, dwfont_GetMetrics}},
       {13, {2, dwfont_CreateFontFace}},
     });
   }

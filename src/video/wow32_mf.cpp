@@ -532,8 +532,9 @@ uint32_t w32_MFCreateWaveFormatExFromMFMediaType(const uint32_t* a, cpu::Guest32
   return 0;
 }
 uint32_t w32_MFTEnumEx(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
-  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0;
+  // a[0..3]=GUID guidCategory(16B), a[4]=Flags, a[5]=pInputType, a[6]=pOutputType, a[7]=pppMFTActivate, a[8]=pnumMFTActivate
+  if (a[7]) *static_cast<uint32_t*>(p32(a[7])) = 0;
+  if (a[8]) *static_cast<uint32_t*>(p32(a[8])) = 0;
   return 0;
 }
 uint32_t w32_MFCreateSourceReaderFromByteStream(const uint32_t* a, cpu::Guest32Regs*) {
@@ -551,7 +552,7 @@ void register_wow32_mf() {
   reg32_custom("mfplat.dll",  "MFCreateMemoryBuffer",               2, w32_MFCreateMemoryBuffer);
   reg32_custom("mfplat.dll",  "MFCreateSample",                     1, w32_MFCreateSample);
   reg32_custom("mfplat.dll",  "MFCreateWaveFormatExFromMFMediaType",4, w32_MFCreateWaveFormatExFromMFMediaType);
-  reg32_custom("mfplat.dll",  "MFTEnumEx",                          6, w32_MFTEnumEx);
+  reg32_custom("mfplat.dll",  "MFTEnumEx",                          9, w32_MFTEnumEx);
   reg32_custom("mfplat.dll",  "__mfb_Lock",                         4, mfb_Lock);
   reg32_custom("mfplat.dll",  "__mfb_GetCurLen",                    2, mfb_GetCurrentLength);
   reg32_custom("mfplat.dll",  "__mfb_SetCurLen",                    2, mfb_SetCurrentLength);
