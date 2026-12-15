@@ -1,0 +1,286 @@
+name: Build & Hash Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      base_version:
+        description: 'Base semantic version (without leading v)'
+        required: false
+        default: '0.1.0'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  BASE_VERSION: ${{ inputs.base_version || '0.1.0' }}
+
+jobs:
+  meta:
+    name: Compute Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      short_sha: ${{ steps.ver.outputs.short_sha }}
+      tag: ${{ steps.ver.outputs.tag }}
+      version_name: ${{ steps.ver.outputs.version_name }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: ver
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          COMMIT_CNT="$(git rev-list --count HEAD)"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${BASE_VERSION}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${BASE_VERSION}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${COMMIT_CNT}" >> "$GITHUB_OUTPUT"
+          echo "Computed release tag: v${BASE_VERSION}-${SHORT_SHA} (versionCode=${COMMIT_CNT})"
+
+  build-linux:
+    name: Build & Verify Linux x86_64
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Urn + submodules (SDL3, DXVK)
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Init SDL3 & DXVK submodules
+        run: |
+          git submodule update --init --depth 1 third_party/SDL third_party/dxvk
+          git -C third_party/dxvk submodule update --init --recursive --depth 1
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld cmake ninja-build meson pkg-config python3 \
+            glslang-tools libvulkan-dev vulkan-headers \
+            libfreetype-dev libcairo2-dev libssl-dev \
+            libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev \
+            libcurl4-openssl-dev libzip-dev \
+            libx11-dev libxext-dev libxrandr-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdrm-dev libgbm-dev libgl-dev libegl-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev
+
+      - name: Compute Linux deps cache key
+        id: deps-key
+        run: |
+          SDL_SHA="$(git rev-parse HEAD:third_party/SDL)"
+          DXVK_SHA="$(git rev-parse HEAD:third_party/dxvk)"
+          echo "key=linux-deps-v1-${SDL_SHA:0:10}-${DXVK_SHA:0:10}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Linux SDL3 + DXVK-Native
+        id: cache-linux-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/sdl3-linux
+            out/dxvk-native
+          key: ${{ steps.deps-key.outputs.key }}
+
+      - name: Build SDL3 (Linux x86_64)
+        if: steps.cache-linux-deps.outputs.cache-hit != 'true'
+        run: |
+          cmake -S third_party/SDL -B build-sdl3-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_INSTALL_PREFIX="$PWD/out/sdl3-linux" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DSDL_STATIC=OFF -DSDL_SHARED=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build build-sdl3-linux -j "$(nproc)"
+          cmake --install build-sdl3-linux
+          rm -rf build-sdl3-linux
+
+      - name: Build DXVK-Native (Linux x86_64)
+        if: steps.cache-linux-deps.outputs.cache-hit != 'true'
+        run: |
+          export PKG_CONFIG_PATH="$PWD/out/sdl3-linux/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          CC=clang CXX=clang++ ./scripts/build-dxvk.sh
+          rm -rf build-dxvk
+
+      - name: Build Urn (Linux x86_64 Release)
+        run: |
+          export PKG_CONFIG_PATH="$PWD/out/sdl3-linux/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          CC=clang CXX=clang++ meson setup build --buildtype=release
+          ninja -C build -j "$(nproc)"
+
+      - name: Verify 32-bit Win32/COM ABIs against Win32Metadata
+        run: python3 tools/verify_abi_winmd.py
+
+      - name: Run 12-Suite PE64 + PE32 Self-Tests
+        run: |
+          LD_LIBRARY_PATH="$PWD/out/sdl3-linux/lib:$PWD/out/dxvk-native/lib:${LD_LIBRARY_PATH:-}" \
+            SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy DXVK_LOG_LEVEL=none \
+            ./build/urn-run --self-test
+
+      - name: Package Linux x86_64 release archive
+        run: |
+          STAGE="urn-${{ needs.meta.outputs.tag }}-linux-x86_64"
+          mkdir -p "dist/${STAGE}/lib"
+          cp build/urn-run build/urn-inspect "dist/${STAGE}/"
+          cp -P out/dxvk-native/lib/libdxvk_*.so* "dist/${STAGE}/lib/"
+          cp -P out/sdl3-linux/lib/libSDL3.so* "dist/${STAGE}/lib/"
+          cp README.md "dist/${STAGE}/"
+          [ -f LICENSE ] && cp LICENSE "dist/${STAGE}/" || true
+          tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
+          ls -lh "dist/${STAGE}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/urn-*-linux-x86_64.tar.gz
+
+  build-android:
+    name: Build Android arm64-v8a Release APK
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Urn
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init Android submodules (SDL3, DXVK, FEX-Core)
+        run: |
+          git submodule update --init --depth 1 third_party/SDL third_party/dxvk third_party/FEX
+          git -C third_party/dxvk submodule update --init --recursive --depth 1
+          git -C third_party/FEX submodule update --init --recursive --depth 1
+
+      - name: Setup Java 17 & Gradle 8.11.1
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Install Android SDK 36, NDK & host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build meson pkg-config python3 glslang-tools autoconf automake libtool nasm yasm
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;35.0.0" "ndk;28.1.13356709"
+          echo "ANDROID_NDK_HOME=${SDK_DIR}/ndk/28.1.13356709" >> "$GITHUB_ENV"
+
+      - name: Compute Android deps cache keys
+        id: adeps-key
+        run: |
+          FEX_SHA="$(git rev-parse HEAD:third_party/FEX)"
+          SDL_SHA="$(git rev-parse HEAD:third_party/SDL)"
+          DXVK_SHA="$(git rev-parse HEAD:third_party/dxvk)"
+          PATCH_SHA="$(sha256sum scripts/patches/dxvk-android.patch scripts/build-android-deps.sh scripts/build-fex-android.sh scripts/android_fex_compat.h | sha256sum | cut -c1-10)"
+          echo "fex_key=android-fex-v1-ndk28-${FEX_SHA:0:10}-${PATCH_SHA}" >> "$GITHUB_OUTPUT"
+          echo "deps_key=android-deps-v1-ndk28-${SDL_SHA:0:10}-${DXVK_SHA:0:10}-${PATCH_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache FEX-Core arm64-v8a
+        id: cache-fex
+        uses: actions/cache@v4
+        with:
+          path: out/fex-arm64
+          key: ${{ steps.adeps-key.outputs.fex_key }}
+
+      - name: Cache Android arm64-v8a deps (SDL3/OpenSSL/FreeType/Cairo/FFmpeg/DXVK)
+        id: cache-adeps
+        uses: actions/cache@v4
+        with:
+          path: out/android-arm64
+          key: ${{ steps.adeps-key.outputs.deps_key }}
+
+      - name: Build FEX-Core arm64-v8a
+        if: steps.cache-fex.outputs.cache-hit != 'true'
+        run: |
+          ./scripts/build-fex-android.sh
+          rm -rf build-fex-arm64
+
+      - name: Build Android arm64-v8a dependencies
+        if: steps.cache-adeps.outputs.cache-hit != 'true'
+        run: |
+          ./scripts/build-android-deps.sh all
+          rm -rf build-android-deps
+
+      - name: Regenerate cross-file for current runner paths
+        run: ./scripts/build-android-deps.sh cross
+
+      - name: Configure & Build Urn Android Release APK
+        env:
+          URN_VERSION_NAME: ${{ needs.meta.outputs.version_name }}
+          URN_VERSION_CODE: ${{ needs.meta.outputs.version_code }}
+        run: |
+          meson setup build-android \
+            --cross-file out/android-arm64/android-arm64.cross \
+            --buildtype=release
+          ./scripts/build-android-apk.sh --release
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "dist/urn-${{ needs.meta.outputs.tag }}-android-arm64-v8a.apk"
+          ls -lh "dist/urn-${{ needs.meta.outputs.tag }}-android-arm64-v8a.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-v8a
+          path: dist/urn-*-android-arm64-v8a.apk
+
+  release:
+    name: Publish GitHub Release (${{ needs.meta.outputs.tag }})
+    needs: [meta, build-linux, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums & release notes
+        run: |
+          cd dist
+          sha256sum urn-* > SHA256SUMS.txt
+          cd ..
+          PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          {
+            echo "## Urn \`${{ needs.meta.outputs.tag }}\`"
+            echo ""
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Android APK:** \`urn-${{ needs.meta.outputs.tag }}-android-arm64-v8a.apk\` (Release, AOT Baseline Profile, arm64-v8a)"
+            echo "- **Linux x86_64:** \`urn-${{ needs.meta.outputs.tag }}-linux-x86_64.tar.gz\`"
+            echo ""
+            if [ -n "${PREV_TAG}" ]; then
+              echo "### Changes since \`${PREV_TAG}\`"
+              git log --oneline "${PREV_TAG}..HEAD" | sed 's/^/- /'
+            else
+              echo "### Recent Changes"
+              git log -n 15 --oneline | sed 's/^/- /'
+            fi
+          } > release_notes.md
+          cat release_notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: Urn ${{ needs.meta.outputs.tag }}
+          body_path: release_notes.md
+          prerelease: true
+          make_latest: true
+          files: |
+            dist/urn-*-android-arm64-v8a.apk
+            dist/urn-*-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt

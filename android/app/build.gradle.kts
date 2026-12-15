@@ -12,8 +12,8 @@ android {
         applicationId = "moe.shinon71.urn"
         minSdk = 31
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = ((project.findProperty("urnVersionCode") as String?)?.toIntOrNull()) ?: 1
+        versionName = (project.findProperty("urnVersionName") as String?) ?: "0.1.0"
         ndk {
             val abisProp = (project.findProperty("urnAbis") as String?) ?: "arm64-v8a"
             abiFilters += abisProp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
