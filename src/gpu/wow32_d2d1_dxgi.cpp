@@ -514,7 +514,9 @@ Tex2D32* create_tex2d32(int32_t w, int32_t h, bool is_bb, const void* init_data,
 void release_tex2d32(Tex2D32* t) {
   if (!t) return;
   if (t->refs.fetch_sub(1) == 1) {
-    if (t->sdl_tex) SDL_DestroyTexture(t->sdl_tex);
+    for (int i = 0; i < 2; ++i) {
+      if (t->sdl_tex[i]) SDL_DestroyTexture(t->sdl_tex[i]);
+    }
     if (t->bits) low32_free(t->bits);
     t->~Tex2D32();
     low32_free(t);

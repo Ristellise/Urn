@@ -15,10 +15,24 @@
 #include <unordered_map>
 #include <unistd.h>
 #include <vector>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace urn::perf {
 
 std::atomic<bool> g_deep_profile_enabled{false};
+std::atomic<bool> g_user_deep_profile{false};
+
+// Separate lightweight counters for the automatic low-FPS / hitch watchdog
+std::atomic<uint64_t> g_wd_frames{0};
+std::atomic<uint64_t> g_wd_work_ns{0};
+std::atomic<uint64_t> g_wd_gpu_ns{0};
+std::atomic<uint64_t> g_wd_pace_ns{0};
+std::atomic<uint64_t> g_wd_hitch_frame_ns{0};
+std::atomic<uint64_t> g_wd_hitch_work_ns{0};
+std::atomic<uint64_t> g_wd_hitch_gpu_ns{0};
+std::atomic<uint64_t> g_wd_hitch_pace_ns{0};
 
 namespace {
 
@@ -159,6 +173,7 @@ std::vector<ThreadCpuSample> sample_top_threads(double dt_s) {
 } // namespace
 
 void set_deep_profile(bool enabled) {
+  g_user_deep_profile.store(enabled, std::memory_order_relaxed);
   g_deep_profile_enabled.store(enabled, std::memory_order_relaxed);
   if (enabled) {
     uint32_t hw = g_api_high_water.load(std::memory_order_acquire);
@@ -246,6 +261,23 @@ void on_present_end(uint64_t t_enter_ns,
   uint64_t cur_max = g_win_max_frame_ns.load(std::memory_order_relaxed);
   while (frame_ns > cur_max &&
          !g_win_max_frame_ns.compare_exchange_weak(cur_max, frame_ns, std::memory_order_relaxed)) {
+  }
+
+  // Feed automatic hitch / low-FPS watchdog (only count real active stalls where work+gpu > 25ms,
+  // ignoring normal VN cursor-blink / event-idle pauses where the thread simply slept!).
+  atomic_add_relaxed(g_wd_frames, 1);
+  atomic_add_relaxed(g_wd_work_ns, work_ns);
+  atomic_add_relaxed(g_wd_gpu_ns, gpu_ns);
+  atomic_add_relaxed(g_wd_pace_ns, pace_ns);
+  if (prev_end != 0 && frame_ns > 45000000ULL && frame_ns < 2000000000ULL &&
+      (work_ns + gpu_ns) > 25000000ULL) {
+    uint64_t prev_h = g_wd_hitch_frame_ns.load(std::memory_order_relaxed);
+    if (frame_ns > prev_h) {
+      g_wd_hitch_frame_ns.store(frame_ns, std::memory_order_relaxed);
+      g_wd_hitch_work_ns.store(work_ns, std::memory_order_relaxed);
+      g_wd_hitch_gpu_ns.store(gpu_ns, std::memory_order_relaxed);
+      g_wd_hitch_pace_ns.store(pace_ns, std::memory_order_relaxed);
+    }
   }
 
   if (total_draws > 0) g_total_draws.store(total_draws, std::memory_order_relaxed);
@@ -484,6 +516,119 @@ void start_cli_profile_reporter() {
       if (!is_deep_profile_enabled()) continue;
       std::string txt = sample_hud_text(-1.0f);
       URN_INFO("prof", "\n%s", txt.c_str());
+    }
+  }).detach();
+}
+
+void start_auto_hitch_watchdog() {
+  static std::atomic<bool> started{false};
+  if (started.exchange(true)) return;
+  std::thread([]() {
+    int burst_rem = 0;
+    int cooldown  = 0;
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      uint64_t frames   = g_wd_frames.exchange(0, std::memory_order_relaxed);
+      uint64_t work_ns  = g_wd_work_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t gpu_ns   = g_wd_gpu_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t pace_ns  = g_wd_pace_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t hitch_ns = g_wd_hitch_frame_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t h_work   = g_wd_hitch_work_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t h_gpu    = g_wd_hitch_gpu_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t h_pace   = g_wd_hitch_pace_ns.exchange(0, std::memory_order_relaxed);
+
+      double inv_f   = (frames > 0) ? (1.0 / static_cast<double>(frames)) : 0.0;
+      double work_ms = static_cast<double>(work_ns) * 1e-6 * inv_f;
+      double gpu_ms  = static_cast<double>(gpu_ns)  * 1e-6 * inv_f;
+      double pace_ms = static_cast<double>(pace_ns) * 1e-6 * inv_f;
+
+      // Active low-FPS (exclude idle VN screens where work<10ms & gpu<10ms & no hitch)
+      bool low_fps = (frames >= 3 && frames < 48) && (work_ms >= 10.0 || gpu_ms >= 10.0);
+      bool hitched = (hitch_ns > 0);
+
+      if ((hitched || low_fps) && burst_rem == 0 && cooldown == 0) {
+        char hdr[256];
+        std::snprintf(
+            hdr, sizeof(hdr),
+            "[AUTO-HITCH] fps=%llu avg(work=%.1fms gpu=%.1fms pace=%.1fms) worst=%.1fms(work=%.1f gpu=%.1f pace=%.1f)",
+            static_cast<unsigned long long>(frames),
+            work_ms, gpu_ms, pace_ms,
+            static_cast<double>(hitch_ns) * 1e-6,
+            static_cast<double>(h_work) * 1e-6,
+            static_cast<double>(h_gpu) * 1e-6,
+            static_cast<double>(h_pace) * 1e-6);
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_WARN, "UrnPerf", "%s", hdr);
+#else
+        URN_WARN("perf", "%s", hdr);
+#endif
+        uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
+        for (uint32_t i = 0; i < hw; ++i) {
+          g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
+          g_api_slots[i].win_ns.exchange(0, std::memory_order_relaxed);
+        }
+        g_win_api_ns_sum.exchange(0, std::memory_order_relaxed);
+        g_deep_profile_enabled.store(true, std::memory_order_relaxed);
+        burst_rem = 3;
+        continue;
+      }
+
+      if (burst_rem > 0) {
+        --burst_rem;
+        uint64_t api_ns = g_win_api_ns_sum.exchange(0, std::memory_order_relaxed);
+        double api_ms_pf = (frames > 0) ? (static_cast<double>(api_ns) * 1e-6 * inv_f) : 0.0;
+        double jit_ms_pf = std::max(0.0, work_ms - api_ms_pf);
+
+        struct HotRow { const char* label; uint64_t calls; uint64_t ns; };
+        std::vector<HotRow> hot;
+        uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
+        for (uint32_t i = 0; i < hw; ++i) {
+          uint64_t c = g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
+          uint64_t n = g_api_slots[i].win_ns.exchange(0, std::memory_order_relaxed);
+          if (c > 0) hot.push_back(HotRow{g_api_slots[i].label, c, n});
+        }
+        std::sort(hot.begin(), hot.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
+
+        std::string rep;
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "[AUTO-PROF %d/3] fps=%llu | Work %.1fms (JIT %.1fms + API %.1fms) | GPU %.1fms | Pace %.1fms | worst %.1fms",
+                      3 - burst_rem, static_cast<unsigned long long>(frames),
+                      work_ms, jit_ms_pf, api_ms_pf, gpu_ms, pace_ms,
+                      static_cast<double>(hitch_ns) * 1e-6);
+        rep = buf;
+        size_t top_n = std::min<size_t>(hot.size(), 6);
+        for (size_t i = 0; i < top_n; ++i) {
+          std::snprintf(buf, sizeof(buf), "\n  API#%zu %-26.26s %6llu calls  %5.1fms/s (%5.1fus/call)",
+                        i + 1, hot[i].label,
+                        static_cast<unsigned long long>(hot[i].calls),
+                        static_cast<double>(hot[i].ns) * 1e-6,
+                        static_cast<double>(hot[i].ns) / (static_cast<double>(hot[i].calls) * 1000.0));
+          rep += buf;
+        }
+        auto top_thr = sample_top_threads(1.0);
+        if (!top_thr.empty()) {
+          rep += "\n  Threads:";
+          for (size_t i = 0; i < std::min<size_t>(top_thr.size(), 4); ++i) {
+            std::snprintf(buf, sizeof(buf), " [%d:%s %.0f%%]",
+                          top_thr[i].tid, top_thr[i].comm.c_str(), top_thr[i].pct);
+            rep += buf;
+          }
+        }
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_WARN, "UrnPerf", "%s", rep.c_str());
+#else
+        URN_WARN("perf", "\n%s", rep.c_str());
+#endif
+        if (burst_rem == 0) {
+          if (!g_user_deep_profile.load(std::memory_order_relaxed)) {
+            g_deep_profile_enabled.store(false, std::memory_order_relaxed);
+          }
+          cooldown = 5;
+        }
+      } else if (cooldown > 0) {
+        --cooldown;
+      }
     }
   }).detach();
 }

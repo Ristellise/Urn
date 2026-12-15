@@ -37,10 +37,10 @@ uint32_t alloc_handle_id_locked(SyncObject* obj, bool add_ref) {
 std::mutex g_bus_mtx;
 std::condition_variable g_bus_cv;
 std::atomic<uint64_t> g_bus_seq{1};
+std::atomic<uint32_t> g_bus_waiters{0};
 std::atomic<SdlWakeHookFn> g_sdl_wake_hook{nullptr};
 
-bool try_consume_object(SyncObject* obj, std::chrono::steady_clock::time_point* earliest_timer) {
-  std::lock_guard<std::mutex> lk(obj->mtx);
+bool try_consume_object_locked(SyncObject* obj, std::chrono::steady_clock::time_point* earliest_timer) {
   switch (obj->kind) {
     case SyncKind::Semaphore:
       if (obj->sem_count > 0) {
@@ -69,6 +69,11 @@ bool try_consume_object(SyncObject* obj, std::chrono::steady_clock::time_point* 
       return false;
   }
   return false;
+}
+
+bool try_consume_object(SyncObject* obj, std::chrono::steady_clock::time_point* earliest_timer) {
+  std::lock_guard<std::mutex> lk(obj->mtx);
+  return try_consume_object_locked(obj, earliest_timer);
 }
 
 } // namespace
@@ -155,22 +160,31 @@ uint64_t current_wait_seq() {
 }
 
 void notify_wait_bus() {
-  {
-    std::lock_guard<std::mutex> lk(g_bus_mtx);
+  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
+    {
+      std::lock_guard<std::mutex> lk(g_bus_mtx);
+      g_bus_seq.fetch_add(1, std::memory_order_release);
+    }
+    g_bus_cv.notify_all();
+  } else {
     g_bus_seq.fetch_add(1, std::memory_order_release);
   }
-  g_bus_cv.notify_all();
   if (auto fn = g_sdl_wake_hook.load(std::memory_order_acquire)) {
     fn();
   }
 }
 
 void wait_on_bus_until(uint64_t expected_seq, std::chrono::steady_clock::time_point deadline) {
-  std::unique_lock<std::mutex> lk(g_bus_mtx);
-  if (g_bus_seq.load(std::memory_order_relaxed) != expected_seq) return;
-  g_bus_cv.wait_until(lk, deadline, [&] {
-    return g_bus_seq.load(std::memory_order_relaxed) != expected_seq;
-  });
+  g_bus_waiters.fetch_add(1, std::memory_order_acq_rel);
+  {
+    std::unique_lock<std::mutex> lk(g_bus_mtx);
+    if (g_bus_seq.load(std::memory_order_acquire) == expected_seq) {
+      g_bus_cv.wait_until(lk, deadline, [&] {
+        return g_bus_seq.load(std::memory_order_acquire) != expected_seq;
+      });
+    }
+  }
+  g_bus_waiters.fetch_sub(1, std::memory_order_release);
 }
 
 void* create_event(bool manual_reset, bool initial_state,
@@ -211,12 +225,22 @@ void* open_event(std::string_view name) {
 bool set_event(const void* handle) {
   SyncObject* ev = get_sync_object(handle);
   if (!ev) return false;
+  bool mr = false;
   {
     std::lock_guard<std::mutex> lk(ev->mtx);
     ev->signaled = true;
+    mr = ev->manual_reset;
+  }
+  if (ev->waiters.load(std::memory_order_acquire) > 0) {
+    if (mr) ev->cv.notify_all();
+    else    ev->cv.notify_one();
   }
   put_sync_object(ev);
-  notify_wait_bus();
+  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
+    notify_wait_bus();
+  } else {
+    g_bus_seq.fetch_add(1, std::memory_order_release);
+  }
   return true;
 }
 
@@ -277,8 +301,16 @@ bool release_semaphore(const void* handle, int32_t release_count, int32_t* out_p
     if (out_prev) *out_prev = sem->sem_count;
     sem->sem_count = std::min<int32_t>(sem->sem_max, sem->sem_count + release_count);
   }
+  if (sem->waiters.load(std::memory_order_acquire) > 0) {
+    if (release_count > 1) sem->cv.notify_all();
+    else                   sem->cv.notify_one();
+  }
   put_sync_object(sem);
-  notify_wait_bus();
+  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
+    notify_wait_bus();
+  } else {
+    g_bus_seq.fetch_add(1, std::memory_order_release);
+  }
   return true;
 }
 
@@ -305,14 +337,51 @@ bool set_waitable_timer(const void* handle, const int64_t* due_100ns) {
         : std::chrono::steady_clock::now();
     tm->signaled = false;
   }
+  if (tm->waiters.load(std::memory_order_acquire) > 0) {
+    tm->cv.notify_all();
+  }
   put_sync_object(tm);
-  notify_wait_bus();
+  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
+    notify_wait_bus();
+  } else {
+    g_bus_seq.fetch_add(1, std::memory_order_release);
+  }
   return true;
 }
 
 uint32_t wait_single(const void* handle, uint32_t timeout_ms) {
-  void* arr[1] = {const_cast<void*>(handle)};
-  return wait_multiple(1u, arr, false, timeout_ms);
+  SyncObject* obj = get_sync_object(handle);
+  if (!obj) return kWaitFailed;
+
+  const auto far_future = std::chrono::steady_clock::now() + std::chrono::hours(24 * 365);
+  const auto deadline = (timeout_ms == kInfiniteMs)
+      ? far_future
+      : (std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
+
+  obj->waiters.fetch_add(1, std::memory_order_acq_rel);
+  uint32_t res = kWaitTimeout;
+  {
+    std::unique_lock<std::mutex> lk(obj->mtx);
+    for (;;) {
+      auto wake_at = deadline;
+      if (try_consume_object_locked(obj, &wake_at)) {
+        res = kWaitObject0;
+        break;
+      }
+      if (timeout_ms == 0) {
+        res = kWaitTimeout;
+        break;
+      }
+      if (timeout_ms != kInfiniteMs && std::chrono::steady_clock::now() >= deadline) {
+        res = kWaitTimeout;
+        break;
+      }
+      obj->cv.wait_until(lk, wake_at);
+    }
+  }
+  obj->waiters.fetch_sub(1, std::memory_order_release);
+  put_sync_object(obj);
+  return res;
 }
 
 uint32_t wait_multiple(uint32_t count, void* const* handles, bool wait_all, uint32_t timeout_ms) {

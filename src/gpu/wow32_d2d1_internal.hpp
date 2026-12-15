@@ -37,25 +37,30 @@ struct Tex2D32 {
   int32_t pitch = 1280 * 4;
   uint8_t* bits = nullptr;
   bool is_backbuffer = false;
-  SDL_Texture* sdl_tex = nullptr;
-  bool dirty = true;
-  int32_t dirty_x0 = 0, dirty_y0 = 0, dirty_x1 = 0, dirty_y1 = 0;
+  SDL_Texture* sdl_tex[2] = {nullptr, nullptr};
+  uint8_t tex_idx = 0;
+  bool dirty[2] = {true, true};
+  int32_t dirty_x0[2] = {0, 0}, dirty_y0[2] = {0, 0}, dirty_x1[2] = {0, 0}, dirty_y1[2] = {0, 0};
 
   void mark_dirty_rect(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     x0 = std::max(0, x0); y0 = std::max(0, y0);
     x1 = std::min(width, x1); y1 = std::min(height, y1);
     if (x1 <= x0 || y1 <= y0) return;
-    if (!dirty || dirty_x1 <= dirty_x0 || dirty_y1 <= dirty_y0) {
-      dirty_x0 = x0; dirty_y0 = y0; dirty_x1 = x1; dirty_y1 = y1;
-    } else {
-      dirty_x0 = std::min(dirty_x0, x0); dirty_y0 = std::min(dirty_y0, y0);
-      dirty_x1 = std::max(dirty_x1, x1); dirty_y1 = std::max(dirty_y1, y1);
+    for (int i = 0; i < 2; ++i) {
+      if (!dirty[i] || dirty_x1[i] <= dirty_x0[i] || dirty_y1[i] <= dirty_y0[i]) {
+        dirty_x0[i] = x0; dirty_y0[i] = y0; dirty_x1[i] = x1; dirty_y1[i] = y1;
+      } else {
+        dirty_x0[i] = std::min(dirty_x0[i], x0); dirty_y0[i] = std::min(dirty_y0[i], y0);
+        dirty_x1[i] = std::max(dirty_x1[i], x1); dirty_y1[i] = std::max(dirty_y1[i], y1);
+      }
+      dirty[i] = true;
     }
-    dirty = true;
   }
   void mark_dirty_full() {
-    dirty_x0 = 0; dirty_y0 = 0; dirty_x1 = width; dirty_y1 = height;
-    dirty = true;
+    for (int i = 0; i < 2; ++i) {
+      dirty_x0[i] = 0; dirty_y0[i] = 0; dirty_x1[i] = width; dirty_y1[i] = height;
+      dirty[i] = true;
+    }
   }
 };
 
@@ -111,6 +116,7 @@ struct D2DContext32 {
   Matrix3x2F transform{1, 0, 0, 1, 0, 0};
   std::vector<SDL_Rect> clip_stack;
   bool in_draw = false;
+  uint32_t primitive_blend = 0; // 0=SOURCE_OVER, 1=COPY
   uint32_t hwnd32 = 0;
   int32_t width = 0;
   int32_t height = 0;

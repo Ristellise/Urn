@@ -135,16 +135,22 @@ void apply_window_geometry_locked(WindowObj* obj, int32_t cx, int32_t cy, bool h
 } // namespace
 
 std::atomic<int> g_sdl_wait_depth{0};
+std::atomic<bool> g_sdl_wake_pending{false};
 
 void set_sdl_wait_active(bool waiting) {
-  if (waiting) g_sdl_wait_depth.fetch_add(1, std::memory_order_seq_cst);
-  else         g_sdl_wait_depth.fetch_sub(1, std::memory_order_seq_cst);
+  if (waiting) {
+    g_sdl_wake_pending.store(false, std::memory_order_release);
+    g_sdl_wait_depth.fetch_add(1, std::memory_order_seq_cst);
+  } else {
+    g_sdl_wait_depth.fetch_sub(1, std::memory_order_seq_cst);
+    g_sdl_wake_pending.store(false, std::memory_order_release);
+  }
 }
 
 void wake_sdl_event_loop() {
-  // Fast path: only push an SDL wake event if the primary thread is actually blocked inside
-  // SDL_WaitEventTimeout (avoids 250us/call Android SDL event lock overhead on every PostMessage/SetEvent!).
-  if (g_sdl_wait_depth.load(std::memory_order_seq_cst) <= 0) return;
+  // Coalesce wakeups: push at most ONE SDL_EVENT_USER per SDL_WaitEventTimeout cycle!
+  if (g_sdl_wait_depth.load(std::memory_order_relaxed) <= 0) return;
+  if (g_sdl_wake_pending.exchange(true, std::memory_order_acq_rel)) return;
   if (SDL_WasInit(SDL_INIT_EVENTS)) {
     SDL_Event wake{};
     wake.type = SDL_EVENT_USER;

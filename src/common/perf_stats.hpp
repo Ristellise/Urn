@@ -47,4 +47,10 @@ void dump_profile_report();
 // Starts a lightweight 1 Hz stderr/log reporter for Linux CLI (`--profile`).
 void start_cli_profile_reporter();
 
+// Starts an automatic low-FPS / hitch watchdog (Android logcat tag `UrnPerf`):
+// stays zero-overhead at steady FPS, and auto-captures a 3s Deep Profile burst
+// (JIT vs HostAPI, top 6 slow APIs, top 3 threads) whenever a frame >45ms or
+// active FPS drops below 48.
+void start_auto_hitch_watchdog();
+
 } // namespace urn::perf

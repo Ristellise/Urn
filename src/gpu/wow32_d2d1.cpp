@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace urn::win32 {
 
@@ -39,24 +42,54 @@ struct D2DGeom32 {
   RectF32 bounds{0, 0, 0, 0};
 };
 
-inline uint32_t blend_premul_pixel(uint32_t dst_px, uint32_t src_px, float opacity) {
-  uint32_t sa = (src_px >> 24) & 0xFFu;
+inline uint32_t blend_premul_pixel(uint32_t dst_px, uint32_t src_px, uint32_t op) {
+  uint32_t sa = src_px >> 24;
   if (sa == 0) return dst_px;
-  uint32_t op = static_cast<uint32_t>(std::clamp(opacity, 0.0f, 1.0f) * 255.0f + 0.5f);
-  uint32_t sb = ((src_px >> 0) & 0xFFu) * op / 255u;
-  uint32_t sg = ((src_px >> 8) & 0xFFu) * op / 255u;
-  uint32_t sr = ((src_px >> 16) & 0xFFu) * op / 255u;
-  sa = sa * op / 255u;
-  if (sa >= 255) {
-    return sb | (sg << 8) | (sr << 16) | (255u << 24);
+  if (op >= 255u && sa == 255u) return src_px;
+  uint32_t sb, sg, sr;
+  if (op >= 255u) {
+    sb = src_px & 0xFFu;
+    sg = (src_px >> 8) & 0xFFu;
+    sr = (src_px >> 16) & 0xFFu;
+  } else {
+    sb = (((src_px & 0xFFu) * op) + 128u) >> 8;
+    sg = ((((src_px >> 8) & 0xFFu) * op) + 128u) >> 8;
+    sr = ((((src_px >> 16) & 0xFFu) * op) + 128u) >> 8;
+    sa = ((sa * op) + 128u) >> 8;
+    if (sa >= 255u) return sb | (sg << 8) | (sr << 16) | 0xFF000000u;
   }
   uint32_t inv_a = 255u - sa;
-  uint32_t db = std::min(255u, sb + (((dst_px >> 0) & 0xFFu) * inv_a + 127u) / 255u);
-  uint32_t dg = std::min(255u, sg + (((dst_px >> 8) & 0xFFu) * inv_a + 127u) / 255u);
-  uint32_t dr = std::min(255u, sr + (((dst_px >> 16) & 0xFFu) * inv_a + 127u) / 255u);
-  uint32_t da = std::min(255u, sa + (((dst_px >> 24) & 0xFFu) * inv_a + 127u) / 255u);
+  uint32_t db = sb + ((((dst_px & 0xFFu) * inv_a) + 128u) >> 8);
+  uint32_t dg = sg + (((((dst_px >> 8) & 0xFFu) * inv_a) + 128u) >> 8);
+  uint32_t dr = sr + (((((dst_px >> 16) & 0xFFu) * inv_a) + 128u) >> 8);
+  uint32_t da = sa + ((((dst_px >> 24) * inv_a) + 128u) >> 8);
+  if (db > 255u) db = 255u;
+  if (dg > 255u) dg = 255u;
+  if (dr > 255u) dr = 255u;
+  if (da > 255u) da = 255u;
   return db | (dg << 8) | (dr << 16) | (da << 24);
 }
+
+#ifdef __ANDROID__
+inline void swizzle_bgra_to_rgba_row(const uint8_t* src, uint8_t* dst, int32_t pixels) {
+  int32_t x = 0;
+#if defined(__aarch64__)
+  for (; x + 16 <= pixels; x += 16) {
+    uint8x16x4_t v = vld4q_u8(src + x * 4);
+    uint8x16_t tmp = v.val[0];
+    v.val[0] = v.val[2];
+    v.val[2] = tmp;
+    vst4q_u8(dst + x * 4, v);
+  }
+#endif
+  for (; x < pixels; ++x) {
+    dst[x * 4 + 0] = src[x * 4 + 2];
+    dst[x * 4 + 1] = src[x * 4 + 1];
+    dst[x * 4 + 2] = src[x * 4 + 0];
+    dst[x * 4 + 3] = src[x * 4 + 3];
+  }
+}
+#endif
 
 inline void brush_rgba(const D2DSolidBrush32* br, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
   if (!br) { r = g = b = 0; a = 255; return; }
@@ -127,7 +160,7 @@ uint32_t d2dbmp_CopyFromMemory(const uint32_t* a, cpu::Guest32Regs*) {
   for (int32_t y = ty; y < by; ++y) {
     std::memcpy(t->bits + y * t->pitch + lx * 4, src + (y - ty) * sp, static_cast<size_t>(row_bytes));
   }
-  t->dirty = true;
+  t->mark_dirty_rect(lx, ty, rx, by);
   return 0;
 }
 uint32_t d2dbmp_Map(const uint32_t* a, cpu::Guest32Regs*) {
@@ -140,7 +173,7 @@ uint32_t d2dbmp_Map(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t d2dbmp_Unmap(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<D2DBitmap32*>(p32(a[0]));
-  if (b && b->tex) b->tex->dirty = true;
+  if (b && b->tex) b->tex->mark_dirty_full();
   return 0;
 }
 
@@ -400,7 +433,7 @@ uint32_t d2dctx_FillRectangle(const uint32_t* a, cpu::Guest32Regs*) {
       for (int32_t y = y0; y < y1; ++y) {
         auto* row = reinterpret_cast<uint32_t*>(dst->bits + y * dst->pitch);
         for (int32_t x = x0; x < x1; ++x) {
-          row[x] = blend_premul_pixel(row[x], spx, 1.0f);
+          row[x] = blend_premul_pixel(row[x], spx, 255u);
         }
       }
       dst->mark_dirty_rect(x0, y0, x1, y1);
@@ -476,29 +509,9 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
   auto* bmp = static_cast<D2DBitmap32*>(p32(a[1]));
   if (!bmp || !bmp->tex || !bmp->tex->bits) return 0;
   std::lock_guard<std::mutex> lock(d2d_mutex());
-  SDL_Renderer* ren = ensure_sdl_renderer32();
-  if (!ren) return 0;
   Tex2D32* t = bmp->tex;
-  if (!t->sdl_tex) {
-    t->sdl_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, t->width, t->height);
-    if (t->sdl_tex) SDL_SetTextureBlendMode(t->sdl_tex, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
-    t->mark_dirty_full();
-  }
-  if (!t->sdl_tex) return 0;
-  if (t->dirty) {
-    if (t->dirty_x1 > t->dirty_x0 && t->dirty_y1 > t->dirty_y0 &&
-        (t->dirty_x0 > 0 || t->dirty_y0 > 0 || t->dirty_x1 < t->width || t->dirty_y1 < t->height)) {
-      SDL_Rect ur{t->dirty_x0, t->dirty_y0, t->dirty_x1 - t->dirty_x0, t->dirty_y1 - t->dirty_y0};
-      const uint8_t* ptr = t->bits + static_cast<size_t>(ur.y) * t->pitch + static_cast<size_t>(ur.x) * 4;
-      SDL_UpdateTexture(t->sdl_tex, &ur, ptr, t->pitch);
-    } else {
-      SDL_UpdateTexture(t->sdl_tex, nullptr, t->bits, t->pitch);
-    }
-    t->dirty = false;
-    t->dirty_x0 = t->dirty_y0 = t->dirty_x1 = t->dirty_y1 = 0;
-  }
+
   float opacity = bits_to_f32(a[3]);
-  SDL_SetTextureAlphaModFloat(t->sdl_tex, std::clamp(opacity, 0.0f, 1.0f));
   SDL_FRect sr{0, 0, static_cast<float>(t->width), static_cast<float>(t->height)};
   SDL_FRect dr{0, 0, static_cast<float>(t->width), static_cast<float>(t->height)};
   if (a[5]) {
@@ -518,6 +531,7 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
   dr.w *= sx_scale;
   dr.h *= sy_scale;
 
+  // Offscreen CPU bitmap target: blend directly in RAM without creating/uploading GPU textures!
   if (ctx->target && ctx->target->tex && !ctx->target->tex->is_backbuffer) {
     Tex2D32* dst = ctx->target->tex;
     if (dst->bits) {
@@ -528,17 +542,40 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
       int32_t cw = std::min({static_cast<int32_t>(dr.w), t->width - sx0, dst->width - dx0});
       int32_t ch = std::min({static_cast<int32_t>(dr.h), t->height - sy0, dst->height - dy0});
       if (cw > 0 && ch > 0) {
-        for (int32_t y = 0; y < ch; ++y) {
-          int32_t sy = (static_cast<int32_t>(sr.h) == static_cast<int32_t>(dr.h))
-                           ? (sy0 + y)
-                           : std::clamp(sy0 + static_cast<int32_t>((y * sr.h) / dr.h), 0, t->height - 1);
-          auto* drow = reinterpret_cast<uint32_t*>(dst->bits + (dy0 + y) * dst->pitch) + dx0;
-          const auto* srow = reinterpret_cast<const uint32_t*>(t->bits + sy * t->pitch);
-          for (int32_t x = 0; x < cw; ++x) {
-            int32_t sx = (static_cast<int32_t>(sr.w) == static_cast<int32_t>(dr.w))
-                             ? (sx0 + x)
-                             : std::clamp(sx0 + static_cast<int32_t>((x * sr.w) / dr.w), 0, t->width - 1);
-            drow[x] = blend_premul_pixel(drow[x], srow[sx], opacity);
+        uint32_t op = static_cast<uint32_t>(std::clamp(opacity, 0.0f, 1.0f) * 255.0f + 0.5f);
+        bool same_w = (static_cast<int32_t>(sr.w) == static_cast<int32_t>(dr.w));
+        bool same_h = (static_cast<int32_t>(sr.h) == static_cast<int32_t>(dr.h));
+        if (ctx->primitive_blend == 1u /*D2D1_PRIMITIVE_BLEND_COPY*/ && op >= 255u && same_w && same_h) {
+          size_t row_bytes = static_cast<size_t>(cw) * 4u;
+          if (dx0 == 0 && sx0 == 0 && cw == dst->width && cw == t->width && dst->pitch == t->pitch) {
+            std::memcpy(dst->bits + static_cast<size_t>(dy0) * dst->pitch,
+                        t->bits + static_cast<size_t>(sy0) * t->pitch,
+                        static_cast<size_t>(ch) * static_cast<size_t>(dst->pitch));
+          } else {
+            for (int32_t y = 0; y < ch; ++y) {
+              std::memcpy(dst->bits + static_cast<size_t>(dy0 + y) * dst->pitch + static_cast<size_t>(dx0) * 4u,
+                          t->bits + static_cast<size_t>(sy0 + y) * t->pitch + static_cast<size_t>(sx0) * 4u,
+                          row_bytes);
+            }
+          }
+        } else {
+          for (int32_t y = 0; y < ch; ++y) {
+            int32_t sy = same_h
+                             ? (sy0 + y)
+                             : std::clamp(sy0 + static_cast<int32_t>((y * sr.h) / dr.h), 0, t->height - 1);
+            auto* drow = reinterpret_cast<uint32_t*>(dst->bits + (dy0 + y) * dst->pitch) + dx0;
+            const auto* srow = reinterpret_cast<const uint32_t*>(t->bits + sy * t->pitch);
+            if (same_w) {
+              const auto* sp = srow + sx0;
+              for (int32_t x = 0; x < cw; ++x) {
+                drow[x] = blend_premul_pixel(drow[x], sp[x], op);
+              }
+            } else {
+              for (int32_t x = 0; x < cw; ++x) {
+                int32_t sx = std::clamp(sx0 + static_cast<int32_t>((x * sr.w) / dr.w), 0, t->width - 1);
+                drow[x] = blend_premul_pixel(drow[x], srow[sx], op);
+              }
+            }
           }
         }
         dst->mark_dirty_rect(dx0, dy0, dx0 + cw, dy0 + ch);
@@ -547,13 +584,75 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
     return 0;
   }
 
+  SDL_Renderer* ren = ensure_sdl_renderer32();
+  if (!ren) return 0;
+
+  // Only ping-pong GPU texture slots on large (>=25% area) dirty updates so tiny cursor/text
+  // dirty rects don't bounce onto a cold full-dirty slot!
+  int slot = t->tex_idx;
+  if (t->dirty[slot] && t->sdl_tex[slot]) {
+    int64_t dirty_area = static_cast<int64_t>(std::max(0, t->dirty_x1[slot] - t->dirty_x0[slot])) *
+                         static_cast<int64_t>(std::max(0, t->dirty_y1[slot] - t->dirty_y0[slot]));
+    int64_t full_area  = static_cast<int64_t>(t->width) * static_cast<int64_t>(t->height);
+    if (dirty_area * 4 >= full_area) {
+      slot = 1 - slot;
+      t->tex_idx = static_cast<uint8_t>(slot);
+    }
+  }
+  if (!t->sdl_tex[slot]) {
+#ifdef __ANDROID__
+    // Native GL_RGBA8 on Adreno/Mali GLES (avoids slow GL_BGRA driver CPU swizzle!)
+    constexpr SDL_PixelFormat kTexFmt = SDL_PIXELFORMAT_ABGR8888;
+#else
+    constexpr SDL_PixelFormat kTexFmt = SDL_PIXELFORMAT_ARGB8888;
+#endif
+    t->sdl_tex[slot] = SDL_CreateTexture(ren, kTexFmt, SDL_TEXTUREACCESS_STREAMING, t->width, t->height);
+    if (t->sdl_tex[slot]) SDL_SetTextureBlendMode(t->sdl_tex[slot], SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    t->dirty_x0[slot] = 0; t->dirty_y0[slot] = 0;
+    t->dirty_x1[slot] = t->width; t->dirty_y1[slot] = t->height;
+    t->dirty[slot] = true;
+  }
+  SDL_Texture* gtex = t->sdl_tex[slot];
+  if (!gtex) return 0;
+  if (t->dirty[slot]) {
+    bool partial = (t->dirty_x1[slot] > t->dirty_x0[slot] && t->dirty_y1[slot] > t->dirty_y0[slot] &&
+                    (t->dirty_x0[slot] > 0 || t->dirty_y0[slot] > 0 ||
+                     t->dirty_x1[slot] < t->width || t->dirty_y1[slot] < t->height));
+    SDL_Rect ur = partial
+        ? SDL_Rect{t->dirty_x0[slot], t->dirty_y0[slot],
+                   t->dirty_x1[slot] - t->dirty_x0[slot], t->dirty_y1[slot] - t->dirty_y0[slot]}
+        : SDL_Rect{0, 0, t->width, t->height};
+#ifdef __ANDROID__
+    void* locked_px = nullptr;
+    int locked_pitch = 0;
+    if (SDL_LockTexture(gtex, partial ? &ur : nullptr, &locked_px, &locked_pitch) && locked_px) {
+      for (int32_t y = 0; y < ur.h; ++y) {
+        const uint8_t* src_row = t->bits + static_cast<size_t>(ur.y + y) * t->pitch + static_cast<size_t>(ur.x) * 4u;
+        uint8_t* dst_row = static_cast<uint8_t*>(locked_px) + static_cast<size_t>(y) * locked_pitch;
+        swizzle_bgra_to_rgba_row(src_row, dst_row, ur.w);
+      }
+      SDL_UnlockTexture(gtex);
+    }
+#else
+    if (partial) {
+      const uint8_t* ptr = t->bits + static_cast<size_t>(ur.y) * t->pitch + static_cast<size_t>(ur.x) * 4u;
+      SDL_UpdateTexture(gtex, &ur, ptr, t->pitch);
+    } else {
+      SDL_UpdateTexture(gtex, nullptr, t->bits, t->pitch);
+    }
+#endif
+    t->dirty[slot] = false;
+    t->dirty_x0[slot] = t->dirty_y0[slot] = t->dirty_x1[slot] = t->dirty_y1[slot] = 0;
+  }
+  SDL_SetTextureAlphaModFloat(gtex, std::clamp(opacity, 0.0f, 1.0f));
+
   if (std::fabs(ctx->transform.m12) > 1e-4f || std::fabs(ctx->transform.m21) > 1e-4f) {
     double angle = std::atan2(static_cast<double>(ctx->transform.m12),
                               static_cast<double>(ctx->transform.m11)) * (180.0 / 3.14159265358979323846);
     SDL_FPoint origin{0.0f, 0.0f};
-    SDL_RenderTextureRotated(ren, t->sdl_tex, &sr, &dr, angle, &origin, SDL_FLIP_NONE);
+    SDL_RenderTextureRotated(ren, gtex, &sr, &dr, angle, &origin, SDL_FLIP_NONE);
   } else {
-    SDL_RenderTexture(ren, t->sdl_tex, &sr, &dr);
+    SDL_RenderTexture(ren, gtex, &sr, &dr);
   }
   return 0;
 }
@@ -601,7 +700,7 @@ uint32_t d2dctx_Clear(const uint32_t* a, cpu::Guest32Regs*) {
       auto* p = reinterpret_cast<uint32_t*>(dst->bits);
       size_t count = static_cast<size_t>(dst->width) * static_cast<size_t>(dst->height);
       std::fill(p, p + count, px);
-      dst->dirty = true;
+      dst->mark_dirty_full();
     }
     return 0;
   }
@@ -727,6 +826,15 @@ uint32_t d2dctx_PopClip(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 0;
 }
+uint32_t d2dctx_SetPrimitiveBlend(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* ctx = static_cast<D2DContext32*>(p32(a[0]));
+  if (ctx) ctx->primitive_blend = a[1];
+  return 0;
+}
+uint32_t d2dctx_GetPrimitiveBlend(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* ctx = static_cast<D2DContext32*>(p32(a[0]));
+  return ctx ? ctx->primitive_blend : 0u;
+}
 uint32_t d2dctx_SetUnitMode(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 void blit_pbgra_to_ctx(D2DContext32* ctx, float ox, float oy, uint32_t w, uint32_t h, const uint8_t* px) {
   float dx = ox * ctx->transform.m11 + oy * ctx->transform.m21 + ctx->transform.dx;
@@ -742,7 +850,7 @@ void blit_pbgra_to_ctx(D2DContext32* ctx, float ox, float oy, uint32_t w, uint32
       auto* drow = reinterpret_cast<uint32_t*>(dst->bits + (dy0 + y) * dst->pitch) + dx0;
       const auto* srow = reinterpret_cast<const uint32_t*>(px + static_cast<size_t>(y) * w * 4u);
       for (int32_t x = 0; x < cw; ++x) {
-        drow[x] = blend_premul_pixel(drow[x], srow[x], 1.0f);
+        drow[x] = blend_premul_pixel(drow[x], srow[x], 255u);
       }
     }
     if (cw > 0 && ch > 0) dst->mark_dirty_rect(dx0, dy0, dx0 + cw, dy0 + ch);
@@ -865,7 +973,9 @@ uint32_t get_vtbl_d2d_ctx32() {
       {62, {4, d2dctx_CreateBitmapFromDxgiSurface}},
       {74, {2, d2dctx_SetTarget}},
       {75, {2, d2dctx_GetTarget}},
-      {78, {2, d2dctx_SetUnitMode}},
+      {78, {2, d2dctx_SetPrimitiveBlend}},
+      {79, {1, d2dctx_GetPrimitiveBlend}},
+      {80, {2, d2dctx_SetUnitMode}},
     });
   }
   return s_v;

@@ -48,15 +48,18 @@ struct DSoundBufObj {
   uint32_t buf_bytes = 0;
   uint8_t* ring = nullptr; // in low-4GB memory!
   WAVEFORMATEX32 wfx{};
-  SDL_AudioStream* stream = nullptr;
-  bool bound = false;
   std::mutex mtx;
+  std::atomic<bool> playing_fast{false};
+  bool registered = false;
   bool playing = false;
   bool looping = false;
   int32_t volume_mb = 0; // hundredths of dB (0 = 100%, -10000 = silent)
   int32_t pan = 0;
+  float gain_l = 1.0f;
+  float gain_r = 1.0f;
   uint32_t freq = 44100;
   uint32_t play_cursor = 0;
+  double play_frame_f = 0.0;
   std::vector<DSoundNotifyPos> notifies;
 };
 
@@ -65,91 +68,182 @@ struct DSoundObj {
   std::atomic<uint32_t> refs{1};
 };
 
-SDL_AudioFormat wfx_to_sdl_fmt(const WAVEFORMATEX32& wfx) {
-  if (wfx.wFormatTag == 3 && wfx.wBitsPerSample == 32) return SDL_AUDIO_F32LE;
-  if (wfx.wBitsPerSample == 8)  return SDL_AUDIO_U8;
-  if (wfx.wBitsPerSample == 32) return SDL_AUDIO_S32LE;
-  return SDL_AUDIO_S16LE;
+constexpr int kMixerRate = 48000;
+
+void update_buf_gains_locked(DSoundBufObj* b) {
+  float g = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
+  float lg = (b->pan > 0) ? static_cast<float>(std::pow(10.0, -b->pan / 2000.0)) : 1.0f;
+  float rg = (b->pan < 0) ? static_cast<float>(std::pow(10.0,  b->pan / 2000.0)) : 1.0f;
+  b->gain_l = g * lg;
+  b->gain_r = g * rg;
 }
 
-// Real hardware-driven DirectSound DMA ring-buffer pull callback!
-// Pulls exact bytes from `b->ring` at `b->play_cursor`, advancing `play_cursor`
-// in lockstep with the real SDL3 playback device (zero gaps, zero pre-fill drops).
-void SDLCALL dsound_stream_callback(void* userdata, SDL_AudioStream* stream,
-                                    int additional_amount, int /*total_amount*/) {
-  auto* b = static_cast<DSoundBufObj*>(userdata);
-  if (!b || additional_amount <= 0) return;
+inline void read_sample_lr(const uint8_t* ring, uint32_t frame_idx, uint32_t total_frames,
+                           const WAVEFORMATEX32& wfx, uint32_t align, float& out_l, float& out_r) {
+  if (total_frames == 0) { out_l = out_r = 0.0f; return; }
+  uint32_t fi = frame_idx % total_frames;
+  const uint8_t* p = ring + static_cast<size_t>(fi) * align;
+  uint16_t ch = wfx.nChannels ? wfx.nChannels : 1;
+  uint16_t bits = wfx.wBitsPerSample ? wfx.wBitsPerSample : 16;
+  if (wfx.wFormatTag == 3 && bits == 32) {
+    float l = 0.0f, r = 0.0f;
+    std::memcpy(&l, p, 4);
+    if (ch >= 2) std::memcpy(&r, p + 4, 4); else r = l;
+    out_l = l; out_r = r;
+  } else if (bits == 16) {
+    int16_t l = 0, r = 0;
+    std::memcpy(&l, p, 2);
+    if (ch >= 2) std::memcpy(&r, p + 2, 2); else r = l;
+    constexpr float kInv16 = 1.0f / 32768.0f;
+    out_l = l * kInv16; out_r = r * kInv16;
+  } else if (bits == 8) {
+    constexpr float kInv8 = 1.0f / 128.0f;
+    out_l = (static_cast<int>(p[0]) - 128) * kInv8;
+    out_r = (ch >= 2) ? ((static_cast<int>(p[1]) - 128) * kInv8) : out_l;
+  } else if (bits == 32) {
+    int32_t l = 0, r = 0;
+    std::memcpy(&l, p, 4);
+    if (ch >= 2) std::memcpy(&r, p + 4, 4); else r = l;
+    constexpr float kInv32 = 1.0f / 2147483648.0f;
+    out_l = static_cast<float>(l * kInv32);
+    out_r = static_cast<float>(r * kInv32);
+  } else {
+    out_l = out_r = 0.0f;
+  }
+}
 
-  std::vector<uint8_t> tmp(static_cast<size_t>(additional_amount), 0);
-  std::vector<void*> to_signal;
+std::mutex g_mixer_mtx;
+std::vector<DSoundBufObj*> g_mixer_bufs;
+
+// Single persistent zero-stall 48 kHz stereo float32 software mixer!
+// Never requires SDL_BindAudioStream / SDL_UnbindAudioStream on Play/Stop/Release,
+// eliminating 18ms+ main-thread AAudio lock stalls on Android.
+void SDLCALL dsound_mixer_callback(void* /*userdata*/, SDL_AudioStream* stream,
+                                   int additional_amount, int /*total_amount*/) {
+  if (additional_amount <= 0) return;
+  uint32_t out_frames = static_cast<uint32_t>(additional_amount) / (2u * sizeof(float));
+  if (out_frames == 0) return;
+
+  static thread_local std::vector<float> s_mix;
+  static thread_local std::vector<void*> s_to_signal;
+  size_t need_floats = static_cast<size_t>(out_frames) * 2u;
+  if (s_mix.size() < need_floats) s_mix.resize(need_floats);
+  std::memset(s_mix.data(), 0, need_floats * sizeof(float));
+  s_to_signal.clear();
+
+  bool any_audio = false;
   {
-    std::lock_guard<std::mutex> lock(b->mtx);
-    if (b->playing && b->ring && b->buf_bytes > 0) {
-      uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
-      uint32_t want = (static_cast<uint32_t>(additional_amount) / align) * align;
-      uint32_t copied = 0;
-      while (copied < want) {
-        uint32_t old_pos = b->play_cursor;
-        uint32_t avail = b->buf_bytes - old_pos;
-        uint32_t chunk = std::min(want - copied, avail);
-        std::memcpy(tmp.data() + copied, b->ring + old_pos, chunk);
-        copied += chunk;
-        uint32_t new_pos = old_pos + chunk;
-        bool hit_end = (new_pos >= b->buf_bytes);
-        bool stopped_now = false;
-        if (hit_end) {
-          b->play_cursor = 0;
-          if (!b->looping) {
+    std::lock_guard<std::mutex> mlk(g_mixer_mtx);
+    for (DSoundBufObj* b : g_mixer_bufs) {
+      if (!b || !b->playing_fast.load(std::memory_order_acquire)) continue;
+      std::lock_guard<std::mutex> lock(b->mtx);
+      if (!b->playing || !b->ring || b->buf_bytes == 0) continue;
+
+      uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign ? b->wfx.nBlockAlign
+          : static_cast<uint16_t>((b->wfx.nChannels ? b->wfx.nChannels : 2) *
+                                  ((b->wfx.wBitsPerSample ? b->wfx.wBitsPerSample : 16) / 8)));
+      uint32_t total_frames = b->buf_bytes / align;
+      if (total_frames == 0) continue;
+
+      uint32_t freq = std::clamp<uint32_t>(b->freq ? b->freq : 44100u, 1000u, 192000u);
+      double step = static_cast<double>(freq) / static_cast<double>(kMixerRate);
+      float gl = b->gain_l;
+      float gr = b->gain_r;
+      double pos_f = b->play_frame_f;
+      uint32_t old_byte_pos = b->play_cursor;
+      bool stopped_now = false;
+      bool wrapped = false;
+
+      for (uint32_t i = 0; i < out_frames; ++i) {
+        if (pos_f >= static_cast<double>(total_frames)) {
+          if (b->looping) {
+            pos_f = std::fmod(pos_f, static_cast<double>(total_frames));
+            wrapped = true;
+          } else {
             b->playing = false;
+            b->playing_fast.store(false, std::memory_order_release);
+            pos_f = 0.0;
             stopped_now = true;
-          }
-        } else {
-          b->play_cursor = new_pos;
-        }
-        for (const auto& np : b->notifies) {
-          if (!np.event) continue;
-          if (np.offset == 0xFFFFFFFFu /*DSBPN_OFFSETSTOP*/) {
-            if (stopped_now) to_signal.push_back(np.event);
-          } else if (np.offset >= old_pos && np.offset < new_pos) {
-            to_signal.push_back(np.event);
+            break;
           }
         }
-        if (stopped_now) break;
+        uint32_t idx0 = static_cast<uint32_t>(pos_f);
+        float frac = static_cast<float>(pos_f - static_cast<double>(idx0));
+        float l0 = 0.0f, r0 = 0.0f;
+        read_sample_lr(b->ring, idx0, total_frames, b->wfx, align, l0, r0);
+        if (frac > 1e-4f && (b->looping || idx0 + 1 < total_frames)) {
+          float l1 = 0.0f, r1 = 0.0f;
+          read_sample_lr(b->ring, idx0 + 1, total_frames, b->wfx, align, l1, r1);
+          l0 += (l1 - l0) * frac;
+          r0 += (r1 - r0) * frac;
+        }
+        s_mix[i * 2 + 0] += l0 * gl;
+        s_mix[i * 2 + 1] += r0 * gr;
+        pos_f += step;
       }
-      // Apply DirectSound stereo pan (-10000 = full left, 0 = center, +10000 = full right)
-      if (b->pan != 0 && b->wfx.nChannels == 2 && b->wfx.wBitsPerSample == 16 && copied >= 4) {
-        float l_gain = (b->pan > 0) ? static_cast<float>(std::pow(10.0, -b->pan / 2000.0)) : 1.0f;
-        float r_gain = (b->pan < 0) ? static_cast<float>(std::pow(10.0,  b->pan / 2000.0)) : 1.0f;
-        auto* s16 = reinterpret_cast<int16_t*>(tmp.data());
-        uint32_t frames = copied / 4u;
-        for (uint32_t i = 0; i < frames; ++i) {
-          s16[i * 2 + 0] = static_cast<int16_t>(s16[i * 2 + 0] * l_gain);
-          s16[i * 2 + 1] = static_cast<int16_t>(s16[i * 2 + 1] * r_gain);
+      any_audio = true;
+
+      if (!stopped_now && pos_f >= static_cast<double>(total_frames)) {
+        if (b->looping) {
+          pos_f = std::fmod(pos_f, static_cast<double>(total_frames));
+          wrapped = true;
+        } else {
+          b->playing = false;
+          b->playing_fast.store(false, std::memory_order_release);
+          pos_f = 0.0;
+          stopped_now = true;
+        }
+      }
+      b->play_frame_f = pos_f;
+      uint32_t new_byte_pos = stopped_now ? 0u : (static_cast<uint32_t>(pos_f) * align) % b->buf_bytes;
+      b->play_cursor = new_byte_pos;
+
+      for (const auto& np : b->notifies) {
+        if (!np.event) continue;
+        if (np.offset == 0xFFFFFFFFu /*DSBPN_OFFSETSTOP*/) {
+          if (stopped_now) s_to_signal.push_back(np.event);
+        } else if (stopped_now) {
+          if (np.offset >= old_byte_pos) s_to_signal.push_back(np.event);
+        } else if (!wrapped && new_byte_pos >= old_byte_pos) {
+          if (np.offset >= old_byte_pos && np.offset < new_byte_pos) s_to_signal.push_back(np.event);
+        } else {
+          if (np.offset >= old_byte_pos || np.offset < new_byte_pos) s_to_signal.push_back(np.event);
         }
       }
     }
   }
-  SDL_PutAudioStreamData(stream, tmp.data(), additional_amount);
-  // Signal DirectSound streaming notification events OUTSIDE b->mtx!
-  for (void* ev : to_signal) {
+
+  if (any_audio) {
+    for (size_t i = 0; i < need_floats; ++i) {
+      s_mix[i] = std::clamp(s_mix[i], -1.0f, 1.0f);
+    }
+  }
+  SDL_PutAudioStreamData(stream, s_mix.data(), static_cast<int>(need_floats * sizeof(float)));
+
+  // Signal DirectSound streaming notification events OUTSIDE all locks!
+  for (void* ev : s_to_signal) {
     kernel::set_event(ev);
   }
 }
 
 std::mutex g_ds_dev_mtx;
-SDL_AudioDeviceID g_ds_dev = 0;
+SDL_AudioStream* g_ds_mixer_stream = nullptr;
 
-SDL_AudioDeviceID ensure_shared_dsound_device() {
+void ensure_dsound_mixer_started() {
   std::lock_guard<std::mutex> lk(g_ds_dev_mtx);
-  if (g_ds_dev != 0) return g_ds_dev;
+  if (g_ds_mixer_stream != nullptr) return;
   if (!SDL_WasInit(SDL_INIT_AUDIO)) {
     SDL_InitSubSystem(SDL_INIT_AUDIO);
   }
-  g_ds_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
-  if (g_ds_dev != 0) {
-    SDL_ResumeAudioDevice(g_ds_dev);
+  SDL_AudioSpec spec{};
+  spec.format   = SDL_AUDIO_F32LE;
+  spec.channels = 2;
+  spec.freq     = kMixerRate;
+  g_ds_mixer_stream = SDL_OpenAudioDeviceStream(
+      SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, dsound_mixer_callback, nullptr);
+  if (g_ds_mixer_stream) {
+    SDL_ResumeAudioStreamDevice(g_ds_mixer_stream);
   }
-  return g_ds_dev;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,16 +332,14 @@ uint32_t dsb_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
   uint32_t r = b->refs.fetch_sub(1) - 1;
   if (r == 0) {
-    SDL_AudioStream* st = nullptr;
+    {
+      std::lock_guard<std::mutex> mlk(g_mixer_mtx);
+      g_mixer_bufs.erase(std::remove(g_mixer_bufs.begin(), g_mixer_bufs.end(), b), g_mixer_bufs.end());
+    }
     {
       std::lock_guard<std::mutex> lock(b->mtx);
       b->playing = false;
-      st = b->stream;
-      b->stream = nullptr;
-    }
-    if (st) {
-      SDL_UnbindAudioStream(st);
-      SDL_DestroyAudioStream(st);
+      b->playing_fast.store(false, std::memory_order_release);
     }
     if (b->ring) low32_free(b->ring);
     b->~DSoundBufObj();
@@ -333,62 +425,40 @@ uint32_t dsb_Unlock(const uint32_t*, cpu::Guest32Regs*) {
 
 uint32_t dsb_Play(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  SDL_AudioStream* st = nullptr;
-  bool need_bind = false;
-  float gain = 1.0f;
+  if (b->is_primary) {
+    ensure_dsound_mixer_started();
+    return 0;
+  }
+  ensure_dsound_mixer_started();
+  bool need_reg = false;
   {
     std::lock_guard<std::mutex> lock(b->mtx);
     b->looping = (a[3] & 1u) != 0;
     b->playing = true;
-    gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
-    if (!b->stream && !b->is_primary) {
-      SDL_AudioSpec spec{};
-      spec.format   = wfx_to_sdl_fmt(b->wfx);
-      spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
-      spec.freq     = static_cast<int>(b->freq ? b->freq : 44100);
-      b->stream = SDL_CreateAudioStream(&spec, nullptr);
-      if (b->stream) {
-        SDL_SetAudioStreamGetCallback(b->stream, dsound_stream_callback, b);
-      }
-    }
-    st = b->stream;
-    if (st && !b->bound) {
-      b->bound = true;
-      need_bind = true;
+    update_buf_gains_locked(b);
+    b->playing_fast.store(true, std::memory_order_release);
+    if (!b->registered) {
+      b->registered = true;
+      need_reg = true;
     }
   }
-  // Always call SDL device/stream functions OUTSIDE `b->mtx` (`SDL_dev_lock -> b->mtx` hierarchy)!
-  if (st) {
-    SDL_SetAudioStreamGain(st, gain);
-    if (need_bind) {
-      SDL_AudioDeviceID dev = ensure_shared_dsound_device();
-      if (dev == 0 || !SDL_BindAudioStream(dev, st)) {
-        std::lock_guard<std::mutex> lock(b->mtx);
-        b->bound = false;
-      }
-    }
+  if (need_reg) {
+    std::lock_guard<std::mutex> mlk(g_mixer_mtx);
+    g_mixer_bufs.push_back(b);
   }
   return 0;
 }
 
 uint32_t dsb_Stop(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  SDL_AudioStream* st = nullptr;
-  bool was_bound = false;
   std::vector<void*> stop_evs;
   {
     std::lock_guard<std::mutex> lock(b->mtx);
     b->playing = false;
-    st = b->stream;
-    was_bound = b->bound;
-    b->bound = false;
+    b->playing_fast.store(false, std::memory_order_release);
     for (const auto& np : b->notifies) {
       if (np.offset == 0xFFFFFFFFu && np.event) stop_evs.push_back(np.event);
     }
-  }
-  if (st) {
-    if (was_bound) SDL_UnbindAudioStream(st);
-    SDL_ClearAudioStream(st);
   }
   for (void* ev : stop_evs) kernel::set_event(ev);
   return 0;
@@ -396,13 +466,10 @@ uint32_t dsb_Stop(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t dsb_SetCurrentPosition(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  SDL_AudioStream* st = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(b->mtx);
-    b->play_cursor = b->buf_bytes ? (a[1] % b->buf_bytes) : 0;
-    st = b->stream;
-  }
-  if (st) SDL_ClearAudioStream(st);
+  std::lock_guard<std::mutex> lock(b->mtx);
+  uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
+  b->play_cursor = b->buf_bytes ? (a[1] % b->buf_bytes) : 0;
+  b->play_frame_f = static_cast<double>(b->play_cursor / align);
   return 0;
 }
 
@@ -418,35 +485,23 @@ uint32_t dsb_SetFormat(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t dsb_SetVolume(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  SDL_AudioStream* st = nullptr;
-  float gain = 1.0f;
-  {
-    std::lock_guard<std::mutex> lock(b->mtx);
-    b->volume_mb = std::clamp<int32_t>(static_cast<int32_t>(a[1]), -10000, 0);
-    gain = (b->volume_mb <= -9900) ? 0.0f : static_cast<float>(std::pow(10.0, b->volume_mb / 2000.0));
-    st = b->stream;
-  }
-  if (st) SDL_SetAudioStreamGain(st, gain);
+  std::lock_guard<std::mutex> lock(b->mtx);
+  b->volume_mb = std::clamp<int32_t>(static_cast<int32_t>(a[1]), -10000, 0);
+  update_buf_gains_locked(b);
   return 0;
 }
 uint32_t dsb_SetPan(const uint32_t* a, cpu::Guest32Regs*) {
-  static_cast<DSoundBufObj*>(p32(a[0]))->pan = static_cast<int32_t>(a[1]);
+  auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
+  std::lock_guard<std::mutex> lock(b->mtx);
+  b->pan = std::clamp<int32_t>(static_cast<int32_t>(a[1]), -10000, 10000);
+  update_buf_gains_locked(b);
   return 0;
 }
 uint32_t dsb_SetFrequency(const uint32_t* a, cpu::Guest32Regs*) {
   auto* b = static_cast<DSoundBufObj*>(p32(a[0]));
-  SDL_AudioStream* st = nullptr;
-  SDL_AudioSpec spec{};
   if (a[1] > 0) {
-    {
-      std::lock_guard<std::mutex> lock(b->mtx);
-      b->freq = a[1];
-      spec.format = wfx_to_sdl_fmt(b->wfx);
-      spec.channels = std::clamp<int>(b->wfx.nChannels ? b->wfx.nChannels : 2, 1, 8);
-      spec.freq = static_cast<int>(b->freq);
-      st = b->stream;
-    }
-    if (st) SDL_SetAudioStreamFormat(st, &spec, nullptr);
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->freq = a[1];
   }
   return 0;
 }

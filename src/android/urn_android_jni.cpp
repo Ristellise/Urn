@@ -206,6 +206,10 @@ int SDL_main(int argc, char* argv[]) {
   SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+  // Avoid 2ms (500 Hz) AAudio MMAP low-latency bursts on Android: use a smooth ~21ms buffer
+  // so DirectSound/WASAPI callbacks don't thrash CPU/mutexes or trigger thermal throttling.
+  SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
+  SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
   std::string fps_str = std::to_string(cfg.target_fps);
   setenv("URN_FPS", fps_str.c_str(), 1);
   setenv("URN_SPIN_PACE", cfg.spin_pace ? "1" : "0", 1);
@@ -245,6 +249,7 @@ int SDL_main(int argc, char* argv[]) {
   urn::log::open_log_file(save_dir / "urn_latest.log");
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
   urn::perf::set_deep_profile(cfg.deep_profile);
+  urn::perf::start_auto_hitch_watchdog();
   __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
                       p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());
 
@@ -287,6 +292,9 @@ Java_moe_shinon71_urn_UrnNative_nativeRunSelfTest(JNIEnv* env, jclass /*clazz*/)
 JNIEXPORT jstring JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeGetPerfStats(JNIEnv* env, jclass /*clazz*/, jfloat battery_temp_c) {
   std::string hud = urn::perf::sample_hud_text(static_cast<float>(battery_temp_c));
+  if (urn::perf::is_deep_profile_enabled()) {
+    __android_log_print(ANDROID_LOG_INFO, "UrnPerf", "%s", hud.c_str());
+  }
   return env->NewStringUTF(hud.c_str());
 }
 

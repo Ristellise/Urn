@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace urn::log {
 
@@ -77,6 +80,17 @@ void vprint(Level lvl, const char* tag, const char* fmt, ...) {
   va_end(args);
 
   crash::record_log_line(msg);
+
+#ifdef __ANDROID__
+  if (lvl >= Level::Warn || (tag && (std::strcmp(tag, "perf") == 0 ||
+      std::strcmp(tag, "d3d9") == 0 || std::strcmp(tag, "d3d9_gl") == 0 ||
+      std::strcmp(tag, "d2d1") == 0 || std::strcmp(tag, "dsound") == 0))) {
+    int prio = (lvl == Level::Error) ? ANDROID_LOG_ERROR
+             : (lvl == Level::Warn)  ? ANDROID_LOG_WARN
+                                     : ANDROID_LOG_INFO;
+    __android_log_print(prio, "Urn", "%s", msg);
+  }
+#endif
 
   std::lock_guard<std::mutex> lock(g_log_mutex);
   std::fprintf(stderr, "%s\n", msg);

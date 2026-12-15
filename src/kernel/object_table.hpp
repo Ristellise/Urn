@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <pthread.h>
@@ -32,6 +33,8 @@ struct SyncObject {
   int32_t sem_max = 0;
   std::chrono::steady_clock::time_point timer_due{};
   std::mutex mtx;
+  std::condition_variable cv;
+  std::atomic<uint32_t> waiters{0};
   pthread_t pthread_id = 0;
   uint32_t win_tid = 0;
   uint32_t exit_code = 0;

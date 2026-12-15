@@ -147,6 +147,7 @@ void on_current_guest_thread_exit(uint32_t exit_code) {
       s->exit_code = exit_code;
       s->signaled = true;
     }
+    s->cv.notify_all();
     notify_wait_bus();
     put_sync_object(s);
   }
