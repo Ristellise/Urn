@@ -67,11 +67,24 @@ import java.util.UUID
 class UrnLibraryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestHighRefreshRate()
         UrnNative.ensureLoaded()
         setContent {
             UrnTheme {
                 UrnAppShell()
             }
+        }
+    }
+
+    private fun requestHighRefreshRate() {
+        val disp = display ?: return
+        val cur = disp.mode ?: return
+        val best = disp.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply {
+            preferredDisplayModeId = best.modeId
+            preferredRefreshRate = best.refreshRate
         }
     }
 }

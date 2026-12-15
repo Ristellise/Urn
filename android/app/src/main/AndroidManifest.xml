@@ -22,6 +22,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Urn">
 
+        <meta-data
+            android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
+
         <activity
             android:name=".UrnLibraryActivity"
             android:exported="true"
