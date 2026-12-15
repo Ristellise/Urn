@@ -27,7 +27,8 @@ data class UrnSettings(
     val muteAudio: Boolean = false,
     val keepAspectRatio: Boolean = true,
     val deepProfile: Boolean = false,
-    val spinPace: Boolean = true
+    val spinPace: Boolean = true,
+    val d3d9Backend: String = "auto" // "auto", "dxvk", or "gles3"
 )
 
 object SettingsStore {
@@ -45,7 +46,8 @@ object SettingsStore {
             muteAudio = sp.getBoolean("muteAudio", false),
             keepAspectRatio = sp.getBoolean("keepAspectRatio", true),
             deepProfile = sp.getBoolean("deepProfile", false),
-            spinPace = sp.getBoolean("spinPace", true)
+            spinPace = sp.getBoolean("spinPace", true),
+            d3d9Backend = sp.getString("d3d9Backend", "auto") ?: "auto"
         )
     }
 
@@ -59,6 +61,7 @@ object SettingsStore {
             .putBoolean("keepAspectRatio", s.keepAspectRatio)
             .putBoolean("deepProfile", s.deepProfile)
             .putBoolean("spinPace", s.spinPace)
+            .putString("d3d9Backend", s.d3d9Backend)
             .apply()
     }
 }

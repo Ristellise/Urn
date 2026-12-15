@@ -396,6 +396,19 @@ private fun UrnLibraryScreen() {
                             )
                         }
                     }
+                    Text("D3D9 Renderer (Auto picks GLES 3.0 on Mali)", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("auto" to "Auto", "dxvk" to "DXVK", "gles3" to "GLES 3.0").forEach { (key, label) ->
+                            FilterChip(
+                                selected = settings.d3d9Backend == key,
+                                onClick = {
+                                    settings = settings.copy(d3d9Backend = key)
+                                    SettingsStore.save(context, settings)
+                                },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Precision Frame Pacer", fontSize = 14.sp)

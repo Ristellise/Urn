@@ -105,6 +105,7 @@ uint32_t    primary_hwnd();
 uint32_t    primary_mouse_target_hwnd();
 SDL_Window* primary_sdl_window();
 SDL_Window* sdl_window_for_hwnd(uint32_t hwnd);
+SDL_Window* ensure_sdl_window_for_gl(uint32_t hwnd);
 void        notify_swapchain_size(int32_t w, int32_t h);
 void        get_effective_target_size(int32_t* out_w, int32_t* out_h);
 void        get_cursor_screen_pos(int32_t* out_x, int32_t* out_y);

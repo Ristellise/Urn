@@ -86,7 +86,7 @@ bool get_client_rect(uint32_t hwnd, int32_t* out_w, int32_t* out_h) {
     *out_w = 1280; *out_h = 720;
     return true;
   }
-  if (it->second == g_primary_win && !it->second->is_32bit && g_swapchain_w > 0 && g_swapchain_h > 0) {
+  if (it->second == g_primary_win && g_swapchain_w > 0 && g_swapchain_h > 0) {
     *out_w = g_swapchain_w;
     *out_h = g_swapchain_h;
   } else {
@@ -116,8 +116,8 @@ bool get_window_rect(uint32_t hwnd, int32_t* out_l, int32_t* out_t, int32_t* out
   }
   int32_t ox = 0, oy = 0;
   screen_origin_locked(it->second, &ox, &oy);
-  int32_t w = (it->second == g_primary_win && !it->second->is_32bit && g_swapchain_w > 0) ? g_swapchain_w : it->second->width;
-  int32_t h = (it->second == g_primary_win && !it->second->is_32bit && g_swapchain_h > 0) ? g_swapchain_h : it->second->height;
+  int32_t w = (it->second == g_primary_win && g_swapchain_w > 0) ? g_swapchain_w : it->second->width;
+  int32_t h = (it->second == g_primary_win && g_swapchain_h > 0) ? g_swapchain_h : it->second->height;
   *out_l = ox; *out_t = oy; *out_r = ox + w; *out_b = oy + h;
   return true;
 }

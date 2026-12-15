@@ -214,7 +214,11 @@ uint32_t dxgi11_CreateSwapChain(const uint32_t* a, cpu::Guest32Regs*) {
   SDL_Window* sdl_win = wm::sdl_window_for_hwnd(s32->OutputWindow);
 #ifndef __ANDROID__
   if (sdl_win && s32->Windowed && s32->BufferDesc.Width >= 160 && s32->BufferDesc.Height >= 120) {
-    SDL_SetWindowSize(sdl_win, static_cast<int>(s32->BufferDesc.Width), static_cast<int>(s32->BufferDesc.Height));
+    int cw = 0, ch = 0;
+    SDL_GetWindowSize(sdl_win, &cw, &ch);
+    if (cw < 160 || ch < 120) {
+      SDL_SetWindowSize(sdl_win, static_cast<int>(s32->BufferDesc.Width), static_cast<int>(s32->BufferDesc.Height));
+    }
   }
 #endif
   DXGI_SWAP_CHAIN_DESC sd{};

@@ -49,9 +49,10 @@ if use_fex_backend
 endif
 if is_android
   android_deps += [
-    cpp.find_library('log', required : true),
-    cpp.find_library('z',   required : true),
-    cpp.find_library('m',   required : true),
+    cpp.find_library('log',    required : true),
+    cpp.find_library('z',      required : true),
+    cpp.find_library('m',      required : true),
+    cpp.find_library('GLESv3', required : true),
   ]
 endif
 
@@ -173,6 +174,8 @@ urn_core_sources = files(
   'src/gpu/wow32_ddraw7.cpp',
   'src/gpu/dxvk_d3d9_bridge.cpp',
   'src/gpu/dxvk_d3d9_resources.cpp',
+  'src/gpu/d3d9_gles3.cpp',
+  'src/gpu/d3d9_gles3_res.cpp',
   'src/gpu/d3dx9_math.cpp',
   'src/gpu/gdi_core.cpp',
   'src/gpu/gdi_font.cpp',

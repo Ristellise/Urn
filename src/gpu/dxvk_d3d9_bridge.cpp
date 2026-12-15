@@ -1,4 +1,5 @@
 #include "gpu/d3d9_internal.hpp"
+#include "gpu/d3d9_gles3.hpp"
 #include "runtime/runtime.hpp"
 #include "wm/wm_core.hpp"
 #include "dlls/user32/user32_win.hpp"
@@ -1109,13 +1110,24 @@ uint32_t d3d9_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t focus_hw = a[3];
   D3DPRESENT_PARAMETERS pp{};
   if (a[5]) pp32_to_dxvk(static_cast<const D3DPRESENT_PARAMETERS32*>(p32(a[5])), &pp);
-  SDL_Window* sdl_win = reinterpret_cast<SDL_Window*>(pp.hDeviceWindow);
-  if (!sdl_win && focus_hw) sdl_win = wm::sdl_window_for_hwnd(focus_hw);
-  if (!sdl_win) sdl_win = wm::primary_sdl_window();
+  SDL_Window* sdl_win = nullptr;
+  if (d3d9_gles3::should_use_gles3()) {
+    sdl_win = wm::ensure_sdl_window_for_gl(focus_hw);
+  } else {
+    sdl_win = reinterpret_cast<SDL_Window*>(pp.hDeviceWindow);
+    if (!sdl_win && focus_hw) sdl_win = wm::sdl_window_for_hwnd(focus_hw);
+    if (!sdl_win) sdl_win = wm::primary_sdl_window();
+  }
   pp.hDeviceWindow = reinterpret_cast<HWND>(sdl_win);
 #ifndef __ANDROID__
   if (sdl_win && pp.Windowed && pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
-    SDL_SetWindowSize(sdl_win, static_cast<int>(pp.BackBufferWidth), static_cast<int>(pp.BackBufferHeight));
+    int cw = 0, ch = 0;
+    SDL_GetWindowSize(sdl_win, &cw, &ch);
+    // Only apply initial window sizing from CreateDevice when the window is still tiny/uninitialized;
+    // avoid fighting tiling WMs / Wayland compositors in an infinite WM_SIZE <-> CreateDevice loop!
+    if (cw < 160 || ch < 120) {
+      SDL_SetWindowSize(sdl_win, static_cast<int>(pp.BackBufferWidth), static_cast<int>(pp.BackBufferHeight));
+    }
   }
 #endif
   IDirect3DDevice9* dev = nullptr;
@@ -1162,6 +1174,13 @@ uint32_t get_vtbl_d3d9_32() {
 }
 
 uint32_t w32_Direct3DCreate9(const uint32_t* a, cpu::Guest32Regs*) {
+  if (d3d9_gles3::should_use_gles3()) {
+    IDirect3D9* real = d3d9_gles3::create_d3d9(a[0]);
+    if (!real) return 0;
+    uint32_t p = wrap_d3d9_obj(real, get_vtbl_d3d9_32());
+    URN_INFO("d3d9", "Direct3DCreate9(sdk=%u) -> Native GL/GLES3 0x%08x", a[0], p);
+    return p;
+  }
   if (!ensure_dxvk_d3d9_loaded()) return 0;
   IDirect3D9* real = nullptr;
   try {
@@ -1177,6 +1196,12 @@ uint32_t w32_Direct3DCreate9(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 uint32_t w32_Direct3DCreate9Ex(const uint32_t* a, cpu::Guest32Regs*) {
+  if (d3d9_gles3::should_use_gles3()) {
+    if (!a[1]) return 0x80070057u;
+    IDirect3D9* real = d3d9_gles3::create_d3d9(a[0]);
+    *static_cast<uint32_t*>(p32(a[1])) = real ? wrap_d3d9_obj(real, get_vtbl_d3d9_32()) : 0;
+    return real ? 0u : 0x80004005u;
+  }
   if (!ensure_dxvk_d3d9_loaded() || !g_d3d9.Direct3DCreate9Ex || !a[1]) return 0x80004005u;
   IDirect3D9Ex* real = nullptr;
   HRESULT hr = 0x80004005u;

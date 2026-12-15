@@ -112,6 +112,10 @@ int main(int argc, char** argv) {
       setenv("URN_SPIN_PACE", "1", 1);
     } else if (arg == "--no-spin-pace") {
       setenv("URN_SPIN_PACE", "0", 1);
+    } else if (arg == "--d3d9-gles3") {
+      setenv("URN_D3D9_BACKEND", "gles3", 1);
+    } else if (arg == "--d3d9-dxvk") {
+      setenv("URN_D3D9_BACKEND", "dxvk", 1);
     } else if (arg == "--skip-inspect") {
       skip_inspect = true;
     } else if (arg == "--self-test") {

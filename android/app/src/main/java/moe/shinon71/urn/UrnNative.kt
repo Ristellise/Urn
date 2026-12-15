@@ -26,7 +26,8 @@ object UrnNative {
         dxvkHud: Boolean,
         muteAudio: Boolean,
         deepProfile: Boolean,
-        spinPace: Boolean
+        spinPace: Boolean,
+        d3d9Backend: String
     )
 
     @JvmStatic external fun nativeSetDeepProfile(enabled: Boolean)

@@ -799,6 +799,49 @@ SDL_Window* sdl_window_for_hwnd(uint32_t hwnd) {
   return g_primary_win ? g_primary_win->sdl_win : nullptr;
 }
 
+SDL_Window* ensure_sdl_window_for_gl(uint32_t hwnd) {
+  std::lock_guard<std::mutex> lk(g_wm_mtx);
+  WindowObj* obj = nullptr;
+  if (auto it = g_windows.find(hwnd); it != g_windows.end() && it->second) obj = it->second;
+  if (!obj) obj = g_primary_win;
+  if (!obj) return nullptr;
+  if (obj->sdl_win && (SDL_GetWindowFlags(obj->sdl_win) & SDL_WINDOW_OPENGL) != 0) {
+    return obj->sdl_win;
+  }
+#ifdef __ANDROID__
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#endif
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+  SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+  if (obj->sdl_win) {
+    if (g_host_sdl_win == obj->sdl_win) g_host_sdl_win = nullptr;
+    SDL_DestroyWindow(obj->sdl_win);
+    obj->sdl_win = nullptr;
+  }
+  int init_w = (obj->width >= 160 && obj->height >= 120) ? obj->width : 1280;
+  int init_h = (obj->width >= 160 && obj->height >= 120) ? obj->height : 720;
+  SDL_WindowFlags wf = SDL_WINDOW_OPENGL;
+#ifdef __ANDROID__
+  wf |= SDL_WINDOW_FULLSCREEN;
+#else
+  if (obj->style & 0x00040000u) wf |= SDL_WINDOW_RESIZABLE;
+#endif
+  obj->sdl_win = SDL_CreateWindow(obj->title.c_str(), init_w, init_h, wf);
+  g_host_sdl_win = obj->sdl_win;
+  g_primary_win = obj;
+  if (obj->sdl_win) {
+    win32::apply_main_exe_window_icon(obj->sdl_win);
+    if (obj->visible) SDL_ShowWindow(obj->sdl_win);
+  }
+  return obj->sdl_win;
+}
+
 uint32_t get_focus_hwnd() {
   std::lock_guard<std::mutex> lk(g_wm_mtx);
   return g_focus_hwnd ? g_focus_hwnd : (g_primary_win ? g_primary_win->hwnd : 0);
