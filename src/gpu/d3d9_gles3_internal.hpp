@@ -10,6 +10,8 @@
 namespace urn::win32::d3d9_gles3 {
 
 class GlDevice9;
+void invalidate_gl_tex_bindings(GlDevice9* dev);
+void invalidate_gl_fbo_binding(GlDevice9* dev);
 class GlTexture9;
 
 uint32_t fmt_bpp(D3DFORMAT fmt);
@@ -82,6 +84,10 @@ public:
   D3DFORMAT format = D3DFMT_A8R8G8B8;
   D3DPOOL pool = D3DPOOL_MANAGED;
   GLuint gl_tex = 0;
+  GLint  gl_mag = GL_LINEAR;
+  GLint  gl_min = GL_LINEAR;
+  GLint  gl_wrap_s = GL_CLAMP_TO_EDGE;
+  GLint  gl_wrap_t = GL_CLAMP_TO_EDGE;
   GlSurface9* level0 = nullptr;
 
   GlTexture9(GlDevice9* d, UINT w, UINT h, UINT lvls, DWORD u, D3DFORMAT fmt, D3DPOOL p);

@@ -2,6 +2,7 @@
 
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
+#include "gpu/surface_upload.hpp"
 
 #include <SDL3/SDL.h>
 #include <atomic>
@@ -37,30 +38,13 @@ struct Tex2D32 {
   int32_t pitch = 1280 * 4;
   uint8_t* bits = nullptr;
   bool is_backbuffer = false;
-  SDL_Texture* sdl_tex[2] = {nullptr, nullptr};
-  uint8_t tex_idx = 0;
-  bool dirty[2] = {true, true};
-  int32_t dirty_x0[2] = {0, 0}, dirty_y0[2] = {0, 0}, dirty_x1[2] = {0, 0}, dirty_y1[2] = {0, 0};
+  urn::gpu::StreamingSurface2D gpu_surf;
 
   void mark_dirty_rect(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
-    x0 = std::max(0, x0); y0 = std::max(0, y0);
-    x1 = std::min(width, x1); y1 = std::min(height, y1);
-    if (x1 <= x0 || y1 <= y0) return;
-    for (int i = 0; i < 2; ++i) {
-      if (!dirty[i] || dirty_x1[i] <= dirty_x0[i] || dirty_y1[i] <= dirty_y0[i]) {
-        dirty_x0[i] = x0; dirty_y0[i] = y0; dirty_x1[i] = x1; dirty_y1[i] = y1;
-      } else {
-        dirty_x0[i] = std::min(dirty_x0[i], x0); dirty_y0[i] = std::min(dirty_y0[i], y0);
-        dirty_x1[i] = std::max(dirty_x1[i], x1); dirty_y1[i] = std::max(dirty_y1[i], y1);
-      }
-      dirty[i] = true;
-    }
+    gpu_surf.mark_dirty_rect(x0, y0, x1, y1, width, height);
   }
   void mark_dirty_full() {
-    for (int i = 0; i < 2; ++i) {
-      dirty_x0[i] = 0; dirty_y0[i] = 0; dirty_x1[i] = width; dirty_y1[i] = height;
-      dirty[i] = true;
-    }
+    gpu_surf.mark_dirty_full(width, height);
   }
 };
 

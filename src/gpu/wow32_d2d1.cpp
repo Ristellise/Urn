@@ -10,9 +10,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 
 namespace urn::win32 {
 
@@ -69,27 +66,6 @@ inline uint32_t blend_premul_pixel(uint32_t dst_px, uint32_t src_px, uint32_t op
   if (da > 255u) da = 255u;
   return db | (dg << 8) | (dr << 16) | (da << 24);
 }
-
-#ifdef __ANDROID__
-inline void swizzle_bgra_to_rgba_row(const uint8_t* src, uint8_t* dst, int32_t pixels) {
-  int32_t x = 0;
-#if defined(__aarch64__)
-  for (; x + 16 <= pixels; x += 16) {
-    uint8x16x4_t v = vld4q_u8(src + x * 4);
-    uint8x16_t tmp = v.val[0];
-    v.val[0] = v.val[2];
-    v.val[2] = tmp;
-    vst4q_u8(dst + x * 4, v);
-  }
-#endif
-  for (; x < pixels; ++x) {
-    dst[x * 4 + 0] = src[x * 4 + 2];
-    dst[x * 4 + 1] = src[x * 4 + 1];
-    dst[x * 4 + 2] = src[x * 4 + 0];
-    dst[x * 4 + 3] = src[x * 4 + 3];
-  }
-}
-#endif
 
 inline void brush_rgba(const D2DSolidBrush32* br, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a) {
   if (!br) { r = g = b = 0; a = 255; return; }
@@ -587,63 +563,9 @@ uint32_t d2dctx_DrawBitmap(const uint32_t* a, cpu::Guest32Regs*) {
   SDL_Renderer* ren = ensure_sdl_renderer32();
   if (!ren) return 0;
 
-  // Only ping-pong GPU texture slots on large (>=25% area) dirty updates so tiny cursor/text
-  // dirty rects don't bounce onto a cold full-dirty slot!
-  int slot = t->tex_idx;
-  if (t->dirty[slot] && t->sdl_tex[slot]) {
-    int64_t dirty_area = static_cast<int64_t>(std::max(0, t->dirty_x1[slot] - t->dirty_x0[slot])) *
-                         static_cast<int64_t>(std::max(0, t->dirty_y1[slot] - t->dirty_y0[slot]));
-    int64_t full_area  = static_cast<int64_t>(t->width) * static_cast<int64_t>(t->height);
-    if (dirty_area * 4 >= full_area) {
-      slot = 1 - slot;
-      t->tex_idx = static_cast<uint8_t>(slot);
-    }
-  }
-  if (!t->sdl_tex[slot]) {
-#ifdef __ANDROID__
-    // Native GL_RGBA8 on Adreno/Mali GLES (avoids slow GL_BGRA driver CPU swizzle!)
-    constexpr SDL_PixelFormat kTexFmt = SDL_PIXELFORMAT_ABGR8888;
-#else
-    constexpr SDL_PixelFormat kTexFmt = SDL_PIXELFORMAT_ARGB8888;
-#endif
-    t->sdl_tex[slot] = SDL_CreateTexture(ren, kTexFmt, SDL_TEXTUREACCESS_STREAMING, t->width, t->height);
-    if (t->sdl_tex[slot]) SDL_SetTextureBlendMode(t->sdl_tex[slot], SDL_BLENDMODE_BLEND_PREMULTIPLIED);
-    t->dirty_x0[slot] = 0; t->dirty_y0[slot] = 0;
-    t->dirty_x1[slot] = t->width; t->dirty_y1[slot] = t->height;
-    t->dirty[slot] = true;
-  }
-  SDL_Texture* gtex = t->sdl_tex[slot];
+  SDL_Texture* gtex = t->gpu_surf.upload(
+      ren, t->width, t->height, t->bits, t->pitch, SDL_BLENDMODE_BLEND_PREMULTIPLIED, false);
   if (!gtex) return 0;
-  if (t->dirty[slot]) {
-    bool partial = (t->dirty_x1[slot] > t->dirty_x0[slot] && t->dirty_y1[slot] > t->dirty_y0[slot] &&
-                    (t->dirty_x0[slot] > 0 || t->dirty_y0[slot] > 0 ||
-                     t->dirty_x1[slot] < t->width || t->dirty_y1[slot] < t->height));
-    SDL_Rect ur = partial
-        ? SDL_Rect{t->dirty_x0[slot], t->dirty_y0[slot],
-                   t->dirty_x1[slot] - t->dirty_x0[slot], t->dirty_y1[slot] - t->dirty_y0[slot]}
-        : SDL_Rect{0, 0, t->width, t->height};
-#ifdef __ANDROID__
-    void* locked_px = nullptr;
-    int locked_pitch = 0;
-    if (SDL_LockTexture(gtex, partial ? &ur : nullptr, &locked_px, &locked_pitch) && locked_px) {
-      for (int32_t y = 0; y < ur.h; ++y) {
-        const uint8_t* src_row = t->bits + static_cast<size_t>(ur.y + y) * t->pitch + static_cast<size_t>(ur.x) * 4u;
-        uint8_t* dst_row = static_cast<uint8_t*>(locked_px) + static_cast<size_t>(y) * locked_pitch;
-        swizzle_bgra_to_rgba_row(src_row, dst_row, ur.w);
-      }
-      SDL_UnlockTexture(gtex);
-    }
-#else
-    if (partial) {
-      const uint8_t* ptr = t->bits + static_cast<size_t>(ur.y) * t->pitch + static_cast<size_t>(ur.x) * 4u;
-      SDL_UpdateTexture(gtex, &ur, ptr, t->pitch);
-    } else {
-      SDL_UpdateTexture(gtex, nullptr, t->bits, t->pitch);
-    }
-#endif
-    t->dirty[slot] = false;
-    t->dirty_x0[slot] = t->dirty_y0[slot] = t->dirty_x1[slot] = t->dirty_y1[slot] = 0;
-  }
   SDL_SetTextureAlphaModFloat(gtex, std::clamp(opacity, 0.0f, 1.0f));
 
   if (std::fabs(ctx->transform.m12) > 1e-4f || std::fabs(ctx->transform.m21) > 1e-4f) {
@@ -859,11 +781,28 @@ void blit_pbgra_to_ctx(D2DContext32* ctx, float ox, float oy, uint32_t w, uint32
   std::lock_guard<std::mutex> lock(d2d_mutex());
   SDL_Renderer* ren = ensure_sdl_renderer32();
   if (!ren) return;
+#ifdef __ANDROID__
+  SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
+                                       static_cast<int>(w), static_cast<int>(h));
+  if (!tex) return;
+  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+  void* lpx = nullptr;
+  int lpitch = 0;
+  if (SDL_LockTexture(tex, nullptr, &lpx, &lpitch) && lpx) {
+    for (uint32_t y = 0; y < h; ++y) {
+      urn::gpu::swizzle_bgra_to_rgba_row(px + static_cast<size_t>(y) * w * 4u,
+                                         static_cast<uint8_t*>(lpx) + static_cast<size_t>(y) * lpitch,
+                                         static_cast<int32_t>(w));
+    }
+    SDL_UnlockTexture(tex);
+  }
+#else
   SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
                                        static_cast<int>(w), static_cast<int>(h));
   if (!tex) return;
   SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
   SDL_UpdateTexture(tex, nullptr, px, static_cast<int>(w * 4u));
+#endif
   SDL_FRect dr{dx, dy, static_cast<float>(w), static_cast<float>(h)};
   SDL_RenderTexture(ren, tex, nullptr, &dr);
   SDL_DestroyTexture(tex);

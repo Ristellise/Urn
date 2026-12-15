@@ -1,4 +1,5 @@
 #include "gpu/d3d9_gles3_internal.hpp"
+#include "gpu/surface_upload.hpp"
 #include "common/log.hpp"
 
 #include <algorithm>
@@ -125,14 +126,10 @@ void unpack_to_rgba8(D3DFORMAT fmt, const uint8_t* src, uint32_t src_pitch,
     uint8_t* d = dst_rgba + y * w * 4u;
     switch (fmt) {
       case D3DFMT_A8R8G8B8:
-        for (uint32_t x = 0; x < w; ++x, s += 4, d += 4) {
-          d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = s[3];
-        }
+        urn::gpu::swizzle_bgra_to_rgba_row(s, d, static_cast<int32_t>(w));
         break;
       case D3DFMT_X8R8G8B8:
-        for (uint32_t x = 0; x < w; ++x, s += 4, d += 4) {
-          d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255u;
-        }
+        urn::gpu::swizzle_bgrx_to_rgba_row(s, d, static_cast<int32_t>(w));
         break;
       case D3DFMT_A8B8G8R8:
         std::memcpy(d, s, w * 4u);
@@ -252,6 +249,7 @@ void GlSurface9::ensure_gl_texture() {
   g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   g.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
                0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  invalidate_gl_tex_bindings(dev);
 }
 
 void GlSurface9::ensure_gl_fbo(bool with_depth) {
@@ -261,6 +259,7 @@ void GlSurface9::ensure_gl_fbo(bool with_depth) {
     g.GenFramebuffers(1, &gl_fbo);
     g.BindFramebuffer(GL_FRAMEBUFFER, gl_fbo);
     g.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl_tex, 0);
+    invalidate_gl_fbo_binding(dev);
   }
   if (with_depth && !gl_depth_rb && g.GenRenderbuffers) {
     g.GenRenderbuffers(1, &gl_depth_rb);
@@ -269,6 +268,7 @@ void GlSurface9::ensure_gl_fbo(bool with_depth) {
                           static_cast<GLsizei>(width), static_cast<GLsizei>(height));
     g.BindFramebuffer(GL_FRAMEBUFFER, gl_fbo);
     g.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, gl_depth_rb);
+    invalidate_gl_fbo_binding(dev);
   }
 }
 
@@ -296,6 +296,7 @@ void GlSurface9::upload_cpu_to_gl() {
   g.TexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(x0), static_cast<GLint>(y0),
                   static_cast<GLsizei>(rw), static_cast<GLsizei>(rh),
                   GL_RGBA, GL_UNSIGNED_BYTE, s_rgba.data());
+  invalidate_gl_tex_bindings(dev);
   cpu_dirty = false;
   gpu_dirty = false;
   dirty_rc = {0, 0, 0, 0};

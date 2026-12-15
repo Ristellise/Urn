@@ -242,11 +242,35 @@ public:
 
   GLuint prog = 0, vao = 0, vbo = 0;
   size_t vbo_cap = 0;
+  size_t vbo_off = 0;
   GLint u_transformed = -1, u_vp = -1, u_mvp = -1;
   GLint u_tex0 = -1, u_tex1 = -1, u_has_tex0 = -1, u_has_tex1 = -1, u_tfactor = -1;
   GLint u_s0cop = -1, u_s0ca1 = -1, u_s0ca2 = -1, u_s0aop = -1, u_s0aa1 = -1, u_s0aa2 = -1;
   GLint u_s1cop = -1, u_s1ca1 = -1, u_s1ca2 = -1, u_s1aop = -1, u_s1aa1 = -1, u_s1aa2 = -1;
   GLint u_atest = -1, u_afunc = -1, u_aref = -1;
+
+  enum DirtyBits : uint32_t {
+    kDirtyProgram   = 1u << 0,
+    kDirtyFbo       = 1u << 1,
+    kDirtyViewport  = 1u << 2,
+    kDirtyScissor   = 1u << 3,
+    kDirtyBlend     = 1u << 4,
+    kDirtyDepth     = 1u << 5,
+    kDirtyCull      = 1u << 6,
+    kDirtyTransform = 1u << 7,
+    kDirtyTex0      = 1u << 8,
+    kDirtyTex1      = 1u << 9,
+    kDirtyTFactor   = 1u << 10,
+    kDirtyTss0      = 1u << 11,
+    kDirtyTss1      = 1u << 12,
+    kDirtyAlphaTest = 1u << 13,
+    kDirtyAll       = 0xFFFFFFFFu,
+  };
+  uint32_t dirty = kDirtyAll;
+  int8_t   gl_transformed = -1;
+  GLuint   gl_bound_fbo = 0xFFFFFFFFu;
+  GLuint   gl_bound_tex[2]{0xFFFFFFFFu, 0xFFFFFFFFu};
+  int8_t   gl_has_tex[2]{-1, -1};
 
   DWORD rs[256]{};
   DWORD tss[8][33]{};
@@ -335,6 +359,11 @@ public:
     vp = {0, 0, pp.BackBufferWidth, pp.BackBufferHeight, 0.0f, 1.0f};
     scissor = {0, 0, static_cast<LONG>(pp.BackBufferWidth), static_cast<LONG>(pp.BackBufferHeight)};
     mat4_identity(mat_world); mat4_identity(mat_view); mat4_identity(mat_proj);
+    dirty = kDirtyAll;
+    gl_transformed = -1;
+    gl_bound_fbo = 0xFFFFFFFFu;
+    gl_bound_tex[0] = gl_bound_tex[1] = 0xFFFFFFFFu;
+    gl_has_tex[0] = gl_has_tex[1] = -1;
   }
 
   bool init_gl() {
@@ -392,6 +421,9 @@ public:
     g.BindVertexArray(vao);
     g.GenBuffers(1, &vbo);
     g.BindBuffer(GL_ARRAY_BUFFER, vbo);
+    vbo_cap = 256u * 1024u;
+    vbo_off = 0;
+    g.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vbo_cap), nullptr, GL_STREAM_DRAW);
     g.EnableVertexAttribArray(0);
     g.VertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVert), reinterpret_cast<const void*>(offsetof(GlVert, pos)));
     g.EnableVertexAttribArray(1);
@@ -401,14 +433,20 @@ public:
     g.EnableVertexAttribArray(3);
     g.VertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GlVert), reinterpret_cast<const void*>(offsetof(GlVert, uv1)));
 
+    g.UseProgram(prog);
+    if (u_tex0 >= 0) g.Uniform1i(u_tex0, 0);
+    if (u_tex1 >= 0) g.Uniform1i(u_tex1, 1);
+
     backbuffer = new GlSurface9(this, pp.BackBufferWidth, pp.BackBufferHeight,
                                 pp.BackBufferFormat ? pp.BackBufferFormat : D3DFMT_A8R8G8B8,
                                 D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, nullptr, 0, true);
     cur_rt = backbuffer;
     primary_sc = new GlSwapChain9(this);
     g.BindFramebuffer(GL_FRAMEBUFFER, backbuffer->gl_fbo);
+    gl_bound_fbo = backbuffer->gl_fbo;
     g.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     g.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    dirty = kDirtyAll & ~kDirtyProgram;
     return true;
   }
 
@@ -417,7 +455,11 @@ public:
     if (!cur_rt) cur_rt = backbuffer;
     cur_rt->ensure_gl_fbo(cur_rt->is_backbuffer);
     if (cur_rt->cpu_dirty) cur_rt->upload_cpu_to_gl();
-    g.BindFramebuffer(GL_FRAMEBUFFER, cur_rt->gl_fbo);
+    if ((dirty & kDirtyFbo) || gl_bound_fbo != cur_rt->gl_fbo) {
+      g.BindFramebuffer(GL_FRAMEBUFFER, cur_rt->gl_fbo);
+      gl_bound_fbo = cur_rt->gl_fbo;
+      dirty &= ~kDirtyFbo;
+    }
     cur_rt->gpu_dirty = true;
   }
 
@@ -461,99 +503,145 @@ public:
 
   void apply_draw_state(bool transformed) {
     auto& g = gl::fn();
+    if (bound_tex[0]) bound_tex[0]->ensure_ready();
+    if (bound_tex[1]) bound_tex[1]->ensure_ready();
     bind_cur_rt();
-    g.UseProgram(prog);
-    g.Viewport(static_cast<GLint>(vp.X), static_cast<GLint>(vp.Y),
-               static_cast<GLsizei>(vp.Width), static_cast<GLsizei>(vp.Height));
-    if (rs[D3DRS_SCISSORTESTENABLE]) {
-      g.Enable(GL_SCISSOR_TEST);
-      g.Scissor(scissor.left, scissor.top,
-                std::max<GLsizei>(0, scissor.right - scissor.left),
-                std::max<GLsizei>(0, scissor.bottom - scissor.top));
-    } else {
-      g.Disable(GL_SCISSOR_TEST);
+    uint32_t d = dirty;
+    if (d & kDirtyProgram) {
+      g.UseProgram(prog);
+      if (u_tex0 >= 0) g.Uniform1i(u_tex0, 0);
+      if (u_tex1 >= 0) g.Uniform1i(u_tex1, 1);
     }
-
-    if (rs[D3DRS_ALPHABLENDENABLE]) {
-      g.Enable(GL_BLEND);
-      GLenum sb = map_blend_factor(rs[D3DRS_SRCBLEND]);
-      GLenum db = map_blend_factor(rs[D3DRS_DESTBLEND]);
-      GLenum op = map_blend_op(rs[D3DRS_BLENDOP]);
-      if (rs[D3DRS_SEPARATEALPHABLENDENABLE]) {
-        g.BlendFuncSeparate(sb, db, map_blend_factor(rs[D3DRS_SRCBLENDALPHA]), map_blend_factor(rs[D3DRS_DESTBLENDALPHA]));
-        g.BlendEquationSeparate(op, map_blend_op(rs[D3DRS_BLENDOPALPHA]));
+    if (d & kDirtyViewport) {
+      g.Viewport(static_cast<GLint>(vp.X), static_cast<GLint>(vp.Y),
+                 static_cast<GLsizei>(vp.Width), static_cast<GLsizei>(vp.Height));
+      g.Uniform4f(u_vp, static_cast<float>(vp.X), static_cast<float>(vp.Y),
+                  static_cast<float>(vp.Width), static_cast<float>(vp.Height));
+    }
+    if (d & kDirtyScissor) {
+      if (rs[D3DRS_SCISSORTESTENABLE]) {
+        g.Enable(GL_SCISSOR_TEST);
+        g.Scissor(scissor.left, scissor.top,
+                  std::max<GLsizei>(0, scissor.right - scissor.left),
+                  std::max<GLsizei>(0, scissor.bottom - scissor.top));
       } else {
-        g.BlendFuncSeparate(sb, db, sb, db);
-        g.BlendEquationSeparate(op, op);
+        g.Disable(GL_SCISSOR_TEST);
       }
-    } else {
-      g.Disable(GL_BLEND);
     }
 
-    if (rs[D3DRS_ZENABLE]) {
-      g.Enable(GL_DEPTH_TEST);
-      g.DepthFunc(map_cmp_func(rs[D3DRS_ZFUNC]));
-      g.DepthMask(rs[D3DRS_ZWRITEENABLE] ? GL_TRUE : GL_FALSE);
-    } else {
-      g.Disable(GL_DEPTH_TEST);
+    if (d & kDirtyBlend) {
+      if (rs[D3DRS_ALPHABLENDENABLE]) {
+        g.Enable(GL_BLEND);
+        GLenum sb = map_blend_factor(rs[D3DRS_SRCBLEND]);
+        GLenum db = map_blend_factor(rs[D3DRS_DESTBLEND]);
+        GLenum op = map_blend_op(rs[D3DRS_BLENDOP]);
+        if (rs[D3DRS_SEPARATEALPHABLENDENABLE]) {
+          g.BlendFuncSeparate(sb, db, map_blend_factor(rs[D3DRS_SRCBLENDALPHA]), map_blend_factor(rs[D3DRS_DESTBLENDALPHA]));
+          g.BlendEquationSeparate(op, map_blend_op(rs[D3DRS_BLENDOPALPHA]));
+        } else {
+          g.BlendFuncSeparate(sb, db, sb, db);
+          g.BlendEquationSeparate(op, op);
+        }
+      } else {
+        g.Disable(GL_BLEND);
+      }
     }
 
-    if (rs[D3DRS_CULLMODE] == D3DCULL_NONE) {
-      g.Disable(GL_CULL_FACE);
-    } else {
-      g.Enable(GL_CULL_FACE);
-      g.CullFace(GL_BACK);
-      // Top-down FBO flips NDC Y, swapping CW <-> CCW
-      g.FrontFace(rs[D3DRS_CULLMODE] == D3DCULL_CCW ? GL_CCW : GL_CW);
+    if (d & kDirtyDepth) {
+      if (rs[D3DRS_ZENABLE]) {
+        g.Enable(GL_DEPTH_TEST);
+        g.DepthFunc(map_cmp_func(rs[D3DRS_ZFUNC]));
+        g.DepthMask(rs[D3DRS_ZWRITEENABLE] ? GL_TRUE : GL_FALSE);
+      } else {
+        g.Disable(GL_DEPTH_TEST);
+      }
     }
 
-    g.Uniform1i(u_transformed, transformed ? 1 : 0);
-    g.Uniform4f(u_vp, static_cast<float>(vp.X), static_cast<float>(vp.Y),
-                static_cast<float>(vp.Width), static_cast<float>(vp.Height));
-    if (!transformed) {
+    if (d & kDirtyCull) {
+      if (rs[D3DRS_CULLMODE] == D3DCULL_NONE) {
+        g.Disable(GL_CULL_FACE);
+      } else {
+        g.Enable(GL_CULL_FACE);
+        g.CullFace(GL_BACK);
+        // Top-down FBO flips NDC Y, swapping CW <-> CCW
+        g.FrontFace(rs[D3DRS_CULLMODE] == D3DCULL_CCW ? GL_CCW : GL_CW);
+      }
+    }
+
+    int8_t tr_i = transformed ? 1 : 0;
+    if (gl_transformed != tr_i) {
+      g.Uniform1i(u_transformed, tr_i);
+      gl_transformed = tr_i;
+    }
+    if (!transformed && (d & kDirtyTransform)) {
       D3DMATRIX mvp = mat4_mul(mat4_mul(mat_world, mat_view), mat_proj);
       g.UniformMatrix4fv(u_mvp, 1, GL_TRUE, &mvp._11);
+      d &= ~kDirtyTransform;
     }
 
-    auto bind_stage = [&](int idx, GLint u_samp, GLint u_has) {
-      g.ActiveTexture(GL_TEXTURE0 + idx);
-      if (bound_tex[idx]) {
-        bound_tex[idx]->ensure_ready();
-        g.BindTexture(GL_TEXTURE_2D, bound_tex[idx]->gl_tex);
+    auto bind_stage = [&](int idx, GLint u_has) {
+      GlTexture9* tex = bound_tex[idx];
+      if (tex) {
+        GLuint tid = tex->gl_tex;
         GLint mag = (samp[idx][D3DSAMP_MAGFILTER] <= D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
         GLint min = (samp[idx][D3DSAMP_MINFILTER] <= D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR;
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag);
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min);
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, map_tex_addr(samp[idx][D3DSAMP_ADDRESSU]));
-        g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, map_tex_addr(samp[idx][D3DSAMP_ADDRESSV]));
-        g.Uniform1i(u_samp, idx);
-        g.Uniform1i(u_has, 1);
+        GLint ws  = map_tex_addr(samp[idx][D3DSAMP_ADDRESSU]);
+        GLint wt  = map_tex_addr(samp[idx][D3DSAMP_ADDRESSV]);
+        bool need_params = (tex->gl_mag != mag || tex->gl_min != min ||
+                            tex->gl_wrap_s != ws || tex->gl_wrap_t != wt);
+        if (gl_bound_tex[idx] != tid || need_params) {
+          g.ActiveTexture(GL_TEXTURE0 + idx);
+          g.BindTexture(GL_TEXTURE_2D, tid);
+          gl_bound_tex[idx] = tid;
+          if (need_params) {
+            if (tex->gl_mag != mag)    { g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag); tex->gl_mag = mag; }
+            if (tex->gl_min != min)    { g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min); tex->gl_min = min; }
+            if (tex->gl_wrap_s != ws)  { g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ws);      tex->gl_wrap_s = ws; }
+            if (tex->gl_wrap_t != wt)  { g.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wt);      tex->gl_wrap_t = wt; }
+          }
+        }
+        if (gl_has_tex[idx] != 1) { g.Uniform1i(u_has, 1); gl_has_tex[idx] = 1; }
       } else {
-        g.BindTexture(GL_TEXTURE_2D, 0);
-        g.Uniform1i(u_has, 0);
+        if (gl_bound_tex[idx] != 0) {
+          g.ActiveTexture(GL_TEXTURE0 + idx);
+          g.BindTexture(GL_TEXTURE_2D, 0);
+          gl_bound_tex[idx] = 0;
+        }
+        if (gl_has_tex[idx] != 0) { g.Uniform1i(u_has, 0); gl_has_tex[idx] = 0; }
       }
     };
-    bind_stage(0, u_tex0, u_has_tex0);
-    bind_stage(1, u_tex1, u_has_tex1);
+    if (d & kDirtyTex0) bind_stage(0, u_has_tex0);
+    if (d & kDirtyTex1) bind_stage(1, u_has_tex1);
 
-    DWORD tf = rs[D3DRS_TEXTUREFACTOR];
-    g.Uniform4f(u_tfactor, ((tf >> 16) & 0xFFu) / 255.0f, ((tf >> 8) & 0xFFu) / 255.0f,
-                (tf & 0xFFu) / 255.0f, ((tf >> 24) & 0xFFu) / 255.0f);
-    g.Uniform1i(u_s0cop, static_cast<GLint>(tss[0][D3DTSS_COLOROP]));
-    g.Uniform1i(u_s0ca1, static_cast<GLint>(tss[0][D3DTSS_COLORARG1]));
-    g.Uniform1i(u_s0ca2, static_cast<GLint>(tss[0][D3DTSS_COLORARG2]));
-    g.Uniform1i(u_s0aop, static_cast<GLint>(tss[0][D3DTSS_ALPHAOP]));
-    g.Uniform1i(u_s0aa1, static_cast<GLint>(tss[0][D3DTSS_ALPHAARG1]));
-    g.Uniform1i(u_s0aa2, static_cast<GLint>(tss[0][D3DTSS_ALPHAARG2]));
-    g.Uniform1i(u_s1cop, static_cast<GLint>(tss[1][D3DTSS_COLOROP]));
-    g.Uniform1i(u_s1ca1, static_cast<GLint>(tss[1][D3DTSS_COLORARG1]));
-    g.Uniform1i(u_s1ca2, static_cast<GLint>(tss[1][D3DTSS_COLORARG2]));
-    g.Uniform1i(u_s1aop, static_cast<GLint>(tss[1][D3DTSS_ALPHAOP]));
-    g.Uniform1i(u_s1aa1, static_cast<GLint>(tss[1][D3DTSS_ALPHAARG1]));
-    g.Uniform1i(u_s1aa2, static_cast<GLint>(tss[1][D3DTSS_ALPHAARG2]));
-    g.Uniform1i(u_atest, rs[D3DRS_ALPHATESTENABLE] ? 1 : 0);
-    g.Uniform1i(u_afunc, static_cast<GLint>(rs[D3DRS_ALPHAFUNC]));
-    g.Uniform1f(u_aref, static_cast<float>(rs[D3DRS_ALPHAREF] & 0xFFu) / 255.0f);
+    if (d & kDirtyTFactor) {
+      DWORD tf = rs[D3DRS_TEXTUREFACTOR];
+      g.Uniform4f(u_tfactor, ((tf >> 16) & 0xFFu) / 255.0f, ((tf >> 8) & 0xFFu) / 255.0f,
+                  (tf & 0xFFu) / 255.0f, ((tf >> 24) & 0xFFu) / 255.0f);
+    }
+    if (d & kDirtyTss0) {
+      g.Uniform1i(u_s0cop, static_cast<GLint>(tss[0][D3DTSS_COLOROP]));
+      g.Uniform1i(u_s0ca1, static_cast<GLint>(tss[0][D3DTSS_COLORARG1]));
+      g.Uniform1i(u_s0ca2, static_cast<GLint>(tss[0][D3DTSS_COLORARG2]));
+      g.Uniform1i(u_s0aop, static_cast<GLint>(tss[0][D3DTSS_ALPHAOP]));
+      g.Uniform1i(u_s0aa1, static_cast<GLint>(tss[0][D3DTSS_ALPHAARG1]));
+      g.Uniform1i(u_s0aa2, static_cast<GLint>(tss[0][D3DTSS_ALPHAARG2]));
+    }
+    if (d & kDirtyTss1) {
+      g.Uniform1i(u_s1cop, static_cast<GLint>(tss[1][D3DTSS_COLOROP]));
+      g.Uniform1i(u_s1ca1, static_cast<GLint>(tss[1][D3DTSS_COLORARG1]));
+      g.Uniform1i(u_s1ca2, static_cast<GLint>(tss[1][D3DTSS_COLORARG2]));
+      g.Uniform1i(u_s1aop, static_cast<GLint>(tss[1][D3DTSS_ALPHAOP]));
+      g.Uniform1i(u_s1aa1, static_cast<GLint>(tss[1][D3DTSS_ALPHAARG1]));
+      g.Uniform1i(u_s1aa2, static_cast<GLint>(tss[1][D3DTSS_ALPHAARG2]));
+    }
+    if (d & kDirtyAlphaTest) {
+      g.Uniform1i(u_atest, rs[D3DRS_ALPHATESTENABLE] ? 1 : 0);
+      g.Uniform1i(u_afunc, static_cast<GLint>(rs[D3DRS_ALPHAFUNC]));
+      g.Uniform1f(u_aref, static_cast<float>(rs[D3DRS_ALPHAREF] & 0xFFu) / 255.0f);
+    }
+
+    // Preserve kDirtyTransform if we skipped uploading MVP during a transformed draw
+    dirty = (transformed ? (d & kDirtyTransform) : 0u);
   }
 
   void submit_verts(D3DPRIMITIVETYPE pt, size_t count) {
@@ -569,17 +657,20 @@ public:
     else if (pt == D3DPT_LINESTRIP) mode = GL_LINE_STRIP;
     else if (pt == D3DPT_POINTLIST) mode = GL_POINTS;
 
-    g.BindVertexArray(vao);
-    g.BindBuffer(GL_ARRAY_BUFFER, vbo);
+    // Ring-buffer streaming VBO: append vertices without orphaning until wrap-around!
     size_t bytes = count * sizeof(GlVert);
     if (bytes > vbo_cap) {
-      vbo_cap = std::max<size_t>(bytes, 65536u);
+      vbo_cap = std::max<size_t>(bytes, 256u * 1024u);
+      vbo_off = 0;
       g.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vbo_cap), nullptr, GL_STREAM_DRAW);
-    } else {
-      g.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vbo_cap), nullptr, GL_STREAM_DRAW); // orphan
+    } else if (vbo_off + bytes > vbo_cap) {
+      vbo_off = 0;
+      g.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vbo_cap), nullptr, GL_STREAM_DRAW);
     }
-    g.BufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes), vert_scratch.data());
-    g.DrawArrays(mode, 0, static_cast<GLsizei>(count));
+    GLint first_vert = static_cast<GLint>(vbo_off / sizeof(GlVert));
+    g.BufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(vbo_off), static_cast<GLsizeiptr>(bytes), vert_scratch.data());
+    vbo_off += bytes;
+    g.DrawArrays(mode, first_vert, static_cast<GLsizei>(count));
   }
 
   static size_t prim_to_verts(D3DPRIMITIVETYPE pt, UINT prim_count) {
@@ -694,7 +785,10 @@ public:
     GLenum blit_filter = ((sx1 - sx0) == (dx1 - dx0) && (sy1 - sy0) == (dy1 - dy0)) ? GL_NEAREST : GL_LINEAR;
     g.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, gl_dy_top, dx1, gl_dy_bot, GL_COLOR_BUFFER_BIT, blit_filter);
     SDL_GL_SwapWindow(sdl_win);
-    g.BindFramebuffer(GL_FRAMEBUFFER, cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo);
+    GLuint rt_fbo = cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo;
+    g.BindFramebuffer(GL_FRAMEBUFFER, rt_fbo);
+    gl_bound_fbo = rt_fbo;
+    dirty |= kDirtyScissor;
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT, UINT, D3DBACKBUFFER_TYPE, IDirect3DSurface9** out) override {
@@ -801,7 +895,10 @@ public:
     g.BlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, GL_COLOR_BUFFER_BIT,
                       (filter == D3DTEXF_POINT) ? GL_NEAREST : GL_LINEAR);
     d->gpu_dirty = true;
-    g.BindFramebuffer(GL_FRAMEBUFFER, cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo);
+    GLuint rt_fbo = cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo;
+    g.BindFramebuffer(GL_FRAMEBUFFER, rt_fbo);
+    gl_bound_fbo = rt_fbo;
+    dirty |= kDirtyScissor;
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE ColorFill(IDirect3DSurface9* surf_i, const RECT* rc, D3DCOLOR col) override {
@@ -822,7 +919,10 @@ public:
     g.Disable(GL_SCISSOR_TEST);
     d->gpu_dirty = true;
     d->cpu_dirty = false;
-    g.BindFramebuffer(GL_FRAMEBUFFER, cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo);
+    GLuint rt_fbo = cur_rt ? cur_rt->gl_fbo : backbuffer->gl_fbo;
+    g.BindFramebuffer(GL_FRAMEBUFFER, rt_fbo);
+    gl_bound_fbo = rt_fbo;
+    dirty |= kDirtyScissor;
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE CreateOffscreenPlainSurface(UINT w, UINT h, D3DFORMAT fmt, D3DPOOL pool, IDirect3DSurface9** out, HANDLE*) override {
@@ -838,6 +938,7 @@ public:
     if (cur_rt && cur_rt != backbuffer) cur_rt->Release();
     cur_rt = s;
     if (cur_rt) vp = {0, 0, cur_rt->width, cur_rt->height, 0.0f, 1.0f};
+    dirty |= (kDirtyFbo | kDirtyViewport);
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE GetRenderTarget(DWORD idx, IDirect3DSurface9** out) override {
@@ -857,7 +958,7 @@ public:
                    (col & 0xFFu) / 255.0f, ((col >> 24) & 0xFFu) / 255.0f);
       mask |= GL_COLOR_BUFFER_BIT;
     }
-    if (flags & D3DCLEAR_ZBUFFER) { g.DepthMask(GL_TRUE); g.ClearDepthf(z); mask |= GL_DEPTH_BUFFER_BIT; }
+    if (flags & D3DCLEAR_ZBUFFER) { g.DepthMask(GL_TRUE); g.ClearDepthf(z); mask |= GL_DEPTH_BUFFER_BIT; dirty |= kDirtyDepth; }
     if (!mask) return D3D_OK;
     if (cnt > 0 && rects) {
       g.Enable(GL_SCISSOR_TEST);
@@ -871,13 +972,14 @@ public:
       g.Disable(GL_SCISSOR_TEST);
       g.Clear(mask);
     }
+    dirty |= kDirtyScissor;
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE st, const D3DMATRIX* m) override {
     if (!m) return D3DERR_INVALIDCALL;
-    if (st == D3DTS_WORLD) mat_world = *m;
-    else if (st == D3DTS_VIEW) mat_view = *m;
-    else if (st == D3DTS_PROJECTION) mat_proj = *m;
+    if (st == D3DTS_WORLD)           { mat_world = *m; dirty |= kDirtyTransform; }
+    else if (st == D3DTS_VIEW)       { mat_view  = *m; dirty |= kDirtyTransform; }
+    else if (st == D3DTS_PROJECTION) { mat_proj  = *m; dirty |= kDirtyTransform; }
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE st, D3DMATRIX* m) override {
@@ -890,12 +992,19 @@ public:
   }
   HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE st, const D3DMATRIX* m) override {
     if (!m) return D3DERR_INVALIDCALL;
-    if (st == D3DTS_WORLD) mat_world = mat4_mul(mat_world, *m);
-    else if (st == D3DTS_VIEW) mat_view = mat4_mul(mat_view, *m);
-    else if (st == D3DTS_PROJECTION) mat_proj = mat4_mul(mat_proj, *m);
+    if (st == D3DTS_WORLD)           { mat_world = mat4_mul(mat_world, *m); dirty |= kDirtyTransform; }
+    else if (st == D3DTS_VIEW)       { mat_view  = mat4_mul(mat_view,  *m); dirty |= kDirtyTransform; }
+    else if (st == D3DTS_PROJECTION) { mat_proj  = mat4_mul(mat_proj,  *m); dirty |= kDirtyTransform; }
     return D3D_OK;
   }
-  HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9* v) override { if (v) vp = *v; return D3D_OK; }
+  HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9* v) override {
+    if (v && (vp.X != v->X || vp.Y != v->Y || vp.Width != v->Width || vp.Height != v->Height ||
+              vp.MinZ != v->MinZ || vp.MaxZ != v->MaxZ)) {
+      vp = *v;
+      dirty |= kDirtyViewport;
+    }
+    return D3D_OK;
+  }
   HRESULT STDMETHODCALLTYPE GetViewport(D3DVIEWPORT9* v) override { if (v) *v = vp; return D3D_OK; }
   HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL9*) override { return D3D_OK; }
   HRESULT STDMETHODCALLTYPE GetMaterial(D3DMATERIAL9* m) override { if (m) std::memset(m, 0, sizeof(*m)); return D3D_OK; }
@@ -905,7 +1014,32 @@ public:
   HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD, WINBOOL* e) override { if (e) *e = FALSE; return D3D_OK; }
   HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD, const float*) override { return D3D_OK; }
   HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD, float*) override { return D3D_OK; }
-  HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE s, DWORD v) override { if (s < 256) rs[s] = v; return D3D_OK; }
+  HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE s, DWORD v) override {
+    if (s < 256 && rs[s] != v) {
+      rs[s] = v;
+      switch (s) {
+        case D3DRS_SCISSORTESTENABLE: dirty |= kDirtyScissor; break;
+        case D3DRS_ALPHABLENDENABLE:
+        case D3DRS_SRCBLEND:
+        case D3DRS_DESTBLEND:
+        case D3DRS_BLENDOP:
+        case D3DRS_SEPARATEALPHABLENDENABLE:
+        case D3DRS_SRCBLENDALPHA:
+        case D3DRS_DESTBLENDALPHA:
+        case D3DRS_BLENDOPALPHA:      dirty |= kDirtyBlend; break;
+        case D3DRS_ZENABLE:
+        case D3DRS_ZWRITEENABLE:
+        case D3DRS_ZFUNC:             dirty |= kDirtyDepth; break;
+        case D3DRS_CULLMODE:          dirty |= kDirtyCull; break;
+        case D3DRS_TEXTUREFACTOR:     dirty |= kDirtyTFactor; break;
+        case D3DRS_ALPHATESTENABLE:
+        case D3DRS_ALPHAFUNC:
+        case D3DRS_ALPHAREF:          dirty |= kDirtyAlphaTest; break;
+        default: break;
+      }
+    }
+    return D3D_OK;
+  }
   HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE s, DWORD* v) override { if (v && s < 256) *v = rs[s]; return D3D_OK; }
   HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE t, IDirect3DStateBlock9** out) override {
     if (!out) return E_POINTER;
@@ -929,6 +1063,8 @@ public:
     if (nt) nt->AddRef();
     if (bound_tex[s]) bound_tex[s]->Release();
     bound_tex[s] = nt;
+    if (s == 0) dirty |= kDirtyTex0;
+    else if (s == 1) dirty |= kDirtyTex1;
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD* v) override {
@@ -936,7 +1072,11 @@ public:
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD s, D3DTEXTURESTAGESTATETYPE t, DWORD v) override {
-    if (s < 8 && t < 33) tss[s][t] = v;
+    if (s < 8 && t < 33 && tss[s][t] != v) {
+      tss[s][t] = v;
+      if (s == 0) dirty |= kDirtyTss0;
+      else if (s == 1) dirty |= kDirtyTss1;
+    }
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD s, D3DSAMPLERSTATETYPE t, DWORD* v) override {
@@ -944,7 +1084,11 @@ public:
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD s, D3DSAMPLERSTATETYPE t, DWORD v) override {
-    if (s < 16 && t < 14) samp[s][t] = v;
+    if (s < 16 && t < 14 && samp[s][t] != v) {
+      samp[s][t] = v;
+      if (s == 0) dirty |= kDirtyTex0;
+      else if (s == 1) dirty |= kDirtyTex1;
+    }
     return D3D_OK;
   }
   HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD* n) override { if (n) *n = 1; return D3D_OK; }
@@ -952,7 +1096,14 @@ public:
   HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT, PALETTEENTRY*) override { return D3D_OK; }
   HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT) override { return D3D_OK; }
   HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT* p) override { if (p) *p = 0; return D3D_OK; }
-  HRESULT STDMETHODCALLTYPE SetScissorRect(const RECT* r) override { if (r) scissor = *r; return D3D_OK; }
+  HRESULT STDMETHODCALLTYPE SetScissorRect(const RECT* r) override {
+    if (r && (scissor.left != r->left || scissor.top != r->top ||
+              scissor.right != r->right || scissor.bottom != r->bottom)) {
+      scissor = *r;
+      dirty |= kDirtyScissor;
+    }
+    return D3D_OK;
+  }
   HRESULT STDMETHODCALLTYPE GetScissorRect(RECT* r) override { if (r) *r = scissor; return D3D_OK; }
   HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(WINBOOL) override { return D3D_OK; }
   WINBOOL STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { return FALSE; }
@@ -1114,7 +1265,20 @@ HRESULT STDMETHODCALLTYPE GlStateBlock9::Apply() {
   std::memcpy(dev->tss, tss, sizeof(tss));
   std::memcpy(dev->samp, samp, sizeof(samp));
   dev->cur_fvf = fvf;
+  dev->dirty |= GlDevice9::kDirtyAll;
   return D3D_OK;
+}
+
+void invalidate_gl_tex_bindings(GlDevice9* dev) {
+  if (!dev) return;
+  dev->gl_bound_tex[0] = dev->gl_bound_tex[1] = 0xFFFFFFFFu;
+  dev->dirty |= (GlDevice9::kDirtyTex0 | GlDevice9::kDirtyTex1);
+}
+
+void invalidate_gl_fbo_binding(GlDevice9* dev) {
+  if (!dev) return;
+  dev->gl_bound_fbo = 0xFFFFFFFFu;
+  dev->dirty |= GlDevice9::kDirtyFbo;
 }
 
 // ---------------------------------------------------------------------------

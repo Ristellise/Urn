@@ -2,6 +2,7 @@
 #include "runtime/lowmem32.hpp"
 #include "wm/wm_core.hpp"
 #include "gpu/dxvk_bridge.hpp"
+#include "gpu/surface_upload.hpp"
 #include "tools/tas_driver.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
@@ -99,26 +100,25 @@ void present_ddraw_pixels(const uint8_t* src_bits, int32_t src_w, int32_t src_h,
   auto* win = wm::primary_sdl_window();
   if (!win || !src_bits || src_w <= 0 || src_h <= 0 || sw <= 0 || sh <= 0) return;
 
-  static SDL_Renderer* s_ren = nullptr;
-  static SDL_Texture*  s_tex = nullptr;
-  static int32_t       s_tw = 0, s_th = 0;
+  static urn::gpu::StreamingSurface2D s_surf;
+  static SDL_Renderer* s_lp_ren = nullptr;
+  static int32_t       s_lp_w = 0, s_lp_h = 0;
   static uint64_t      s_frames = 0;
 
   SDL_Renderer* ren = SDL_GetRenderer(win);
   if (!ren) ren = SDL_CreateRenderer(win, nullptr);
   if (!ren) return;
 
-  if (!s_tex || s_ren != ren || s_tw != src_w || s_th != src_h) {
-    if (s_tex) SDL_DestroyTexture(s_tex);
-    s_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, src_w, src_h);
-    s_ren = ren;
-    s_tw = src_w;
-    s_th = src_h;
+  if (s_lp_ren != ren || s_lp_w != sw || s_lp_h != sh) {
     SDL_SetRenderLogicalPresentation(ren, sw, sh, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    s_lp_ren = ren;
+    s_lp_w = sw;
+    s_lp_h = sh;
   }
-  if (!s_tex) return;
 
-  SDL_UpdateTexture(s_tex, nullptr, src_bits, src_pitch);
+  s_surf.mark_dirty_rect(sx, sy, sx + sw, sy + sh, src_w, src_h);
+  SDL_Texture* s_tex = s_surf.upload(ren, src_w, src_h, src_bits, src_pitch, SDL_BLENDMODE_NONE, true);
+  if (!s_tex) return;
   SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
   SDL_RenderClear(ren);
   SDL_FRect sr{static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sw), static_cast<float>(sh)};

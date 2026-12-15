@@ -1,4 +1,5 @@
 #include "gpu/gdi_internal.hpp"
+#include "gpu/surface_upload.hpp"
 #include "wm/wm_core.hpp"
 #include "tools/tas_driver.hpp"
 #include "common/perf_stats.hpp"
@@ -431,6 +432,21 @@ struct GdiWindowSurface {
   std::vector<uint8_t> bgra;
   int32_t w = 0;
   int32_t h = 0;
+  bool dirty = false;
+  int32_t dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+
+  void mark_dirty(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    x0 = std::clamp(x0, 0, w); y0 = std::clamp(y0, 0, h);
+    x1 = std::clamp(x1, 0, w); y1 = std::clamp(y1, 0, h);
+    if (x1 <= x0 || y1 <= y0) return;
+    if (!dirty) {
+      dx0 = x0; dy0 = y0; dx1 = x1; dy1 = y1;
+      dirty = true;
+    } else {
+      dx0 = std::min(dx0, x0); dy0 = std::min(dy0, y0);
+      dx1 = std::max(dx1, x1); dy1 = std::max(dy1, y1);
+    }
+  }
 };
 
 std::mutex                                      g_present_mtx;
@@ -456,15 +472,17 @@ void flush_pending_gdi_present_impl() {
 
   static std::vector<uint8_t> s_front;
   int32_t bw = 0, bh = 0;
+  int32_t dirty_x0 = 0, dirty_y0 = 0, dirty_x1 = 0, dirty_y1 = 0;
+  bool has_dirty_rect = false;
   uint32_t base_hwnd = prim_hwnd;
   {
     std::lock_guard<std::mutex> lock(g_present_mtx);
-    const GdiWindowSurface* base = nullptr;
+    GdiWindowSurface* base = nullptr;
     if (auto it = g_win_surfaces.find(prim_hwnd); it != g_win_surfaces.end() && it->second.w > 0 && it->second.h > 0) {
       base = &it->second;
       base_hwnd = prim_hwnd;
     } else {
-      for (const auto& [hw, surf] : g_win_surfaces) {
+      for (auto& [hw, surf] : g_win_surfaces) {
         if (surf.w > 0 && surf.h > 0 && (!base || surf.w * surf.h > base->w * base->h)) {
           base = &surf;
           base_hwnd = hw;
@@ -476,8 +494,26 @@ void flush_pending_gdi_present_impl() {
     bh = base->h;
     size_t need = static_cast<size_t>(bw) * static_cast<size_t>(bh) * 4;
     if (base->bgra.size() < need) return;
-    s_front.resize(need);
-    std::memcpy(s_front.data(), base->bgra.data(), need);
+    if (s_front.size() != need) {
+      s_front.resize(need);
+      std::memcpy(s_front.data(), base->bgra.data(), need);
+      dirty_x0 = 0; dirty_y0 = 0; dirty_x1 = bw; dirty_y1 = bh;
+      has_dirty_rect = true;
+    } else if (base->dirty && base->dx1 > base->dx0 && base->dy1 > base->dy0) {
+      dirty_x0 = base->dx0; dirty_y0 = base->dy0; dirty_x1 = base->dx1; dirty_y1 = base->dy1;
+      has_dirty_rect = true;
+      for (int32_t y = dirty_y0; y < dirty_y1; ++y) {
+        size_t row_off = (static_cast<size_t>(y) * bw + dirty_x0) * 4u;
+        std::memcpy(s_front.data() + row_off, base->bgra.data() + row_off,
+                    static_cast<size_t>(dirty_x1 - dirty_x0) * 4u);
+      }
+    } else {
+      std::memcpy(s_front.data(), base->bgra.data(), need);
+      dirty_x0 = 0; dirty_y0 = 0; dirty_x1 = bw; dirty_y1 = bh;
+      has_dirty_rect = true;
+    }
+    base->dirty = false;
+    base->dx0 = base->dy0 = base->dx1 = base->dy1 = 0;
 
     // Composite any visible secondary top-level windows (e.g. modal dialogs) in Z-order
     for (const auto& ov : overlays) {
@@ -498,6 +534,8 @@ void flush_pending_gdi_present_impl() {
                     os.bgra.data() + static_cast<size_t>(y) * ow * 4,
                     static_cast<size_t>(cw) * 4);
       }
+      dirty_x0 = 0; dirty_y0 = 0; dirty_x1 = bw; dirty_y1 = bh;
+      has_dirty_rect = true;
     }
   }
   if (bw <= 0 || bh <= 0) return;
@@ -516,21 +554,24 @@ void flush_pending_gdi_present_impl() {
   }
   if (!s_ren) return;
 
-  static SDL_Renderer* s_tex_ren = nullptr;
-  static SDL_Texture*  s_tex = nullptr;
-  static int32_t s_tex_w = 0, s_tex_h = 0;
+  static urn::gpu::StreamingSurface2D s_surf;
+  static SDL_Renderer* s_lp_ren = nullptr;
+  static int32_t s_lp_w = 0, s_lp_h = 0;
   static uint64_t s_presents = 0;
 
-  if (!s_tex || s_tex_ren != s_ren || s_tex_w != bw || s_tex_h != bh) {
-    if (s_tex) SDL_DestroyTexture(s_tex);
-    s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, bw, bh);
-    s_tex_ren = s_ren;
-    s_tex_w = bw; s_tex_h = bh;
+  if (s_lp_ren != s_ren || s_lp_w != bw || s_lp_h != bh) {
     SDL_SetRenderLogicalPresentation(s_ren, bw, bh, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    s_lp_ren = s_ren;
+    s_lp_w = bw; s_lp_h = bh;
+    s_surf.mark_dirty_full(bw, bh);
+  } else if (has_dirty_rect) {
+    s_surf.mark_dirty_rect(dirty_x0, dirty_y0, dirty_x1, dirty_y1, bw, bh);
+  } else {
+    s_surf.mark_dirty_full(bw, bh);
   }
-  if (!s_tex) return;
 
-  SDL_UpdateTexture(s_tex, nullptr, s_front.data(), bw * 4);
+  SDL_Texture* s_tex = s_surf.upload(s_ren, bw, bh, s_front.data(), bw * 4, SDL_BLENDMODE_NONE, true);
+  if (!s_tex) return;
   SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
   SDL_RenderClear(s_ren);
   SDL_RenderTexture(s_ren, s_tex, nullptr, nullptr);
@@ -598,8 +639,10 @@ void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t
       surf.bgra.swap(resized);
       surf.w = target_w;
       surf.h = target_h;
+      surf.mark_dirty(0, 0, surf.w, surf.h);
     }
 
+    int32_t upd_x0 = surf.w, upd_y0 = surf.h, upd_x1 = 0, upd_y1 = 0;
     for (int32_t row = 0; row < h; ++row) {
       int32_t dy = dst_y + row;
       if (dy < 0 || dy >= surf.h) continue;
@@ -610,6 +653,10 @@ void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t
       if (sx0 < 0) { dx0 -= sx0; copy_w += sx0; sx0 = 0; }
       copy_w = std::min({copy_w, surf.w - dx0, bw - sx0});
       if (copy_w <= 0) continue;
+      upd_x0 = std::min(upd_x0, dx0);
+      upd_y0 = std::min(upd_y0, dy);
+      upd_x1 = std::max(upd_x1, dx0 + copy_w);
+      upd_y1 = std::max(upd_y1, dy + 1);
       uint8_t* dst_p = surf.bgra.data() + (static_cast<size_t>(dy) * surf.w + dx0) * 4;
       if (bpp == 24) {
         const uint8_t* src_p = bits + static_cast<size_t>(sy_idx) * stride + sx0 * 3;
@@ -632,6 +679,9 @@ void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t
         const uint8_t* src_p = bits + static_cast<size_t>(sy_idx) * stride + sx0 * 4;
         std::memcpy(dst_p, src_p, static_cast<size_t>(copy_w) * 4);
       }
+    }
+    if (upd_x1 > upd_x0 && upd_y1 > upd_y0) {
+      surf.mark_dirty(upd_x0, upd_y0, upd_x1, upd_y1);
     }
     flush_now = is_full_frame;
   }
