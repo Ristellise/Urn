@@ -358,10 +358,9 @@ void pace_present_frame(uint32_t sync_interval) {
       std::this_thread::sleep_until(target);
     }
     s_next_frame += frame_dur;
-  } else if (now - s_next_frame < frame_dur * 2) {
-    // Slightly behind schedule (e.g. a 21ms fade frame): preserve cadence without penalizing the next frame!
-    s_next_frame += frame_dur;
   } else {
+    // Frame already arrived on or past target (e.g. guest has its own 60 Hz timer):
+    // re-anchor cleanly to `now + frame_dur` so we never trigger catch-up bursts that beat against the guest timer!
     s_next_frame = now + frame_dur;
   }
 }

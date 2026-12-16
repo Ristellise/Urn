@@ -60,7 +60,7 @@ inline uint32_t handle_to_hwnd(const void* h) {
 
 // SDL video init & wake hook
 void ensure_sdl_video();
-void set_sdl_wait_active(bool waiting);
+void set_sdl_wait_active(bool waiting, bool want_kernel_wakes = false);
 void wake_sdl_event_loop();
 
 // Class & Window management (`window_mgr.cpp`)

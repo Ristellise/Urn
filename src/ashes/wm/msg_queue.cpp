@@ -141,7 +141,7 @@ void pump_for_thread(uint32_t tid) {
   fire_due_timers_for_thread(tid);
 }
 
-void sleep_until_activity(uint32_t tid, uint64_t seq, uint32_t max_slice_ms) {
+void sleep_until_activity(uint32_t tid, uint64_t seq, uint32_t max_slice_ms, bool want_kernel_wakes = false) {
   uint32_t wait_ms = clamp_to_next_timer_ms(tid, max_slice_ms);
   if (wait_ms == 0) return;
   {
@@ -153,7 +153,7 @@ void sleep_until_activity(uint32_t tid, uint64_t seq, uint32_t max_slice_ms) {
   uint32_t prim = primary_hwnd();
   bool is_sdl_thread = (prim != 0 && primary_sdl_window() != nullptr && get_window_owner_tid(prim) == tid);
   if (is_sdl_thread) {
-    set_sdl_wait_active(true);
+    set_sdl_wait_active(true, want_kernel_wakes);
     // Re-check queue & wait sequence after publishing wait flag to guarantee zero missed wakeups!
     bool ready = (kernel::current_wait_seq() != seq);
     if (!ready) {
@@ -164,7 +164,7 @@ void sleep_until_activity(uint32_t tid, uint64_t seq, uint32_t max_slice_ms) {
     if (!ready) {
       SDL_WaitEventTimeout(nullptr, static_cast<int>(std::min<uint32_t>(wait_ms, 16u)));
     }
-    set_sdl_wait_active(false);
+    set_sdl_wait_active(false, want_kernel_wakes);
   } else {
     kernel::wait_on_bus_until(seq, std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms));
   }
@@ -186,6 +186,7 @@ int64_t send_message(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
     get_tq_locked(target_tid)->incoming_sent.push_back(&req);
   }
   kernel::notify_wait_bus();
+  wake_sdl_event_loop();
 
   std::unique_lock<std::mutex> lk(g_mq_mtx);
   if (!req.cv.wait_for(lk, std::chrono::milliseconds(2000), [&] { return req.done; })) {
@@ -206,6 +207,7 @@ bool post_message(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
         UnifiedMsg{hwnd, msg, wp, lp, static_cast<uint32_t>(SDL_GetTicks()), sx, sy});
   }
   kernel::notify_wait_bus();
+  wake_sdl_event_loop();
   return true;
 }
 
@@ -218,6 +220,7 @@ bool post_thread_message(uint32_t tid, uint32_t msg, uint64_t wp, int64_t lp) {
         UnifiedMsg{0, msg, wp, lp, static_cast<uint32_t>(SDL_GetTicks()), inp.mouse_x, inp.mouse_y});
   }
   kernel::notify_wait_bus();
+  wake_sdl_event_loop();
   return true;
 }
 
@@ -319,12 +322,14 @@ uint64_t set_timer(uint32_t hwnd, uint64_t id, uint32_t elapse_ms, uint64_t cb_v
         tm.is_32bit = is_32bit;
         tm.next_fire_ms = now + step;
         kernel::notify_wait_bus();
+        wake_sdl_event_loop();
         return real_id;
       }
     }
     g_timers.push_back(TimerEntry{hwnd, owner, real_id, step, cb_va, is_32bit, now + step});
   }
   kernel::notify_wait_bus();
+  wake_sdl_event_loop();
   return real_id;
 }
 
@@ -372,7 +377,7 @@ uint32_t msg_wait_multiple(uint32_t count, void* const* kernel_handles,
       auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
       slice = static_cast<uint32_t>(std::clamp<int64_t>(rem, 1, slice));
     }
-    sleep_until_activity(tid, seq, slice);
+    sleep_until_activity(tid, seq, slice, count > 0);
   }
 }
 

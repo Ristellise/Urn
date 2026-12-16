@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <sys/prctl.h>
 #include <vector>
 
 namespace urn::win32 {
@@ -75,6 +76,7 @@ void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* ou
 }
 
 void* pooled_guest32_pthread(void* raw) {
+  ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
   auto* w = static_cast<PooledWorker32*>(raw);
   t_pooled_worker = w;
   t_is_32bit_thread = true;
@@ -152,6 +154,7 @@ void* pooled_guest32_pthread(void* raw) {
 }
 
 void* guest_pthread_entry(void* raw) {
+  ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
   auto* ctx = static_cast<ThreadStartCtx*>(raw);
   SyncObject* sync = ctx->sync;
   const GuestThreadSpec spec = ctx->spec;

@@ -135,13 +135,16 @@ void apply_window_geometry_locked(WindowObj* obj, int32_t cx, int32_t cy, bool h
 } // namespace
 
 std::atomic<int> g_sdl_wait_depth{0};
+std::atomic<int> g_sdl_kwait_depth{0};
 std::atomic<bool> g_sdl_wake_pending{false};
 
-void set_sdl_wait_active(bool waiting) {
+void set_sdl_wait_active(bool waiting, bool want_kernel_wakes) {
   if (waiting) {
     g_sdl_wake_pending.store(false, std::memory_order_release);
     g_sdl_wait_depth.fetch_add(1, std::memory_order_seq_cst);
+    if (want_kernel_wakes) g_sdl_kwait_depth.fetch_add(1, std::memory_order_seq_cst);
   } else {
+    if (want_kernel_wakes) g_sdl_kwait_depth.fetch_sub(1, std::memory_order_seq_cst);
     g_sdl_wait_depth.fetch_sub(1, std::memory_order_seq_cst);
     g_sdl_wake_pending.store(false, std::memory_order_release);
   }
@@ -156,6 +159,13 @@ void wake_sdl_event_loop() {
     wake.type = SDL_EVENT_USER;
     SDL_PushEvent(&wake);
   }
+}
+
+void wake_sdl_from_kernel_event() {
+  // Only wake SDL_WaitEventTimeout on kernel SetEvent/ReleaseSemaphore when MsgWaitForMultipleObjects
+  // is actually waiting on kernel handles (avoids spurious WaitMessage wakeups from audio SetEvents!).
+  if (g_sdl_kwait_depth.load(std::memory_order_relaxed) <= 0) return;
+  wake_sdl_event_loop();
 }
 
 void ensure_sdl_video() {
@@ -175,7 +185,7 @@ void ensure_sdl_video() {
       SDL_Init(SDL_INIT_EVENTS);
     }
 #endif
-    kernel::set_sdl_wake_hook(&wake_sdl_event_loop);
+    kernel::set_sdl_wake_hook(&wake_sdl_from_kernel_event);
   });
 }
 
@@ -1031,7 +1041,10 @@ void invalidate_window(uint32_t hwnd) {
       woke = is_effectively_visible_locked(it->second);
     }
   }
-  if (woke) kernel::notify_wait_bus();
+  if (woke) {
+    kernel::notify_wait_bus();
+    wake_sdl_event_loop();
+  }
 }
 
 void update_window_now(uint32_t hwnd) {

@@ -1,5 +1,6 @@
 #include "ashes/input/input_sdl.hpp"
 #include "ashes/kernel/object_table.hpp"
+#include "ashes/wm/wm_core.hpp"
 
 #include <atomic>
 #include <deque>
@@ -22,6 +23,7 @@ void inject_virtual_key(uint8_t vk, bool pressed) {
   }
   g_inj_pending.store(true, std::memory_order_release);
   kernel::notify_wait_bus();
+  wm::wake_sdl_event_loop();
 }
 
 void inject_virtual_mouse_button(int button, bool pressed) {
@@ -31,6 +33,7 @@ void inject_virtual_mouse_button(int button, bool pressed) {
   }
   g_inj_pending.store(true, std::memory_order_release);
   kernel::notify_wait_bus();
+  wm::wake_sdl_event_loop();
 }
 
 void inject_virtual_mouse_delta(int32_t dx, int32_t dy) {
@@ -40,6 +43,7 @@ void inject_virtual_mouse_delta(int32_t dx, int32_t dy) {
   }
   g_inj_pending.store(true, std::memory_order_release);
   kernel::notify_wait_bus();
+  wm::wake_sdl_event_loop();
 }
 
 void inject_virtual_mouse_wheel(int16_t delta) {
@@ -49,6 +53,7 @@ void inject_virtual_mouse_wheel(int16_t delta) {
   }
   g_inj_pending.store(true, std::memory_order_release);
   kernel::notify_wait_bus();
+  wm::wake_sdl_event_loop();
 }
 
 bool drain_virtual_input_events(std::vector<VirtualInputEvent>& out) {
