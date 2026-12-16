@@ -479,8 +479,20 @@ bool show_window(uint32_t hwnd, int32_t cmd) {
       size_wp = 2u /*SIZE_MAXIMIZED*/;
     } else if (cmd == 2 /*SW_SHOWMINIMIZED*/ || cmd == 6 /*SW_MINIMIZE*/ || cmd == 7) {
       obj->iconic = true;
-      if (obj->sdl_win) SDL_MinimizeWindow(obj->sdl_win);
-    } else if ((cmd == 9 /*SW_RESTORE*/ || cmd == 1 /*SW_SHOWNORMAL*/) && (obj->zoomed || obj->iconic)) {
+      // Wayland xdg-shell has no programmatic un-minimize (`Wayland_RestoreWindow` cannot clear
+      // `SDL_WINDOW_MINIMIZED`), so minimizing an unmapped/unfocused window during startup
+      // deadlocks DXVK's `wsi::isMinimized()` check into `DXGI_STATUS_OCCLUDED` forever.
+      if (obj->sdl_win) {
+        const char* drv = SDL_GetCurrentVideoDriver();
+        bool is_wayland = drv && std::strcmp(drv, "wayland") == 0;
+        bool has_focus = (SDL_GetWindowFlags(obj->sdl_win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        if (!is_wayland || has_focus) {
+          SDL_MinimizeWindow(obj->sdl_win);
+        }
+      }
+    } else if ((cmd == 9 /*SW_RESTORE*/ || cmd == 1 /*SW_SHOWNORMAL*/ || cmd == 5 /*SW_SHOW*/ ||
+                cmd == 4 /*SW_SHOWNOACTIVATE*/ || cmd == 8 /*SW_SHOWNA*/ || cmd == 10 /*SW_SHOWDEFAULT*/) &&
+               (obj->zoomed || obj->iconic)) {
       obj->zoomed = false;
       obj->iconic = false;
       if (obj->normal_w >= 160 && obj->normal_h >= 120) {
@@ -491,13 +503,21 @@ bool show_window(uint32_t hwnd, int32_t cmd) {
         SDL_ShowWindow(obj->sdl_win);
 #ifndef __ANDROID__
         SDL_RestoreWindow(obj->sdl_win);
+        SDL_RaiseWindow(obj->sdl_win);
 #endif
         apply_window_geometry_locked(obj, obj->width, obj->height, true);
       }
       send_size = true;
       size_wp = 0u /*SIZE_RESTORED*/;
     } else {
-      if (obj->sdl_win) SDL_ShowWindow(obj->sdl_win);
+      if (obj->sdl_win) {
+#ifndef __ANDROID__
+        if (SDL_GetWindowFlags(obj->sdl_win) & SDL_WINDOW_MINIMIZED) {
+          SDL_RestoreWindow(obj->sdl_win);
+        }
+#endif
+        SDL_ShowWindow(obj->sdl_win);
+      }
     }
     w = obj->width;
     h = obj->height;
@@ -599,7 +619,15 @@ bool set_window_pos(uint32_t hwnd, int32_t x, int32_t y, int32_t cx, int32_t cy,
           (obj->width >= 160 || cx >= 160) && (obj->height >= 120 || cy >= 120)) {
         attach_primary_sdl_window_locked(obj);
       }
-      if (obj->sdl_win) SDL_ShowWindow(obj->sdl_win);
+      if (obj->sdl_win) {
+#ifndef __ANDROID__
+        if (obj->iconic || (SDL_GetWindowFlags(obj->sdl_win) & SDL_WINDOW_MINIMIZED)) {
+          obj->iconic = false;
+          SDL_RestoreWindow(obj->sdl_win);
+        }
+#endif
+        SDL_ShowWindow(obj->sdl_win);
+      }
       notify = true;
       dirty_scene = true;
     } else if (flags & 0x0080u /*SWP_HIDEWINDOW*/) {
@@ -799,7 +827,18 @@ SDL_Window* primary_sdl_window() {
 SDL_Window* sdl_window_for_hwnd(uint32_t hwnd) {
   std::lock_guard<std::mutex> lk(g_wm_mtx);
   if (auto it = g_windows.find(hwnd); it != g_windows.end()) {
-    if (it->second->sdl_win) return it->second->sdl_win;
+    if (it->second->sdl_win) {
+#ifndef __ANDROID__
+      // Never hand DXVK a Wayland window stuck in SDL_WINDOW_MINIMIZED during swapchain
+      // creation, or DxgiSwapChain::Present will return DXGI_STATUS_OCCLUDED forever.
+      if (it->second->visible && (SDL_GetWindowFlags(it->second->sdl_win) & SDL_WINDOW_MINIMIZED)) {
+        it->second->iconic = false;
+        SDL_RestoreWindow(it->second->sdl_win);
+        SDL_ShowWindow(it->second->sdl_win);
+      }
+#endif
+      return it->second->sdl_win;
+    }
     if (!g_primary_win && is_top_level_presentable(it->second)) {
       attach_primary_sdl_window_locked(it->second);
       return it->second->sdl_win;
