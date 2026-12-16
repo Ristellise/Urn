@@ -132,6 +132,7 @@ struct XA2Voice {
 
   std::mutex mtx;
   uint64_t samples_played = 0;
+  double   samples_played_f = 0.0;
   std::deque<DecodedBuf> queue;
 };
 
@@ -151,6 +152,7 @@ std::deque<PendingVoiceCb> g_xa2_pending_cbs;
 
 SDL_AudioStream* g_xa2_sdl_stream = nullptr;
 std::atomic<bool> g_xa2_mixer_started{false};
+std::atomic<bool> g_xa2_engine_running{true};
 
 static void decode_ms_adpcm(const uint8_t* src, uint32_t len, uint32_t channels,
                             uint16_t block_align, uint16_t spb,
@@ -292,6 +294,10 @@ static void SDLCALL xa2_sdl_mixer_cb(void*, SDL_AudioStream* stream, int additio
 
   {
     std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
+    if (!g_xa2_engine_running.load(std::memory_order_relaxed)) {
+      SDL_PutAudioStreamData(stream, mix, static_cast<int>(frames * 2 * sizeof(float)));
+      return;
+    }
     for (XA2Voice* v : g_xa2_voices) {
       if (!v || v->destroyed || v->is_master || !v->running.load(std::memory_order_relaxed)) continue;
       std::unique_lock<std::mutex> vlk(v->mtx, std::try_to_lock);
@@ -355,7 +361,10 @@ static void SDLCALL xa2_sdl_mixer_cb(void*, SDL_AudioStream* stream, int additio
         }
 
         double delta_frames = pos - b.pos;
-        if (delta_frames > 0.0) v->samples_played += static_cast<uint64_t>(delta_frames);
+        if (delta_frames > 0.0) {
+          v->samples_played_f += delta_frames;
+          v->samples_played = static_cast<uint64_t>(v->samples_played_f);
+        }
         b.pos = pos;
 
         if (hit_end) {
@@ -391,6 +400,7 @@ static void* xa2_callback_pump_thread(void*) {
   (void)cpu::backend().init_thread_teb64();
   for (;;) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!g_xa2_engine_running.load(std::memory_order_relaxed)) continue;
 
     // Fire IXAudio2EngineCallback::OnProcessingPassStart (slot 0)
     std::vector<XA2EngineCallback*> ecbs;
@@ -402,6 +412,23 @@ static void* xa2_callback_pump_thread(void*) {
       if (ecb && ecb->vtable && ecb->vtable[0]) {
         cpu::backend().call_guest64(reinterpret_cast<uint64_t>(ecb->vtable[0]),
                                     reinterpret_cast<uint64_t>(ecb));
+      }
+    }
+
+    // Snapshot active voice callbacks for OnVoiceProcessingPassStart / End (slots 0 & 1)
+    std::vector<XA2VoiceCallback*> vcbs;
+    {
+      std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
+      for (XA2Voice* v : g_xa2_voices) {
+        if (v && !v->destroyed && v->callback && v->callback->vtable) {
+          vcbs.push_back(v->callback);
+        }
+      }
+    }
+    for (auto* vcb : vcbs) {
+      if (vcb->vtable[0]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(vcb->vtable[0]),
+                                    reinterpret_cast<uint64_t>(vcb), 0);
       }
     }
 
@@ -434,6 +461,13 @@ static void* xa2_callback_pump_thread(void*) {
       } else if (item.kind == PendingVoiceCb::StreamEnd && item.cb->vtable[2]) {
         cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[2]),
                                     reinterpret_cast<uint64_t>(item.cb));
+      }
+    }
+
+    for (auto* vcb : vcbs) {
+      if (vcb->vtable[1]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(vcb->vtable[1]),
+                                    reinterpret_cast<uint64_t>(vcb));
       }
     }
 
@@ -545,11 +579,23 @@ URN_MS_ABI void xv_GetOutputMatrix(XA2Voice* v, void*, uint32_t srcCh, uint32_t 
 }
 URN_MS_ABI void xv_DestroyVoice(XA2Voice* v) {
   if (!v) return;
+  XA2VoiceCallback* old_cb = v->callback;
   {
     std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
     v->destroyed = true;
-    v->running.store(false, std::memory_order_relaxed);
+    v->running.store(false, std::memory_order_release);
     g_xa2_voices.erase(std::remove(g_xa2_voices.begin(), g_xa2_voices.end(), v), g_xa2_voices.end());
+  }
+  if (old_cb) {
+    std::lock_guard<std::mutex> clk(g_xa2_cb_mtx);
+    g_xa2_pending_cbs.erase(
+        std::remove_if(g_xa2_pending_cbs.begin(), g_xa2_pending_cbs.end(),
+                       [old_cb](const PendingVoiceCb& item) { return item.cb == old_cb; }),
+        g_xa2_pending_cbs.end());
+  }
+  {
+    std::lock_guard<std::mutex> vlk(v->mtx);
+    v->queue.clear();
   }
   delete v;
 }
@@ -616,7 +662,12 @@ URN_MS_ABI LONG xsv_FlushSourceBuffers(XA2Voice* v) {
   }
   return 0;
 }
-URN_MS_ABI LONG xsv_Discontinuity(XA2Voice*) { return 0; }
+URN_MS_ABI LONG xsv_Discontinuity(XA2Voice* v) {
+  if (!v) return 0;
+  std::lock_guard<std::mutex> lk(v->mtx);
+  if (!v->queue.empty()) v->queue.back().flags |= 0x40u /*XAUDIO2_END_OF_STREAM*/;
+  return 0;
+}
 URN_MS_ABI LONG xsv_ExitLoop(XA2Voice* v, uint32_t) {
   if (!v) return 0;
   std::lock_guard<std::mutex> lk(v->mtx);
@@ -691,8 +742,18 @@ URN_MS_ABI uint32_t xa2_Release(XA2Engine* self) {
   if (r == 0) delete self;
   return r;
 }
-URN_MS_ABI LONG xa2_ReturnOk(XA2Engine*) { return 0; }
 URN_MS_ABI void xa2_ReturnVoid(XA2Engine*) {}
+
+URN_MS_ABI LONG xa2_StartEngine(XA2Engine*) {
+  g_xa2_engine_running.store(true, std::memory_order_release);
+  return 0;
+}
+URN_MS_ABI void xa2_StopEngine(XA2Engine*) {
+  g_xa2_engine_running.store(false, std::memory_order_release);
+}
+URN_MS_ABI LONG xa2_CommitChanges(XA2Engine*, uint32_t /*opSet*/) {
+  return 0;
+}
 
 URN_MS_ABI LONG xa2_RegisterForCallbacks(XA2Engine*, XA2EngineCallback* cb) {
   if (!cb) return static_cast<LONG>(0x80070057u);
@@ -823,7 +884,6 @@ void init_xaudio2_vtables() {
   g_vt_source_voice[27] = ::urn::cpu::wrap_com64_slot(&xsv_GetFrequencyRatio);
   g_vt_source_voice[28] = ::urn::cpu::wrap_com64_slot(&xsv_SetSourceSampleRate);
 
-  void* xa2_ok   = ::urn::cpu::wrap_com64_slot(&xa2_ReturnOk);
   void* xa2_void = ::urn::cpu::wrap_com64_slot(&xa2_ReturnVoid);
   g_vt_xaudio2[0]  = ::urn::cpu::wrap_com64_slot(&xa2_QueryInterface);
   g_vt_xaudio2[1]  = ::urn::cpu::wrap_com64_slot(&xa2_AddRef);
@@ -833,9 +893,9 @@ void init_xaudio2_vtables() {
   g_vt_xaudio2[5]  = ::urn::cpu::wrap_com64_slot(&xa2_CreateSourceVoice);
   g_vt_xaudio2[6]  = ::urn::cpu::wrap_com64_slot(&xa2_CreateSubmixVoice);
   g_vt_xaudio2[7]  = ::urn::cpu::wrap_com64_slot(&xa2_CreateMasteringVoice);
-  g_vt_xaudio2[8]  = xa2_ok;   // StartEngine
-  g_vt_xaudio2[9]  = xa2_void; // StopEngine
-  g_vt_xaudio2[10] = xa2_ok;   // CommitChanges
+  g_vt_xaudio2[8]  = ::urn::cpu::wrap_com64_slot(&xa2_StartEngine);
+  g_vt_xaudio2[9]  = ::urn::cpu::wrap_com64_slot(&xa2_StopEngine);
+  g_vt_xaudio2[10] = ::urn::cpu::wrap_com64_slot(&xa2_CommitChanges);
   g_vt_xaudio2[11] = ::urn::cpu::wrap_com64_slot(&xa2_GetPerformanceData);
   g_vt_xaudio2[12] = xa2_void; // SetDebugConfiguration
   g_vt_xaudio2[13] = ::urn::cpu::wrap_com64_slot(&xa2_GetProcessingQuantum);

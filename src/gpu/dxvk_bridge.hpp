@@ -36,6 +36,8 @@ uint32_t    lookup_iface_id_by_guid(const void* guid_ptr);
 // Special-case marshalers for HWND & WCHAR DXGI structs.
 void* win_hwnd_to_dxvk_hwnd(void* guest_hwnd);
 void* dxvk_hwnd_to_win_hwnd(void* dxvk_hwnd);
+bool  apply_wayland_borderless_fullscreen(void* sdl_win_raw, bool want_fullscreen);
+bool  query_wayland_fullscreen_state(bool* out_fullscreen);
 void* get_frame_latency_waitable_event();
 void  pace_present_frame(uint32_t sync_interval);
 

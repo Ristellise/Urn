@@ -2,6 +2,8 @@
 #include "common/log.hpp"
 #include "dlls/user32/user32_win.hpp"
 
+#include <SDL3/SDL.h>
+
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -256,6 +258,35 @@ void* win_hwnd_to_dxvk_hwnd(void* guest_hwnd) {
 
 void* dxvk_hwnd_to_win_hwnd(void* /*dxvk_hwnd*/) {
   return win32::get_primary_hwnd();
+}
+
+static std::atomic<bool> g_wayland_fs_managed{false};
+static std::atomic<bool> g_wayland_fs_active{false};
+
+bool apply_wayland_borderless_fullscreen(void* sdl_win_raw, bool want_fullscreen) {
+#ifndef __ANDROID__
+  const char* drv = SDL_GetCurrentVideoDriver();
+  if (!drv || std::strcmp(drv, "wayland") != 0) return false;
+  auto* win = static_cast<SDL_Window*>(sdl_win_raw ? sdl_win_raw : win32::get_sdl_window_for_hwnd(nullptr));
+  if (!win) return false;
+  g_wayland_fs_managed.store(true, std::memory_order_relaxed);
+  g_wayland_fs_active.store(want_fullscreen, std::memory_order_relaxed);
+  // Keep undefined_x/y intact (never call SDL_SetWindowPosition) so SDL3 Wayland calls
+  // xdg_toplevel_set_fullscreen(toplevel, NULL) and KWin/Sway/Hyprland places it on the focused monitor!
+  SDL_SetWindowFullscreenMode(win, nullptr);
+  SDL_SetWindowFullscreen(win, want_fullscreen);
+  return true;
+#else
+  (void)sdl_win_raw;
+  (void)want_fullscreen;
+  return false;
+#endif
+}
+
+bool query_wayland_fullscreen_state(bool* out_fullscreen) {
+  if (!g_wayland_fs_managed.load(std::memory_order_relaxed)) return false;
+  if (out_fullscreen) *out_fullscreen = g_wayland_fs_active.load(std::memory_order_relaxed);
+  return true;
 }
 
 void* get_frame_latency_waitable_event() {

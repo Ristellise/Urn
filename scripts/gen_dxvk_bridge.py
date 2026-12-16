@@ -251,7 +251,7 @@ def emit():
                     post_lines.append(f"  if ({pname}) copy_dxgi_wchar_desc_to_guest<{wstruct}, {wcnt}>(host_{pname}, {pname}, offsetof({wstruct}, {wfield}));")
                 elif ptype == "DXGI_SWAP_CHAIN_DESC *" and mname == "CreateSwapChain":
                     pre_lines.append(f"  DXGI_SWAP_CHAIN_DESC scd_copy{{}};")
-                    pre_lines.append(f"  if ({pname}) {{ scd_copy = *{pname}; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }}")
+                    pre_lines.append(f"  if ({pname}) {{ scd_copy = *{pname}; scd_copy.Flags &= ~2u; void* dxvk_win = win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow); scd_copy.OutputWindow = reinterpret_cast<HWND>(dxvk_win); if (!scd_copy.Windowed && apply_wayland_borderless_fullscreen(dxvk_win, true)) {{ scd_copy.Windowed = TRUE; }} if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }}")
                     call_args.append(f"{pname} ? &scd_copy : nullptr")
                 elif ptype == "DXGI_SWAP_CHAIN_DESC *" and mname == "GetDesc":
                     pre_lines.append(f"  DXGI_SWAP_CHAIN_DESC scd_out{{}};")
@@ -312,6 +312,10 @@ def emit():
                 out.append("  g_stat_rtv.fetch_add(1, std::memory_order_relaxed);")
             if iface.startswith("IDXGIFactory") and mname == "CreateSwapChainForHwnd":
                 out.append("  if (pDesc && pDesc->Width && pDesc->Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(pDesc->Width), static_cast<int32_t>(pDesc->Height));")
+            elif iface.startswith("IDXGISwapChain") and mname == "SetFullscreenState":
+                out.append("  if (apply_wayland_borderless_fullscreen(nullptr, fullscreen != 0)) return S_OK;")
+            elif iface.startswith("IDXGISwapChain") and mname == "GetFullscreenState":
+                out.append("  { bool wfs = false; if (query_wayland_fullscreen_state(&wfs)) { if (fullscreen) *fullscreen = wfs ? 1 : 0; if (target) *target = nullptr; return S_OK; } }")
             elif iface.startswith("IDXGISwapChain") and mname == "ResizeBuffers":
                 out.append("  if (width && height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(width), static_cast<int32_t>(height));")
             is_present = iface.startswith("IDXGISwapChain") and mname in ("Present", "Present1")
