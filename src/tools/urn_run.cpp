@@ -5,12 +5,12 @@
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win64_ctx.hpp"
-#include "gpu/dxvk_capture.hpp"
+#include "ashes/gpu/dxvk_capture.hpp"
 #include "redist/redist_manager.hpp"
 #include "tools/self_test.hpp"
 #include "tools/tas_driver.hpp"
 #include "runtime/runtime.hpp"
-#include "dlls/steam/steam_condenser.hpp"
+#include "ashes/steam/steam_condenser.hpp"
 
 #include <cstdio>
 #include <cstdlib>

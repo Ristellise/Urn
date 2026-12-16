@@ -7,7 +7,7 @@
 #include "pe/pe_image.hpp"
 #include "scanner/game_scanner.hpp"
 #include "tools/self_test.hpp"
-#include "input/input_sdl.hpp"
+#include "ashes/input/input_sdl.hpp"
 #include "runtime/runtime.hpp"
 
 #include <SDL3/SDL.h>

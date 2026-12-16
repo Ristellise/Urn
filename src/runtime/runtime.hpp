@@ -3,7 +3,7 @@
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "pe/pe_loader.hpp"
-#include "vfs/vfs.hpp"
+#include "ashes/vfs/vfs.hpp"
 
 #include <cstdint>
 #include <filesystem>

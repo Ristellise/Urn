@@ -1,5 +1,5 @@
 #include "common/utf.hpp"
-#include "generated/cp932_table.hpp"
+#include "ashes/generated/cp932_table.hpp"
 
 #include <cstdint>
 

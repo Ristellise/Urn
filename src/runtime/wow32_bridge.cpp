@@ -1,6 +1,6 @@
 #include "runtime/wow32_bridge.hpp"
-#include "audio/xaudio2_sdl.hpp"
-#include "kernel/object_table.hpp"
+#include "ashes/audio/xaudio2_sdl.hpp"
+#include "ashes/kernel/object_table.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"

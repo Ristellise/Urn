@@ -2,8 +2,8 @@
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 #include "common/utf.hpp"
-#include "gpu/dxvk_capture.hpp"
-#include "dlls/user32/user32_win.hpp"
+#include "ashes/gpu/dxvk_capture.hpp"
+#include "ashes/wm/user32_win.hpp"
 
 #include <cstdlib>
 #include <filesystem>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generates src/generated/opengl_bridge_gen.cpp from Khronos OpenGL headers
+Generates src/ashes/generated/opengl_bridge_gen.cpp from Khronos OpenGL headers
 (/usr/include/GL/gl.h, /usr/include/GL/glcorearb.h, /usr/include/GL/glext.h).
 
 Produces portable, header-free C++20 Win64 URN_MS_ABI wrappers forwarding to
@@ -16,7 +16,7 @@ HEADERS = [
     ("/usr/include/GL/glext.h", False),
 ]
 
-OUT_PATH = "src/generated/opengl_bridge_gen.cpp"
+OUT_PATH = "src/ashes/generated/opengl_bridge_gen.cpp"
 
 # Portable C++20 type normalization (no <GL/gl.h> needed at compile time!)
 TYPE_MAP = {
