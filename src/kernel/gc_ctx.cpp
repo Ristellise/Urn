@@ -291,9 +291,14 @@ URN_MS_ABI WORD k32_RtlCaptureStackBackTrace(DWORD frames_to_skip, DWORD frames_
   return count;
 }
 
+URN_MS_ABI BOOL k32_SetThreadContext(HANDLE /*hThread*/, const Win64Context* lpContext) {
+  return lpContext ? 1 : 0;
+}
+
 void register_k32_gc_ctx(Runtime& rt) {
   ensure_gc_sig_installed();
   URN_REG_K32(rt, "GetThreadContext",         k32_GetThreadContext);
+  URN_REG_K32(rt, "SetThreadContext",         k32_SetThreadContext);
 #if defined(URN_HOST_X86_64)
   URN_REG_K32(rt, "RtlCaptureContext",        urn_rtl_capture_context_x64);
   rt.register_api("ntdll.dll", "RtlCaptureContext",        &urn_rtl_capture_context_x64);

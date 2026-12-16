@@ -713,6 +713,88 @@ URN_MS_ABI LONG mf_MFGetService(void*, const MfGuid*, const MfGuid*, void** ppv)
   return kE_NOTIMPL;
 }
 
+URN_MS_ABI LONG mf_MFCreateAlignedMemoryBuffer(DWORD max_len, DWORD /*align*/, MfMediaBuffer** ppBuf) {
+  return mf_MFCreateMemoryBuffer(max_len, ppBuf);
+}
+
+URN_MS_ABI LONG mf_MFCreateWaveFormatExFromMFMediaType(void* pMFType, void** ppWF, DWORD* pcbSize, DWORD /*flags*/) {
+  if (!pMFType || !ppWF) return static_cast<LONG>(0x80070057u);
+  auto* mt = static_cast<MfAttributes*>(pMFType);
+  auto get_u32 = [&](const MfGuid& k, uint32_t def) -> uint32_t {
+    auto it = mt->map.find(k);
+    return (it != mt->map.end() && it->second.type == 19) ? static_cast<uint32_t>(it->second.u64) : def;
+  };
+  uint16_t fmt_tag = 1; // WAVE_FORMAT_PCM
+  if (auto it = mt->map.find(kMF_MT_SUBTYPE); it != mt->map.end() && it->second.type == 72) {
+    if (it->second.guid == kMFAudioFormat_Float) fmt_tag = 3; // WAVE_FORMAT_IEEE_FLOAT
+  }
+  uint16_t ch = static_cast<uint16_t>(get_u32(kMF_MT_AUDIO_NUM_CHANNELS, 2));
+  uint32_t sr = get_u32(kMF_MT_AUDIO_SAMPLES_PER_SEC, 48000);
+  uint16_t bps = static_cast<uint16_t>(get_u32(kMF_MT_AUDIO_BITS_PER_SAMPLE, fmt_tag == 3 ? 32 : 16));
+  uint16_t align = static_cast<uint16_t>(get_u32(kMF_MT_AUDIO_BLOCK_ALIGNMENT, ch * (bps / 8)));
+  uint32_t avg = get_u32(kMF_MT_AUDIO_AVG_BYTES_PER_SEC, sr * align);
+
+  struct WaveFormatExLocal {
+    uint16_t wFormatTag, nChannels;
+    uint32_t nSamplesPerSec, nAvgBytesPerSec;
+    uint16_t nBlockAlign, wBitsPerSample, cbSize;
+  };
+  auto* wf = static_cast<WaveFormatExLocal*>(std::calloc(1, sizeof(WaveFormatExLocal)));
+  wf->wFormatTag = fmt_tag;
+  wf->nChannels = ch;
+  wf->nSamplesPerSec = sr;
+  wf->nAvgBytesPerSec = avg;
+  wf->nBlockAlign = align;
+  wf->wBitsPerSample = bps;
+  wf->cbSize = 0;
+  *ppWF = wf;
+  if (pcbSize) *pcbSize = sizeof(WaveFormatExLocal);
+  return 0;
+}
+
+URN_MS_ABI LONG mf_MFCreateMFVideoFormatFromMFMediaType(void* pMFType, void** ppMFVF, DWORD* pcbSize) {
+  if (!pMFType || !ppMFVF) return static_cast<LONG>(0x80070057u);
+  auto* mt = static_cast<MfAttributes*>(pMFType);
+  uint32_t w = 1280, h = 720, fps_n = 30, fps_d = 1, fourcc = 0x3231564eu; // NV12
+  if (auto it = mt->map.find(kMF_MT_FRAME_SIZE); it != mt->map.end() && it->second.type == 21) {
+    w = static_cast<uint32_t>(it->second.u64 >> 32);
+    h = static_cast<uint32_t>(it->second.u64 & 0xFFFFFFFFu);
+  }
+  if (auto it = mt->map.find(kMF_MT_FRAME_RATE); it != mt->map.end() && it->second.type == 21) {
+    fps_n = static_cast<uint32_t>(it->second.u64 >> 32);
+    fps_d = std::max<uint32_t>(1u, static_cast<uint32_t>(it->second.u64 & 0xFFFFFFFFu));
+  }
+  if (auto it = mt->map.find(kMF_MT_SUBTYPE); it != mt->map.end() && it->second.type == 72) {
+    fourcc = it->second.guid.Data1;
+  }
+  // MFVIDEOFORMAT is 200 bytes; populate dwSize, videoInfo width/height/fps, surfaceInfo.Format
+  constexpr DWORD kMfVideoFormatSize = 200;
+  auto* buf = static_cast<uint8_t*>(std::calloc(1, kMfVideoFormatSize));
+  std::memcpy(buf + 0,  &kMfVideoFormatSize, 4);
+  std::memcpy(buf + 8,  &w, 4);     // videoInfo.dwWidth
+  std::memcpy(buf + 12, &h, 4);     // videoInfo.dwHeight
+  std::memcpy(buf + 24, &fps_n, 4); // videoInfo.FramesPerSecond.Numerator
+  std::memcpy(buf + 28, &fps_d, 4); // videoInfo.FramesPerSecond.Denominator
+  std::memcpy(buf + 144, &fourcc, 4); // surfaceInfo.Format
+  *ppMFVF = buf;
+  if (pcbSize) *pcbSize = kMfVideoFormatSize;
+  return 0;
+}
+
+URN_MS_ABI LONG mf_MFPutWorkItem(DWORD /*queue*/, void* /*pCallback*/, void* /*pState*/) {
+  return 0;
+}
+
+URN_MS_ABI LONG dxva2_CreateDirect3DDeviceManager9(DWORD*, void** ppv) {
+  if (ppv) *ppv = nullptr;
+  return kE_NOTIMPL; // Cleanly steers video playback to software FFmpeg IMFSourceReader!
+}
+
+URN_MS_ABI LONG dxva2_CreateVideoService(void*, const MfGuid*, void** ppv) {
+  if (ppv) *ppv = nullptr;
+  return kE_NOTIMPL;
+}
+
 } // namespace
 
 void register_mf_apis(win32::Runtime& rt) {
@@ -735,6 +817,13 @@ void register_mf_apis(win32::Runtime& rt) {
   reg_p("MFInvokeCallback",                 reinterpret_cast<void*>(&mf_MFInvokeCallback));
   reg_p("MFCreateFile",                     reinterpret_cast<void*>(&mf_MFCreateFile));
   reg_p("MFCreateVideoSampleAllocatorEx",   reinterpret_cast<void*>(&mf_MFCreateVideoSampleAllocatorEx));
+  reg_p("MFCreateAlignedMemoryBuffer",      reinterpret_cast<void*>(&mf_MFCreateAlignedMemoryBuffer));
+  reg_p("MFCreateWaveFormatExFromMFMediaType", reinterpret_cast<void*>(&mf_MFCreateWaveFormatExFromMFMediaType));
+  reg_p("MFCreateMFVideoFormatFromMFMediaType", reinterpret_cast<void*>(&mf_MFCreateMFVideoFormatFromMFMediaType));
+  reg_p("MFPutWorkItem",                    reinterpret_cast<void*>(&mf_MFPutWorkItem));
+
+  rt.register_api("dxva2.dll", "DXVA2CreateDirect3DDeviceManager9", &dxva2_CreateDirect3DDeviceManager9);
+  rt.register_api("dxva2.dll", "DXVA2CreateVideoService",           &dxva2_CreateVideoService);
 
   reg_r("MFCreateSourceReaderFromURL",         reinterpret_cast<void*>(&mf_MFCreateSourceReaderFromURL));
   reg_r("MFCreateSourceReaderFromByteStream",  reinterpret_cast<void*>(&mf_MFCreateSourceReaderFromByteStream));

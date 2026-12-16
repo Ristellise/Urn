@@ -1356,8 +1356,97 @@ bool present_d3d9_video_frame_bgra(const uint8_t* bgra, int w, int h) {
   return true;
 }
 
+URN_MS_ABI UINT d3d9ex_64_GetAdapterModeCountEx(ComProxy64D3D9* s, UINT a, const void* f) {
+  return static_cast<IDirect3D9Ex*>(s->real)->GetAdapterModeCountEx(a, static_cast<const D3DDISPLAYMODEFILTER*>(f));
+}
+URN_MS_ABI HRESULT d3d9ex_64_EnumAdapterModesEx(ComProxy64D3D9* s, UINT a, const void* f, UINT m, void* out) {
+  return static_cast<IDirect3D9Ex*>(s->real)->EnumAdapterModesEx(a, static_cast<const D3DDISPLAYMODEFILTER*>(f), m, static_cast<D3DDISPLAYMODEEX*>(out));
+}
+URN_MS_ABI HRESULT d3d9ex_64_GetAdapterDisplayModeEx(ComProxy64D3D9* s, UINT a, void* dm, void* rot) {
+  return static_cast<IDirect3D9Ex*>(s->real)->GetAdapterDisplayModeEx(a, static_cast<D3DDISPLAYMODEEX*>(dm), static_cast<D3DDISPLAYROTATION*>(rot));
+}
+struct StubD3D9DevEx64 {
+  void** vtbl;
+  std::atomic<uint32_t> refs{1};
+};
+void* g_vt_d3d9dev_ex_stub[140]{};
+
+URN_MS_ABI HRESULT d3d9dev_ex_qi(StubD3D9DevEx64* s, const void*, void** ppv) {
+  if (!ppv) return static_cast<HRESULT>(0x80004003u);
+  s->refs.fetch_add(1, std::memory_order_relaxed);
+  *ppv = s;
+  return 0;
+}
+URN_MS_ABI ULONG d3d9dev_ex_addref(StubD3D9DevEx64* s) {
+  return s->refs.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+URN_MS_ABI ULONG d3d9dev_ex_release(StubD3D9DevEx64* s) {
+  ULONG r = s->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (r == 0) delete s;
+  return r;
+}
+URN_MS_ABI HRESULT d3d9dev_ex_notimpl(void*) { return static_cast<HRESULT>(0x80004001u); }
+
+URN_MS_ABI HRESULT d3d9ex_64_CreateDeviceEx(ComProxy64D3D9*, UINT, DWORD, HANDLE, DWORD, void*, void*, void** ppDev) {
+  if (!ppDev) return static_cast<HRESULT>(0x80070057u);
+  if (!g_vt_d3d9dev_ex_stub[0]) {
+    g_vt_d3d9dev_ex_stub[0] = ::urn::cpu::wrap_com64_slot(&d3d9dev_ex_qi);
+    g_vt_d3d9dev_ex_stub[1] = ::urn::cpu::wrap_com64_slot(&d3d9dev_ex_addref);
+    g_vt_d3d9dev_ex_stub[2] = ::urn::cpu::wrap_com64_slot(&d3d9dev_ex_release);
+    for (int i = 3; i < 140; ++i) {
+      g_vt_d3d9dev_ex_stub[i] = ::urn::cpu::wrap_com64_slot(&d3d9dev_ex_notimpl);
+    }
+  }
+  *ppDev = new StubD3D9DevEx64{g_vt_d3d9dev_ex_stub};
+  return 0;
+}
+URN_MS_ABI HRESULT d3d9ex_64_GetAdapterLUID(ComProxy64D3D9* s, UINT a, void* luid) {
+  return static_cast<IDirect3D9Ex*>(s->real)->GetAdapterLUID(a, static_cast<LUID*>(luid));
+}
+
+URN_MS_ABI LONG guest64_Direct3DCreate9Ex(UINT sdk, void** ppD3D) {
+  if (!ppD3D) return static_cast<LONG>(0x80070057u);
+  *ppD3D = nullptr;
+  if (!ensure_dxvk_d3d9_loaded() || !g_d3d9.Direct3DCreate9Ex) return static_cast<LONG>(0x80004005u);
+  IDirect3D9Ex* real = nullptr;
+  LONG hr = static_cast<LONG>(0x80004005u);
+  try {
+    hr = g_d3d9.Direct3DCreate9Ex(sdk, &real);
+  } catch (...) {
+    return static_cast<LONG>(0x80004005u);
+  }
+  if (hr < 0 || !real) return hr;
+  static void* s_vtbl64_ex[22] = {
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_QI),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_AddRef),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_Release),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_RegSwDev),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_GetAdapterCount),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_GetAdapterIdentifier),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_GetAdapterModeCount),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_EnumAdapterModes),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_GetAdapterDisplayMode),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_CheckDeviceType),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_CheckDeviceFormat),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_CheckMultiSample),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_CheckDSMatch),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_CheckFmtConv),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_GetDeviceCaps),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_GetAdapterMonitor),
+    ::urn::cpu::wrap_com64_slot(&d3d9_64_CreateDevice),
+    ::urn::cpu::wrap_com64_slot(&d3d9ex_64_GetAdapterModeCountEx),
+    ::urn::cpu::wrap_com64_slot(&d3d9ex_64_EnumAdapterModesEx),
+    ::urn::cpu::wrap_com64_slot(&d3d9ex_64_GetAdapterDisplayModeEx),
+    ::urn::cpu::wrap_com64_slot(&d3d9ex_64_CreateDeviceEx),
+    ::urn::cpu::wrap_com64_slot(&d3d9ex_64_GetAdapterLUID),
+  };
+  *ppD3D = new ComProxy64D3D9{s_vtbl64_ex, real};
+  return 0;
+}
+
 void register_dxvk_d3d9_apis(Runtime& rt) {
-  rt.register_api("d3d9.dll", "Direct3DCreate9", &guest64_Direct3DCreate9);
+  rt.register_api("d3d9.dll", "Direct3DCreate9",   &guest64_Direct3DCreate9);
+  rt.register_api("d3d9.dll", "Direct3DCreate9Ex", &guest64_Direct3DCreate9Ex);
 }
 
 void register_wow32_d3d9() {

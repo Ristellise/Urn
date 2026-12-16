@@ -406,6 +406,66 @@ URN_MS_ABI int32_t shell_SHCreateDirectoryExW(HANDLE, LPCWSTR path, void*) {
   return ec ? 5 : 0;
 }
 
+URN_MS_ABI int32_t shell_SHCreateDirectoryExA(HANDLE hwnd, LPCSTR path, void* sa) {
+  if (!path) return 87;
+  std::u16string w = utf::ansi_to_utf16(path);
+  return shell_SHCreateDirectoryExW(hwnd, w.c_str(), sa);
+}
+
+URN_MS_ABI DWORD shell_SHCreateDirectory(HANDLE hwnd, LPCWSTR path) {
+  return static_cast<DWORD>(shell_SHCreateDirectoryExW(hwnd, path, nullptr));
+}
+
+URN_MS_ABI BOOL shell_ShellExecuteExA(void* pExecInfo) {
+  if (!pExecInfo) return 0;
+  // SHELLEXECUTEINFOA64: offset 0x38 is hInstApp (HINSTANCE)
+  auto* b = static_cast<uint8_t*>(pExecInfo);
+  uintptr_t ok_inst = 42;
+  std::memcpy(b + 0x38, &ok_inst, sizeof(ok_inst));
+  return 1;
+}
+
+URN_MS_ABI BOOL shlw_PathFileExistsW(LPCWSTR path) {
+  if (!path || !*path) return 0;
+  std::string p8 = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  auto hp = Runtime::instance().vfs.to_host_path(p8, false);
+  std::error_code ec;
+  return std::filesystem::exists(hp, ec) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL shlw_PathFileExistsA(LPCSTR path) {
+  if (!path || !*path) return 0;
+  auto hp = Runtime::instance().vfs.to_host_path(utf::ansi_to_utf8(path), false);
+  std::error_code ec;
+  return std::filesystem::exists(hp, ec) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL shlw_PathIsDirectoryW(LPCWSTR path) {
+  if (!path || !*path) return 0;
+  std::string p8 = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  auto hp = Runtime::instance().vfs.to_host_path(p8, false);
+  std::error_code ec;
+  return std::filesystem::is_directory(hp, ec) ? 1 : 0;
+}
+
+URN_MS_ABI LPCWSTR shlw_PathFindFileNameW(LPCWSTR path) {
+  if (!path) return nullptr;
+  LPCWSTR last = path;
+  for (LPCWSTR p = path; *p; ++p) {
+    if (*p == u'\\' || *p == u'/') last = p + 1;
+  }
+  return last;
+}
+
+URN_MS_ABI LPCSTR shlw_PathFindFileNameA(LPCSTR path) {
+  if (!path) return nullptr;
+  LPCSTR last = path;
+  for (LPCSTR p = path; *p; ++p) {
+    if (*p == '\\' || *p == '/') last = p + 1;
+  }
+  return last;
+}
+
 void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   &shell_CommandLineToArgvW);
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", &shell_SHGetKnownFolderPath);
@@ -417,9 +477,13 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "SHGetPathFromIDListA", &shell_SHGetPathFromIDListA);
   rt.register_api("shell32.dll", "SHGetPathFromIDListW", &shell_SHGetPathFromIDListW);
   rt.register_api("shell32.dll", "SHCreateDirectoryExW", &shell_SHCreateDirectoryExW);
+  rt.register_api("shell32.dll", "SHCreateDirectoryExA", &shell_SHCreateDirectoryExA);
+  rt.register_api("shell32.dll", "SHCreateDirectory",    &shell_SHCreateDirectory);
+  rt.register_api("shell32.dll", "ord_165",              &shell_SHCreateDirectory);
   rt.register_api("shell32.dll", "ShellExecuteW",        &shell_ShellExecuteW);
   rt.register_api("shell32.dll", "ShellExecuteA",        &shell_ShellExecuteA);
   rt.register_api("shell32.dll", "ShellExecuteExW",      &shell_ShellExecuteExW);
+  rt.register_api("shell32.dll", "ShellExecuteExA",      &shell_ShellExecuteExA);
 
   rt.register_api("ole32.dll",   "CoInitializeEx",       &ole_CoInitializeEx);
   rt.register_api("ole32.dll",   "CoInitialize",         &ole_CoInitialize);
@@ -441,6 +505,11 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("combase.dll", "RoUninitialize",       &ole_CoUninitialize);
   rt.register_api("shlwapi.dll", "PathCanonicalizeW",    &shlw_PathCanonicalizeW);
   rt.register_api("shlwapi.dll", "SHDeleteKeyW",         &shlw_SHDeleteKeyW);
+  rt.register_api("shlwapi.dll", "PathFileExistsW",      &shlw_PathFileExistsW);
+  rt.register_api("shlwapi.dll", "PathFileExistsA",      &shlw_PathFileExistsA);
+  rt.register_api("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
+  rt.register_api("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
+  rt.register_api("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
 }
 
 } // namespace urn::win32

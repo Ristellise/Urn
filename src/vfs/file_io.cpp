@@ -653,6 +653,98 @@ URN_MS_ABI DWORD k32_GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLength, L
   return static_cast<DWORD>(w.size());
 }
 
+struct WIN32_FIND_DATAA_LOCAL {
+  DWORD    dwFileAttributes;
+  FILETIME ftCreationTime;
+  FILETIME ftLastAccessTime;
+  FILETIME ftLastWriteTime;
+  DWORD    nFileSizeHigh;
+  DWORD    nFileSizeLow;
+  DWORD    dwReserved0;
+  DWORD    dwReserved1;
+  char     cFileName[260];
+  char     cAlternateFileName[14];
+};
+static_assert(sizeof(WIN32_FIND_DATAA_LOCAL) == 320);
+
+void find_data_w_to_a(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA_LOCAL* a) {
+  std::memset(a, 0, sizeof(*a));
+  a->dwFileAttributes = w.dwFileAttributes;
+  a->ftCreationTime   = w.ftCreationTime;
+  a->ftLastAccessTime = w.ftLastAccessTime;
+  a->ftLastWriteTime  = w.ftLastWriteTime;
+  a->nFileSizeHigh    = w.nFileSizeHigh;
+  a->nFileSizeLow     = w.nFileSizeLow;
+  a->dwReserved0      = w.dwReserved0;
+  a->dwReserved1      = w.dwReserved1;
+  std::string fn = utf::utf16_to_utf8(std::u16string_view(w.cFileName, w16len(w.cFileName)));
+  std::snprintf(a->cFileName, sizeof(a->cFileName), "%s", fn.c_str());
+  std::string alt = utf::utf16_to_utf8(std::u16string_view(w.cAlternateFileName, w16len(w.cAlternateFileName)));
+  std::snprintf(a->cAlternateFileName, sizeof(a->cAlternateFileName), "%s", alt.c_str());
+}
+
+URN_MS_ABI HANDLE k32_FindFirstFileExA(LPCSTR lpFileName, DWORD info_lvl, void* lpFindData,
+                                       DWORD search_op, void* filter, DWORD flags) {
+  if (!lpFileName || !lpFindData) return kInvalidHandle;
+  std::u16string wpath = utf::ansi_to_utf16(lpFileName);
+  WIN32_FIND_DATAW wd{};
+  HANDLE h = k32_FindFirstFileExW(wpath.c_str(), info_lvl, &wd, search_op, filter, flags);
+  if (h != kInvalidHandle) find_data_w_to_a(wd, static_cast<WIN32_FIND_DATAA_LOCAL*>(lpFindData));
+  return h;
+}
+
+URN_MS_ABI HANDLE k32_FindFirstFileA(LPCSTR lpFileName, void* data) {
+  return k32_FindFirstFileExA(lpFileName, 0, data, 0, nullptr, 0);
+}
+
+URN_MS_ABI BOOL k32_FindNextFileA(HANDLE h, void* data) {
+  if (!data) return 0;
+  WIN32_FIND_DATAW wd{};
+  if (!k32_FindNextFileW(h, &wd)) return 0;
+  find_data_w_to_a(wd, static_cast<WIN32_FIND_DATAA_LOCAL*>(data));
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_GetFullPathNameA(LPCSTR lpFileName, DWORD nBufferLength, LPSTR lpBuffer, LPSTR* lpFilePart) {
+  if (!lpFileName) return 0;
+  std::string win = utf::ansi_to_utf8(lpFileName);
+  fs::path host = Runtime::instance().vfs.to_host_path(win, false);
+  std::string canon = Runtime::instance().vfs.to_win_path(host);
+  if (!lpBuffer || nBufferLength <= canon.size()) return static_cast<DWORD>(canon.size() + 1);
+  std::memcpy(lpBuffer, canon.data(), canon.size() + 1);
+  if (lpFilePart) {
+    auto pos = canon.find_last_of('\\');
+    *lpFilePart = (pos == std::string::npos) ? lpBuffer : (lpBuffer + pos + 1);
+  }
+  return static_cast<DWORD>(canon.size());
+}
+
+URN_MS_ABI BOOL k32_GetFileTime(HANDLE h, FILETIME* ct, FILETIME* at, FILETIME* wt) {
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it != g_files.end()) fd = it->second->fd;
+  }
+  if (fd < 0) { cpu::set_last_error(6u /*ERROR_INVALID_HANDLE*/); return 0; }
+  struct stat st{};
+  if (::fstat(fd, &st) != 0) { cpu::set_last_error(6u); return 0; }
+  auto to_ft = [](time_t sec, long nsec) -> FILETIME {
+    uint64_t t = (static_cast<uint64_t>(sec) + 11644473600ULL) * 10000000ULL +
+                 static_cast<uint64_t>(nsec) / 100ULL;
+    return FILETIME{static_cast<DWORD>(t & 0xFFFFFFFFULL), static_cast<DWORD>(t >> 32)};
+  };
+  if (ct) *ct = to_ft(st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
+  if (at) *at = to_ft(st.st_atim.tv_sec, st.st_atim.tv_nsec);
+  if (wt) *wt = to_ft(st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetFileTime(HANDLE h, const FILETIME*, const FILETIME*, const FILETIME*) {
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  return (g_files.find(h) != g_files.end()) ? 1 : 0;
+}
+
 URN_MS_ABI BOOL k32_CloseHandle(HANDLE h) {
   if (!h || h == kInvalidHandle || h == kStdInHandle || h == kStdOutHandle || h == kStdErrHandle) {
     return 1;
@@ -756,7 +848,12 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "FindFirstFileExW",      k32_FindFirstFileExW);
   URN_REG_K32(rt, "FindFirstFileW",        k32_FindFirstFileW);
   URN_REG_K32(rt, "FindNextFileW",         k32_FindNextFileW);
+  URN_REG_K32(rt, "FindFirstFileExA",      k32_FindFirstFileExA);
+  URN_REG_K32(rt, "FindFirstFileA",        k32_FindFirstFileA);
+  URN_REG_K32(rt, "FindNextFileA",         k32_FindNextFileA);
   URN_REG_K32(rt, "FindClose",             k32_FindClose);
+  URN_REG_K32(rt, "GetFileTime",           k32_GetFileTime);
+  URN_REG_K32(rt, "SetFileTime",           k32_SetFileTime);
   URN_REG_K32(rt, "CreatePipe",            k32_CreatePipe);
   URN_REG_K32(rt, "SetHandleInformation",  k32_SetHandleInformation);
   URN_REG_K32(rt, "GetCurrentDirectoryW",  k32_GetCurrentDirectoryW);
@@ -766,6 +863,7 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetSystemDirectoryW",   k32_GetSystemDirectoryW);
   URN_REG_K32(rt, "GetWindowsDirectoryW",  k32_GetWindowsDirectoryW);
   URN_REG_K32(rt, "GetFullPathNameW",      k32_GetFullPathNameW);
+  URN_REG_K32(rt, "GetFullPathNameA",      k32_GetFullPathNameA);
   URN_REG_K32(rt, "GetLongPathNameW",      k32_GetLongPathNameW);
   URN_REG_K32(rt, "GetShortPathNameW",     k32_GetLongPathNameW);
   URN_REG_K32(rt, "CreateDirectoryA",      k32_CreateDirectoryA);

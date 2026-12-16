@@ -29,6 +29,31 @@ struct WNDCLASSEXW {
   HANDLE hIconSm;
 };
 
+struct WNDCLASSEXA {
+  uint32_t cbSize, style;
+  void* lpfnWndProc;
+  int32_t cbClsExtra, cbWndExtra;
+  HANDLE hInstance, hIcon, hCursor, hbrBackground;
+  LPCSTR lpszMenuName, lpszClassName;
+  HANDLE hIconSm;
+};
+
+struct WNDCLASSW_64 {
+  uint32_t style;
+  void* lpfnWndProc;
+  int32_t cbClsExtra, cbWndExtra;
+  HANDLE hInstance, hIcon, hCursor, hbrBackground;
+  LPCWSTR lpszMenuName, lpszClassName;
+};
+
+struct WNDCLASSA_64 {
+  uint32_t style;
+  void* lpfnWndProc;
+  int32_t cbClsExtra, cbWndExtra;
+  HANDLE hInstance, hIcon, hCursor, hbrBackground;
+  LPCSTR lpszMenuName, lpszClassName;
+};
+
 struct MSG64 {
   HANDLE hwnd;
   DWORD message, pad0;
@@ -65,14 +90,84 @@ URN_MS_ABI WORD u32_RegisterClassExW(const WNDCLASSEXW* wc) {
   return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
 }
 
+URN_MS_ABI WORD u32_RegisterClassExA(const WNDCLASSEXA* wc) {
+  if (!wc || !wc->lpszClassName) return 0;
+  std::string cname = utf::ascii_lower(utf::ansi_to_utf8(wc->lpszClassName));
+  return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
+}
+
+URN_MS_ABI WORD u32_RegisterClassW(const WNDCLASSW_64* wc) {
+  if (!wc || !wc->lpszClassName) return 0;
+  std::string cname = utf::ascii_lower(
+      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
+}
+
+URN_MS_ABI WORD u32_RegisterClassA(const WNDCLASSA_64* wc) {
+  if (!wc || !wc->lpszClassName) return 0;
+  std::string cname = utf::ascii_lower(utf::ansi_to_utf8(wc->lpszClassName));
+  return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
+}
+
+URN_MS_ABI BOOL u32_GetClassInfoExW(HANDLE hinst, LPCWSTR cls, WNDCLASSEXW* out) {
+  if (!cls || !out) return 0;
+  std::string cname;
+  if (reinterpret_cast<uintptr_t>(cls) < 0x10000ULL) {
+    cname = wm::resolve_atom_class_name(static_cast<uint16_t>(reinterpret_cast<uintptr_t>(cls)));
+  } else {
+    cname = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(cls, w16len(cls))));
+  }
+  uint64_t wp = 0;
+  if (!wm::get_window_class_info(cname, &wp)) return 0;
+  uint32_t sz = out->cbSize ? out->cbSize : sizeof(WNDCLASSEXW);
+  std::memset(out, 0, sizeof(WNDCLASSEXW));
+  out->cbSize = sz;
+  out->lpfnWndProc = reinterpret_cast<void*>(wp);
+  out->hInstance = hinst;
+  out->lpszClassName = cls;
+  return 1;
+}
+
+URN_MS_ABI BOOL u32_GetClassInfoExA(HANDLE hinst, LPCSTR cls, WNDCLASSEXA* out) {
+  if (!cls || !out) return 0;
+  std::string cname;
+  if (reinterpret_cast<uintptr_t>(cls) < 0x10000ULL) {
+    cname = wm::resolve_atom_class_name(static_cast<uint16_t>(reinterpret_cast<uintptr_t>(cls)));
+  } else {
+    cname = utf::ascii_lower(utf::ansi_to_utf8(cls));
+  }
+  uint64_t wp = 0;
+  if (!wm::get_window_class_info(cname, &wp)) return 0;
+  uint32_t sz = out->cbSize ? out->cbSize : sizeof(WNDCLASSEXA);
+  std::memset(out, 0, sizeof(WNDCLASSEXA));
+  out->cbSize = sz;
+  out->lpfnWndProc = reinterpret_cast<void*>(wp);
+  out->hInstance = hinst;
+  out->lpszClassName = cls;
+  return 1;
+}
+
 URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR name, HANDLE) {
   if (!name) return 1;
   std::string cname = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
   return wm::unregister_window_class(cname) ? 1 : 1;
 }
 
+URN_MS_ABI BOOL u32_UnregisterClassA(LPCSTR name, HANDLE) {
+  if (!name) return 1;
+  std::string cname = utf::ascii_lower(utf::ansi_to_utf8(name));
+  return wm::unregister_window_class(cname) ? 1 : 1;
+}
+
 URN_MS_ABI int64_t u32_DefWindowProcW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
   return wm::def_window_proc(hw32(hwnd), msg, wp, lp);
+}
+
+URN_MS_ABI int64_t u32_CallWindowProcW(void* prev, HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
+  if (!prev) return wm::def_window_proc(hw32(hwnd), msg, wp, lp);
+  return static_cast<int64_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(prev), reinterpret_cast<uint64_t>(hwnd),
+      static_cast<uint64_t>(msg), wp, static_cast<uint64_t>(lp)));
 }
 
 URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title, DWORD style,
@@ -94,6 +189,71 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
   spec.hinstance    = reinterpret_cast<uint64_t>(inst);
   spec.create_param = reinterpret_cast<uint64_t>(param);
   return hw64(wm::create_window(spec));
+}
+
+URN_MS_ABI HANDLE u32_CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, DWORD style,
+                                      int32_t x, int32_t y, int32_t w, int32_t h,
+                                      HANDLE parent, HANDLE menu, HANDLE inst, LPVOID param) {
+  wm::WindowCreateSpec spec{};
+  spec.is_32bit = false;
+  spec.ex_style = ex_style;
+  if (reinterpret_cast<uintptr_t>(cls) != 0 && reinterpret_cast<uintptr_t>(cls) < 0x10000ULL) {
+    spec.class_lower = wm::resolve_atom_class_name(static_cast<uint16_t>(reinterpret_cast<uintptr_t>(cls)));
+  } else if (cls) {
+    spec.class_lower = utf::ascii_lower(utf::ansi_to_utf8(cls));
+  }
+  spec.title_utf8 = title ? utf::ansi_to_utf8(title) : "Urn";
+  spec.style = style;
+  spec.x = x; spec.y = y; spec.width = w; spec.height = h;
+  spec.parent_hwnd  = hw32(parent);
+  spec.menu         = reinterpret_cast<uint64_t>(menu);
+  spec.hinstance    = reinterpret_cast<uint64_t>(inst);
+  spec.create_param = reinterpret_cast<uint64_t>(param);
+  return hw64(wm::create_window(spec));
+}
+
+URN_MS_ABI LPWSTR u32_CharNextW(LPCWSTR s) {
+  if (!s) return nullptr;
+  return const_cast<LPWSTR>(*s ? (s + 1) : s);
+}
+URN_MS_ABI LPSTR u32_CharNextA(LPCSTR s) {
+  if (!s) return nullptr;
+  if (!*s) return const_cast<LPSTR>(s);
+  uint8_t c = static_cast<uint8_t>(*s);
+  // Advance past Shift-JIS lead byte if present
+  if (((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) && s[1] != 0) {
+    return const_cast<LPSTR>(s + 2);
+  }
+  return const_cast<LPSTR>(s + 1);
+}
+URN_MS_ABI LPWSTR u32_CharPrevW(LPCWSTR start, LPCWSTR cur) {
+  return const_cast<LPWSTR>((cur && start && cur > start) ? (cur - 1) : start);
+}
+URN_MS_ABI LPSTR u32_CharPrevA(LPCSTR start, LPCSTR cur) {
+  return const_cast<LPSTR>((cur && start && cur > start) ? (cur - 1) : start);
+}
+URN_MS_ABI HANDLE u32_GetProcessWindowStation() { return reinterpret_cast<HANDLE>(0x00020001ULL); }
+URN_MS_ABI BOOL u32_GetUserObjectInformationW(HANDLE, int32_t idx, void* info, DWORD len, DWORD* needed) {
+  if (idx == 1 /*UOI_FLAGS*/) {
+    if (needed) *needed = 12;
+    if (info && len >= 12) {
+      auto* d = static_cast<DWORD*>(info);
+      d[0] = 0; d[1] = 0; d[2] = 1 /*WSF_VISIBLE*/;
+      return 1;
+    }
+    return 0;
+  }
+  const char16_t name[] = u"WinSta0";
+  if (needed) *needed = sizeof(name);
+  if (info && len >= sizeof(name)) { std::memcpy(info, name, sizeof(name)); return 1; }
+  return 0;
+}
+URN_MS_ABI BOOL u32_GetUserObjectInformationA(HANDLE, int32_t idx, void* info, DWORD len, DWORD* needed) {
+  if (idx == 1) return u32_GetUserObjectInformationW(nullptr, idx, info, len, needed);
+  const char name[] = "WinSta0";
+  if (needed) *needed = sizeof(name);
+  if (info && len >= sizeof(name)) { std::memcpy(info, name, sizeof(name)); return 1; }
+  return 0;
 }
 
 URN_MS_ABI BOOL u32_DestroyWindow(HANDLE h)          { return wm::destroy_window(hw32(h)) ? 1 : 1; }
@@ -396,9 +556,26 @@ void register_user32_apis(Runtime& rt) {
   auto reg = [&](const char* name, auto fn) { rt.register_api("user32.dll", name, fn); };
   reg("GetSystemMetrics",          &u32_GetSystemMetrics);
   reg("RegisterClassExW",          &u32_RegisterClassExW);
+  reg("RegisterClassExA",          &u32_RegisterClassExA);
+  reg("RegisterClassW",            &u32_RegisterClassW);
+  reg("RegisterClassA",            &u32_RegisterClassA);
+  reg("GetClassInfoExW",           &u32_GetClassInfoExW);
+  reg("GetClassInfoExA",           &u32_GetClassInfoExA);
   reg("UnregisterClassW",          &u32_UnregisterClassW);
+  reg("UnregisterClassA",          &u32_UnregisterClassA);
   reg("DefWindowProcW",            &u32_DefWindowProcW);
+  reg("DefWindowProcA",            &u32_DefWindowProcW);
+  reg("CallWindowProcW",           &u32_CallWindowProcW);
+  reg("CallWindowProcA",           &u32_CallWindowProcW);
   reg("CreateWindowExW",           &u32_CreateWindowExW);
+  reg("CreateWindowExA",           &u32_CreateWindowExA);
+  reg("CharNextW",                 &u32_CharNextW);
+  reg("CharNextA",                 &u32_CharNextA);
+  reg("CharPrevW",                 &u32_CharPrevW);
+  reg("CharPrevA",                 &u32_CharPrevA);
+  reg("GetProcessWindowStation",   &u32_GetProcessWindowStation);
+  reg("GetUserObjectInformationW", &u32_GetUserObjectInformationW);
+  reg("GetUserObjectInformationA", &u32_GetUserObjectInformationA);
   reg("DestroyWindow",             &u32_DestroyWindow);
   reg("ShowWindow",                &u32_ShowWindow);
   reg("UpdateWindow",              &u32_UpdateWindow);

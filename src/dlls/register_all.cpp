@@ -20,6 +20,7 @@ void register_kernel32_apis(Runtime& rt) {
   register_k32_gc_ctx(rt);
   register_k32_timer_toolhelp(rt);
   register_k32_atom_ini_io(rt);
+  register_k32_threadpool(rt);
   register_k32_sys(rt);
   cpu::register_seh_apis(rt);
 }
@@ -48,6 +49,8 @@ void register_misc_apis(Runtime& rt) {
   register_iphlpapi_apis(rt);
   register_net_extra(rt);
   register_version_dbghelp_apis(rt);
+  register_vcomp_apis(rt);
+  register_d3dcompiler_apis(rt);
   register_steam_condenser(rt);
 }
 

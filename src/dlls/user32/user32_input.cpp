@@ -347,6 +347,68 @@ URN_MS_ABI LONG dwm_DwmGetWindowAttribute(HANDLE hwnd, DWORD attr, void* pv, DWO
   }
   return 0;
 }
+URN_MS_ABI BOOL imm_DisableIME(DWORD) { return 1; }
+
+struct DWM_TIMING_INFO_LOCAL {
+  DWORD cbSize;
+  DWORD rateRefresh_num, rateRefresh_den;
+  uint64_t qpcRefreshPeriod;
+  DWORD rateCompose_num, rateCompose_den;
+  uint64_t qpcVBlank;
+  uint64_t cRefresh;
+  DWORD cDXRefresh;
+  uint64_t qpcCompose;
+  uint64_t cFrame;
+  DWORD cDXPresent;
+  uint64_t cRefreshFrame;
+  uint64_t cFrameSubmitted;
+  DWORD cDXPresentSubmitted;
+  uint64_t cFrameConfirmed;
+  DWORD cDXPresentConfirmed;
+  uint64_t cRefreshConfirmed;
+  DWORD cDXRefreshConfirmed;
+  uint64_t cFramesLate;
+  DWORD cFramesOutstanding;
+  uint64_t cFrameDisplayed;
+  uint64_t qpcFrameDisplayed;
+  uint64_t cRefreshFrameDisplayed;
+  uint64_t cFrameComplete;
+  uint64_t qpcFrameComplete;
+  uint64_t cFramePending;
+  uint64_t qpcFramePending;
+  uint64_t cFramesDisplayed;
+  uint64_t cFramesComplete;
+  uint64_t cFramesPending;
+  uint64_t cFramesAvailable;
+  uint64_t cFramesDropped;
+  uint64_t cFramesMissed;
+  uint64_t cRefreshNextDisplayed;
+  uint64_t cRefreshNextPresented;
+  uint64_t cRefreshesDisplayed;
+  uint64_t cRefreshesPresented;
+  uint64_t cRefreshStarted;
+  uint64_t cPixelsReceived;
+  uint64_t cPixelsDrawn;
+  uint64_t cBuffersEmpty;
+};
+
+URN_MS_ABI LONG dwm_DwmGetCompositionTimingInfo(HANDLE, void* pTimingInfo) {
+  if (!pTimingInfo) return static_cast<LONG>(0x80070057u);
+  auto* info = static_cast<DWM_TIMING_INFO_LOCAL*>(pTimingInfo);
+  DWORD cb = info->cbSize;
+  if (cb < 32) cb = sizeof(DWM_TIMING_INFO_LOCAL);
+  std::memset(pTimingInfo, 0, cb);
+  auto dm = wm::query_display_metrics();
+  uint32_t hz = (dm.hz > 0) ? static_cast<uint32_t>(dm.hz) : 60u;
+  info->cbSize = cb;
+  info->rateRefresh_num = hz * 1000u;
+  info->rateRefresh_den = 1000u;
+  info->qpcRefreshPeriod = 10000000ULL / hz;
+  info->rateCompose_num = hz * 1000u;
+  info->rateCompose_den = 1000u;
+  return 0;
+}
+
 URN_MS_ABI LONG dwm_DwmSetWindowAttribute(HANDLE, DWORD, const void*, DWORD) { return 0; }
 
 } // namespace
@@ -389,10 +451,12 @@ void register_user32_input_apis(Runtime& rt) {
   rt.register_api("imm32.dll",  "ImmGetCompositionStringW",&imm_GetCompositionStringW);
   rt.register_api("imm32.dll",  "ImmSetCompositionWindow", &imm_SetCompositionWindow);
   rt.register_api("imm32.dll",  "ImmSetCandidateWindow",   &imm_SetCandidateWindow);
+  rt.register_api("imm32.dll",  "ImmDisableIME",           &imm_DisableIME);
   rt.register_api("dwmapi.dll", "DwmIsCompositionEnabled",&dwm_DwmIsCompositionEnabled);
   rt.register_api("dwmapi.dll", "DwmFlush",               &dwm_DwmFlush);
   rt.register_api("dwmapi.dll", "DwmGetWindowAttribute",  &dwm_DwmGetWindowAttribute);
   rt.register_api("dwmapi.dll", "DwmSetWindowAttribute",  &dwm_DwmSetWindowAttribute);
+  rt.register_api("dwmapi.dll", "DwmGetCompositionTimingInfo", &dwm_DwmGetCompositionTimingInfo);
 }
 
 } // namespace urn::win32

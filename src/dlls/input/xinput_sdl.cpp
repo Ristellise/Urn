@@ -277,13 +277,19 @@ void xinput_refresh_gamepads() {
 void register_xinput_apis(Runtime& rt) {
   for (const char* dll : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
     rt.register_api(dll, "XInputGetState",              &xinput_GetState);
+    rt.register_api(dll, "ord_2",                       &xinput_GetState);
     rt.register_api(dll, "ord_100",                     &xinput_GetStateEx);
     rt.register_api(dll, "XInputGetStateEx",            &xinput_GetStateEx);
     rt.register_api(dll, "XInputSetState",              &xinput_SetState);
+    rt.register_api(dll, "ord_3",                       &xinput_SetState);
     rt.register_api(dll, "XInputGetCapabilities",       &xinput_GetCapabilities);
-    rt.register_api(dll, "XInputGetBatteryInformation", &xinput_GetBatteryInformation);
-    rt.register_api(dll, "XInputGetKeystroke",          &xinput_GetKeystroke);
+    rt.register_api(dll, "ord_4",                       &xinput_GetCapabilities);
     rt.register_api(dll, "XInputEnable",                &xinput_Enable);
+    rt.register_api(dll, "ord_5",                       &xinput_Enable);
+    rt.register_api(dll, "XInputGetBatteryInformation", &xinput_GetBatteryInformation);
+    rt.register_api(dll, "ord_7",                       &xinput_GetBatteryInformation);
+    rt.register_api(dll, "XInputGetKeystroke",          &xinput_GetKeystroke);
+    rt.register_api(dll, "ord_8",                       &xinput_GetKeystroke);
   }
 }
 

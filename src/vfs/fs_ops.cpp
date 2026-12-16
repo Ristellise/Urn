@@ -307,6 +307,26 @@ URN_MS_ABI BOOL k32_GetDiskFreeSpaceExW(LPCWSTR dir, ULONGLONG* avail, ULONGLONG
   return 1;
 }
 
+URN_MS_ABI BOOL k32_MoveFileW(LPCWSTR lpExisting, LPCWSTR lpNew) {
+  return k32_MoveFileExW(lpExisting, lpNew, 0);
+}
+URN_MS_ABI BOOL k32_MoveFileExA(LPCSTR lpExisting, LPCSTR lpNew, DWORD flags) {
+  if (!lpExisting || !lpNew) return 0;
+  std::u16string w1 = utf::ansi_to_utf16(lpExisting);
+  std::u16string w2 = utf::ansi_to_utf16(lpNew);
+  return k32_MoveFileExW(w1.c_str(), w2.c_str(), flags);
+}
+URN_MS_ABI BOOL k32_MoveFileA(LPCSTR lpExisting, LPCSTR lpNew) {
+  return k32_MoveFileExA(lpExisting, lpNew, 0);
+}
+URN_MS_ABI BOOL k32_FlushViewOfFile(const void* base, SIZE_T bytes) {
+  if (!base) return 0;
+  uintptr_t page = reinterpret_cast<uintptr_t>(base) & ~uintptr_t(0xFFF);
+  size_t len = bytes ? (bytes + (reinterpret_cast<uintptr_t>(base) - page)) : 4096;
+  ::msync(reinterpret_cast<void*>(page), len, MS_SYNC);
+  return 1;
+}
+
 } // namespace
 
 bool close_mapping_handle(HANDLE h) {
@@ -320,6 +340,10 @@ bool close_mapping_handle(HANDLE h) {
 
 void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "MoveFileExW",        k32_MoveFileExW);
+  URN_REG_K32(rt, "MoveFileW",          k32_MoveFileW);
+  URN_REG_K32(rt, "MoveFileExA",        k32_MoveFileExA);
+  URN_REG_K32(rt, "MoveFileA",          k32_MoveFileA);
+  URN_REG_K32(rt, "FlushViewOfFile",    k32_FlushViewOfFile);
   URN_REG_K32(rt, "CopyFileExW",        k32_CopyFileExW);
   URN_REG_K32(rt, "CopyFileW",          k32_CopyFileW);
   URN_REG_K32(rt, "ReplaceFileW",       k32_ReplaceFileW);

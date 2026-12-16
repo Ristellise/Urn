@@ -448,12 +448,87 @@ URN_MS_ABI LONG xaudio2_Create(XA2Engine** ppXAudio2, uint32_t flags, uint32_t /
   return 0;
 }
 
+struct XA2DummyFx {
+  void** vtbl;
+  std::atomic<uint32_t> refs{1};
+};
+void* g_vt_xa2_fx[12]{};
+
+URN_MS_ABI LONG xa2_fx_qi(XA2DummyFx* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  self->refs.fetch_add(1, std::memory_order_relaxed);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI uint32_t xa2_fx_addref(XA2DummyFx* self) {
+  return self->refs.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+URN_MS_ABI uint32_t xa2_fx_release(XA2DummyFx* self) {
+  uint32_t r = self->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (r == 0) delete self;
+  return r;
+}
+URN_MS_ABI LONG xa2_fx_ok(void*) { return 0; }
+
+URN_MS_ABI LONG xaudio2_CreateFxObj(void** ppApo) {
+  if (!ppApo) return static_cast<LONG>(0x80070057u);
+  if (!g_vt_xa2_fx[0]) {
+    g_vt_xa2_fx[0] = ::urn::cpu::wrap_com64_slot(&xa2_fx_qi);
+    g_vt_xa2_fx[1] = ::urn::cpu::wrap_com64_slot(&xa2_fx_addref);
+    g_vt_xa2_fx[2] = ::urn::cpu::wrap_com64_slot(&xa2_fx_release);
+    for (int i = 3; i < 12; ++i) g_vt_xa2_fx[i] = ::urn::cpu::wrap_com64_slot(&xa2_fx_ok);
+  }
+  *ppApo = new XA2DummyFx{g_vt_xa2_fx};
+  return 0;
+}
+
+URN_MS_ABI LONG xaudio2_CreateFX(const void*, void** ppApo, const void*, uint32_t) {
+  return xaudio2_CreateFxObj(ppApo);
+}
+
+URN_MS_ABI LONG x3daudio_Initialize64(uint32_t mask, float, void* instance) {
+  if (instance) {
+    std::memset(instance, 0, 20);
+    uint32_t m = mask ? mask : 3u;
+    std::memcpy(instance, &m, 4);
+  }
+  return 0;
+}
+
+URN_MS_ABI void x3daudio_Calculate64(const void*, const void*, const void*, uint32_t, void* dsp_raw) {
+  if (!dsp_raw) return;
+  // X3DAUDIO_DSP_SETTINGS64: [0]=pMatrix(8B), [8]=pDelay(8B), [16]=SrcCh(4B), [20]=DstCh(4B), ..., [40]=Doppler(4B)
+  auto* b = static_cast<uint8_t*>(dsp_raw);
+  float* mat = nullptr;
+  uint32_t src_ch = 0, dst_ch = 0;
+  std::memcpy(&mat, b + 0, 8);
+  std::memcpy(&src_ch, b + 16, 4);
+  std::memcpy(&dst_ch, b + 20, 4);
+  if (mat && src_ch >= 1 && src_ch <= 8 && dst_ch >= 1 && dst_ch <= 8) {
+    for (uint32_t i = 0; i < src_ch * dst_ch; ++i) mat[i] = 1.0f / static_cast<float>(src_ch);
+  }
+  float one = 1.0f;
+  std::memcpy(b + 40, &one, 4);
+}
+
 } // namespace
 
 void register_xaudio2_apis(Runtime& rt) {
   for (const char* dll : {"xaudio2_9.dll", "xaudio2_9redist.dll", "xaudio2_8.dll"}) {
-    rt.register_api(dll, "XAudio2Create", &xaudio2_Create);
+    rt.register_api(dll, "XAudio2Create",                &xaudio2_Create);
+    rt.register_api(dll, "ord_1",                        &xaudio2_Create);
+    rt.register_api(dll, "CreateAudioReverb",            &xaudio2_CreateFxObj);
+    rt.register_api(dll, "ord_2",                        &xaudio2_CreateFxObj);
+    rt.register_api(dll, "CreateAudioVolumeMeter",       &xaudio2_CreateFxObj);
+    rt.register_api(dll, "ord_3",                        &xaudio2_CreateFxObj);
+    rt.register_api(dll, "CreateFX",                     &xaudio2_CreateFX);
+    rt.register_api(dll, "ord_4",                        &xaudio2_CreateFX);
+    rt.register_api(dll, "X3DAudioCalculate",            &x3daudio_Calculate64);
+    rt.register_api(dll, "ord_5",                        &x3daudio_Calculate64);
+    rt.register_api(dll, "X3DAudioInitialize",           &x3daudio_Initialize64);
+    rt.register_api(dll, "ord_6",                        &x3daudio_Initialize64);
     rt.register_api(dll, "XAudio2CreateWithVersionInfo", &xaudio2_Create);
+    rt.register_api(dll, "ord_7",                        &xaudio2_Create);
   }
 }
 
