@@ -40,5 +40,7 @@ bool  apply_wayland_borderless_fullscreen(void* sdl_win_raw, bool want_fullscree
 bool  query_wayland_fullscreen_state(bool* out_fullscreen);
 void* get_frame_latency_waitable_event();
 void  pace_present_frame(uint32_t sync_interval);
+void  log_d3d11_tex2d_diag(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bind_flags,
+                           uint32_t sample_cnt, uint32_t misc_flags);
 
 } // namespace urn::gpu

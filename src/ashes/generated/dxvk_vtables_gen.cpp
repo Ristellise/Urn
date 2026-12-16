@@ -16432,6 +16432,7 @@ URN_MS_ABI HRESULT thunk_ID3D11Device_CreateTexture1D_4(GuestComProxy* self, con
 URN_MS_ABI HRESULT thunk_ID3D11Device_CreateTexture2D_5(GuestComProxy* self, const D3D11_TEXTURE2D_DESC * pDesc, const D3D11_SUBRESOURCE_DATA * pInitialData, ID3D11Texture2D ** ppTexture2D) {
   auto* real = static_cast<ID3D11Device*>(self->real);
   ID3D11Texture2D* raw_ppTexture2D = nullptr;
+  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);
   HRESULT res = real->CreateTexture2D(pDesc, pInitialData, ppTexture2D ? &raw_ppTexture2D : nullptr);
   if (res < 0) URN_WARN("dxvk", "ID3D11Device::CreateTexture2D FAILED hr=0x%x", static_cast<unsigned>(res));
   if (ppTexture2D) *ppTexture2D = static_cast<ID3D11Texture2D*>(wrap_com_ptr(raw_ppTexture2D, kIface_ID3D11Texture2D));
@@ -16865,6 +16866,7 @@ URN_MS_ABI HRESULT thunk_ID3D11Device1_CreateTexture1D_4(GuestComProxy* self, co
 URN_MS_ABI HRESULT thunk_ID3D11Device1_CreateTexture2D_5(GuestComProxy* self, const D3D11_TEXTURE2D_DESC * pDesc, const D3D11_SUBRESOURCE_DATA * pInitialData, ID3D11Texture2D ** ppTexture2D) {
   auto* real = static_cast<ID3D11Device1*>(self->real);
   ID3D11Texture2D* raw_ppTexture2D = nullptr;
+  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);
   HRESULT res = real->CreateTexture2D(pDesc, pInitialData, ppTexture2D ? &raw_ppTexture2D : nullptr);
   if (res < 0) URN_WARN("dxvk", "ID3D11Device1::CreateTexture2D FAILED hr=0x%x", static_cast<unsigned>(res));
   if (ppTexture2D) *ppTexture2D = static_cast<ID3D11Texture2D*>(wrap_com_ptr(raw_ppTexture2D, kIface_ID3D11Texture2D));
@@ -17365,6 +17367,7 @@ URN_MS_ABI HRESULT thunk_ID3D11Device2_CreateTexture1D_4(GuestComProxy* self, co
 URN_MS_ABI HRESULT thunk_ID3D11Device2_CreateTexture2D_5(GuestComProxy* self, const D3D11_TEXTURE2D_DESC * pDesc, const D3D11_SUBRESOURCE_DATA * pInitialData, ID3D11Texture2D ** ppTexture2D) {
   auto* real = static_cast<ID3D11Device2*>(self->real);
   ID3D11Texture2D* raw_ppTexture2D = nullptr;
+  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);
   HRESULT res = real->CreateTexture2D(pDesc, pInitialData, ppTexture2D ? &raw_ppTexture2D : nullptr);
   if (res < 0) URN_WARN("dxvk", "ID3D11Device2::CreateTexture2D FAILED hr=0x%x", static_cast<unsigned>(res));
   if (ppTexture2D) *ppTexture2D = static_cast<ID3D11Texture2D*>(wrap_com_ptr(raw_ppTexture2D, kIface_ID3D11Texture2D));
@@ -17900,6 +17903,7 @@ URN_MS_ABI HRESULT thunk_ID3D11Device3_CreateTexture1D_4(GuestComProxy* self, co
 URN_MS_ABI HRESULT thunk_ID3D11Device3_CreateTexture2D_5(GuestComProxy* self, const D3D11_TEXTURE2D_DESC * pDesc, const D3D11_SUBRESOURCE_DATA * pInitialData, ID3D11Texture2D ** ppTexture2D) {
   auto* real = static_cast<ID3D11Device3*>(self->real);
   ID3D11Texture2D* raw_ppTexture2D = nullptr;
+  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);
   HRESULT res = real->CreateTexture2D(pDesc, pInitialData, ppTexture2D ? &raw_ppTexture2D : nullptr);
   if (res < 0) URN_WARN("dxvk", "ID3D11Device3::CreateTexture2D FAILED hr=0x%x", static_cast<unsigned>(res));
   if (ppTexture2D) *ppTexture2D = static_cast<ID3D11Texture2D*>(wrap_com_ptr(raw_ppTexture2D, kIface_ID3D11Texture2D));
@@ -18546,6 +18550,7 @@ URN_MS_ABI HRESULT thunk_ID3D11Device4_CreateTexture1D_4(GuestComProxy* self, co
 URN_MS_ABI HRESULT thunk_ID3D11Device4_CreateTexture2D_5(GuestComProxy* self, const D3D11_TEXTURE2D_DESC * pDesc, const D3D11_SUBRESOURCE_DATA * pInitialData, ID3D11Texture2D ** ppTexture2D) {
   auto* real = static_cast<ID3D11Device4*>(self->real);
   ID3D11Texture2D* raw_ppTexture2D = nullptr;
+  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);
   HRESULT res = real->CreateTexture2D(pDesc, pInitialData, ppTexture2D ? &raw_ppTexture2D : nullptr);
   if (res < 0) URN_WARN("dxvk", "ID3D11Device4::CreateTexture2D FAILED hr=0x%x", static_cast<unsigned>(res));
   if (ppTexture2D) *ppTexture2D = static_cast<ID3D11Texture2D*>(wrap_com_ptr(raw_ppTexture2D, kIface_ID3D11Texture2D));
@@ -19207,6 +19212,7 @@ URN_MS_ABI HRESULT thunk_ID3D11Device5_CreateTexture1D_4(GuestComProxy* self, co
 URN_MS_ABI HRESULT thunk_ID3D11Device5_CreateTexture2D_5(GuestComProxy* self, const D3D11_TEXTURE2D_DESC * pDesc, const D3D11_SUBRESOURCE_DATA * pInitialData, ID3D11Texture2D ** ppTexture2D) {
   auto* real = static_cast<ID3D11Device5*>(self->real);
   ID3D11Texture2D* raw_ppTexture2D = nullptr;
+  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);
   HRESULT res = real->CreateTexture2D(pDesc, pInitialData, ppTexture2D ? &raw_ppTexture2D : nullptr);
   if (res < 0) URN_WARN("dxvk", "ID3D11Device5::CreateTexture2D FAILED hr=0x%x", static_cast<unsigned>(res));
   if (ppTexture2D) *ppTexture2D = static_cast<ID3D11Texture2D*>(wrap_com_ptr(raw_ppTexture2D, kIface_ID3D11Texture2D));

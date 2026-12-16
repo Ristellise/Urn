@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <fstream>
 #include <mutex>
+#include <sched.h>
 #include <thread>
 #include <unordered_map>
 #include <unistd.h>
@@ -52,6 +53,7 @@ inline uint64_t thread_cpu_ns() {
   return 0;
 }
 
+std::atomic<uint64_t> g_last_hud_sample_ns{0};
 std::atomic<uint64_t> g_last_frame_end_ns{0};
 std::atomic<uint64_t> g_last_thread_cpu_ns{0};
 std::atomic<uint64_t> g_win_frames{0};
@@ -70,13 +72,50 @@ std::mutex g_stage_mtx;
 std::string g_staging_name;
 std::string g_profile_out_path;
 
+// Lock-free per-frame timeline ring buffer (last 64 frames) for spotting wait/VSync/DVFS oscillation
+constexpr size_t kFrameRingSize = 64;
+struct FrameSample {
+  uint64_t seq      = 0;
+  uint64_t frame_ns = 0;
+  uint64_t work_ns  = 0;
+  uint64_t wait_ns  = 0;
+  uint64_t gpu_ns   = 0;
+  uint64_t pace_ns  = 0;
+  int      cpu_id   = -1;
+};
+FrameSample           g_frame_ring[kFrameRingSize]{};
+std::atomic<uint64_t> g_frame_ring_seq{0};
+
+std::string format_recent_frames_strip(size_t max_frames = 16) {
+  uint64_t cur = g_frame_ring_seq.load(std::memory_order_acquire);
+  if (cur == 0) return {};
+  size_t n = std::min<size_t>(max_frames, static_cast<size_t>(std::min<uint64_t>(cur, kFrameRingSize)));
+  uint64_t start = cur - n;
+  std::string out = "\nFrames(ms total=work+wait+gpu+pace@cpu):";
+  char buf[96];
+  for (uint64_t s = start; s < cur; ++s) {
+    if (((s - start) % 4) == 0) out += "\n  ";
+    const auto& f = g_frame_ring[s & (kFrameRingSize - 1)];
+    std::snprintf(buf, sizeof(buf), "[%4.1f=w%.1f+wt%.1f+g%.1f+p%.1f@c%d] ",
+                  static_cast<double>(f.frame_ns) * 1e-6,
+                  static_cast<double>(f.work_ns)  * 1e-6,
+                  static_cast<double>(f.wait_ns)  * 1e-6,
+                  static_cast<double>(f.gpu_ns)   * 1e-6,
+                  static_cast<double>(f.pace_ns)  * 1e-6,
+                  f.cpu_id);
+    out += buf;
+  }
+  return out;
+}
+
 // Lock-free per-API profiling slots (0..8191 = 32-bit WoW32 thunks, 8192..24575 = 64-bit host/COM thunks)
 constexpr size_t   kMaxApiSlots     = 24576;
 constexpr uint32_t kDynApiSlotBase  = 8192;
 
 struct ApiPerfSlot {
   char label[48]{};
-  bool excluded_wait_or_cb = false;
+  bool excluded_cb = false;
+  bool is_wait     = false;
   std::atomic<bool>     registered{false};
   std::atomic<uint64_t> win_calls{0};
   std::atomic<uint64_t> win_ns{0};
@@ -130,6 +169,7 @@ void read_proc_cpu_and_mem(uint64_t* out_utime, uint64_t* out_stime, int* out_th
 struct ThreadCpuSample {
   int tid = 0;
   std::string comm;
+  std::string wchan;
   double pct = 0.0;
   double usr_pct = 0.0;
   double sys_pct = 0.0;
@@ -175,7 +215,18 @@ std::vector<ThreadCpuSample> sample_top_threads(double dt_s, uint64_t* out_vol_c
         double up = (static_cast<double>(ut - it->second.ut) / static_cast<double>(clk_tck) / dt_s) * 100.0;
         double sp = (static_cast<double>(st - it->second.st) / static_cast<double>(clk_tck) / dt_s) * 100.0;
         double pct = up + sp;
-        if (pct >= 1.0) out.push_back(ThreadCpuSample{tid, std::move(comm), pct, up, sp});
+        if (pct >= 1.0) {
+          std::string wchan;
+          std::snprintf(path, sizeof(path), "/proc/self/task/%d/wchan", tid);
+          std::ifstream wf(path);
+          if (std::getline(wf, wchan)) {
+            while (!wchan.empty() && (wchan.back() == '\n' || wchan.back() == '\r' || wchan.back() == ' ')) {
+              wchan.pop_back();
+            }
+            if (wchan == "0") wchan.clear();
+          }
+          out.push_back(ThreadCpuSample{tid, std::move(comm), std::move(wchan), pct, up, sp});
+        }
       }
     }
     if (out_vol_csw || out_inv_csw) {
@@ -234,11 +285,15 @@ void register_api_slot(uint32_t slot_id, const char* dll, const char* func) {
   auto& s = g_api_slots[slot_id];
   if (s.registered.load(std::memory_order_relaxed)) return;
   std::string_view fn(func);
-  s.excluded_wait_or_cb =
-      fn.starts_with("WaitFor") || fn.starts_with("MsgWait") || fn == "WaitOnAddress" || fn.starts_with("Sleep") ||
-      fn == "WaitMessage" || fn == "GetMessageW" || fn == "GetMessageA" ||
+  s.is_wait =
+      fn.starts_with("WaitFor") || fn.starts_with("MsgWait") || fn == "WaitOnAddress" ||
+      fn.starts_with("Sleep") || fn == "WaitMessage" || fn == "GetMessageW" || fn == "GetMessageA" ||
       fn == "SwitchToThread" || fn.starts_with("NtWait") || fn.starts_with("ZwWait") ||
-      fn.starts_with("NtDelay") || fn == "DispatchMessageW" || fn == "DispatchMessageA" ||
+      fn.starts_with("NtDelay") || fn == "AcquireSRWLockExclusive" || fn == "AcquireSRWLockShared" ||
+      fn == "EnterCriticalSection" || fn == "RtlEnterCriticalSection" ||
+      fn == "SleepConditionVariableSRW" || fn == "SleepConditionVariableCS";
+  s.excluded_cb =
+      fn == "DispatchMessageW" || fn == "DispatchMessageA" ||
       fn == "SendMessageW" || fn == "SendMessageA" || fn == "SendMessageTimeoutW" ||
       fn == "SendMessageTimeoutA" || fn.starts_with("CallWindowProc") ||
       fn.starts_with("DialogBox") || fn == "InitOnceExecuteOnce" ||
@@ -270,13 +325,15 @@ uint64_t api_enter_ns() { return now_ns(); }
 void api_leave(uint32_t slot_id, uint64_t t0_ns) {
   if (slot_id >= kMaxApiSlots) return;
   auto& s = g_api_slots[slot_id];
-  if (s.excluded_wait_or_cb) return;
+  if (s.excluded_cb) return;
   uint64_t dt = now_ns() - t0_ns;
   s.win_calls.fetch_add(1, std::memory_order_relaxed);
   s.win_ns.fetch_add(dt, std::memory_order_relaxed);
   s.tot_calls.fetch_add(1, std::memory_order_relaxed);
   s.tot_ns.fetch_add(dt, std::memory_order_relaxed);
-  g_win_api_ns_sum.fetch_add(dt, std::memory_order_relaxed);
+  if (!s.is_wait) {
+    g_win_api_ns_sum.fetch_add(dt, std::memory_order_relaxed);
+  }
   uint64_t prev_max = s.max_ns.load(std::memory_order_relaxed);
   while (dt > prev_max && !s.max_ns.compare_exchange_weak(prev_max, dt, std::memory_order_relaxed)) {}
 }
@@ -299,6 +356,19 @@ void on_present_end(uint64_t t_enter_ns,
   uint64_t cur_tcpu  = thread_cpu_ns();
   uint64_t prev_tcpu = g_last_thread_cpu_ns.exchange(cur_tcpu, std::memory_order_relaxed);
   uint64_t work_ns   = (prev_tcpu != 0 && cur_tcpu > prev_tcpu) ? (cur_tcpu - prev_tcpu) : guest_ns;
+  uint64_t guest_wait_ns = (guest_ns > work_ns) ? (guest_ns - work_ns) : 0;
+
+  if (prev_end != 0) {
+    uint64_t seq = g_frame_ring_seq.fetch_add(1, std::memory_order_relaxed);
+    auto& slot = g_frame_ring[seq & (kFrameRingSize - 1)];
+    slot.seq      = seq + 1;
+    slot.frame_ns = frame_ns;
+    slot.work_ns  = work_ns;
+    slot.wait_ns  = guest_wait_ns;
+    slot.gpu_ns   = gpu_ns;
+    slot.pace_ns  = pace_ns;
+    slot.cpu_id   = sched_getcpu();
+  }
 
   atomic_add_relaxed(g_win_frames, 1);
   atomic_add_relaxed(g_win_guest_ns, guest_ns);
@@ -404,6 +474,7 @@ std::string sample_hud_text(float battery_temp_c) {
   static uint32_t s_dump_tick = 0;
 
   uint64_t cur_wall_ns = now_ns();
+  g_last_hud_sample_ns.store(cur_wall_ns, std::memory_order_relaxed);
   double dt_s = (s_prev_wall_ns != 0 && cur_wall_ns > s_prev_wall_ns)
       ? static_cast<double>(cur_wall_ns - s_prev_wall_ns) * 1e-9
       : 0.5;
@@ -526,13 +597,17 @@ std::string sample_hud_text(float battery_temp_c) {
     }
     out += buf;
 
-    struct HotRow { const char* label; uint64_t calls; uint64_t ns; };
-    std::vector<HotRow> hot;
+    struct HotRow { const char* label; uint64_t calls; uint64_t ns; uint64_t max_ns; };
+    std::vector<HotRow> hot, waits;
     uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
     for (uint32_t i = 0; i < hw; ++i) {
       uint64_t c = g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
       uint64_t n = g_api_slots[i].win_ns.exchange(0, std::memory_order_relaxed);
-      if (c > 0) hot.push_back(HotRow{g_api_slots[i].label, c, n});
+      if (c > 0) {
+        uint64_t mx = g_api_slots[i].max_ns.load(std::memory_order_relaxed);
+        if (g_api_slots[i].is_wait) waits.push_back(HotRow{g_api_slots[i].label, c, n, mx});
+        else                        hot.push_back(HotRow{g_api_slots[i].label, c, n, mx});
+      }
     }
     std::sort(hot.begin(), hot.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
     size_t top_n = std::min<size_t>(hot.size(), 6);
@@ -543,6 +618,20 @@ std::string sample_hud_text(float battery_temp_c) {
       std::snprintf(buf, sizeof(buf), "\n  %-22.22s %5.1fk/s %5.1fms (%4.0fns)",
                     hot[i].label, cps_k, ms, avg_ns);
       out += buf;
+    }
+    if (!waits.empty()) {
+      std::sort(waits.begin(), waits.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
+      out += "\nWaits:";
+      size_t wn = std::min<size_t>(waits.size(), 5);
+      for (size_t i = 0; i < wn; ++i) {
+        double ms = static_cast<double>(waits[i].ns) * 1e-6;
+        double avg_us = static_cast<double>(waits[i].ns) / (static_cast<double>(waits[i].calls) * 1000.0);
+        double max_ms = static_cast<double>(waits[i].max_ns) * 1e-6;
+        std::snprintf(buf, sizeof(buf), "\n  W#%-1zu %-20.20s %5llu/s %6.1fms (avg %.0fus max %.1fms)",
+                      i + 1, waits[i].label,
+                      static_cast<unsigned long long>(waits[i].calls), ms, avg_us, max_ms);
+        out += buf;
+      }
     }
 
     uint64_t vol_csw = 0, inv_csw = 0;
@@ -556,8 +645,14 @@ std::string sample_hud_text(float battery_temp_c) {
       size_t show_n = std::min<size_t>(top_thr.size(), 6);
       for (size_t i = 0; i < show_n; ++i) {
         if (i == 3) out += "\n    ";
-        std::snprintf(buf, sizeof(buf), " [%s %.0f%%(u%.0f/s%.0f)]",
-                      top_thr[i].comm.c_str(), top_thr[i].pct, top_thr[i].usr_pct, top_thr[i].sys_pct);
+        if (!top_thr[i].wchan.empty()) {
+          std::snprintf(buf, sizeof(buf), " [%s %.0f%%(u%.0f/s%.0f)@%s]",
+                        top_thr[i].comm.c_str(), top_thr[i].pct, top_thr[i].usr_pct, top_thr[i].sys_pct,
+                        top_thr[i].wchan.c_str());
+        } else {
+          std::snprintf(buf, sizeof(buf), " [%s %.0f%%(u%.0f/s%.0f)]",
+                        top_thr[i].comm.c_str(), top_thr[i].pct, top_thr[i].usr_pct, top_thr[i].sys_pct);
+        }
         out += buf;
       }
       double rest_pct = 0.0;
@@ -567,6 +662,8 @@ std::string sample_hud_text(float battery_temp_c) {
         out += buf;
       }
     }
+
+    out += format_recent_frames_strip(16);
 
     if ((++s_dump_tick % 8) == 0) {
       dump_profile_report();
@@ -643,21 +740,41 @@ void start_auto_hitch_watchdog() {
         continue;
       }
 
+      // Continuous 1 Hz ADB deep telemetry when debug.urn.prof=1 / user Deep Profile is enabled
+      // (skip if Compose HUD already polled sample_hud_text within the last 1.5s)
+      if (g_user_deep_profile.load(std::memory_order_relaxed)) {
+        uint64_t last_hud = g_last_hud_sample_ns.load(std::memory_order_relaxed);
+        if (now_ns() - last_hud >= 1500000000ULL) {
+          std::string txt = sample_hud_text(-1.0f);
+#ifdef __ANDROID__
+          __android_log_print(ANDROID_LOG_INFO, "UrnPerf", "%s", txt.c_str());
+#else
+          URN_INFO("perf", "\n%s", txt.c_str());
+#endif
+        }
+        continue;
+      }
+
       if (burst_rem > 0) {
         --burst_rem;
         uint64_t api_ns = g_win_api_ns_sum.exchange(0, std::memory_order_relaxed);
         double api_ms_pf = (frames > 0) ? (static_cast<double>(api_ns) * 1e-6 * inv_f) : 0.0;
         double jit_ms_pf = std::max(0.0, work_ms - api_ms_pf);
 
-        struct HotRow { const char* label; uint64_t calls; uint64_t ns; };
-        std::vector<HotRow> hot;
+        struct HotRow { const char* label; uint64_t calls; uint64_t ns; uint64_t max_ns; };
+        std::vector<HotRow> hot, waits;
         uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
         for (uint32_t i = 0; i < hw; ++i) {
           uint64_t c = g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
           uint64_t n = g_api_slots[i].win_ns.exchange(0, std::memory_order_relaxed);
-          if (c > 0) hot.push_back(HotRow{g_api_slots[i].label, c, n});
+          if (c > 0) {
+            uint64_t mx = g_api_slots[i].max_ns.load(std::memory_order_relaxed);
+            if (g_api_slots[i].is_wait) waits.push_back(HotRow{g_api_slots[i].label, c, n, mx});
+            else                        hot.push_back(HotRow{g_api_slots[i].label, c, n, mx});
+          }
         }
         std::sort(hot.begin(), hot.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
+        std::sort(waits.begin(), waits.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
 
         std::string rep;
         char buf[256];
@@ -676,15 +793,31 @@ void start_auto_hitch_watchdog() {
                         static_cast<double>(hot[i].ns) / (static_cast<double>(hot[i].calls) * 1000.0));
           rep += buf;
         }
+        size_t wn = std::min<size_t>(waits.size(), 5);
+        for (size_t i = 0; i < wn; ++i) {
+          std::snprintf(buf, sizeof(buf), "\n  WAIT#%zu %-25.25s %6llu calls  %6.1fms/s (avg %5.0fus max %.1fms)",
+                        i + 1, waits[i].label,
+                        static_cast<unsigned long long>(waits[i].calls),
+                        static_cast<double>(waits[i].ns) * 1e-6,
+                        static_cast<double>(waits[i].ns) / (static_cast<double>(waits[i].calls) * 1000.0),
+                        static_cast<double>(waits[i].max_ns) * 1e-6);
+          rep += buf;
+        }
         auto top_thr = sample_top_threads(1.0);
         if (!top_thr.empty()) {
           rep += "\n  Threads:";
           for (size_t i = 0; i < std::min<size_t>(top_thr.size(), 4); ++i) {
-            std::snprintf(buf, sizeof(buf), " [%d:%s %.0f%%]",
-                          top_thr[i].tid, top_thr[i].comm.c_str(), top_thr[i].pct);
+            if (!top_thr[i].wchan.empty()) {
+              std::snprintf(buf, sizeof(buf), " [%d:%s %.0f%%@%s]",
+                            top_thr[i].tid, top_thr[i].comm.c_str(), top_thr[i].pct, top_thr[i].wchan.c_str());
+            } else {
+              std::snprintf(buf, sizeof(buf), " [%d:%s %.0f%%]",
+                            top_thr[i].tid, top_thr[i].comm.c_str(), top_thr[i].pct);
+            }
             rep += buf;
           }
         }
+        rep += format_recent_frames_strip(16);
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_WARN, "UrnPerf", "%s", rep.c_str());
 #else

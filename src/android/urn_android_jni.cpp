@@ -14,6 +14,7 @@
 #include <SDL3/SDL_main.h>
 #include <android/log.h>
 #include <jni.h>
+#include <sys/system_properties.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -24,6 +25,12 @@
 #include <unistd.h>
 
 namespace {
+std::string get_android_prop(const char* key) {
+  char val[PROP_VALUE_MAX]{};
+  int n = __system_property_get(key, val);
+  return (n > 0) ? std::string(val, static_cast<size_t>(n)) : std::string();
+}
+
 void start_stderr_logcat_forwarder() {
   static std::once_flag s_once;
   std::call_once(s_once, [] {
@@ -250,10 +257,19 @@ int SDL_main(int argc, char* argv[]) {
   // so DirectSound/WASAPI callbacks don't thrash CPU/mutexes or trigger thermal throttling.
   SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
   SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
-  std::string fps_str = std::to_string(cfg.target_fps);
+  std::string prop_prof      = get_android_prop("debug.urn.prof");
+  std::string prop_fps       = get_android_prop("debug.urn.fps");
+  std::string prop_spin      = get_android_prop("debug.urn.spin_pace");
+  std::string prop_dxvk_log  = get_android_prop("debug.urn.dxvk_log");
+  std::string prop_dxvk_cfg  = get_android_prop("debug.urn.dxvk_cfg");
+  std::string prop_dxvk_cfg2 = get_android_prop("debug.urn.dxvk_cfg2");
+  std::string prop_d3d_diag  = get_android_prop("debug.urn.d3d11_diag");
+
+  std::string fps_str = !prop_fps.empty() ? prop_fps : std::to_string(cfg.target_fps);
   setenv("URN_FPS", fps_str.c_str(), 1);
-  setenv("URN_SPIN_PACE", cfg.spin_pace ? "1" : "0", 1);
+  setenv("URN_SPIN_PACE", !prop_spin.empty() ? prop_spin.c_str() : (cfg.spin_pace ? "1" : "0"), 1);
   setenv("URN_D3D9_BACKEND", cfg.d3d9_backend.empty() ? "auto" : cfg.d3d9_backend.c_str(), 1);
+  if (prop_d3d_diag == "1") setenv("URN_D3D11_DIAG", "1", 1);
   if (cfg.render_height > 0) {
     std::string vh_str = std::to_string(cfg.render_height);
     setenv("URN_VIRTUAL_HEIGHT", vh_str.c_str(), 1);
@@ -287,12 +303,26 @@ int SDL_main(int argc, char* argv[]) {
   start_stderr_logcat_forwarder();
   setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
   setenv("DXVK_SHADER_CACHE_PATH", dxvk_cache.c_str(), 1);
-  setenv("DXVK_LOG_LEVEL", "warn", 0);
-  // Stop 60Hz AdrenoVK vkGetCalibratedTimestampsKHR warning spam + relax redundant D3D11 barriers on mobile tilers
-  setenv("DXVK_CONFIG", "dxvk.enablePresentTiming = False; d3d11.relaxedBarriers = True; d3d11.relaxedGraphicsBarriers = True", 0);
+  std::string dxvk_log = !prop_dxvk_log.empty() ? prop_dxvk_log : "warn";
+  setenv("DXVK_LOG_LEVEL", dxvk_log.c_str(), 1);
+  std::string dxvk_cfg = "dxvk.enablePresentTiming = False; d3d11.relaxedBarriers = True; d3d11.relaxedGraphicsBarriers = True";
+  if (!prop_dxvk_cfg.empty()) {
+    dxvk_cfg = prop_dxvk_cfg;
+    if (!prop_dxvk_cfg2.empty()) {
+      dxvk_cfg += "; ";
+      dxvk_cfg += prop_dxvk_cfg2;
+    }
+  }
+  setenv("DXVK_CONFIG", dxvk_cfg.c_str(), 1);
+  bool deep_prof = cfg.deep_profile || (prop_prof == "1");
+  __android_log_print(ANDROID_LOG_INFO, "Urn",
+                      "Config: fps=%s spin=%s prof=%d d3d11_diag=%s dxvk_log=%s dxvk_cfg='%s'",
+                      fps_str.c_str(), getenv("URN_SPIN_PACE"), deep_prof ? 1 : 0,
+                      prop_d3d_diag.empty() ? "0" : prop_d3d_diag.c_str(),
+                      dxvk_log.c_str(), dxvk_cfg.c_str());
   urn::log::open_log_file(save_dir / "urn_latest.log");
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
-  urn::perf::set_deep_profile(cfg.deep_profile);
+  urn::perf::set_deep_profile(deep_prof);
   urn::perf::start_auto_hitch_watchdog();
   __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
                       p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());

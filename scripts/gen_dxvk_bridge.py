@@ -123,7 +123,7 @@ def emit():
     out.append("#include \"ashes/gpu/dxvk_bridge.hpp\"")
     out.append("#include \"ashes/gpu/dxvk_capture.hpp\"")
     out.append("#include \"tools/tas_driver.hpp\"")
-    out.append("#include \"dlls/user32/user32_win.hpp\"")
+    out.append("#include \"ashes/wm/user32_win.hpp\"")
     out.append("#include \"common/log.hpp\"")
     out.append("#include \"common/perf_stats.hpp\"")
     out.append("#include <atomic>")
@@ -310,6 +310,8 @@ def emit():
                 out.append("  g_stat_ps.fetch_add(1, std::memory_order_relaxed);")
             elif mname == "CreateRenderTargetView":
                 out.append("  g_stat_rtv.fetch_add(1, std::memory_order_relaxed);")
+            elif iface.startswith("ID3D11Device") and mname == "CreateTexture2D":
+                out.append("  if (pDesc) log_d3d11_tex2d_diag(pDesc->Width, pDesc->Height, static_cast<uint32_t>(pDesc->Format), pDesc->BindFlags, pDesc->SampleDesc.Count, pDesc->MiscFlags);")
             if iface.startswith("IDXGIFactory") and mname == "CreateSwapChainForHwnd":
                 out.append("  if (pDesc && pDesc->Width && pDesc->Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(pDesc->Width), static_cast<int32_t>(pDesc->Height));")
             elif iface.startswith("IDXGISwapChain") and mname == "SetFullscreenState":

@@ -14,6 +14,7 @@
 #include <sys/prctl.h>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #define WIN32_LEAN_AND_MEAN
 #include <d3d11_4.h>
@@ -319,6 +320,12 @@ void pace_present_frame(uint32_t sync_interval) {
     const char* env = std::getenv("URN_SPIN_PACE");
     s_spin_pace = (!env || !env[0] || env[0] != '0') ? 1 : 0; // ON by default
   }
+  static uint32_t s_last_logged_si = 0xFFFFFFFFu;
+  if (sync_interval != s_last_logged_si) {
+    s_last_logged_si = sync_interval;
+    URN_INFO("dxvk", "pace_present_frame: sync_interval=%u fps_cap=%d spin_pace=%d",
+             sync_interval, s_fps_cap, s_spin_pace);
+  }
   if (s_fps_cap <= 0) return;
 
   int div = (sync_interval > 1) ? static_cast<int>(sync_interval) : 1;
@@ -357,6 +364,29 @@ void pace_present_frame(uint32_t sync_interval) {
   } else {
     s_next_frame = now + frame_dur;
   }
+}
+
+void log_d3d11_tex2d_diag(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bind_flags,
+                          uint32_t sample_cnt, uint32_t misc_flags) {
+  static int s_diag = -1;
+  if (s_diag < 0) {
+    const char* env = std::getenv("URN_D3D11_DIAG");
+    s_diag = (env && env[0] == '1') ? 1 : 0;
+  }
+  if (!s_diag) return;
+  // Only log RenderTarget (0x20), DepthStencil (0x40), or UnorderedAccess (0x80) surfaces
+  if ((bind_flags & 0xE0u) == 0) return;
+  static std::mutex s_mtx;
+  static std::unordered_set<uint64_t> s_seen;
+  uint64_t key = (static_cast<uint64_t>(fmt) << 48) | (static_cast<uint64_t>(bind_flags & 0xFFu) << 40) |
+                 (static_cast<uint64_t>(sample_cnt & 0xFFu) << 32) |
+                 (static_cast<uint64_t>(w & 0xFFFFu) << 16) | (h & 0xFFFFu);
+  {
+    std::lock_guard<std::mutex> lk(s_mtx);
+    if (!s_seen.insert(key).second) return;
+  }
+  URN_INFO("dxvk", "[D3D11-DIAG] Tex2D %ux%u DXGI_FMT=%u bind=0x%x msaa=%u misc=0x%x",
+           w, h, fmt, bind_flags, sample_cnt, misc_flags);
 }
 
 void register_dxvk_apis(win32::Runtime& rt) {
