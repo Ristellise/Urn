@@ -143,6 +143,8 @@ __asm__(
   "  movl %eax, 0x44(%rcx)\n"      // EFlags
   "  movl $0x0010000F, 0x30(%rcx)\n"
   "  stmxcsr 0x34(%rcx)\n"
+  "  fxsave 0x100(%rcx)\n"
+  "  stmxcsr 0x34(%rcx)\n"
   "  movups %xmm0,  0x1A0(%rcx)\n"
   "  movups %xmm1,  0x1B0(%rcx)\n"
   "  movups %xmm2,  0x1C0(%rcx)\n"
@@ -295,10 +297,46 @@ URN_MS_ABI BOOL k32_SetThreadContext(HANDLE /*hThread*/, const Win64Context* lpC
   return lpContext ? 1 : 0;
 }
 
+URN_MS_ABI uint64_t k32_GetEnabledXStateFeatures() { return 3ULL; } // XSTATE_LEGACY_FLOATING_POINT | XSTATE_LEGACY_SSE
+
+URN_MS_ABI BOOL k32_InitializeContext(void* buf, DWORD flags, Win64Context** ctx_out, DWORD* len_io) {
+  if (!len_io) return 0;
+  constexpr DWORD kNeed = sizeof(Win64Context);
+  if (!buf || *len_io < kNeed) {
+    *len_io = kNeed;
+    cpu::set_last_error(122); // ERROR_INSUFFICIENT_BUFFER
+    return 0;
+  }
+  std::memset(buf, 0, kNeed);
+  auto* c = static_cast<Win64Context*>(buf);
+  c->ContextFlags = flags & ~0x00000040u; // strip CONTEXT_XSTATE bit when plain Win64Context
+  if (ctx_out) *ctx_out = c;
+  *len_io = kNeed;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_CopyContext(Win64Context* dst, DWORD flags, const Win64Context* src) {
+  if (!dst || !src) return 0;
+  std::memcpy(dst, src, sizeof(Win64Context));
+  dst->ContextFlags = flags ? flags : src->ContextFlags;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetXStateFeaturesMask(Win64Context*, uint64_t) { return 1; }
+URN_MS_ABI void* k32_LocateXStateFeature(Win64Context*, DWORD, DWORD* len) {
+  if (len) *len = 0;
+  return nullptr;
+}
+
 void register_k32_gc_ctx(Runtime& rt) {
   ensure_gc_sig_installed();
   URN_REG_K32(rt, "GetThreadContext",         k32_GetThreadContext);
   URN_REG_K32(rt, "SetThreadContext",         k32_SetThreadContext);
+  URN_REG_K32(rt, "GetEnabledXStateFeatures", k32_GetEnabledXStateFeatures);
+  URN_REG_K32(rt, "InitializeContext",        k32_InitializeContext);
+  URN_REG_K32(rt, "CopyContext",              k32_CopyContext);
+  URN_REG_K32(rt, "SetXStateFeaturesMask",    k32_SetXStateFeaturesMask);
+  URN_REG_K32(rt, "LocateXStateFeature",      k32_LocateXStateFeature);
 #if defined(URN_HOST_X86_64)
   URN_REG_K32(rt, "RtlCaptureContext",        urn_rtl_capture_context_x64);
   rt.register_api("ntdll.dll", "RtlCaptureContext",        &urn_rtl_capture_context_x64);

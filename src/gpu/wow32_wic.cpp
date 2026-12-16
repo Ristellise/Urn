@@ -3,6 +3,7 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
+#include "cpu/exec_backend.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -775,6 +776,138 @@ bool wic_extract_source_pbgra(uint32_t wic_source32, uint32_t& out_w, uint32_t& 
   }
   low32_free(buf);
   return hr == 0;
+}
+
+// =========================================================================
+// 64-bit windowscodecs.dll (WIC) proxy exports sharing decode_bytes_bgra
+// =========================================================================
+namespace {
+
+struct WicObj64 {
+  void** vtable = nullptr;
+  std::atomic<uint32_t> refs{1};
+  std::vector<uint8_t> mem;
+  std::vector<uint8_t> bgra;
+  uint32_t w = 0, h = 0;
+};
+void* g_vt_wic64[8]{};
+
+URN_MS_ABI int32_t wic64_QI(WicObj64* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(kEPointer);
+  self->refs.fetch_add(1, std::memory_order_relaxed);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI uint32_t wic64_AddRef(WicObj64* self) {
+  return self->refs.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+URN_MS_ABI uint32_t wic64_Release(WicObj64* self) {
+  uint32_t r = self->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (r == 0) delete self;
+  return r;
+}
+
+WicObj64* alloc_wic64() {
+  if (!g_vt_wic64[0]) {
+    g_vt_wic64[0] = ::urn::cpu::wrap_com64_slot(&wic64_QI);
+    g_vt_wic64[1] = ::urn::cpu::wrap_com64_slot(&wic64_AddRef);
+    g_vt_wic64[2] = ::urn::cpu::wrap_com64_slot(&wic64_Release);
+  }
+  auto* o = new WicObj64();
+  o->vtable = g_vt_wic64;
+  return o;
+}
+
+URN_MS_ABI int32_t wic64_CreateImagingFactory_Proxy(uint32_t, WicObj64** ppFactory) {
+  if (!ppFactory) return static_cast<int32_t>(kEInvalidArg);
+  *ppFactory = alloc_wic64();
+  return 0;
+}
+URN_MS_ABI int32_t wic64_CreateStream_Proxy(WicObj64*, WicObj64** ppStream) {
+  if (!ppStream) return static_cast<int32_t>(kEInvalidArg);
+  *ppStream = alloc_wic64();
+  return 0;
+}
+URN_MS_ABI int32_t wic64_StreamInitFromMemory_Proxy(WicObj64* st, const uint8_t* buf, uint32_t sz) {
+  if (!st || !buf) return static_cast<int32_t>(kEInvalidArg);
+  st->mem.assign(buf, buf + sz);
+  return 0;
+}
+URN_MS_ABI int32_t wic64_CreateDecoderFromStream_Proxy(WicObj64*, WicObj64* st, const void*, uint32_t, WicObj64** ppDec) {
+  if (!ppDec) return static_cast<int32_t>(kEInvalidArg);
+  auto* d = alloc_wic64();
+  if (st && !st->mem.empty()) {
+    decode_bytes_bgra(st->mem.data(), st->mem.size(), d->w, d->h, d->bgra);
+  }
+  if (d->w == 0 || d->h == 0) { d->w = 1; d->h = 1; d->bgra.assign(4, 0); }
+  *ppDec = d;
+  return 0;
+}
+URN_MS_ABI int32_t wic64_DecoderGetFrame_Proxy(WicObj64* dec, uint32_t, WicObj64** ppFrame) {
+  if (!dec || !ppFrame) return static_cast<int32_t>(kEInvalidArg);
+  dec->refs.fetch_add(1, std::memory_order_relaxed);
+  *ppFrame = dec;
+  return 0;
+}
+URN_MS_ABI int32_t wic64_CreateFormatConverter_Proxy(WicObj64*, WicObj64** ppConv) {
+  if (!ppConv) return static_cast<int32_t>(kEInvalidArg);
+  *ppConv = alloc_wic64();
+  return 0;
+}
+URN_MS_ABI int32_t wic64_FormatConverterInit_Proxy(WicObj64* conv, WicObj64* src, const uint8_t* dst_fmt, uint32_t, void*, double, uint32_t) {
+  if (!conv || !src) return static_cast<int32_t>(kEInvalidArg);
+  conv->w = src->w;
+  conv->h = src->h;
+  conv->bgra = src->bgra;
+  if (is_guid_pbgra(dst_fmt)) premultiply_bgra(conv->bgra);
+  return 0;
+}
+URN_MS_ABI int32_t wic64_CreateFlipRotator_Proxy(WicObj64*, WicObj64** ppRot) {
+  if (!ppRot) return static_cast<int32_t>(kEInvalidArg);
+  *ppRot = alloc_wic64();
+  return 0;
+}
+URN_MS_ABI int32_t wic64_FlipRotatorInit_Proxy(WicObj64* rot, WicObj64* src, uint32_t) {
+  if (!rot || !src) return static_cast<int32_t>(kEInvalidArg);
+  rot->w = src->w;
+  rot->h = src->h;
+  rot->bgra = src->bgra;
+  return 0;
+}
+URN_MS_ABI int32_t wic64_SourceGetSize_Proxy(WicObj64* src, uint32_t* pw, uint32_t* ph) {
+  if (!src) return static_cast<int32_t>(kEInvalidArg);
+  if (pw) *pw = src->w ? src->w : 1u;
+  if (ph) *ph = src->h ? src->h : 1u;
+  return 0;
+}
+URN_MS_ABI int32_t wic64_SourceCopyPixels_Proxy(WicObj64* src, const void*, uint32_t stride, uint32_t buf_sz, uint8_t* dst) {
+  if (!src || !dst) return static_cast<int32_t>(kEInvalidArg);
+  uint32_t row_bytes = src->w * 4u;
+  for (uint32_t y = 0; y < src->h; ++y) {
+    size_t dst_off = static_cast<size_t>(y) * stride;
+    size_t src_off = static_cast<size_t>(y) * row_bytes;
+    if (dst_off >= buf_sz || src_off >= src->bgra.size()) break;
+    size_t n = std::min<size_t>({row_bytes, buf_sz - dst_off, src->bgra.size() - src_off});
+    std::memcpy(dst + dst_off, src->bgra.data() + src_off, n);
+  }
+  return 0;
+}
+
+} // namespace
+
+void register_wic64_apis(Runtime& rt) {
+  const char* wic = "windowscodecs.dll";
+  rt.register_api(wic, "WICCreateImagingFactory_Proxy",                    &wic64_CreateImagingFactory_Proxy);
+  rt.register_api(wic, "IWICImagingFactory_CreateStream_Proxy",            &wic64_CreateStream_Proxy);
+  rt.register_api(wic, "IWICStream_InitializeFromMemory_Proxy",            &wic64_StreamInitFromMemory_Proxy);
+  rt.register_api(wic, "IWICImagingFactory_CreateDecoderFromStream_Proxy", &wic64_CreateDecoderFromStream_Proxy);
+  rt.register_api(wic, "IWICBitmapDecoder_GetFrame_Proxy",                 &wic64_DecoderGetFrame_Proxy);
+  rt.register_api(wic, "IWICImagingFactory_CreateFormatConverter_Proxy",   &wic64_CreateFormatConverter_Proxy);
+  rt.register_api(wic, "IWICFormatConverter_Initialize_Proxy",             &wic64_FormatConverterInit_Proxy);
+  rt.register_api(wic, "IWICImagingFactory_CreateBitmapFlipRotator_Proxy", &wic64_CreateFlipRotator_Proxy);
+  rt.register_api(wic, "IWICBitmapFlipRotator_Initialize_Proxy",           &wic64_FlipRotatorInit_Proxy);
+  rt.register_api(wic, "IWICBitmapSource_GetSize_Proxy",                   &wic64_SourceGetSize_Proxy);
+  rt.register_api(wic, "IWICBitmapSource_CopyPixels_Proxy",                &wic64_SourceCopyPixels_Proxy);
 }
 
 } // namespace urn::win32

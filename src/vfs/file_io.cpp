@@ -860,6 +860,7 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "SetCurrentDirectoryW",  k32_SetCurrentDirectoryW);
   URN_REG_K32(rt, "CreateDirectoryW",      k32_CreateDirectoryW);
   URN_REG_K32(rt, "GetTempPathW",          k32_GetTempPathW);
+  URN_REG_K32(rt, "GetTempPath2W",         k32_GetTempPathW);
   URN_REG_K32(rt, "GetSystemDirectoryW",   k32_GetSystemDirectoryW);
   URN_REG_K32(rt, "GetWindowsDirectoryW",  k32_GetWindowsDirectoryW);
   URN_REG_K32(rt, "GetFullPathNameW",      k32_GetFullPathNameW);

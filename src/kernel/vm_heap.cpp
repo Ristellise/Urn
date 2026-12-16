@@ -116,27 +116,53 @@ URN_MS_ABI BOOL k32_HeapSetInformation(HANDLE, DWORD, LPVOID, SIZE_T) {
 
 URN_MS_ABI LPVOID k32_VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect) {
   const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  size_t aligned_sz = (dwSize == 0) ? page_sz : ((dwSize + page_sz - 1) & ~(page_sz - 1));
   int prot = (flAllocationType & kMemCommit) ? win_prot_to_posix(flProtect) : PROT_NONE;
 
-  // Committing inside an already-reserved region
+  // Committing inside an already-reserved region:
+  // Windows commits [floor(lpAddress, 4K), ceil(lpAddress + dwSize, 4K))!
   if (lpAddress && (flAllocationType & kMemCommit) && !(flAllocationType & kMemReserve)) {
-    uintptr_t req = reinterpret_cast<uintptr_t>(lpAddress) & ~(page_sz - 1);
+    uintptr_t raw_addr = reinterpret_cast<uintptr_t>(lpAddress);
+    uintptr_t req = raw_addr & ~(page_sz - 1);
+    size_t span = (dwSize == 0) ? page_sz : static_cast<size_t>((raw_addr - req) + dwSize);
+    size_t commit_sz = (span + page_sz - 1) & ~(page_sz - 1);
     std::lock_guard<std::mutex> lock(g_vm_mtx);
     for (auto& [base, reg] : g_vm_regions) {
       if (req >= base && req < base + reg.size) {
-        mprotect(reinterpret_cast<void*>(req), aligned_sz, prot);
+        mprotect(reinterpret_cast<void*>(req), commit_sz, prot);
         reg.state = kMemCommit;
         reg.cur_protect = flProtect;
         return reinterpret_cast<void*>(req);
       }
     }
+    // Also commit pages inside MapViewOfFile / SEC_RESERVE views (e.g. CoreCLR dual-mapped JIT heaps)!
+    if (mprotect(reinterpret_cast<void*>(req), commit_sz, prot) == 0) {
+      if (prot & PROT_EXEC) cpu::backend().flush_code_range(req, commit_sz);
+      return reinterpret_cast<void*>(req);
+    }
   }
 
+  size_t aligned_sz = (dwSize == 0) ? page_sz : ((dwSize + page_sz - 1) & ~(page_sz - 1));
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
   if (!(flAllocationType & kMemCommit)) flags |= MAP_NORESERVE;
-  void* hint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(lpAddress) & ~(page_sz - 1));
-  void* mem = mmap(hint, aligned_sz, prot, flags, -1, 0);
+
+  void* mem = MAP_FAILED;
+  if (!lpAddress && (flAllocationType & kMemReserve)) {
+    // Windows AllocationGranularity = 64 KB for all MEM_RESERVE allocations (required by CoreCLR GC!).
+    constexpr size_t kAlign64K = 0x10000;
+    void* raw = mmap(nullptr, aligned_sz + kAlign64K, prot, flags, -1, 0);
+    if (raw != MAP_FAILED) {
+      uintptr_t ra = reinterpret_cast<uintptr_t>(raw);
+      uintptr_t al = (ra + kAlign64K - 1) & ~(kAlign64K - 1);
+      if (al > ra) ::munmap(raw, al - ra);
+      uintptr_t tail = al + aligned_sz;
+      uintptr_t rend = ra + aligned_sz + kAlign64K;
+      if (rend > tail) ::munmap(reinterpret_cast<void*>(tail), rend - tail);
+      mem = reinterpret_cast<void*>(al);
+    }
+  } else {
+    void* hint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(lpAddress) & ~(page_sz - 1));
+    mem = mmap(hint, aligned_sz, prot, flags, -1, 0);
+  }
   if (mem == MAP_FAILED) {
     URN_WARN("mem", "VirtualAlloc(addr=%p, size=0x%zx, type=0x%x, prot=0x%x) mmap FAILED (errno=%d)",
              lpAddress, aligned_sz, flAllocationType, flProtect, errno);
@@ -258,8 +284,29 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
     lpBuffer->Type = 0x1000000; // MEM_IMAGE
     return sizeof(MEMORY_BASIC_INFORMATION);
   }
+  // Compute real MEM_FREE gap size up to the next allocated region (or max user VA)
+  // so 64-bit address-space walkers (addr += mbi.RegionSize) finish in O(regions) instead of O(4KB pages)!
+  constexpr uintptr_t kMaxUserVa = 0x00007FFFFFFE0000ULL;
+  if (page >= kMaxUserVa) {
+    cpu::set_last_error(kErrorInvalidParameter);
+    return 0;
+  }
+  uintptr_t next_base = kMaxUserVa;
+  {
+    std::lock_guard<std::mutex> lock(g_vm_mtx);
+    for (const auto& [base, reg] : g_vm_regions) {
+      if (base > page && base < next_base) next_base = base;
+    }
+  }
+  if (teb && teb->StackLimit > page && teb->StackLimit < next_base) {
+    next_base = teb->StackLimit;
+  }
+  for (auto* mod : Runtime::instance().list_loaded_modules()) {
+    uintptr_t mb = reinterpret_cast<uintptr_t>(mod->base);
+    if (mb > page && mb < next_base) next_base = mb;
+  }
   lpBuffer->BaseAddress = reinterpret_cast<void*>(page);
-  lpBuffer->RegionSize = page_sz;
+  lpBuffer->RegionSize = next_base - page;
   lpBuffer->State = 0x10000; // MEM_FREE
   lpBuffer->Protect = kPageNoAccess;
   return sizeof(MEMORY_BASIC_INFORMATION);
@@ -300,6 +347,13 @@ URN_MS_ABI HANDLE k32_LocalFree(HANDLE hMem) {
   return nullptr;
 }
 
+URN_MS_ABI LPVOID k32_VirtualAllocExNuma(HANDLE, LPVOID addr, SIZE_T size, DWORD alloc_type,
+                                         DWORD protect, DWORD /*nndPreferred*/) {
+  return k32_VirtualAlloc(addr, size, alloc_type, protect);
+}
+
+URN_MS_ABI BOOL k32_VirtualUnlock(LPVOID, SIZE_T) { return 1; }
+
 } // namespace
 
 void register_k32_mem(Runtime& rt) {
@@ -312,7 +366,9 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "HeapSize",           k32_HeapSize);
   URN_REG_K32(rt, "HeapSetInformation", k32_HeapSetInformation);
   URN_REG_K32(rt, "VirtualAlloc",       k32_VirtualAlloc);
+  URN_REG_K32(rt, "VirtualAllocExNuma", k32_VirtualAllocExNuma);
   URN_REG_K32(rt, "VirtualFree",        k32_VirtualFree);
+  URN_REG_K32(rt, "VirtualUnlock",      k32_VirtualUnlock);
   URN_REG_K32(rt, "VirtualProtect",     k32_VirtualProtect);
   URN_REG_K32(rt, "VirtualQuery",       k32_VirtualQuery);
   URN_REG_K32(rt, "FlushInstructionCache", k32_FlushInstructionCache);

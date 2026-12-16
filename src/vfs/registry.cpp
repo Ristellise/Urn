@@ -569,6 +569,29 @@ URN_MS_ABI BOOL   adv_SystemFunction036(void* buf, DWORD len) {
   return 1;
 }
 
+URN_MS_ABI LONG adv_RegGetValueW(HANDLE hKey, LPCWSTR subkey, LPCWSTR valname, DWORD /*flags*/,
+                                 DWORD* pdwType, void* pvData, DWORD* pcbData) {
+  HANDLE target = hKey;
+  bool opened = false;
+  if (subkey && subkey[0] != 0) {
+    if (adv_RegOpenKeyExW(hKey, subkey, 0, 0x20019, &target) != 0) return 2;
+    opened = true;
+  }
+  LONG rc = adv_RegQueryValueExW(target, valname, nullptr, pdwType, static_cast<BYTE*>(pvData), pcbData);
+  if (opened) adv_RegCloseKey(target);
+  return rc;
+}
+
+URN_MS_ABI BOOL adv_LookupPrivilegeValueW(LPCWSTR, LPCWSTR, void*) { return 0; }
+URN_MS_ABI BOOL adv_AdjustTokenPrivileges(HANDLE, BOOL, void*, DWORD, void*, DWORD*) { return 1; }
+URN_MS_ABI BOOL adv_RevertToSelf() { return 1; }
+URN_MS_ABI BOOL adv_SetThreadToken(HANDLE*, HANDLE) { return 1; }
+URN_MS_ABI BOOL adv_SetKernelObjectSecurity(HANDLE, DWORD, void*) { return 1; }
+URN_MS_ABI BYTE* adv_GetSidSubAuthorityCount(void* pSid) {
+  if (!pSid) return nullptr;
+  return static_cast<BYTE*>(pSid) + 1;
+}
+
 } // namespace
 
 void register_advapi_ntdll_apis(Runtime& rt) {
@@ -586,6 +609,14 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegCloseKey",         &adv_RegCloseKey);
   rt.register_api("advapi32.dll", "RegQueryValueExW",    &adv_RegQueryValueExW);
   rt.register_api("advapi32.dll", "RegQueryValueExA",    &adv_RegQueryValueExA);
+  rt.register_api("advapi32.dll", "RegGetValueW",        &adv_RegGetValueW);
+  rt.register_api("advapi32.dll", "LookupPrivilegeValueW",   &adv_LookupPrivilegeValueW);
+  rt.register_api("advapi32.dll", "AdjustTokenPrivileges",   &adv_AdjustTokenPrivileges);
+  rt.register_api("advapi32.dll", "RevertToSelf",            &adv_RevertToSelf);
+  rt.register_api("advapi32.dll", "SetThreadToken",          &adv_SetThreadToken);
+  rt.register_api("advapi32.dll", "SetKernelObjectSecurity", &adv_SetKernelObjectSecurity);
+  rt.register_api("advapi32.dll", "GetSidSubAuthorityCount", &adv_GetSidSubAuthorityCount);
+  rt.register_soft_stub("advapi32.dll", "EventWrite",        StubBehavior::ReturnZero);
   rt.register_api("advapi32.dll", "RegSetValueExW",      &adv_RegSetValueExW);
   rt.register_api("advapi32.dll", "RegSetValueExA",      &adv_RegSetValueExA);
   rt.register_api("advapi32.dll", "RegSetValueA",        &adv_RegSetValueA);

@@ -568,6 +568,16 @@ URN_MS_ABI HANDLE u32_FindWindowA(LPCSTR cls, LPCSTR title) {
   (void)cls; (void)title;
   return nullptr;
 }
+URN_MS_ABI int32_t u32_LoadStringW(HANDLE, uint32_t, LPWSTR buf, int32_t buf_max) {
+  if (buf && buf_max > 0) buf[0] = 0;
+  return 0;
+}
+URN_MS_ABI uint32_t u32_GetDpiForSystem() { return 96u; }
+URN_MS_ABI HANDLE   u32_GetThreadDpiAwarenessContext() { return reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4)); }
+URN_MS_ABI HANDLE   u32_SetThreadDpiAwarenessContext(HANDLE) { return reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4)); }
+URN_MS_ABI int32_t  u32_GetAwarenessFromDpiAwarenessContext(HANDLE) { return 2; /*DPI_AWARENESS_PER_MONITOR_AWARE*/ }
+URN_MS_ABI BOOL     u32_AreDpiAwarenessContextsEqual(HANDLE a, HANDLE b) { return (a == b) ? 1 : 0; }
+URN_MS_ABI BOOL     u32_UpdateLayeredWindow(HANDLE, HANDLE, const void*, const void*, HANDLE, const void*, DWORD, const void*, DWORD) { return 1; }
 URN_MS_ABI int32_t u32_GetClassNameW(HANDLE hwnd, LPWSTR buf, int32_t max_count) {
   if (!buf || max_count <= 0) return 0;
   std::string cls = wm::get_window_class_name(hw32(hwnd));
@@ -719,6 +729,13 @@ void register_user32_apis(Runtime& rt) {
   reg("WaitForInputIdle",          &u32_WaitForInputIdle);
   reg("FindWindowW",               &u32_FindWindowW);
   reg("FindWindowA",               &u32_FindWindowA);
+  reg("LoadStringW",               &u32_LoadStringW);
+  reg("GetDpiForSystem",           &u32_GetDpiForSystem);
+  reg("GetThreadDpiAwarenessContext",        &u32_GetThreadDpiAwarenessContext);
+  reg("SetThreadDpiAwarenessContext",        &u32_SetThreadDpiAwarenessContext);
+  reg("GetAwarenessFromDpiAwarenessContext", &u32_GetAwarenessFromDpiAwarenessContext);
+  reg("AreDpiAwarenessContextsEqual",        &u32_AreDpiAwarenessContextsEqual);
+  reg("UpdateLayeredWindow",                 &u32_UpdateLayeredWindow);
   reg("GetClassNameW",             &u32_GetClassNameW);
   reg("GetClassNameA",             &u32_GetClassNameA);
   rt.register_soft_stub("user32.dll", "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);

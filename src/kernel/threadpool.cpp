@@ -702,6 +702,35 @@ URN_MS_ABI DWORD k32_QueueUserAPC(void* pfnAPC, HANDLE /*hThread*/, uintptr_t dw
   return 1;
 }
 
+struct WinOverlappedEntry {
+  uintptr_t lpCompletionKey;
+  void*     lpOverlapped;
+  uintptr_t Internal;
+  DWORD     dwNumberOfBytesTransferred;
+  DWORD     pad;
+};
+
+URN_MS_ABI BOOL k32_GetQueuedCompletionStatusEx(HANDLE port, WinOverlappedEntry* entries,
+                                                ULONG count, ULONG* removed, DWORD timeout_ms, BOOL /*alertable*/) {
+  if (!entries || count == 0 || !removed) return 0;
+  DWORD bytes = 0;
+  uintptr_t key = 0;
+  void* ov = nullptr;
+  BOOL ok = k32_GetQueuedCompletionStatus(port, &bytes, &key, &ov, timeout_ms);
+  if (!ok) {
+    *removed = 0;
+    return 0;
+  }
+  entries[0].lpCompletionKey = key;
+  entries[0].lpOverlapped = ov;
+  entries[0].Internal = 0;
+  entries[0].dwNumberOfBytesTransferred = bytes;
+  *removed = 1;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetFileCompletionNotificationModes(HANDLE, uint8_t) { return 1; }
+
 } // namespace
 
 void register_k32_threadpool(Runtime& rt) {
@@ -738,6 +767,8 @@ void register_k32_threadpool(Runtime& rt) {
   URN_REG_K32(rt, "CreateIoCompletionPort",            k32_CreateIoCompletionPort);
   URN_REG_K32(rt, "PostQueuedCompletionStatus",        k32_PostQueuedCompletionStatus);
   URN_REG_K32(rt, "GetQueuedCompletionStatus",         k32_GetQueuedCompletionStatus);
+  URN_REG_K32(rt, "GetQueuedCompletionStatusEx",       k32_GetQueuedCompletionStatusEx);
+  URN_REG_K32(rt, "SetFileCompletionNotificationModes",k32_SetFileCompletionNotificationModes);
   URN_REG_K32(rt, "SetThreadExecutionState",           k32_SetThreadExecutionState);
   URN_REG_K32(rt, "QueueUserAPC",                      k32_QueueUserAPC);
 }

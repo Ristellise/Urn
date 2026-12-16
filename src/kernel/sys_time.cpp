@@ -1,9 +1,13 @@
 #include "runtime/win32_types.hpp"
 #include "cpu/exec_backend.hpp"
+#include "kernel/object_table.hpp"
+#include "common/log.hpp"
+#include "common/utf.hpp"
 
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <sched.h>
 #include <sys/sysinfo.h>
 #include <thread>
@@ -234,6 +238,166 @@ URN_MS_ABI void nt_RtlSecondsSince1980ToTime(uint32_t sec, uint64_t* time_out) {
   if (time_out) *time_out = kEpoch1980Ticks + static_cast<uint64_t>(sec) * 10000000ULL;
 }
 
+struct WinProcessorPowerInfo {
+  uint32_t Number;
+  uint32_t MaxMhz;
+  uint32_t CurrentMhz;
+  uint32_t MhzLimit;
+  uint32_t MaxIdleState;
+  uint32_t CurrentIdleState;
+};
+
+URN_MS_ABI LONG powr_CallNtPowerInformation(int32_t level, void*, uint32_t, void* out_buf, uint32_t out_len) {
+  if (level == 11 /*ProcessorInformation*/ && out_buf && out_len >= sizeof(WinProcessorPowerInfo)) {
+    uint32_t n = out_len / static_cast<uint32_t>(sizeof(WinProcessorPowerInfo));
+    auto* arr = static_cast<WinProcessorPowerInfo*>(out_buf);
+    for (uint32_t i = 0; i < n; ++i) {
+      arr[i] = WinProcessorPowerInfo{i, 4000u, 4000u, 4000u, 2u, 1u};
+    }
+    return 0; // STATUS_SUCCESS
+  }
+  if (out_buf && out_len > 0) std::memset(out_buf, 0, out_len);
+  return 0;
+}
+URN_MS_ABI DWORD powr_PowerGetActiveScheme(HANDLE, void** ppGuid) {
+  if (ppGuid) {
+    auto* g = static_cast<uint8_t*>(std::calloc(1, 16));
+    *ppGuid = g;
+  }
+  return 0;
+}
+URN_MS_ABI DWORD powr_PowerSetActiveScheme(HANDLE, const void*) { return 0; }
+
+URN_MS_ABI DWORD k32_SetThreadIdealProcessor(HANDLE, DWORD) { return 0; }
+URN_MS_ABI BOOL k32_SetProcessAffinityMask(HANDLE, ULONG_PTR) { return 1; }
+URN_MS_ABI BOOL k32_SetProcessAffinityUpdateMode(HANDLE, DWORD) { return 1; }
+URN_MS_ABI BOOL k32_SetThreadPriorityBoost(HANDLE, BOOL) { return 1; }
+URN_MS_ABI BOOL k32_GetThreadPriorityBoost(HANDLE, BOOL* disable) {
+  if (disable) *disable = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_IsWow64Process(HANDLE, BOOL* wow64) {
+  if (wow64) *wow64 = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_IsProcessInJob(HANDLE, HANDLE, BOOL* in_job) {
+  if (in_job) *in_job = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_QueryInformationJobObject(HANDLE, DWORD, void*, DWORD, DWORD*) {
+  cpu::set_last_error(6); // ERROR_INVALID_HANDLE
+  return 0;
+}
+URN_MS_ABI BOOL k32_GetProcessGroupAffinity(HANDLE, uint16_t* count, uint16_t* groups) {
+  if (!count) return 0;
+  if (*count < 1 || !groups) {
+    *count = 1;
+    cpu::set_last_error(122); // ERROR_INSUFFICIENT_BUFFER
+    return 0;
+  }
+  *count = 1;
+  groups[0] = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_GetNumaProcessorNodeEx(const void*, uint16_t* node) {
+  if (node) *node = 0;
+  return 1;
+}
+URN_MS_ABI SIZE_T k32_GetLargePageMinimum() { return 2u * 1024u * 1024u; }
+URN_MS_ABI BOOL k32_GetThreadIdealProcessorEx(HANDLE, uint32_t* pn) {
+  if (pn) *pn = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_SetThreadIdealProcessorEx(HANDLE, const uint32_t*, uint32_t* prev) {
+  if (prev) *prev = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_QueryUnbiasedInterruptTime(uint64_t* unbiased_time) {
+  if (!unbiased_time) return 0;
+  struct timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  *unbiased_time = static_cast<uint64_t>(ts.tv_sec) * 10000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 100ULL;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_QueryThreadCycleTime(HANDLE, uint64_t* cycles) {
+  if (!cycles) return 0;
+  struct timespec ts{};
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+  *cycles = static_cast<uint64_t>(ts.tv_sec) * 3000000000ULL + static_cast<uint64_t>(ts.tv_nsec) * 3ULL;
+  return 1;
+}
+URN_MS_ABI HANDLE k32_CreateMemoryResourceNotification(DWORD) {
+  return kernel::create_event(true, false);
+}
+URN_MS_ABI BOOL k32_QueryMemoryResourceNotification(HANDLE, BOOL* state) {
+  if (state) *state = 0;
+  return 1;
+}
+URN_MS_ABI LONG k32_WerRegisterRuntimeExceptionModule(LPCWSTR, void*) { return 0; }
+URN_MS_ABI void k32_RaiseFailFastException(const void*, const void*, DWORD) {
+  URN_ERROR("proc", "RaiseFailFastException invoked by guest");
+  std::_Exit(1);
+}
+URN_MS_ABI HANDLE k32_CreateActCtxW(const void*) {
+  cpu::set_last_error(2);
+  return kInvalidHandle;
+}
+URN_MS_ABI BOOL k32_ActivateActCtx(HANDLE, ULONG_PTR* cookie) {
+  if (cookie) *cookie = 1;
+  return 1;
+}
+URN_MS_ABI BOOL k32_DeactivateActCtx(DWORD, ULONG_PTR) { return 1; }
+URN_MS_ABI void k32_ReleaseActCtx(HANDLE) {}
+
+URN_MS_ABI LONG nt_QuerySystemInformation(uint32_t cls, void* buf, uint32_t len, uint32_t* ret_len) {
+  if (buf && len > 0) std::memset(buf, 0, len);
+  if (cls == 0 /*SystemBasicInformation*/ && buf && len >= 64) {
+    auto* b = static_cast<uint32_t*>(buf);
+    b[2] = 4096;
+    b[6] = 65536;
+    uint64_t min_va = 0x10000ULL, max_va = 0x00007FFFFFFEFFFFULL;
+    std::memcpy(static_cast<uint8_t*>(buf) + 32, &min_va, 8);
+    std::memcpy(static_cast<uint8_t*>(buf) + 40, &max_va, 8);
+    uint64_t mask = (1ULL << std::min<uint32_t>(effective_guest_cores(), 63u)) - 1ULL;
+    std::memcpy(static_cast<uint8_t*>(buf) + 48, &mask, 8);
+    static_cast<uint8_t*>(buf)[56] = static_cast<uint8_t>(effective_guest_cores());
+    if (ret_len) *ret_len = 64;
+    return 0;
+  }
+  if (cls == 5 /*SystemProcessInformation*/) {
+    // Minimal valid 64-bit SYSTEM_PROCESS_INFORMATION (NextEntryOffset=0, NumberOfThreads=0, ImageName populated)
+    constexpr uint32_t kNeed = 384;
+    if (ret_len) *ret_len = kNeed;
+    if (!buf || len < kNeed) return static_cast<LONG>(0xC0000004u); // STATUS_INFO_LENGTH_MISMATCH
+    auto* base = static_cast<uint8_t*>(buf);
+    uint64_t pid = static_cast<uint64_t>(getpid());
+    std::memcpy(base + 0x50, &pid, 8);
+    // Write ImageName UNICODE_STRING at +0x38 pointing to main exe name at +0x100
+    std::string nm = "urn.exe";
+    if (auto* mm = Runtime::instance().main_module()) nm = mm->name;
+    std::u16string wn = utf::utf8_to_utf16(nm);
+    if (wn.size() > 60) wn.resize(60);
+    char16_t* dst = reinterpret_cast<char16_t*>(base + 0x100);
+    std::memcpy(dst, wn.data(), wn.size() * sizeof(char16_t));
+    dst[wn.size()] = 0;
+    uint16_t ulen = static_cast<uint16_t>(wn.size() * 2);
+    uint16_t umax = static_cast<uint16_t>((wn.size() + 1) * 2);
+    std::memcpy(base + 0x38, &ulen, 2);
+    std::memcpy(base + 0x3A, &umax, 2);
+    std::memcpy(base + 0x40, &dst, 8);
+    return 0;
+  }
+  if (cls == 35 /*SystemKernelDebuggerInformation*/ && buf && len >= 2) {
+    static_cast<uint8_t*>(buf)[0] = 0;
+    static_cast<uint8_t*>(buf)[1] = 1;
+    if (ret_len) *ret_len = 2;
+    return 0;
+  }
+  if (ret_len) *ret_len = len;
+  return 0;
+}
+
 } // namespace
 
 void register_k32_sys(Runtime& rt) {
@@ -252,10 +416,38 @@ void register_k32_sys(Runtime& rt) {
   URN_REG_K32(rt, "GetCurrentProcessorNumberEx",      k32_GetCurrentProcessorNumberEx);
   URN_REG_K32(rt, "GetNumaHighestNodeNumber",         k32_GetNumaHighestNodeNumber);
   URN_REG_K32(rt, "GetNumaNodeProcessorMaskEx",       k32_GetNumaNodeProcessorMaskEx);
+  URN_REG_K32(rt, "SetThreadPriorityBoost",           k32_SetThreadPriorityBoost);
+  URN_REG_K32(rt, "GetThreadPriorityBoost",           k32_GetThreadPriorityBoost);
+  URN_REG_K32(rt, "SetProcessAffinityUpdateMode",     k32_SetProcessAffinityUpdateMode);
+  URN_REG_K32(rt, "SetThreadIdealProcessor",          k32_SetThreadIdealProcessor);
+  URN_REG_K32(rt, "SetProcessAffinityMask",           k32_SetProcessAffinityMask);
+  rt.register_api("powrprof.dll", "CallNtPowerInformation", &powr_CallNtPowerInformation);
+  rt.register_api("powrprof.dll", "PowerGetActiveScheme",   &powr_PowerGetActiveScheme);
+  rt.register_api("powrprof.dll", "PowerSetActiveScheme",   &powr_PowerSetActiveScheme);
+  URN_REG_K32(rt, "IsWow64Process",                   k32_IsWow64Process);
+  URN_REG_K32(rt, "IsProcessInJob",                   k32_IsProcessInJob);
+  URN_REG_K32(rt, "QueryInformationJobObject",        k32_QueryInformationJobObject);
+  URN_REG_K32(rt, "GetProcessGroupAffinity",          k32_GetProcessGroupAffinity);
+  URN_REG_K32(rt, "GetNumaProcessorNodeEx",           k32_GetNumaProcessorNodeEx);
+  URN_REG_K32(rt, "GetLargePageMinimum",              k32_GetLargePageMinimum);
+  URN_REG_K32(rt, "GetThreadIdealProcessorEx",        k32_GetThreadIdealProcessorEx);
+  URN_REG_K32(rt, "SetThreadIdealProcessorEx",        k32_SetThreadIdealProcessorEx);
+  URN_REG_K32(rt, "QueryThreadCycleTime",             k32_QueryThreadCycleTime);
+  URN_REG_K32(rt, "QueryUnbiasedInterruptTime",       k32_QueryUnbiasedInterruptTime);
+  URN_REG_K32(rt, "CreateMemoryResourceNotification", k32_CreateMemoryResourceNotification);
+  URN_REG_K32(rt, "QueryMemoryResourceNotification",  k32_QueryMemoryResourceNotification);
+  URN_REG_K32(rt, "WerRegisterRuntimeExceptionModule",k32_WerRegisterRuntimeExceptionModule);
+  URN_REG_K32(rt, "RaiseFailFastException",           k32_RaiseFailFastException);
+  URN_REG_K32(rt, "CreateActCtxW",                    k32_CreateActCtxW);
+  URN_REG_K32(rt, "ActivateActCtx",                   k32_ActivateActCtx);
+  URN_REG_K32(rt, "DeactivateActCtx",                 k32_DeactivateActCtx);
+  URN_REG_K32(rt, "ReleaseActCtx",                    k32_ReleaseActCtx);
   rt.register_api("ntdll.dll", "RtlTimeToSecondsSince1970", &nt_RtlTimeToSecondsSince1970);
   rt.register_api("ntdll.dll", "RtlSecondsSince1970ToTime", &nt_RtlSecondsSince1970ToTime);
   rt.register_api("ntdll.dll", "RtlTimeToSecondsSince1980", &nt_RtlTimeToSecondsSince1980);
   rt.register_api("ntdll.dll", "RtlSecondsSince1980ToTime", &nt_RtlSecondsSince1980ToTime);
+  rt.register_api("ntdll.dll", "NtQuerySystemInformation",  &nt_QuerySystemInformation);
+  rt.register_api("ntdll.dll", "ZwQuerySystemInformation",  &nt_QuerySystemInformation);
 }
 
 } // namespace urn::win32

@@ -1,5 +1,6 @@
 #include "pe/pe_loader.hpp"
 #include "runtime/lowmem32.hpp"
+#include "runtime/runtime.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -67,8 +68,8 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
   const size_t map_sz = page_align_up(meta_opt->size_of_image, page_sz);
 
   void* mem = nullptr;
-  if (!is_64) {
-    // 32-bit PE32 MUST be mapped strictly below 2 GB (< 0x7E000000)
+  if (!is_64 && (!win32::Runtime::instance().main_module() || win32::Runtime::instance().is_32bit_process())) {
+    // 32-bit PE32 native process MUST be mapped strictly below 2 GB (< 0x7E000000)
     mem = win32::alloc_low32_pages(map_sz, static_cast<uintptr_t>(meta_opt->image_base),
                                    PROT_READ | PROT_WRITE);
     if (!mem) {
@@ -83,11 +84,22 @@ std::unique_ptr<LoadedModule> map_pe64_image(const std::filesystem::path& host_p
     if (mem == MAP_FAILED) mem = nullptr;
 #endif
     if (!mem) {
-      mem = mmap(hint, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (mem == MAP_FAILED) {
+      // Windows guarantees every PE HMODULE image base is 64 KB (0x10000) aligned
+      // (CoreCLR PEDecoder rejects non-64KB-aligned bases with COR_E_BADIMAGEFORMAT!).
+      constexpr size_t kAlign64K = 0x10000;
+      void* raw = mmap(nullptr, map_sz + kAlign64K, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (raw == MAP_FAILED) {
         if (err_out) *err_out = "mmap failed for PE image";
         return nullptr;
       }
+      uintptr_t raw_a = reinterpret_cast<uintptr_t>(raw);
+      uintptr_t aligned = (raw_a + kAlign64K - 1) & ~(kAlign64K - 1);
+      if (aligned > raw_a) ::munmap(raw, aligned - raw_a);
+      uintptr_t tail = aligned + map_sz;
+      uintptr_t raw_end = raw_a + map_sz + kAlign64K;
+      if (raw_end > tail) ::munmap(reinterpret_cast<void*>(tail), raw_end - tail);
+      mem = reinterpret_cast<void*>(aligned);
     }
   }
 

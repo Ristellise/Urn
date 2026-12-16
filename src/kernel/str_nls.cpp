@@ -569,6 +569,10 @@ URN_MS_ABI LPWSTR k32_lstrcatW(LPWSTR dst, LPCWSTR src) {
   return dst;
 }
 
+URN_MS_ABI BOOL k32_GetStringTypeExW(DWORD /*locale*/, DWORD info_type, LPCWSTR src, int32_t count, WORD* char_type) {
+  return k32_GetStringTypeW(info_type, src, count, char_type);
+}
+
 void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetACP",              k32_GetACP);
   URN_REG_K32(rt, "GetOEMCP",            k32_GetOEMCP);
@@ -577,6 +581,7 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "MultiByteToWideChar", k32_MultiByteToWideChar);
   URN_REG_K32(rt, "WideCharToMultiByte", k32_WideCharToMultiByte);
   URN_REG_K32(rt, "GetStringTypeW",      k32_GetStringTypeW);
+  URN_REG_K32(rt, "GetStringTypeExW",    k32_GetStringTypeExW);
   URN_REG_K32(rt, "LCMapStringW",        k32_LCMapStringW);
   URN_REG_K32(rt, "LCMapStringEx",       k32_LCMapStringEx);
   URN_REG_K32(rt, "CompareStringW",      k32_CompareStringW);

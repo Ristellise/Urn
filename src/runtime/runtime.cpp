@@ -195,6 +195,9 @@ std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   if (s.starts_with("api-ms-win-core-winrt") || s.starts_with("api-ms-win-core-com")) {
     return "combase.dll";
   }
+  if (s.starts_with("api-ms-win-shcore-")) {
+    return "shcore.dll";
+  }
   if (s.starts_with("api-ms-win-core-")) {
     return "kernel32.dll";
   }
@@ -956,6 +959,13 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     cpu::backend().notify_mono_loaded();
   }
   modules_.push_back(std::move(mapped));
+
+  // Pure managed AnyCPU .NET assemblies carry PE32 (0x10B) headers with a dummy mscoree.dll import;
+  // when mapped into a 64-bit CoreCLR process, skip native IAT binding & DllMain cleanly!
+  if (!raw->is_64bit && main_module_ && !is_32bit_process_) {
+    raw->dll_main_called = true;
+    return raw;
+  }
 
   // Load dependent PE modules first so pending_dll_init_ records them in post-order (dependencies before dependents)
   for (const auto& imp_mod : raw->meta.imports) {

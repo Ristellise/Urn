@@ -1,4 +1,6 @@
 #include "runtime/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
+#include "kernel/object_table.hpp"
 #include "audio/wasapi_sdl.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -66,10 +68,92 @@ URN_MS_ABI LONG ole_CoInitializeEx(LPVOID, DWORD) { return 0; } // S_OK
 URN_MS_ABI LONG ole_CoInitialize(LPVOID)          { return 0; }
 URN_MS_ABI void ole_CoUninitialize()              {}
 
+struct UrnObjContext {
+  void** vtable;
+};
+void* g_vt_obj_ctx[8]{};
+void* g_vt_com_thr_info[8]{};
+UrnObjContext g_obj_ctx{g_vt_obj_ctx};
+UrnObjContext g_com_thr_info{g_vt_com_thr_info};
+
+URN_MS_ABI LONG objctx_QI(UrnObjContext* self, const GUID* riid, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  if (!riid || guid_eq(riid, 0x00000000u, 0x0000u, 0x0000u) /*IUnknown*/ ||
+      guid_eq(riid, 0x000001DAu, 0x0000u, 0x0000u) /*IContextCallback*/) {
+    *ppv = &g_obj_ctx;
+    return 0;
+  }
+  if (guid_eq(riid, 0x000001CEu, 0x0000u, 0x0000u) /*IComThreadingInfo*/) {
+    *ppv = &g_com_thr_info;
+    return 0;
+  }
+  *ppv = nullptr;
+  return static_cast<LONG>(0x80004002u); // E_NOINTERFACE
+}
+URN_MS_ABI uint32_t objctx_AddRef(UrnObjContext*)  { return 1; }
+URN_MS_ABI uint32_t objctx_Release(UrnObjContext*) { return 1; }
+URN_MS_ABI LONG objctx_ContextCallback(UrnObjContext*, void* pfn, void* pParam, const void*, int, void*) {
+  if (!pfn) return static_cast<LONG>(0x80070057u);
+  return static_cast<LONG>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(pfn), reinterpret_cast<uint64_t>(pParam)));
+}
+URN_MS_ABI LONG comthr_GetCurrentApartmentType(UrnObjContext*, int32_t* pApt) {
+  if (pApt) *pApt = 1; // APTTYPE_MTA
+  return 0;
+}
+URN_MS_ABI LONG comthr_GetCurrentThreadType(UrnObjContext*, int32_t* pThd) {
+  if (pThd) *pThd = 1; // THDTYPE_PROCESSMESSAGES
+  return 0;
+}
+URN_MS_ABI LONG comthr_GetCurrentLogicalThreadId(UrnObjContext*, GUID* pGuid) {
+  if (pGuid) { std::memset(pGuid, 0, sizeof(*pGuid)); pGuid->Data1 = 1; }
+  return 0;
+}
+
+static UrnObjContext* get_obj_ctx() {
+  if (!g_vt_obj_ctx[0]) {
+    g_vt_obj_ctx[0] = ::urn::cpu::wrap_com64_slot(&objctx_QI);
+    g_vt_obj_ctx[1] = ::urn::cpu::wrap_com64_slot(&objctx_AddRef);
+    g_vt_obj_ctx[2] = ::urn::cpu::wrap_com64_slot(&objctx_Release);
+    g_vt_obj_ctx[3] = ::urn::cpu::wrap_com64_slot(&objctx_ContextCallback);
+    g_vt_com_thr_info[0] = ::urn::cpu::wrap_com64_slot(&objctx_QI);
+    g_vt_com_thr_info[1] = ::urn::cpu::wrap_com64_slot(&objctx_AddRef);
+    g_vt_com_thr_info[2] = ::urn::cpu::wrap_com64_slot(&objctx_Release);
+    g_vt_com_thr_info[3] = ::urn::cpu::wrap_com64_slot(&comthr_GetCurrentApartmentType);
+    g_vt_com_thr_info[4] = ::urn::cpu::wrap_com64_slot(&comthr_GetCurrentThreadType);
+    g_vt_com_thr_info[5] = ::urn::cpu::wrap_com64_slot(&comthr_GetCurrentLogicalThreadId);
+  }
+  return &g_obj_ctx;
+}
+
 URN_MS_ABI LONG ole_CoGetContextToken(ULONG_PTR* pToken) {
-  if (pToken) *pToken = 0x1;
+  if (pToken) *pToken = reinterpret_cast<ULONG_PTR>(get_obj_ctx());
   return 0; // S_OK
 }
+
+URN_MS_ABI LONG ole_CoGetObjectContext(const GUID* riid, void** ppv) {
+  return objctx_QI(get_obj_ctx(), riid, ppv);
+}
+
+URN_MS_ABI LONG ole_CoWaitForMultipleHandles(DWORD dwFlags, DWORD dwTimeout, ULONG cHandles,
+                                             const HANDLE* pHandles, DWORD* lpdwIndex) {
+  if (!pHandles || cHandles == 0) return static_cast<LONG>(0x80070057u);
+  bool wait_all = (dwFlags & 0x0001u /*COWAIT_WAITALL*/) != 0;
+  uint32_t res = kernel::wait_multiple(cHandles, reinterpret_cast<void* const*>(pHandles), wait_all, dwTimeout);
+  if (res == 0x102u /*WAIT_TIMEOUT*/) {
+    if (lpdwIndex) *lpdwIndex = 0;
+    return static_cast<LONG>(0x80010115u); // RPC_S_CALLPENDING
+  }
+  if (res == 0xFFFFFFFFu) return static_cast<LONG>(0x80070057u);
+  if (lpdwIndex) *lpdwIndex = (res >= 0x80u) ? (res - 0x80u) : res;
+  return 0; // S_OK
+}
+
+URN_MS_ABI LONG ole_CoRegisterInitializeSpy(void*, uint64_t* cookie) {
+  if (cookie) *cookie = 1;
+  return 0;
+}
+URN_MS_ABI LONG ole_CoRevokeInitializeSpy(uint64_t) { return 0; }
 
 URN_MS_ABI LONG ole_CoGetApartmentType(int32_t* pAptType, int32_t* pAptQual) {
   if (pAptType) *pAptType = 1; // APTTYPE_MTA
@@ -492,6 +576,25 @@ URN_MS_ABI LPCSTR shlw_PathFindFileNameA(LPCSTR path) {
   return last;
 }
 
+URN_MS_ABI LONG shcore_GetDpiForMonitor(HANDLE, int32_t, uint32_t* dpi_x, uint32_t* dpi_y) {
+  if (dpi_x) *dpi_x = 96;
+  if (dpi_y) *dpi_y = 96;
+  return 0;
+}
+URN_MS_ABI LONG shcore_SetProcessDpiAwareness(int32_t) { return 0; }
+URN_MS_ABI LONG shcore_GetProcessDpiAwareness(HANDLE, int32_t* val) {
+  if (val) *val = 2; // PROCESS_PER_MONITOR_DPI_AWARE
+  return 0;
+}
+URN_MS_ABI LONG shcore_GetScaleFactorForMonitor(HANDLE, int32_t* scale) {
+  if (scale) *scale = 100;
+  return 0;
+}
+URN_MS_ABI BOOL   cc_InitCommonControlsEx(const void*) { return 1; }
+URN_MS_ABI void   cc_InitCommonControls() {}
+URN_MS_ABI HANDLE cc_ImageList_Create(int32_t, int32_t, uint32_t, int32_t, int32_t) { return reinterpret_cast<HANDLE>(0xC0C10001ULL); }
+URN_MS_ABI BOOL   cc_ImageList_Destroy(HANDLE) { return 1; }
+
 void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   &shell_CommandLineToArgvW);
   rt.register_api("shell32.dll", "SHGetKnownFolderPath", &shell_SHGetKnownFolderPath);
@@ -521,6 +624,10 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("ole32.dll",   "CoCreateInstance",     &ole_CoCreateInstance);
   rt.register_api("ole32.dll",   "PropVariantClear",     &ole_PropVariantClear);
   rt.register_api("ole32.dll",   "CoGetContextToken",    &ole_CoGetContextToken);
+  rt.register_api("ole32.dll",   "CoGetObjectContext",   &ole_CoGetObjectContext);
+  rt.register_api("ole32.dll",   "CoWaitForMultipleHandles", &ole_CoWaitForMultipleHandles);
+  rt.register_api("ole32.dll",   "CoRegisterInitializeSpy",  &ole_CoRegisterInitializeSpy);
+  rt.register_api("ole32.dll",   "CoRevokeInitializeSpy",    &ole_CoRevokeInitializeSpy);
   rt.register_api("ole32.dll",   "CoGetApartmentType",   &ole_CoGetApartmentType);
   rt.register_api("combase.dll", "CoInitializeEx",       &ole_CoInitializeEx);
   rt.register_api("combase.dll", "CoUninitialize",       &ole_CoUninitialize);
@@ -529,6 +636,8 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("combase.dll", "CoTaskMemFree",        &ole_CoTaskMemFree);
   rt.register_api("propsys.dll", "PropVariantToStringAlloc", &propsys_PropVariantToStringAlloc);
   rt.register_api("combase.dll", "CoGetContextToken",    &ole_CoGetContextToken);
+  rt.register_api("combase.dll", "CoGetObjectContext",   &ole_CoGetObjectContext);
+  rt.register_api("combase.dll", "CoWaitForMultipleHandles", &ole_CoWaitForMultipleHandles);
   rt.register_api("combase.dll", "CoGetApartmentType",   &ole_CoGetApartmentType);
   rt.register_api("combase.dll", "RoInitialize",         &ole_CoInitialize);
   rt.register_api("combase.dll", "RoUninitialize",       &ole_CoUninitialize);
@@ -539,6 +648,15 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
   rt.register_api("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
   rt.register_api("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
+  rt.register_api("shcore.dll",  "GetDpiForMonitor",         &shcore_GetDpiForMonitor);
+  rt.register_api("shcore.dll",  "SetProcessDpiAwareness",   &shcore_SetProcessDpiAwareness);
+  rt.register_api("shcore.dll",  "GetProcessDpiAwareness",   &shcore_GetProcessDpiAwareness);
+  rt.register_api("shcore.dll",  "GetScaleFactorForMonitor", &shcore_GetScaleFactorForMonitor);
+  rt.register_api("comctl32.dll", "InitCommonControlsEx",    &cc_InitCommonControlsEx);
+  rt.register_api("comctl32.dll", "InitCommonControls",      &cc_InitCommonControls);
+  rt.register_api("comctl32.dll", "ord_17",                  &cc_InitCommonControls);
+  rt.register_api("comctl32.dll", "ImageList_Create",        &cc_ImageList_Create);
+  rt.register_api("comctl32.dll", "ImageList_Destroy",       &cc_ImageList_Destroy);
 }
 
 } // namespace urn::win32

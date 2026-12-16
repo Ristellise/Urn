@@ -273,12 +273,20 @@ URN_MS_ABI BOOL k32_GetModuleHandleExW(DWORD dwFlags, LPCWSTR lpModuleName, HMOD
   return 1;
 }
 
-URN_MS_ABI HMODULE k32_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE /*hFile*/, DWORD /*dwFlags*/) {
+URN_MS_ABI HMODULE k32_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE /*hFile*/, DWORD dwFlags) {
   if (!lpLibFileName) return nullptr;
   std::string name = utf::utf16_to_utf8(std::u16string_view(lpLibFileName, w16len(lpLibFileName)));
-  auto* m = Runtime::instance().load_module(name, true);
-  URN_TRACE("loader", "LoadLibraryExW('%s') -> %p", name.c_str(), m ? m->base : nullptr);
-  return m ? m->base : nullptr;
+  bool run_init = (dwFlags & (0x00000001u /*DONT_RESOLVE*/ | 0x00000002u /*AS_DATAFILE*/ |
+                              0x00000020u /*AS_IMAGE_RESOURCE*/ | 0x00000040u /*AS_DATAFILE_EXCLUSIVE*/)) == 0;
+  auto* m = Runtime::instance().load_module(name, run_init);
+  HMODULE ret = m ? m->base : nullptr;
+  if (ret && (dwFlags & 0x00000020u /*LOAD_LIBRARY_AS_IMAGE_RESOURCE*/)) {
+    ret = reinterpret_cast<HMODULE>(reinterpret_cast<uintptr_t>(ret) | 2u);
+  } else if (ret && (dwFlags & (0x00000002u | 0x00000040u))) {
+    ret = reinterpret_cast<HMODULE>(reinterpret_cast<uintptr_t>(ret) | 1u);
+  }
+  URN_TRACE("loader", "LoadLibraryExW('%s', flags=0x%x) -> %p", name.c_str(), dwFlags, ret);
+  return ret;
 }
 
 URN_MS_ABI HMODULE k32_LoadLibraryW(LPCWSTR lpLibFileName) {
@@ -425,7 +433,8 @@ URN_MS_ABI BOOL k32_FreeEnvironmentStringsA(LPSTR penv) {
 
 URN_MS_ABI HANDLE k32_OpenProcess(DWORD /*access*/, BOOL /*inherit*/, DWORD pid) {
   if (pid == static_cast<DWORD>(getpid())) {
-    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(-1));
+    // Never return (HANDLE)-1 (INVALID_HANDLE_VALUE): .NET SafeProcessHandle treats -1 as invalid!
+    return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x00007F01u));
   }
   cpu::set_last_error(5); // ERROR_ACCESS_DENIED
   return nullptr;
@@ -684,6 +693,10 @@ URN_MS_ABI BOOL k32_EnumProcessModules(HANDLE, HMODULE* lphModule, DWORD cb, DWO
   return 1;
 }
 
+URN_MS_ABI BOOL k32_EnumProcessModulesEx(HANDLE hProc, HMODULE* lphModule, DWORD cb, DWORD* lpcbNeeded, DWORD /*dwFilterFlag*/) {
+  return k32_EnumProcessModules(hProc, lphModule, cb, lpcbNeeded);
+}
+
 URN_MS_ABI BOOL k32_EnumProcesses(DWORD* pids, DWORD cb, DWORD* lpcbNeeded) {
   if (lpcbNeeded) *lpcbNeeded = sizeof(DWORD);
   if (pids && cb >= sizeof(DWORD)) pids[0] = static_cast<DWORD>(getpid());
@@ -728,6 +741,7 @@ URN_MS_ABI BOOL  k32_GetProcessWorkingSetSize(HANDLE, SIZE_T* min_ws, SIZE_T* ma
   return 1;
 }
 URN_MS_ABI BOOL k32_SetProcessWorkingSetSize(HANDLE, SIZE_T, SIZE_T) { return 1; }
+URN_MS_ABI HANDLE k32_GetConsoleWindow() { return nullptr; }
 
 } // namespace
 
@@ -807,6 +821,7 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "SetEnvironmentVariableA",           k32_SetEnvironmentVariableA);
   URN_REG_K32(rt, "ResolveDelayLoadedAPI",             k32_ResolveDelayLoadedAPI);
   URN_REG_K32(rt, "K32EnumProcessModules",             k32_EnumProcessModules);
+  URN_REG_K32(rt, "K32EnumProcessModulesEx",           k32_EnumProcessModulesEx);
   URN_REG_K32(rt, "K32EnumProcesses",                  k32_EnumProcesses);
   URN_REG_K32(rt, "K32GetModuleFileNameExW",           k32_GetModuleFileNameExW);
   URN_REG_K32(rt, "K32GetModuleFileNameExA",           k32_GetModuleFileNameExA);
@@ -816,7 +831,9 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "SetPriorityClass",                  k32_SetPriorityClass);
   URN_REG_K32(rt, "GetProcessWorkingSetSize",          k32_GetProcessWorkingSetSize);
   URN_REG_K32(rt, "SetProcessWorkingSetSize",          k32_SetProcessWorkingSetSize);
+  URN_REG_K32(rt, "GetConsoleWindow",                  k32_GetConsoleWindow);
   rt.register_api("psapi.dll", "EnumProcessModules",     &k32_EnumProcessModules);
+  rt.register_api("psapi.dll", "EnumProcessModulesEx",   &k32_EnumProcessModulesEx);
   rt.register_api("psapi.dll", "EnumProcesses",          &k32_EnumProcesses);
   rt.register_api("psapi.dll", "GetModuleFileNameExW",   &k32_GetModuleFileNameExW);
   rt.register_api("psapi.dll", "GetModuleFileNameExA",   &k32_GetModuleFileNameExA);

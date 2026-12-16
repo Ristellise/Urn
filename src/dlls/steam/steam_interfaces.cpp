@@ -601,4 +601,156 @@ void* find_or_create_interface(std::string_view version) {
   return &g_obj_noop;
 }
 
+// Flat C Steamworks SDK / Facepunch.Steamworks accessors & method exports
+namespace {
+URN_MS_ABI void* sf_acc_User()          { return find_or_create_interface("SteamUser"); }
+URN_MS_ABI void* sf_acc_Apps()          { return find_or_create_interface("SteamApps"); }
+URN_MS_ABI void* sf_acc_Utils()         { return find_or_create_interface("SteamUtils"); }
+URN_MS_ABI void* sf_acc_Friends()       { return find_or_create_interface("SteamFriends"); }
+URN_MS_ABI void* sf_acc_UserStats()     { return find_or_create_interface("SteamUserStats012"); }
+URN_MS_ABI void* sf_acc_RemoteStorage() { return find_or_create_interface("SteamRemoteStorage"); }
+URN_MS_ABI void* sf_acc_Input()         { return find_or_create_interface("SteamInput"); }
+URN_MS_ABI void* sf_acc_Noop()          { return find_or_create_interface("Noop"); }
+URN_MS_ABI uint64_t sf_flat_GetSteamID(void*) { return get_steam_id(); }
+URN_MS_ABI uint32_t sf_ret24k(void*)    { return 24000u; }
+URN_MS_ABI uint32_t sf_ret0(void*)      { return 0; }
+URN_MS_ABI uint8_t  sf_ret_false(void*) { return 0; }
+URN_MS_ABI uint8_t  sf_ret_true(void*)  { return 1; }
+} // namespace
+
+void register_steam_flat_apis(Runtime& rt, const char* dll) {
+  // Versioned flat interface accessors
+  for (const char* nm : {"SteamAPI_SteamUser_v020", "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v023"})
+    rt.register_api(dll, nm, &sf_acc_User);
+  for (const char* nm : {"SteamAPI_SteamApps_v008"})
+    rt.register_api(dll, nm, &sf_acc_Apps);
+  for (const char* nm : {"SteamAPI_SteamUtils_v009", "SteamAPI_SteamUtils_v010"})
+    rt.register_api(dll, nm, &sf_acc_Utils);
+  for (const char* nm : {"SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v018"})
+    rt.register_api(dll, nm, &sf_acc_Friends);
+  for (const char* nm : {"SteamAPI_SteamUserStats_v011", "SteamAPI_SteamUserStats_v012", "SteamAPI_SteamUserStats_v013"})
+    rt.register_api(dll, nm, &sf_acc_UserStats);
+  for (const char* nm : {"SteamAPI_SteamRemoteStorage_v014", "SteamAPI_SteamRemoteStorage_v016"})
+    rt.register_api(dll, nm, &sf_acc_RemoteStorage);
+  for (const char* nm : {"SteamAPI_SteamInput_v001", "SteamAPI_SteamInput_v002", "SteamAPI_SteamInput_v005", "SteamAPI_SteamInput_v006", "SteamAPI_SteamController_v008"})
+    rt.register_api(dll, nm, &sf_acc_Input);
+  for (const char* nm : {
+           "SteamAPI_SteamUGC_v015", "SteamAPI_SteamUGC_v016", "SteamAPI_SteamUGC_v017", "SteamAPI_SteamUGC_v018", "SteamAPI_SteamUGC_v020",
+           "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamNetworkingUtils_v004", "SteamAPI_SteamNetworkingUtils_SteamAPI_v004",
+           "SteamAPI_SteamNetworkingSockets_v012", "SteamAPI_SteamNetworkingSockets_SteamAPI_v012",
+           "SteamAPI_SteamNetworkingMessages_SteamAPI_v002", "SteamAPI_SteamMatchmaking_v009", "SteamAPI_SteamMatchmakingServers_v002",
+           "SteamAPI_SteamScreenshots_v003", "SteamAPI_SteamHTTP_v003", "SteamAPI_SteamInventory_v003", "SteamAPI_SteamMusic_v001",
+           "SteamAPI_SteamMusicRemote_v001", "SteamAPI_SteamHTMLSurface_v005", "SteamAPI_SteamVideo_v002", "SteamAPI_SteamParties_v002",
+           "SteamAPI_SteamRemotePlay_v001", "SteamAPI_SteamParentalSettings_v001", "SteamAPI_SteamAppList_v001", "SteamAPI_SteamGameSearch_v001",
+           "SteamAPI_SteamGameServer_v014", "SteamAPI_SteamGameServerHTTP_v003", "SteamAPI_SteamGameServerInventory_v003",
+           "SteamAPI_SteamGameServerNetworking_v006", "SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002",
+           "SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012", "SteamAPI_SteamGameServerStats_v001",
+           "SteamAPI_SteamGameServerUGC_v016", "SteamAPI_SteamGameServerUtils_v010"})
+    rt.register_api(dll, nm, &sf_acc_Noop);
+
+  // Flat ISteamApps_*
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsSubscribed", &sa_BIsSubscribed);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsLowViolence", &sa_BIsLowViolence);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsCybercafe", &sa_BIsCybercafe);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsVACBanned", &sa_BIsVACBanned);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetCurrentGameLanguage", &sa_GetCurrentGameLanguage);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetAvailableGameLanguages", &sa_GetAvailableGameLanguages);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsSubscribedApp", &sa_BIsSubscribedApp);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsDlcInstalled", &sa_BIsDlcInstalled);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetEarliestPurchaseUnixTime", &sa_GetEarliestPurchaseUnixTime);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsSubscribedFromFreeWeekend", &sa_BIsSubscribedFromFreeWeekend);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetDLCCount", &sa_GetDLCCount);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BGetDLCDataByIndex", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetAppInstallDir", &sa_GetAppInstallDir);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsAppInstalled", &sa_BIsAppInstalled);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetAppOwner", &sf_flat_GetSteamID);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetAppBuildId", &sa_GetAppBuildId);
+  rt.register_api(dll, "SteamAPI_ISteamApps_BIsSubscribedFromFamilySharing", &sa_BIsSubscribedFromFamilySharing);
+  rt.register_api(dll, "SteamAPI_ISteamApps_GetLaunchQueryParam", &sf_GetPersonaName); // non-null string
+
+  // Flat ISteamUser_*
+  rt.register_api(dll, "SteamAPI_ISteamUser_BLoggedOn", &su_BLoggedOn);
+  rt.register_api(dll, "SteamAPI_ISteamUser_GetSteamID", &sf_flat_GetSteamID);
+  rt.register_api(dll, "SteamAPI_ISteamUser_GetPlayerSteamLevel", &su_GetPlayerSteamLevel);
+  rt.register_api(dll, "SteamAPI_ISteamUser_GetVoiceOptimalSampleRate", &sf_ret24k);
+
+  // Flat ISteamUtils_*
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetSecondsSinceAppActive", &sut_GetSecondsSinceAppActive);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetSecondsSinceComputerActive", &sut_GetSecondsSinceComputerActive);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetConnectedUniverse", &sut_GetConnectedUniverse);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetServerRealTime", &sut_GetServerRealTime);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetIPCountry", &sut_GetIPCountry);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetImageSize", &sut_GetImageSize);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetImageRGBA", &sut_GetImageRGBA);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetCurrentBatteryPower", &sut_GetCurrentBatteryPower);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetAppID", &sut_GetAppID);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_SetOverlayNotificationPosition", &sut_SetOverlayNotificationPosition);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_IsAPICallCompleted", &sut_IsAPICallCompleted);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetAPICallResult", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_IsOverlayEnabled", &sut_IsOverlayEnabled);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_BOverlayNeedsPresent", &sut_BOverlayNeedsPresent);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_GetSteamUILanguage", &sut_GetSteamUILanguage);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_IsSteamRunningInVR", &sut_IsSteamRunningInVR);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_IsSteamInBigPictureMode", &sut_IsSteamInBigPictureMode);
+  rt.register_api(dll, "SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck", &sut_IsSteamRunningOnSteamDeck);
+
+  // Flat ISteamFriends_*
+  rt.register_api(dll, "SteamAPI_ISteamFriends_GetPersonaName", &sf_GetPersonaName);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_GetPersonaState", &sf_GetPersonaState);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_GetFriendCount", &sf_GetFriendCount);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_SetRichPresence", &sf_SetRichPresence);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_ClearRichPresence", &sf_ClearRichPresence);
+
+  // Flat ISteamUserStats_*
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_RequestCurrentStats", &sus_RequestCurrentStats);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetStatInt32", &sus_GetStatInt);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetStatFloat", &sus_GetStatFloat);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_SetStatInt32", &sus_SetStatInt);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_SetStatFloat", &sus_SetStatFloat);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_UpdateAvgRateStat", &sus_UpdateAvgRateStat);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievement", &sus_GetAchievement);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_SetAchievement", &sus_SetAchievement);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_ClearAchievement", &sus_ClearAchievement);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementAndUnlockTime", &sus_GetAchievementAndUnlockTime);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_StoreStats", &sus_StoreStats);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementIcon", &sus_GetAchievementIcon);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute", &sus_GetAchievementDisplayAttribute);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_IndicateAchievementProgress", &sus_IndicateAchievementProgress);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetNumAchievements", &sus_GetNumAchievements);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementName", &sus_GetAchievementName);
+
+  // Flat ISteamRemoteStorage_*
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FileWrite", &srs_FileWrite);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FileRead", &srs_FileRead);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FileForget", &srs_FileForget);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FileDelete", &srs_FileDelete);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FileExists", &srs_FileExists);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FilePersisted", &srs_FilePersisted);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_GetFileSize", &srs_GetFileSize);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_GetFileTimestamp", &srs_GetFileTimestamp);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_GetFileCount", &srs_GetFileCount);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_GetFileNameAndSize", &srs_GetFileNameAndSize);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_GetQuota", &srs_GetQuota);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount", &srs_IsCloudEnabledForAccount);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp", &srs_IsCloudEnabledForApp);
+  rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_SetCloudEnabledForApp", &srs_SetCloudEnabledForApp);
+
+  // Flat ISteamUGC_* (safe offline workshop queries)
+  rt.register_api(dll, "SteamAPI_ISteamUGC_GetNumSubscribedItems", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_GetSubscribedItems", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_GetItemState", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_GetItemInstallInfo", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SendQueryUGCRequest", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_ReleaseQueryUGCRequest", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SuspendDownloads", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SetReturnKeyValueTags", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SetReturnLongDescription", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SetReturnMetadata", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SetReturnChildren", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SetReturnAdditionalPreviews", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_SetAllowCachedResponse", &sf_ret_true);
+  rt.register_api(dll, "SteamAPI_ISteamUGC_Init", &sf_ret_true);
+}
+
 } // namespace urn::win32::steam_detail

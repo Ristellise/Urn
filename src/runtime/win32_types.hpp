@@ -126,6 +126,7 @@ void register_winmm_sdl(Runtime& rt);
 void register_wgl_opengl(Runtime& rt);
 void register_gdi32_apis(Runtime& rt);
 void register_gdiplus_apis(Runtime& rt);
+void register_wic64_apis(Runtime& rt);
 DWORD gc_suspend_thread_handle(HANDLE h);
 bool  gc_resume_thread_handle(HANDLE h, DWORD* out_prev);
 

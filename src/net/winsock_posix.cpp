@@ -456,6 +456,12 @@ URN_MS_ABI int32_t ws2_WSAIoctl(uint64_t s, DWORD code, void* in_buf, DWORD in_l
     if (bytes_ret) *bytes_ret = 4;
     return ws2_ioctlsocket(s, static_cast<int32_t>(code), static_cast<uint32_t*>(out_buf));
   }
+  if (code == 0xC8000006u /*SIO_GET_EXTENSION_FUNCTION_POINTER*/) {
+    if (out_buf && out_len >= sizeof(void*)) std::memset(out_buf, 0, sizeof(void*));
+    if (bytes_ret) *bytes_ret = 0;
+    t_wsa_err = 10045; // WSAEOPNOTSUPP
+    return -1;
+  }
   if (bytes_ret) *bytes_ret = 0;
   return 0;
 }

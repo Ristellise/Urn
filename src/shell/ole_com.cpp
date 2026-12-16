@@ -277,6 +277,36 @@ URN_MS_ABI int32_t oa_SafeArrayGetVartype(const SAFEARRAY64* sa, uint16_t* pvt) 
   return 0;
 }
 
+thread_local void* t_ole_err_info = nullptr;
+
+URN_MS_ABI LONG oa_SetErrorInfo(DWORD, void* perr) {
+  t_ole_err_info = perr;
+  return 0;
+}
+URN_MS_ABI LONG oa_GetErrorInfo(DWORD, void** pperr) {
+  if (!pperr) return static_cast<LONG>(0x80070057u);
+  *pperr = t_ole_err_info;
+  t_ole_err_info = nullptr;
+  return (*pperr) ? 0 : 1; // S_OK or S_FALSE
+}
+URN_MS_ABI LONG oa_CreateErrorInfo(void** pperr) {
+  if (pperr) *pperr = nullptr;
+  return static_cast<LONG>(0x80004001u); // E_NOTIMPL
+}
+URN_MS_ABI uint32_t oa_SysStringByteLen(const char16_t* bstr) {
+  if (!bstr) return 0;
+  uint32_t bytes = 0;
+  std::memcpy(&bytes, reinterpret_cast<const uint8_t*>(bstr) - 4, 4);
+  return bytes;
+}
+URN_MS_ABI char16_t* oa_SysAllocStringByteLen(const char* psz, uint32_t len) {
+  auto* raw = static_cast<uint8_t*>(std::calloc(1, len + 6));
+  if (!raw) return nullptr;
+  std::memcpy(raw, &len, 4);
+  if (psz && len > 0) std::memcpy(raw + 4, psz, len);
+  return reinterpret_cast<char16_t*>(raw + 4);
+}
+
 URN_MS_ABI BOOL ole_IsEqualGUID(const void* g1, const void* g2) {
   if (!g1 || !g2) return (g1 == g2) ? 1 : 0;
   return (std::memcmp(g1, g2, 16) == 0) ? 1 : 0;
@@ -310,6 +340,11 @@ void register_oleaut_com(Runtime& rt) {
   reg_oa("SafeArrayAccessData",   "ord_23", reinterpret_cast<void*>(&oa_SafeArrayAccessData));
   reg_oa("SafeArrayUnaccessData", "ord_24", reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
   reg_oa("SafeArrayGetVartype",   "ord_77", reinterpret_cast<void*>(&oa_SafeArrayGetVartype));
+  reg_oa("SysStringByteLen",      "ord_149", reinterpret_cast<void*>(&oa_SysStringByteLen));
+  reg_oa("SysAllocStringByteLen", "ord_150", reinterpret_cast<void*>(&oa_SysAllocStringByteLen));
+  reg_oa("GetErrorInfo",          "ord_200", reinterpret_cast<void*>(&oa_GetErrorInfo));
+  reg_oa("SetErrorInfo",          "ord_201", reinterpret_cast<void*>(&oa_SetErrorInfo));
+  reg_oa("CreateErrorInfo",       "ord_202", reinterpret_cast<void*>(&oa_CreateErrorInfo));
 }
 
 } // namespace urn::win32

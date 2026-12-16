@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -139,11 +140,25 @@ URN_MS_ABI HANDLE k32_CreateFileMappingW(HANDLE hFile, void* /*sa*/, DWORD flPro
     cpu::set_last_error(kErrorInvalidHandle);
     return nullptr;
   }
-  int fd = (raw_fd >= 0) ? ::dup(raw_fd) : -1;
   uint64_t max_sz = (static_cast<uint64_t>(max_hi) << 32) | max_lo;
-  if (fd >= 0 && max_sz == 0) {
-    struct stat st{};
-    if (::fstat(fd, &st) == 0) max_sz = static_cast<uint64_t>(st.st_size);
+  int fd = -1;
+  if (raw_fd >= 0) {
+    fd = ::dup(raw_fd);
+    if (fd >= 0 && max_sz == 0) {
+      struct stat st{};
+      if (::fstat(fd, &st) == 0) max_sz = static_cast<uint64_t>(st.st_size);
+    }
+  } else {
+    // Back anonymous (pagefile) mappings with memfd so multiple MapViewOfFile views
+    // (e.g. CoreCLR W^X dual RX + RW mappings!) alias the exact same physical pages!
+    if (max_sz == 0) max_sz = 4096;
+    fd = static_cast<int>(::syscall(SYS_memfd_create, "urn_filemap", 0x0001u /*MFD_CLOEXEC*/));
+    if (fd >= 0) {
+      if (::ftruncate(fd, static_cast<off_t>(max_sz)) != 0) {
+        ::close(fd);
+        fd = -1;
+      }
+    }
   }
   auto* obj = new FileMappingObj{fd, max_sz, flProtect};
   std::lock_guard<std::mutex> lock(g_map_mtx);
@@ -151,7 +166,8 @@ URN_MS_ABI HANDLE k32_CreateFileMappingW(HANDLE hFile, void* /*sa*/, DWORD flPro
   return obj;
 }
 
-URN_MS_ABI LPVOID k32_MapViewOfFile(HANDLE hMap, DWORD access, DWORD off_hi, DWORD off_lo, SIZE_T num_bytes) {
+static LPVOID map_view_impl(HANDLE hMap, DWORD access, DWORD off_hi, DWORD off_lo,
+                            SIZE_T num_bytes, LPVOID base_hint) {
   FileMappingObj* obj = nullptr;
   {
     std::lock_guard<std::mutex> lock(g_map_mtx);
@@ -164,7 +180,9 @@ URN_MS_ABI LPVOID k32_MapViewOfFile(HANDLE hMap, DWORD access, DWORD off_hi, DWO
                          : ((obj->max_size > off) ? static_cast<size_t>(obj->max_size - off) : 0);
   if (len == 0) len = 4096;
   int prot = PROT_READ | ((access & 0x02) ? PROT_WRITE : 0) | ((access & 0x20) ? PROT_EXEC : 0);
-  int flags = (obj->fd >= 0) ? ((access & 0x02) ? MAP_SHARED : MAP_PRIVATE)
+  // FILE_MAP_COPY (0x01) -> MAP_PRIVATE; all other shared/pagefile views -> MAP_SHARED!
+  bool is_copy = (access & 0x01u) != 0 && (access & 0x02u) == 0;
+  int flags = (obj->fd >= 0) ? (is_copy ? MAP_PRIVATE : MAP_SHARED)
                              : (MAP_PRIVATE | MAP_ANONYMOUS);
   void* ptr = MAP_FAILED;
   if (Runtime::instance().is_32bit_process()) {
@@ -177,12 +195,19 @@ URN_MS_ABI LPVOID k32_MapViewOfFile(HANDLE hMap, DWORD access, DWORD off_hi, DWO
       ptr = slot;
     }
   } else {
-    ptr = ::mmap(nullptr, len, prot, flags, obj->fd, static_cast<off_t>(off));
+    ptr = ::mmap(base_hint, len, prot, flags, obj->fd, static_cast<off_t>(off));
+    if (ptr == MAP_FAILED && base_hint) {
+      ptr = ::mmap(nullptr, len, prot, flags, obj->fd, static_cast<off_t>(off));
+    }
     if (ptr == MAP_FAILED) return nullptr;
   }
   std::lock_guard<std::mutex> lock(g_map_mtx);
   g_views[ptr] = MappedViewObj{ptr, len};
   return ptr;
+}
+
+URN_MS_ABI LPVOID k32_MapViewOfFile(HANDLE hMap, DWORD access, DWORD off_hi, DWORD off_lo, SIZE_T num_bytes) {
+  return map_view_impl(hMap, access, off_hi, off_lo, num_bytes, nullptr);
 }
 
 URN_MS_ABI BOOL k32_UnmapViewOfFile(LPCVOID base) {
@@ -368,6 +393,24 @@ URN_MS_ABI BOOL k32_CancelSynchronousIo(HANDLE) {
   return 0;
 }
 
+URN_MS_ABI HANDLE k32_CreateFileMappingA(HANDLE hFile, void* sa, DWORD flProtect,
+                                         DWORD maxHi, DWORD maxLo, LPCSTR lpName) {
+  std::u16string wn = lpName ? utf::ansi_to_utf16(lpName) : std::u16string{};
+  return k32_CreateFileMappingW(hFile, sa, flProtect, maxHi, maxLo, lpName ? wn.c_str() : nullptr);
+}
+
+URN_MS_ABI LPVOID k32_MapViewOfFileEx(HANDLE hMap, DWORD access, DWORD offHi, DWORD offLo,
+                                      SIZE_T bytes, LPVOID baseHint) {
+  return map_view_impl(hMap, access, offHi, offLo, bytes, baseHint);
+}
+
+URN_MS_ABI HANDLE k32_CreateNamedPipeA(LPCSTR, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, void*) {
+  cpu::set_last_error(5); // ERROR_ACCESS_DENIED (disables optional CoreCLR diag IPC pipe)
+  return kInvalidHandle;
+}
+URN_MS_ABI BOOL k32_ConnectNamedPipe(HANDLE, void*) { return 0; }
+URN_MS_ABI BOOL k32_DisconnectNamedPipe(HANDLE)     { return 1; }
+
 } // namespace
 
 bool close_mapping_handle(HANDLE h) {
@@ -398,8 +441,13 @@ void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "SetFilePointer",     k32_SetFilePointer);
   URN_REG_K32(rt, "GetFileSize",        k32_GetFileSize);
   URN_REG_K32(rt, "CreateFileMappingW", k32_CreateFileMappingW);
+  URN_REG_K32(rt, "CreateFileMappingA", k32_CreateFileMappingA);
   URN_REG_K32(rt, "MapViewOfFile",      k32_MapViewOfFile);
+  URN_REG_K32(rt, "MapViewOfFileEx",    k32_MapViewOfFileEx);
   URN_REG_K32(rt, "UnmapViewOfFile",    k32_UnmapViewOfFile);
+  URN_REG_K32(rt, "CreateNamedPipeA",   k32_CreateNamedPipeA);
+  URN_REG_K32(rt, "ConnectNamedPipe",   k32_ConnectNamedPipe);
+  URN_REG_K32(rt, "DisconnectNamedPipe",k32_DisconnectNamedPipe);
   URN_REG_K32(rt, "GetVolumePathNameW", k32_GetVolumePathNameW);
   URN_REG_K32(rt, "GetFileInformationByHandle",   k32_GetFileInformationByHandle);
   URN_REG_K32(rt, "GetFileInformationByHandleEx", k32_GetFileInformationByHandleEx);

@@ -60,11 +60,19 @@ static_assert(offsetof(FullWin64Context, Xmm) == 0x200);
 static_assert(sizeof(FullWin64Context) == 0x4D0);
 
 struct SehBridgeFrame {
+  uint64_t frame_rsp = 0;
   FullWin64Context ctx;
-  SehBridgeFrame* prev = nullptr;
 };
 
-thread_local SehBridgeFrame* t_bridge_head = nullptr;
+// Heap-backed per-thread bridge stack so non-local guest restores (CoreCLR CLRRestoreContext)
+// can never corrupt or dangle stack-allocated bridge nodes!
+thread_local std::vector<SehBridgeFrame> t_bridge_stack;
+
+static void prune_bridge_stack(uint64_t cur_rsp) {
+  while (!t_bridge_stack.empty() && t_bridge_stack.back().frame_rsp < cur_rsp) {
+    t_bridge_stack.pop_back();
+  }
+}
 
 struct RUNTIME_FUNCTION {
   DWORD BeginAddress;
@@ -327,6 +335,12 @@ __asm__(
   "  movq   %r15, 0x0F0(%rsp)\n"
   "  movq   0x508(%rsp), %rax\n" // caller RIP
   "  movq   %rax, 0x0F8(%rsp)\n"
+  "  pushfq\n"
+  "  popq   %rax\n"
+  "  movl   %eax, 0x044(%rsp)\n"
+  "  movl   $0x0010001F, 0x030(%rsp)\n"
+  "  stmxcsr 0x034(%rsp)\n"
+  "  fxsave 0x100(%rsp)\n"
   "  movdqu %xmm6,  0x260(%rsp)\n"
   "  movdqu %xmm7,  0x270(%rsp)\n"
   "  movdqu %xmm8,  0x280(%rsp)\n"
@@ -382,6 +396,12 @@ __asm__(
   "  movq   %r15, 0x0F0(%rsp)\n"
   "  movq   0x508(%rsp), %rax\n"
   "  movq   %rax, 0x0F8(%rsp)\n"
+  "  pushfq\n"
+  "  popq   %rax\n"
+  "  movl   %eax, 0x044(%rsp)\n"
+  "  movl   $0x0010001F, 0x030(%rsp)\n"
+  "  stmxcsr 0x034(%rsp)\n"
+  "  fxsave 0x100(%rsp)\n"
   "  movdqu %xmm6,  0x260(%rsp)\n"
   "  movdqu %xmm7,  0x270(%rsp)\n"
   "  movdqu %xmm8,  0x280(%rsp)\n"
@@ -589,6 +609,9 @@ thread_local uint64_t t_veh_orig_stack_limit = 0;
 
 URN_MS_ABI void seh_RtlRestoreContext(FullWin64Context* ctx, EXCEPTION_RECORD*) {
   t_veh_depth = 0;
+  if (ctx && ctx->Rsp) {
+    prune_bridge_stack(ctx->Rsp);
+  }
   if (t_veh_orig_stack_base && t_veh_orig_stack_limit) {
     if (auto* teb = try_current_teb()) {
       if (ctx && ctx->Rsp >= t_veh_orig_stack_limit && ctx->Rsp <= t_veh_orig_stack_base) {
@@ -624,7 +647,8 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
   if (!target_frame) exc_rec->ExceptionFlags |= 0x04u;
 
   FullWin64Context cur_ctx = *start_ctx;
-  SehBridgeFrame* bridge_cursor = t_bridge_head;
+  prune_bridge_stack(cur_ctx.Rsp);
+  size_t bridge_idx = t_bridge_stack.size();
 
   for (int depth = 0; depth < 256; ++depth) {
     uint64_t img_base = 0;
@@ -632,9 +656,8 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
     RUNTIME_FUNCTION* rf = lookup_pdata(lookup_pc, &img_base);
     if (!rf) {
       if (!win32::Runtime::instance().find_module_containing_address(cur_ctx.Rip)) {
-        if (bridge_cursor) {
-          cur_ctx = bridge_cursor->ctx;
-          bridge_cursor = bridge_cursor->prev;
+        if (bridge_idx > 0) {
+          cur_ctx = t_bridge_stack[--bridge_idx].ctx;
           continue;
         }
         break;
@@ -682,19 +705,19 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
 
     if (at_target) {
       if (exc_rec && exc_rec->ExceptionCode == 0x80000029u && exc_rec->NumberParameters >= 1) {
-        SehBridgeFrame cons_frame{cur_ctx, bridge_cursor};
-        t_bridge_head = &cons_frame;
+        t_bridge_stack.resize(bridge_idx);
+        t_bridge_stack.push_back(SehBridgeFrame{cur_ctx.Rsp, cur_ctx});
         uint64_t cont_ip = backend().call_guest64(
             static_cast<uint64_t>(exc_rec->ExceptionInformation[0]),
             reinterpret_cast<uint64_t>(exc_rec));
-        t_bridge_head = bridge_cursor;
+        t_bridge_stack.resize(bridge_idx);
         cur_ctx.Rip = cont_ip;
         URN_TRACE("seh", "STATUS_UNWIND_CONSOLIDATE -> cont_ip=%s",
                   win32::Runtime::instance().format_guest_address(cont_ip).c_str());
       } else {
         cur_ctx.Rax = reinterpret_cast<uint64_t>(return_value);
         if (target_ip) cur_ctx.Rip = reinterpret_cast<uint64_t>(target_ip);
-        t_bridge_head = bridge_cursor;
+        t_bridge_stack.resize(bridge_idx);
       }
       if (out_ctx) *out_ctx = cur_ctx;
       seh_RtlRestoreContext(&cur_ctx, exc_rec);
@@ -767,48 +790,31 @@ bool invoke_veh_handlers(EXCEPTION_RECORD* rec, FullWin64Context* ctx) {
   return handled;
 }
 
-extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD argc,
-                                                 const ULONG_PTR* args, FullWin64Context* ctx) {
-  EXCEPTION_RECORD rec{};
-  rec.ExceptionCode    = code;
-  rec.ExceptionFlags   = flags;
-  rec.ExceptionAddress = reinterpret_cast<void*>(ctx->Rip);
-  rec.NumberParameters = std::min<DWORD>(argc, kMaxExcParams);
-  if (args && rec.NumberParameters > 0) {
-    std::memcpy(rec.ExceptionInformation, args, rec.NumberParameters * sizeof(ULONG_PTR));
-  }
-
-  URN_TRACE("seh", "RaiseException(code=0x%x, flags=0x%x, argc=%u) from %s",
-            code, flags, argc, win32::Runtime::instance().format_guest_address(ctx->Rip).c_str());
-
-  if (invoke_veh_handlers(&rec, ctx)) {
-    return;
-  }
-
-  SehBridgeFrame* prev_head = t_bridge_head;
-  SehBridgeFrame raise_frame{*ctx, prev_head};
-  t_bridge_head = &raise_frame;
+// Walks Win64 .pdata / dynamic function tables for __try / __except / C++ catch handlers.
+// Returns true if a handler returned ExceptionContinueExecution (ctx may have been updated);
+// if a handler unwinds via RtlUnwindEx + RtlRestoreContext, this function does not return.
+bool dispatch_win64_seh_handlers(EXCEPTION_RECORD* rec, FullWin64Context* ctx) {
+  prune_bridge_stack(ctx->Rsp);
+  size_t bridge_idx = t_bridge_stack.size();
+  t_bridge_stack.push_back(SehBridgeFrame{ctx->Rsp, *ctx});
 
   FullWin64Context walk = *ctx;
-  SehBridgeFrame* bridge_cursor = prev_head;
   for (int depth = 0; depth < 256; ++depth) {
     uint64_t img_base = 0;
     uint64_t lookup_pc = (depth > 0 && walk.Rip > 0) ? (walk.Rip - 1) : walk.Rip;
     RUNTIME_FUNCTION* rf = lookup_pdata(lookup_pc, &img_base);
     if (!rf) {
       if (!win32::Runtime::instance().find_module_containing_address(walk.Rip)) {
-        if (bridge_cursor) {
-          walk = bridge_cursor->ctx;
-          bridge_cursor = bridge_cursor->prev;
+        if (bridge_idx > 0) {
+          walk = t_bridge_stack[--bridge_idx].ctx;
           continue;
         }
         break;
       }
       uint64_t next_rip = *reinterpret_cast<uint64_t*>(walk.Rsp);
       if (!win32::Runtime::instance().find_module_containing_address(next_rip)) {
-        if (bridge_cursor) {
-          walk = bridge_cursor->ctx;
-          bridge_cursor = bridge_cursor->prev;
+        if (bridge_idx > 0) {
+          walk = t_bridge_stack[--bridge_idx].ctx;
           continue;
         }
         break;
@@ -835,25 +841,48 @@ extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD 
 
       DWORD disp = static_cast<DWORD>(backend().call_guest64(
           reinterpret_cast<uint64_t>(handler),
-          reinterpret_cast<uint64_t>(&rec),
+          reinterpret_cast<uint64_t>(rec),
           est_frame,
           reinterpret_cast<uint64_t>(&walk),
           reinterpret_cast<uint64_t>(&dc)));
       if (disp == 0 /*ExceptionContinueExecution*/) {
-        URN_INFO("seh", "Handler returned ExceptionContinueExecution at %s!",
-                 win32::Runtime::instance().format_guest_address(walk.Rip).c_str());
-        t_bridge_head = prev_head;
-        return;
+        *ctx = walk;
+        if (!t_bridge_stack.empty()) t_bridge_stack.pop_back();
+        return true;
       }
-      // Note: MSVC __CxxFrameHandler3/4 calls RtlUnwindEx directly (never returns!) when catching!
+      // Note: MSVC __C_specific_handler / __CxxFrameHandler3/4 calls RtlUnwindEx directly when catching!
     }
     walk = caller;
+  }
+  if (!t_bridge_stack.empty()) t_bridge_stack.pop_back();
+  return false;
+}
+
+extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD argc,
+                                                 const ULONG_PTR* args, FullWin64Context* ctx) {
+  EXCEPTION_RECORD rec{};
+  rec.ExceptionCode    = code;
+  rec.ExceptionFlags   = flags;
+  rec.ExceptionAddress = reinterpret_cast<void*>(ctx->Rip);
+  rec.NumberParameters = std::min<DWORD>(argc, kMaxExcParams);
+  if (args && rec.NumberParameters > 0) {
+    std::memcpy(rec.ExceptionInformation, args, rec.NumberParameters * sizeof(ULONG_PTR));
+  }
+
+  URN_TRACE("seh", "RaiseException(code=0x%x, flags=0x%x, argc=%u) from %s",
+            code, flags, argc, win32::Runtime::instance().format_guest_address(ctx->Rip).c_str());
+
+  if (invoke_veh_handlers(&rec, ctx)) {
+    return;
+  }
+
+  if (dispatch_win64_seh_handlers(&rec, ctx)) {
+    return;
   }
 
   if (code == 0xE06D7363u && syscall(SYS_gettid) != getpid()) {
     URN_WARN("seh", "Unhandled C++ exception on worker thread tid=%ld at %s — exiting worker thread cleanly",
              syscall(SYS_gettid), win32::Runtime::instance().format_guest_address(ctx->Rip).c_str());
-    t_bridge_head = prev_head;
     win32::on_current_thread_exit(code);
     pthread_exit(nullptr);
   }
@@ -949,15 +978,22 @@ bool try_dispatch_win64_veh_signal(int sig, void* siginfo_raw, void* uctx_raw) {
   if (sig != SIGSEGV && sig != SIGBUS && sig != SIGFPE && sig != SIGILL && sig != SIGTRAP) {
     return false;
   }
-  {
-    std::lock_guard<std::mutex> lk(g_veh_mtx);
-    if (g_veh_list.empty()) return false;
-  }
 #if defined(URN_HOST_X86_64)
   auto* uc = static_cast<ucontext_t*>(uctx_raw);
   auto& g  = uc->uc_mcontext.gregs;
   uint16_t cs = static_cast<uint16_t>(g[REG_CSGSFS] & 0xFFFF);
   if (cs == 0x0023) return false; // 32-bit mode belongs to win32_seh
+
+  uint64_t fault_rip = static_cast<uint64_t>(g[REG_RIP]);
+  bool has_veh = false;
+  {
+    std::lock_guard<std::mutex> lk(g_veh_mtx);
+    has_veh = !g_veh_list.empty();
+  }
+  uint64_t dummy_base = 0;
+  bool in_guest = (win32::Runtime::instance().find_module_containing_address(fault_rip) != nullptr) ||
+                  (lookup_pdata(fault_rip, &dummy_base) != nullptr);
+  if (!has_veh && !in_guest) return false;
 
   FullWin64Context ctx{};
   ctx.ContextFlags = 0x0010001Fu; // CONTEXT_AMD64 | CONTROL | INTEGER | SEGMENTS | FLOATING_POINT
@@ -982,7 +1018,7 @@ bool try_dispatch_win64_veh_signal(int sig, void* siginfo_raw, void* uctx_raw) {
   ctx.Rip    = static_cast<uint64_t>(g[REG_RIP]);
   if (uc->uc_mcontext.fpregs) {
     ctx.MxCsr = uc->uc_mcontext.fpregs->mxcsr;
-    std::memcpy(ctx.Xmm, uc->uc_mcontext.fpregs->_xmm, sizeof(ctx.Xmm));
+    std::memcpy(ctx.FltSaveHeader, uc->uc_mcontext.fpregs, 512);
   }
 
   auto* info = static_cast<siginfo_t*>(siginfo_raw);
@@ -1020,7 +1056,10 @@ bool try_dispatch_win64_veh_signal(int sig, void* siginfo_raw, void* uctx_raw) {
     }
   }
 
-  bool veh_handled = invoke_veh_handlers(&rec, &ctx);
+  bool handled = invoke_veh_handlers(&rec, &ctx);
+  if (!handled && in_guest) {
+    handled = dispatch_win64_seh_handlers(&rec, &ctx);
+  }
 
   if (teb && saved_base) {
     teb->StackBase = saved_base;
@@ -1031,7 +1070,7 @@ bool try_dispatch_win64_veh_signal(int sig, void* siginfo_raw, void* uctx_raw) {
     }
   }
 
-  if (!veh_handled) {
+  if (!handled) {
     return false;
   }
 

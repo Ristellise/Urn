@@ -34,6 +34,7 @@ void register_misc_apis(Runtime& rt) {
   register_user32_extra(rt);
   register_gdi32_apis(rt);
   register_gdiplus_apis(rt);
+  register_wic64_apis(rt);
   register_wgl_opengl(rt);
   register_shell_ole_apis(rt);
   register_oleaut_com(rt);

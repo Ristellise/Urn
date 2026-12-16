@@ -321,6 +321,9 @@ void register_steam_condenser(Runtime& rt) {
   rt.register_api(dll, "SteamMatchmaking", &sc_SteamMatchmaking);
   rt.register_api(dll, "SteamUGC", &sc_SteamUGC);
   rt.register_api(dll, "SteamHTTP", &sc_SteamHTTP);
+
+  // Flat C Steamworks SDK / Facepunch.Steamworks / Steamworks.NET versioned accessors & method exports
+  steam_detail::register_steam_flat_apis(rt, dll);
 }
 
 } // namespace urn::win32

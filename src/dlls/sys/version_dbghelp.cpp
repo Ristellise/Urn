@@ -227,6 +227,12 @@ URN_MS_ABI BOOL ver_VerQueryValueW(LPCVOID block, LPCWSTR sub, LPVOID* out_buf, 
   return 1;
 }
 
+URN_MS_ABI DWORD ver_GetFileVersionInfoSizeExW(DWORD, LPCWSTR filename, DWORD* handle) {
+  return ver_GetFileVersionInfoSizeW(filename, handle);
+}
+URN_MS_ABI BOOL ver_GetFileVersionInfoExW(DWORD, LPCWSTR filename, DWORD h, DWORD len, LPVOID data) {
+  return ver_GetFileVersionInfoW(filename, h, len, data);
+}
 URN_MS_ABI HANDLE avrt_SetMmThreadCharacteristicsA(LPCSTR, DWORD* task_idx) {
   if (task_idx && *task_idx == 0) *task_idx = 1;
   return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0xA70001u));
@@ -251,6 +257,8 @@ void register_version_dbghelp_apis(Runtime& rt) {
   rt.register_api("version.dll",  "VerQueryValueA",              &ver_VerQueryValueA);
   rt.register_api("version.dll",  "GetFileVersionInfoSizeW",     &ver_GetFileVersionInfoSizeW);
   rt.register_api("version.dll",  "GetFileVersionInfoW",         &ver_GetFileVersionInfoW);
+  rt.register_api("version.dll",  "GetFileVersionInfoSizeExW",   &ver_GetFileVersionInfoSizeExW);
+  rt.register_api("version.dll",  "GetFileVersionInfoExW",       &ver_GetFileVersionInfoExW);
   rt.register_api("version.dll",  "VerQueryValueW",              &ver_VerQueryValueW);
   rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsA",   &avrt_SetMmThreadCharacteristicsA);
   rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsW",   &avrt_SetMmThreadCharacteristicsW);

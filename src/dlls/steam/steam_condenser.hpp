@@ -26,6 +26,7 @@ std::string get_stats_file_host();
 void queue_callback(int32_t callback_id, const void* data, size_t size);
 void* find_or_create_interface(std::string_view version);
 void* get_steam_client_interface();
+void  register_steam_flat_apis(Runtime& rt, const char* dll);
 
 } // namespace steam_detail
 
