@@ -667,6 +667,14 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
     if (g[0] == 0x5A508685u || g[0] == 0xDB05EA35u || g[0] == 0x3EDA9B49u || g[0] == 0x4C5E637Au) {
       return audio::create_xaudio27_instance32(a[4]);
     }
+    // CLSID_AudioReverb (XAudio2 2.7/2.8/2.9): {C2633B16-...}, {6F6EA3A9-...}, {F4769300-...}
+    if (g[0] == 0xC2633B16u || g[0] == 0x6F6EA3A9u || g[0] == 0xF4769300u) {
+      return audio::create_xaudio27_fx32(true, a[4]);
+    }
+    // CLSID_AudioVolumeMeter (XAudio2 2.7): {CAC1105F-...}, {4FC3B166-...}
+    if (g[0] == 0xCAC1105Fu || g[0] == 0x4FC3B166u) {
+      return audio::create_xaudio27_fx32(false, a[4]);
+    }
     if (g[0] == 0xF414C260u) {
       return create_jscript_instance32(a[3], a[4]);
     }
