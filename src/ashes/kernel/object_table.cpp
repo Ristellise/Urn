@@ -242,11 +242,7 @@ bool set_event(const void* handle) {
     else    ev->cv.notify_one();
   }
   put_sync_object(ev);
-  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
-    notify_wait_bus();
-  } else {
-    g_bus_seq.fetch_add(1, std::memory_order_release);
-  }
+  notify_wait_bus();
   return true;
 }
 
@@ -312,11 +308,7 @@ bool release_semaphore(const void* handle, int32_t release_count, int32_t* out_p
     else                   sem->cv.notify_one();
   }
   put_sync_object(sem);
-  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
-    notify_wait_bus();
-  } else {
-    g_bus_seq.fetch_add(1, std::memory_order_release);
-  }
+  notify_wait_bus();
   return true;
 }
 
@@ -347,11 +339,7 @@ bool set_waitable_timer(const void* handle, const int64_t* due_100ns) {
     tm->cv.notify_all();
   }
   put_sync_object(tm);
-  if (g_bus_waiters.load(std::memory_order_acquire) > 0) {
-    notify_wait_bus();
-  } else {
-    g_bus_seq.fetch_add(1, std::memory_order_release);
-  }
+  notify_wait_bus();
   return true;
 }
 

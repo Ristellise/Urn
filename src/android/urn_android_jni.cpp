@@ -367,7 +367,14 @@ JNIEXPORT jstring JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeGetPerfStats(JNIEnv* env, jclass /*clazz*/, jfloat battery_temp_c) {
   std::string hud = urn::perf::sample_hud_text(static_cast<float>(battery_temp_c));
   if (urn::perf::is_deep_profile_enabled()) {
-    __android_log_print(ANDROID_LOG_INFO, "UrnPerf", "%s", hud.c_str());
+    size_t pos = 0;
+    while (pos < hud.size()) {
+      size_t nl = hud.find('\n', pos);
+      if (nl == std::string::npos) nl = hud.size();
+      std::string line = hud.substr(pos, nl - pos);
+      if (!line.empty()) __android_log_print(ANDROID_LOG_INFO, "UrnPerf", "%s", line.c_str());
+      pos = nl + 1;
+    }
   }
   return env->NewStringUTF(hud.c_str());
 }

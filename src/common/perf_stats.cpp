@@ -15,12 +15,101 @@
 #include <thread>
 #include <unordered_map>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <vector>
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <dlfcn.h>
 #endif
 
 namespace urn::perf {
+
+#ifdef __ANDROID__
+static void logcat_lines(int prio, const char* tag, const std::string& text) {
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t nl = text.find('\n', pos);
+    if (nl == std::string::npos) nl = text.size();
+    std::string line = text.substr(pos, nl - pos);
+    if (!line.empty()) __android_log_print(prio, tag, "%s", line.c_str());
+    pos = nl + 1;
+  }
+}
+#endif
+
+static inline int cur_linux_tid() {
+  thread_local int t_tid = static_cast<int>(::syscall(SYS_gettid));
+  return t_tid;
+}
+
+std::atomic<int> g_present_tid{0};
+
+#ifdef __ANDROID__
+// Android Dynamic Performance Framework (ADPF, API 31+): tells PowerHAL/EAS our render thread's
+// frame budget and actual work duration so the scheduler keeps SDLThread on big/prime cores during
+// active animation instead of oscillating on downclocked efficiency cores!
+namespace {
+struct APerformanceHintManager;
+struct APerformanceHintSession;
+using FnGetMgr       = APerformanceHintManager* (*)();
+using FnCreateSess   = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
+using FnReportWork   = int (*)(APerformanceHintSession*, int64_t);
+using FnCloseSess    = void (*)(APerformanceHintSession*);
+
+struct AdpfState {
+  bool inited = false;
+  FnGetMgr     get_mgr     = nullptr;
+  FnCreateSess create_sess = nullptr;
+  FnReportWork report_work = nullptr;
+  FnCloseSess  close_sess  = nullptr;
+  APerformanceHintManager* mgr  = nullptr;
+  APerformanceHintSession* sess = nullptr;
+  int32_t bound_tid = 0;
+  int64_t target_ns = 16666667LL;
+};
+
+AdpfState& adpf() {
+  static AdpfState s;
+  return s;
+}
+
+void adpf_report_frame(int tid, uint64_t frame_ns, uint64_t actual_work_ns) {
+  auto& a = adpf();
+  if (!a.inited) {
+    a.inited = true;
+    void* lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+    if (lib) {
+      a.get_mgr     = reinterpret_cast<FnGetMgr>(dlsym(lib, "APerformanceHint_getManager"));
+      a.create_sess = reinterpret_cast<FnCreateSess>(dlsym(lib, "APerformanceHint_createSession"));
+      a.report_work = reinterpret_cast<FnReportWork>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+      a.close_sess  = reinterpret_cast<FnCloseSess>(dlsym(lib, "APerformanceHint_closeSession"));
+    }
+    const char* env_fps = std::getenv("URN_FPS");
+    int fps = (env_fps && *env_fps) ? std::atoi(env_fps) : 60;
+    if (fps <= 0) fps = 60;
+    a.target_ns = std::clamp<int64_t>(1000000000LL / fps, 4000000LL, 33333333LL);
+    if (a.get_mgr) a.mgr = a.get_mgr();
+  }
+  if (!a.mgr || !a.create_sess || !a.report_work) return;
+  if (a.bound_tid != tid) {
+    if (a.sess && a.close_sess) { a.close_sess(a.sess); a.sess = nullptr; }
+    a.bound_tid = tid;
+    int32_t tids[1] = {tid};
+    a.sess = a.create_sess(a.mgr, tids, 1, a.target_ns);
+    if (a.sess) {
+      __android_log_print(ANDROID_LOG_INFO, "UrnPerf",
+                          "[ADPF] PerformanceHintSession active (tid=%d, target=%.2fms)",
+                          tid, static_cast<double>(a.target_ns) * 1e-6);
+    }
+  }
+  // Only report active frames (skip idle VN pauses >100ms so PowerHAL doesn't misread idle sleeps)
+  if (a.sess && frame_ns > 0 && frame_ns < 100000000ULL && actual_work_ns > 0) {
+    int64_t reported = std::clamp<int64_t>(static_cast<int64_t>(actual_work_ns), 100000LL, 100000000LL);
+    a.report_work(a.sess, reported);
+  }
+}
+} // namespace
+#endif
 
 std::atomic<bool> g_deep_profile_enabled{false};
 std::atomic<bool> g_user_deep_profile{false};
@@ -119,6 +208,9 @@ struct ApiPerfSlot {
   std::atomic<bool>     registered{false};
   std::atomic<uint64_t> win_calls{0};
   std::atomic<uint64_t> win_ns{0};
+  std::atomic<uint64_t> main_win_calls{0};
+  std::atomic<uint64_t> main_win_ns{0};
+  std::atomic<uint64_t> main_max_ns{0};
   std::atomic<uint64_t> tot_calls{0};
   std::atomic<uint64_t> tot_ns{0};
   std::atomic<uint64_t> max_ns{0};
@@ -333,12 +425,21 @@ void api_leave(uint32_t slot_id, uint64_t t0_ns) {
   s.tot_ns.fetch_add(dt, std::memory_order_relaxed);
   if (!s.is_wait) {
     g_win_api_ns_sum.fetch_add(dt, std::memory_order_relaxed);
+  } else if (cur_linux_tid() == g_present_tid.load(std::memory_order_relaxed)) {
+    s.main_win_calls.fetch_add(1, std::memory_order_relaxed);
+    s.main_win_ns.fetch_add(dt, std::memory_order_relaxed);
+    uint64_t pm = s.main_max_ns.load(std::memory_order_relaxed);
+    while (dt > pm && !s.main_max_ns.compare_exchange_weak(pm, dt, std::memory_order_relaxed)) {}
   }
   uint64_t prev_max = s.max_ns.load(std::memory_order_relaxed);
   while (dt > prev_max && !s.max_ns.compare_exchange_weak(prev_max, dt, std::memory_order_relaxed)) {}
 }
 
 uint64_t on_present_begin() {
+  int tid = cur_linux_tid();
+  if (g_present_tid.load(std::memory_order_relaxed) != tid) {
+    g_present_tid.store(tid, std::memory_order_relaxed);
+  }
   return now_ns();
 }
 
@@ -368,6 +469,9 @@ void on_present_end(uint64_t t_enter_ns,
     slot.gpu_ns   = gpu_ns;
     slot.pace_ns  = pace_ns;
     slot.cpu_id   = sched_getcpu();
+#ifdef __ANDROID__
+    adpf_report_frame(cur_linux_tid(), frame_ns, work_ns + gpu_ns);
+#endif
   }
 
   atomic_add_relaxed(g_win_frames, 1);
@@ -598,14 +702,18 @@ std::string sample_hud_text(float battery_temp_c) {
     out += buf;
 
     struct HotRow { const char* label; uint64_t calls; uint64_t ns; uint64_t max_ns; };
-    std::vector<HotRow> hot, waits;
+    std::vector<HotRow> hot, main_waits, all_waits;
     uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
     for (uint32_t i = 0; i < hw; ++i) {
       uint64_t c = g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
       uint64_t n = g_api_slots[i].win_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t mc = g_api_slots[i].main_win_calls.exchange(0, std::memory_order_relaxed);
+      uint64_t mn = g_api_slots[i].main_win_ns.exchange(0, std::memory_order_relaxed);
+      uint64_t mmx = g_api_slots[i].main_max_ns.exchange(0, std::memory_order_relaxed);
+      if (mc > 0) main_waits.push_back(HotRow{g_api_slots[i].label, mc, mn, mmx});
       if (c > 0) {
         uint64_t mx = g_api_slots[i].max_ns.load(std::memory_order_relaxed);
-        if (g_api_slots[i].is_wait) waits.push_back(HotRow{g_api_slots[i].label, c, n, mx});
+        if (g_api_slots[i].is_wait) all_waits.push_back(HotRow{g_api_slots[i].label, c, n, mx});
         else                        hot.push_back(HotRow{g_api_slots[i].label, c, n, mx});
       }
     }
@@ -619,17 +727,30 @@ std::string sample_hud_text(float battery_temp_c) {
                     hot[i].label, cps_k, ms, avg_ns);
       out += buf;
     }
-    if (!waits.empty()) {
-      std::sort(waits.begin(), waits.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
-      out += "\nWaits:";
-      size_t wn = std::min<size_t>(waits.size(), 5);
+    if (!main_waits.empty()) {
+      std::sort(main_waits.begin(), main_waits.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
+      out += "\nMainWaits:";
+      size_t wn = std::min<size_t>(main_waits.size(), 5);
       for (size_t i = 0; i < wn; ++i) {
-        double ms = static_cast<double>(waits[i].ns) * 1e-6;
-        double avg_us = static_cast<double>(waits[i].ns) / (static_cast<double>(waits[i].calls) * 1000.0);
-        double max_ms = static_cast<double>(waits[i].max_ns) * 1e-6;
-        std::snprintf(buf, sizeof(buf), "\n  W#%-1zu %-20.20s %5llu/s %6.1fms (avg %.0fus max %.1fms)",
-                      i + 1, waits[i].label,
-                      static_cast<unsigned long long>(waits[i].calls), ms, avg_us, max_ms);
+        double ms = static_cast<double>(main_waits[i].ns) * 1e-6;
+        double avg_us = static_cast<double>(main_waits[i].ns) / (static_cast<double>(main_waits[i].calls) * 1000.0);
+        double max_ms = static_cast<double>(main_waits[i].max_ns) * 1e-6;
+        std::snprintf(buf, sizeof(buf), "\n  MW#%-1zu %-20.20s %5llu %6.1fms (avg %.0fus max %.1fms)",
+                      i + 1, main_waits[i].label,
+                      static_cast<unsigned long long>(main_waits[i].calls), ms, avg_us, max_ms);
+        out += buf;
+      }
+    } else if (!all_waits.empty()) {
+      std::sort(all_waits.begin(), all_waits.end(), [](const HotRow& a, const HotRow& b) { return a.ns > b.ns; });
+      out += "\nWaits:";
+      size_t wn = std::min<size_t>(all_waits.size(), 4);
+      for (size_t i = 0; i < wn; ++i) {
+        double ms = static_cast<double>(all_waits[i].ns) * 1e-6;
+        double avg_us = static_cast<double>(all_waits[i].ns) / (static_cast<double>(all_waits[i].calls) * 1000.0);
+        double max_ms = static_cast<double>(all_waits[i].max_ns) * 1e-6;
+        std::snprintf(buf, sizeof(buf), "\n  W#%-1zu %-20.20s %5llu %6.1fms (avg %.0fus max %.1fms)",
+                      i + 1, all_waits[i].label,
+                      static_cast<unsigned long long>(all_waits[i].calls), ms, avg_us, max_ms);
         out += buf;
       }
     }
@@ -747,7 +868,7 @@ void start_auto_hitch_watchdog() {
         if (now_ns() - last_hud >= 1500000000ULL) {
           std::string txt = sample_hud_text(-1.0f);
 #ifdef __ANDROID__
-          __android_log_print(ANDROID_LOG_INFO, "UrnPerf", "%s", txt.c_str());
+          logcat_lines(ANDROID_LOG_INFO, "UrnPerf", txt);
 #else
           URN_INFO("perf", "\n%s", txt.c_str());
 #endif
@@ -819,7 +940,7 @@ void start_auto_hitch_watchdog() {
         }
         rep += format_recent_frames_strip(16);
 #ifdef __ANDROID__
-        __android_log_print(ANDROID_LOG_WARN, "UrnPerf", "%s", rep.c_str());
+        logcat_lines(ANDROID_LOG_WARN, "UrnPerf", rep);
 #else
         URN_WARN("perf", "\n%s", rep.c_str());
 #endif

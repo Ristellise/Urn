@@ -364,11 +364,22 @@ uint32_t gdi32_GetTextExtentPoint32W(const uint32_t* a, cpu::Guest32Regs*) {
   int32_t total_w = 0;
   int32_t line_h = (face && face->size) ? std::max<int32_t>(8, static_cast<int32_t>(face->size->metrics.height >> 6)) : 16;
   if (face && str && count > 0) {
+    static std::unordered_map<uint64_t, int32_t> s_adv_cache;
+    uint64_t face_key = (reinterpret_cast<uintptr_t>(face) & 0xFFFFFFFFULL) << 32;
+    uint64_t size_key = static_cast<uint64_t>(face->size ? face->size->metrics.y_ppem : 16) << 16;
+    uint64_t prefix = face_key | size_key;
     for (int32_t i = 0; i < count; ++i) {
-      if (FT_Load_Char(face, str[i], FT_LOAD_DEFAULT) == 0) {
-        total_w += static_cast<int32_t>(face->glyph->advance.x >> 6);
+      uint64_t k = prefix | static_cast<uint16_t>(str[i]);
+      if (auto it = s_adv_cache.find(k); it != s_adv_cache.end()) {
+        total_w += it->second;
       } else {
-        total_w += line_h / 2;
+        int32_t adv = line_h / 2;
+        if (FT_Load_Char(face, str[i], FT_LOAD_ADVANCE_ONLY) == 0) {
+          adv = static_cast<int32_t>(face->glyph->advance.x >> 6);
+        }
+        if (s_adv_cache.size() > 32768) s_adv_cache.clear();
+        s_adv_cache[k] = adv;
+        total_w += adv;
       }
     }
   }

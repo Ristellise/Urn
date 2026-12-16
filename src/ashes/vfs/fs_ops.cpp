@@ -96,7 +96,9 @@ URN_MS_ABI BOOL k32_DeleteFileW(LPCWSTR lpFileName) {
   std::string w = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
   fs::path p = Runtime::instance().vfs.to_host_path(w, false);
   std::error_code ec;
-  return fs::remove(p, ec) ? 1 : 0;
+  bool ok = fs::remove(p, ec);
+  if (ok) Runtime::instance().vfs.invalidate_overlay_cache();
+  return ok ? 1 : 0;
 }
 
 URN_MS_ABI BOOL k32_RemoveDirectoryW(LPCWSTR lpPathName) {

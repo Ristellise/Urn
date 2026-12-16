@@ -470,6 +470,13 @@ URN_MS_ABI DWORD k32_GetFileAttributesW(LPCWSTR lpFileName) {
       low.ends_with(".dll")) {
     return 0x80u; // FILE_ATTRIBUTE_NORMAL (synthetic OS / DirectX DLLs)
   }
+  int fast = Runtime::instance().vfs.fast_stat_game_path(win_path);
+  if (fast == 0) {
+    cpu::set_last_error(kErrorFileNotFound);
+    return 0xFFFFFFFFu;
+  }
+  if (fast == 1) return 0x80u;
+  if (fast == 2) return 0x10u;
   fs::path host = Runtime::instance().vfs.to_host_path(win_path);
   std::error_code ec;
   if (!fs::exists(host, ec)) {

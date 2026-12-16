@@ -12,25 +12,79 @@ namespace fs = std::filesystem;
 
 namespace {
 
+struct CachedEntry {
+  std::string real_name;
+  bool is_dir = false;
+};
+
 std::mutex g_vfs_cache_mtx;
 std::string g_ro_game_root;
-std::unordered_map<std::string, std::unordered_map<std::string, std::string>> g_ro_dir_cache;
+std::unordered_map<std::string, std::unordered_map<std::string, CachedEntry>> g_ro_dir_cache;
+std::string g_overlay_root;
+std::unordered_map<std::string, std::unordered_map<std::string, CachedEntry>> g_overlay_dir_cache;
 
-const std::unordered_map<std::string, std::string>& get_ro_dir_entries(const fs::path& dir) {
+const std::unordered_map<std::string, CachedEntry>& get_cached_dir_entries(
+    const fs::path& dir,
+    std::unordered_map<std::string, std::unordered_map<std::string, CachedEntry>>& cache) {
   std::string key = dir.string();
   std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
-  if (auto it = g_ro_dir_cache.find(key); it != g_ro_dir_cache.end()) {
+  if (auto it = cache.find(key); it != cache.end()) {
     return it->second;
   }
-  auto& entries = g_ro_dir_cache[key];
+  auto& entries = cache[key];
   std::error_code ec;
   if (fs::is_directory(dir, ec)) {
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
       std::string fn = entry.path().filename().string();
-      entries[utf::ascii_lower(fn)] = std::move(fn);
+      std::string fn_low = utf::ascii_lower(fn);
+      bool is_d = entry.is_directory(ec);
+      entries[std::move(fn_low)] = CachedEntry{std::move(fn), is_d};
     }
   }
   return entries;
+}
+
+bool resolve_in_cached_tree(const fs::path& base,
+                            const std::vector<std::string>& parts,
+                            std::unordered_map<std::string, std::unordered_map<std::string, CachedEntry>>& cache,
+                            fs::path* out_path,
+                            bool* out_is_dir) {
+  if (parts.empty()) {
+    std::error_code ec;
+    bool ex = fs::exists(base, ec);
+    if (out_path) *out_path = base;
+    if (out_is_dir) *out_is_dir = ex && fs::is_directory(base, ec);
+    return ex;
+  }
+  fs::path cur = base;
+  bool cur_is_dir = true;
+  bool exists = true;
+  for (const auto& part : parts) {
+    if (part.empty() || part == ".") continue;
+    if (part == "..") {
+      if (cur != base) cur = cur.parent_path();
+      continue;
+    }
+    if (!exists || !cur_is_dir) {
+      cur /= part;
+      exists = false;
+      cur_is_dir = false;
+      continue;
+    }
+    const auto& entries = get_cached_dir_entries(cur, cache);
+    auto it = entries.find(utf::ascii_lower(part));
+    if (it != entries.end()) {
+      cur /= it->second.real_name;
+      cur_is_dir = it->second.is_dir;
+    } else {
+      cur /= part;
+      exists = false;
+      cur_is_dir = false;
+    }
+  }
+  if (out_path) *out_path = std::move(cur);
+  if (out_is_dir) *out_is_dir = cur_is_dir;
+  return exists;
 }
 
 } // namespace
@@ -42,13 +96,14 @@ void VirtualFilesystem::init(const fs::path& game_dir,
   std::error_code ec;
   game_root = fs::canonical(game_dir, ec);
   if (ec) game_root = fs::absolute(game_dir, ec);
+  save_root = fs::absolute(save_dir, ec);
   {
     std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
     g_ro_game_root = game_root.string();
     g_ro_dir_cache.clear();
+    g_overlay_root = (save_root / "_game_overlay").string();
+    g_overlay_dir_cache.clear();
   }
-
-  save_root = fs::absolute(save_dir, ec);
   temp_root = save_root / "_temp";
   fs::remove_all(temp_root, ec);
   fs::create_directories(temp_root, ec);
@@ -113,42 +168,109 @@ fs::path VirtualFilesystem::resolve_case_insensitive(const fs::path& base,
   std::error_code ec;
   fs::path cur = base;
   bool use_ro_cache = false;
+  bool use_ov_cache = false;
   {
     std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
-    use_ro_cache = !g_ro_game_root.empty() && base.string().starts_with(g_ro_game_root);
+    std::string bs = base.string();
+    use_ro_cache = !g_ro_game_root.empty() && bs.starts_with(g_ro_game_root);
+    use_ov_cache = !use_ro_cache && !g_overlay_root.empty() && bs.starts_with(g_overlay_root);
   }
+  if (use_ro_cache) {
+    fs::path out;
+    resolve_in_cached_tree(base, parts, g_ro_dir_cache, &out, nullptr);
+    return out;
+  }
+  if (use_ov_cache) {
+    fs::path out;
+    resolve_in_cached_tree(base, parts, g_overlay_dir_cache, &out, nullptr);
+    return out;
+  }
+  bool parent_exists = fs::is_directory(cur, ec);
   for (const auto& part : parts) {
     if (part.empty() || part == ".") continue;
     if (part == "..") {
       if (cur != base) cur = cur.parent_path();
+      parent_exists = fs::is_directory(cur, ec);
       continue;
     }
-    if (use_ro_cache) {
-      const auto& entries = get_ro_dir_entries(cur);
-      auto it = entries.find(utf::ascii_lower(part));
-      cur /= (it != entries.end()) ? it->second : part;
+    if (!parent_exists) {
+      cur /= part;
       continue;
     }
     fs::path exact = cur / part;
     if (fs::exists(exact, ec)) {
       cur = exact;
+      parent_exists = fs::is_directory(cur, ec);
       continue;
     }
     bool matched = false;
-    if (fs::is_directory(cur, ec)) {
-      std::string want_low = utf::ascii_lower(part);
-      for (const auto& entry : fs::directory_iterator(cur, ec)) {
-        std::string cand_name = entry.path().filename().string();
-        if (utf::ascii_lower(cand_name) == want_low) {
-          cur = entry.path();
-          matched = true;
-          break;
-        }
+    std::string want_low = utf::ascii_lower(part);
+    for (const auto& entry : fs::directory_iterator(cur, ec)) {
+      std::string cand_name = entry.path().filename().string();
+      if (utf::ascii_lower(cand_name) == want_low) {
+        cur = entry.path();
+        parent_exists = entry.is_directory(ec);
+        matched = true;
+        break;
       }
     }
-    if (!matched) cur = exact;
+    if (!matched) {
+      cur = exact;
+      parent_exists = false;
+    }
   }
   return cur;
+}
+
+void VirtualFilesystem::invalidate_overlay_cache() const {
+  std::lock_guard<std::mutex> lk(g_vfs_cache_mtx);
+  g_overlay_dir_cache.clear();
+}
+
+int VirtualFilesystem::fast_stat_game_path(std::string_view win_path) const {
+  std::string s(win_path);
+  for (char& c : s) { if (c == '\\') c = '/'; }
+  if (s.starts_with("//?/") || s.starts_with("//./")) s.erase(0, 4);
+  bool has_drive = (s.size() >= 2 &&
+                    ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) &&
+                    s[1] == ':');
+  if (!has_drive && !s.starts_with("/")) {
+    std::string cur = current_dir_;
+    for (char& c : cur) { if (c == '\\') c = '/'; }
+    if (!cur.ends_with('/')) cur.push_back('/');
+    s = cur + s;
+    has_drive = true;
+  }
+  std::string_view rest = s;
+  if (has_drive) rest.remove_prefix(2);
+  while (!rest.empty() && rest.front() == '/') rest.remove_prefix(1);
+
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos < rest.size()) {
+    size_t slash = rest.find('/', pos);
+    std::string_view seg = (slash == std::string_view::npos) ? rest.substr(pos) : rest.substr(pos, slash - pos);
+    if (!seg.empty() && seg != ".") {
+      if (seg == "..") {
+        if (!parts.empty()) parts.pop_back();
+      } else {
+        parts.emplace_back(seg);
+      }
+    }
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  if (parts.empty() || utf::ascii_lower(parts[0]) != "game") return -1;
+  if (parts.size() == 1) return 2; // C:\Game is a directory
+  std::vector<std::string> sub(parts.begin() + 1, parts.end());
+  bool is_d = false;
+  if (resolve_in_cached_tree(save_root / "_game_overlay", sub, g_overlay_dir_cache, nullptr, &is_d)) {
+    return is_d ? 2 : 1;
+  }
+  if (resolve_in_cached_tree(game_root, sub, g_ro_dir_cache, nullptr, &is_d)) {
+    return is_d ? 2 : 1;
+  }
+  return 0;
 }
 
 fs::path VirtualFilesystem::to_host_path(std::string_view win_path, bool create_parents) const {
@@ -208,12 +330,16 @@ fs::path VirtualFilesystem::to_host_path(std::string_view win_path, bool create_
   if (!parts.empty()) {
     if (p0 == "game") {
       std::vector<std::string> sub(parts.begin() + 1, parts.end());
-      fs::path overlay = resolve_case_insensitive(save_root / "_game_overlay", sub);
-      std::error_code ec;
-      if (create_parents || fs::exists(overlay, ec)) {
-        resolved = overlay;
+      if (create_parents) {
+        invalidate_overlay_cache();
+        resolved = resolve_case_insensitive(save_root / "_game_overlay", sub);
       } else {
-        resolved = resolve_case_insensitive(game_root, sub);
+        fs::path overlay;
+        if (resolve_in_cached_tree(save_root / "_game_overlay", sub, g_overlay_dir_cache, &overlay, nullptr)) {
+          resolved = std::move(overlay);
+        } else {
+          resolve_in_cached_tree(game_root, sub, g_ro_dir_cache, &resolved, nullptr);
+        }
       }
     } else if (p0 == "users" && parts.size() >= 2) {
       // C:/Users/<user>/... -> save_root/...

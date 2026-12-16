@@ -100,7 +100,10 @@ void fire_due_timers_for_thread(uint32_t tid) {
   std::lock_guard<std::mutex> lk(g_mq_mtx);
   for (auto& tm : g_timers) {
     if (tm.owner_tid != tid || now_ms < tm.next_fire_ms) continue;
-    tm.next_fire_ms = now_ms + std::max<uint32_t>(1u, tm.interval_ms);
+    uint32_t step = std::max<uint32_t>(1u, tm.interval_ms);
+    // Preserve periodic timer cadence instead of drifting by (frame_work + wakeup_jitter) every tick!
+    tm.next_fire_ms += step;
+    if (tm.next_fire_ms + step <= now_ms) tm.next_fire_ms = now_ms + step;
     ThreadMsgQueue* tq = get_tq_locked(tid);
     bool dup = false;
     for (const auto& qm : tq->posted) {
