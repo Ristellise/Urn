@@ -4555,7 +4555,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory_GetWindowAssociation_9(GuestComProxy* self
 URN_MS_ABI HRESULT thunk_IDXGIFactory_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -4673,7 +4673,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory1_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory1_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory1*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -4809,7 +4809,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory2_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory2_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory2*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -5038,7 +5038,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory3_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory3_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory3*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -5275,7 +5275,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory4_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory4_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory4*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -5528,7 +5528,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory5_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory5_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory5*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -5789,7 +5789,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory6_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory6_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory6*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));
@@ -6058,7 +6058,7 @@ URN_MS_ABI HRESULT thunk_IDXGIFactory7_GetWindowAssociation_9(GuestComProxy* sel
 URN_MS_ABI HRESULT thunk_IDXGIFactory7_CreateSwapChain_10(GuestComProxy* self, IUnknown * device, DXGI_SWAP_CHAIN_DESC * desc, IDXGISwapChain ** swapchain) {
   auto* real = static_cast<IDXGIFactory7*>(self->real);
   DXGI_SWAP_CHAIN_DESC scd_copy{};
-  if (desc) { scd_copy = *desc; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
+  if (desc) { scd_copy = *desc; scd_copy.Flags &= ~2u /*DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: use borderless fullscreen so Wayland opens on the focused monitor*/; scd_copy.OutputWindow = reinterpret_cast<HWND>(win_hwnd_to_dxvk_hwnd(scd_copy.OutputWindow)); if (scd_copy.BufferDesc.Width && scd_copy.BufferDesc.Height) ::urn::win32::notify_swapchain_size(static_cast<int32_t>(scd_copy.BufferDesc.Width), static_cast<int32_t>(scd_copy.BufferDesc.Height)); }
   IDXGISwapChain* raw_swapchain = nullptr;
   HRESULT res = real->CreateSwapChain(static_cast<IUnknown *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(device)))), desc ? &scd_copy : nullptr, swapchain ? &raw_swapchain : nullptr);
   if (swapchain) *swapchain = static_cast<IDXGISwapChain*>(wrap_com_ptr(raw_swapchain, kIface_IDXGISwapChain));

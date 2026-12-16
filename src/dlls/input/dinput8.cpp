@@ -58,8 +58,45 @@ struct DiDeviceState {
 struct DI8Obj64 {
   void** vtable;
   std::atomic<uint32_t> refs{1};
+  bool is_wide{false};
   DiDeviceState st{};
 };
+
+struct DiGuid {
+  uint32_t d1;
+  uint16_t d2, d3;
+  uint8_t  d4[8];
+};
+static_assert(sizeof(DiGuid) == 16);
+
+constexpr DiGuid kGuidSysMouse    = {0x6F1D2B60u, 0xD5A0u, 0x11CFu, {0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00}};
+constexpr DiGuid kGuidSysKeyboard = {0x6F1D2B61u, 0xD5A0u, 0x11CFu, {0xBF,0xC7,0x44,0x45,0x53,0x54,0x00,0x00}};
+
+struct DIDEVICEINSTANCEA_LOCAL {
+  DWORD  dwSize;
+  DiGuid guidInstance;
+  DiGuid guidProduct;
+  DWORD  dwDevType;
+  char   tszInstanceName[260];
+  char   tszProductName[260];
+  DiGuid guidFFDriver;
+  WORD   wUsagePage;
+  WORD   wUsage;
+};
+static_assert(sizeof(DIDEVICEINSTANCEA_LOCAL) == 580);
+
+struct DIDEVICEINSTANCEW_LOCAL {
+  DWORD    dwSize;
+  DiGuid   guidInstance;
+  DiGuid   guidProduct;
+  DWORD    dwDevType;
+  char16_t tszInstanceName[260];
+  char16_t tszProductName[260];
+  DiGuid   guidFFDriver;
+  WORD     wUsagePage;
+  WORD     wUsage;
+};
+static_assert(sizeof(DIDEVICEINSTANCEW_LOCAL) == 1100);
 
 URN_MS_ABI LONG di64_QueryInterface(DI8Obj64* self, const void*, void** ppv) {
   if (!ppv) return static_cast<LONG>(0x80004003u);
@@ -77,8 +114,40 @@ URN_MS_ABI uint32_t di64_Release(DI8Obj64* self) {
   return r;
 }
 URN_MS_ABI LONG di64_ReturnOk(DI8Obj64*) { return 0; }
+URN_MS_ABI LONG di64_GetCapabilities(DI8Obj64* self, void* lpCaps) {
+  if (!self || !lpCaps) return static_cast<LONG>(0x80070057u);
+  auto* caps = static_cast<uint32_t*>(lpCaps);
+  uint32_t sz = caps[0];
+  if (sz >= 24) {
+    std::memset(caps, 0, sz);
+    caps[0] = sz;
+    caps[1] = 0x00000001u; // DIDC_ATTACHED
+    caps[2] = (self->st.kind == DiDevKind::Mouse) ? 0x00000112u : 0x00000413u;
+    caps[3] = (self->st.kind == DiDevKind::Mouse) ? 3u : 0u;
+    caps[4] = (self->st.kind == DiDevKind::Mouse) ? 5u : 128u;
+  }
+  return 0;
+}
+URN_MS_ABI LONG di64_GetProperty(DI8Obj64* self, const void* rguidProp, void* pdiph) {
+  if (self && pdiph && reinterpret_cast<uintptr_t>(rguidProp) == 4u /*DIPROP_AXISMODE*/) {
+    auto* hdr = static_cast<uint32_t*>(pdiph);
+    if (hdr[0] >= 20) hdr[4] = self->st.abs_axis ? 1u : 0u;
+  }
+  return 0;
+}
+URN_MS_ABI LONG di64_SetProperty(DI8Obj64* self, const void* rguidProp, const void* pdiph) {
+  if (self && pdiph && reinterpret_cast<uintptr_t>(rguidProp) == 4u /*DIPROP_AXISMODE*/) {
+    const auto* hdr = static_cast<const uint32_t*>(pdiph);
+    if (hdr[0] >= 20) self->st.abs_axis = (hdr[4] == 1u);
+  }
+  return 0;
+}
 URN_MS_ABI LONG di64_Acquire(DI8Obj64* self) {
   if (self) self->st.on_acquire();
+  return 0;
+}
+URN_MS_ABI LONG di64_Unacquire(DI8Obj64* self) {
+  if (self) self->st.acquired = false;
   return 0;
 }
 URN_MS_ABI LONG di64_GetDeviceState(DI8Obj64* self, DWORD cbData, void* lpvData) {
@@ -89,11 +158,60 @@ URN_MS_ABI LONG di64_GetDeviceData(DI8Obj64*, DWORD, void*, DWORD* pdwInOut, DWO
   return 0;
 }
 
+URN_MS_ABI LONG di64_EnumDevices(DI8Obj64* self, DWORD dwDevType, void* lpCallback, void* pvRef, DWORD /*dwFlags*/) {
+  if (!lpCallback) return static_cast<LONG>(0x80070057u);
+  uint32_t cls = dwDevType & 0xFFu;
+  bool want_mouse = (cls == 0 /*DI8DEVCLASS_ALL*/ || cls == 2 /*DI8DEVCLASS_POINTER*/ || cls == 0x12 /*DI8DEVTYPE_MOUSE*/);
+  bool want_kbd   = (cls == 0 /*DI8DEVCLASS_ALL*/ || cls == 3 /*DI8DEVCLASS_KEYBOARD*/ || cls == 0x13 /*DI8DEVTYPE_KEYBOARD*/);
+
+  auto emit = [&](const DiGuid& g, DWORD dev_type, const char* name, WORD usage_page, WORD usage) -> bool {
+    uint64_t cont = 1;
+    if (self && self->is_wide) {
+      DIDEVICEINSTANCEW_LOCAL inst{};
+      inst.dwSize = sizeof(inst);
+      inst.guidInstance = g;
+      inst.guidProduct = g;
+      inst.dwDevType = dev_type;
+      for (size_t i = 0; name[i] && i < 259; ++i) {
+        inst.tszInstanceName[i] = static_cast<char16_t>(name[i]);
+        inst.tszProductName[i]  = static_cast<char16_t>(name[i]);
+      }
+      inst.wUsagePage = usage_page;
+      inst.wUsage = usage;
+      cont = cpu::backend().call_guest64(reinterpret_cast<uint64_t>(lpCallback),
+                                         reinterpret_cast<uint64_t>(&inst),
+                                         reinterpret_cast<uint64_t>(pvRef));
+    } else {
+      DIDEVICEINSTANCEA_LOCAL inst{};
+      inst.dwSize = sizeof(inst);
+      inst.guidInstance = g;
+      inst.guidProduct = g;
+      inst.dwDevType = dev_type;
+      std::snprintf(inst.tszInstanceName, sizeof(inst.tszInstanceName), "%s", name);
+      std::snprintf(inst.tszProductName, sizeof(inst.tszProductName), "%s", name);
+      inst.wUsagePage = usage_page;
+      inst.wUsage = usage;
+      cont = cpu::backend().call_guest64(reinterpret_cast<uint64_t>(lpCallback),
+                                         reinterpret_cast<uint64_t>(&inst),
+                                         reinterpret_cast<uint64_t>(pvRef));
+    }
+    return cont != 0; // DIENUM_CONTINUE = 1, DIENUM_STOP = 0
+  };
+
+  if (want_mouse) {
+    if (!emit(kGuidSysMouse, 0x00000112u /*DI8DEVTYPE_MOUSE|SUBTYPE*/, "Mouse", 1, 2)) return 0;
+  }
+  if (want_kbd) {
+    if (!emit(kGuidSysKeyboard, 0x00000413u /*DI8DEVTYPE_KEYBOARD|PCENH*/, "Keyboard", 1, 6)) return 0;
+  }
+  return 0;
+}
+
 void* g_di8_dev_vt64[36]{};
 void* g_di8_vt64[16]{};
 bool  g_di8_vt64_inited = false;
 
-URN_MS_ABI LONG di64_CreateDevice(DI8Obj64*, const uint32_t* rguid, void** ppDev, void*) {
+URN_MS_ABI LONG di64_CreateDevice(DI8Obj64* self, const uint32_t* rguid, void** ppDev, void*) {
   if (!ppDev) return static_cast<LONG>(0x80004003u);
   uint32_t d1 = rguid ? rguid[0] : 0x6F1D2B61u;
   if (d1 != 0x6F1D2B61u /*GUID_SysKeyboard*/ && d1 != 0x6F1D2B60u /*GUID_SysMouse*/) {
@@ -101,12 +219,16 @@ URN_MS_ABI LONG di64_CreateDevice(DI8Obj64*, const uint32_t* rguid, void** ppDev
     return static_cast<LONG>(0x80040154u); // DIERR_DEVICENOTREG
   }
   auto* dev = new DI8Obj64{g_di8_dev_vt64};
+  dev->is_wide = self ? self->is_wide : false;
   dev->st.kind = (d1 == 0x6F1D2B60u) ? DiDevKind::Mouse : DiDevKind::Keyboard;
   *ppDev = dev;
+  URN_INFO("dinput8", "IDirectInput8::CreateDevice(%s) -> %p",
+           dev->st.kind == DiDevKind::Mouse ? "GUID_SysMouse" : "GUID_SysKeyboard",
+           static_cast<void*>(dev));
   return 0;
 }
 
-URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const void*, void** ppvOut, void*) {
+URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const uint32_t* riid, void** ppvOut, void*) {
   if (!g_di8_vt64_inited) {
     g_di8_vt64_inited = true;
     void* ok_thunk = cpu::wrap_com64_slot(&di64_ReturnOk);
@@ -115,18 +237,26 @@ URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const void
     g_di8_vt64[1] = cpu::wrap_com64_slot(&di64_AddRef);
     g_di8_vt64[2] = cpu::wrap_com64_slot(&di64_Release);
     g_di8_vt64[3] = cpu::wrap_com64_slot(&di64_CreateDevice);
+    g_di8_vt64[4] = cpu::wrap_com64_slot(&di64_EnumDevices);
     for (auto& s : g_di8_dev_vt64) s = ok_thunk;
     g_di8_dev_vt64[0]  = g_di8_vt64[0];
     g_di8_dev_vt64[1]  = g_di8_vt64[1];
     g_di8_dev_vt64[2]  = g_di8_vt64[2];
+    g_di8_dev_vt64[3]  = cpu::wrap_com64_slot(&di64_GetCapabilities);
+    g_di8_dev_vt64[5]  = cpu::wrap_com64_slot(&di64_GetProperty);
+    g_di8_dev_vt64[6]  = cpu::wrap_com64_slot(&di64_SetProperty);
     g_di8_dev_vt64[7]  = cpu::wrap_com64_slot(&di64_Acquire);
+    g_di8_dev_vt64[8]  = cpu::wrap_com64_slot(&di64_Unacquire);
     g_di8_dev_vt64[9]  = cpu::wrap_com64_slot(&di64_GetDeviceState);
     g_di8_dev_vt64[10] = cpu::wrap_com64_slot(&di64_GetDeviceData);
   }
   if (!ppvOut) return static_cast<LONG>(0x80070057u);
   auto* obj = new DI8Obj64{g_di8_vt64};
+  // IID_IDirectInput8A = 0xBF798030, IID_IDirectInput8W = 0xBF798031
+  obj->is_wide = (riid && riid[0] == 0xBF798031u);
   *ppvOut = obj;
-  URN_INFO("dinput8", "DirectInput8Create(ver=0x%x) -> %p", dwVersion, static_cast<void*>(obj));
+  URN_INFO("dinput8", "DirectInput8Create(ver=0x%x, wide=%d) -> %p",
+           dwVersion, obj->is_wide ? 1 : 0, static_cast<void*>(obj));
   return 0;
 }
 
