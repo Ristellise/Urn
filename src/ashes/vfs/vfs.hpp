@@ -36,10 +36,9 @@ struct VirtualFilesystem {
   // Translates a host path back into a canonical Windows path ("C:\Game\...").
   std::string to_win_path(const std::filesystem::path& host_path) const;
 
-  // Fast RAM-cached GetFileAttributes lookup for C:\Game\... (avoids Android FUSE stat storms).
-  // Returns: 1 = regular file, 2 = directory, 0 = definitely absent, -1 = not handled (use OS stat).
+  // Fast stat for C:\Game\... (checks live COW _game_overlay + RAM-cached read-only game_root).
+  // Returns: 1 = regular file, 2 = directory, 0 = absent, -1 = not under C:\Game.
   int fast_stat_game_path(std::string_view win_path) const;
-  void invalidate_overlay_cache() const;
 
   std::string current_win_dir() const { return current_dir_; }
   bool set_current_win_dir(std::string_view win_path);
