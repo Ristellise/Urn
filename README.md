@@ -2,7 +2,7 @@
 
 **Urn** runs Windows games directly on **Linux (`x86_64`)** and **Android (`arm64-v8a`)** without Wine, Proton, or containers.
 
-Give it an unmodified Windows game folder and play—similar to JoiPlay, focused on **64-bit Unity** games and **32-bit Visual Novels**.
+Give it an unmodified Windows game folder and play—similar to JoiPlay, focused on **64-bit Windows games** (Unity IL2CPP/Mono, DirectX 11, OpenGL) and **32-bit Visual Novels**.
 
 ---
 
@@ -10,7 +10,7 @@ Give it an unmodified Windows game folder and play—similar to JoiPlay, focused
 
 - **Zero setup, no Wine prefixes:** No `wineserver`, bottle setup, or gigabytes of system files. Point Urn at a game folder and launch.
 - **Your game folder stays untouched:** Game files are treated as read-only. Saves, settings, and logs are stored separately so your original folder stays clean.
-- **Native speed:** Graphics, audio, video, fonts, and input go straight to native Linux/Android libraries (**Vulkan / DXVK-Native**, **SDL3**, **FFmpeg**, **FreeType2**, **Cairo**, and **OpenSSL**).
+- **Native speed:** Graphics, audio, video, fonts, and input go straight to native Linux/Android libraries (**Vulkan / DXVK-Native**, **OpenGL**, **FAudio**, **SDL3**, **FFmpeg**, **FreeType2**, **Cairo**, and **OpenSSL**).
 - **Built-in gamepad, keyboard, mouse & touch support:** Plug-and-play controllers (inspired by [InputFusion](https://github.com/xan105/InputFusion)), Japanese text/titlebar support, and customizable on-screen controls on Android.
 
 ---
@@ -19,11 +19,12 @@ Give it an unmodified Windows game folder and play—similar to JoiPlay, focused
 
 | Target / Engine | Status | Notes |
 |---|:---:|---|
-| **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — DirectX 11 graphics, audio, video playback, controllers, keyboard/mouse, saves, and common native plugins (Live2D, BepInEx, etc.). |
+| **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — DirectX 11 & OpenGL Core graphics, audio, video playback, controllers, keyboard/mouse, saves, and common native plugins (Live2D, CriWare, BepInEx, etc.). |
+| **64-bit DirectX 11 / Native PC Games** | **△** | Growing — DXVK-Native D3D11, FAudio XAudio2/XAPO, DirectInput8/XInput, OpenMP, and offline Steamworks support work across several modern native titles. |
 | **Visual Novels (32-bit KirikiriZ / EAGLS / etc.)** | **△** | Partial — many titles boot and play with audio, Japanese text, and saves, though plugin-heavy games or custom native UI dialogs may hit rough edges. |
-| **Other 32-bit Windows Games** | **△** | Experimental — DirectX 9, DirectDraw, GDI/GDI+, OpenGL, and bundled single-file executables work in several engines, but mileage varies. |
+| **Other 32-bit Windows Games** | **△** | Experimental — DirectX 9 (DXVK & GLES 3.0), Direct2D/DirectWrite/WIC, DirectDraw, GDI/GDI+, OpenGL, and bundled single-file executables work in several engines, but mileage varies. |
 | **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Out of scope — stock `RGSS` games are better served by dedicated native RPG Maker runners. |
-| **Android (`arm64-v8a`)** | **△** | Experimental — includes a JoiPlay-style folder launcher, touch overlay, and ARM64 CPU translation; compatibility depends heavily on the game and mobile GPU driver. |
+| **Android (`arm64-v8a`)** | **△** | Experimental — includes a JoiPlay-style Jetpack Compose launcher, touch overlay, dynamic refresh rate, ADPF performance hints, and FEX-Core ARM64 translation; compatibility varies by game and mobile GPU driver. |
 
 *Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not supported*
 

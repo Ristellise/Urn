@@ -26,11 +26,11 @@ On `arm64-v8a`, **only the guest Windows PE code** (game `.exe` + game DLLs like
                             v
 +-------------------------------------------------------------------+
 |  Urn Native Runtime (100% ARM64 on Android, x86_64 on Linux)      |
-|  - src/win32/ (Kernel32, User32, Ntdll, GDI/GDI+, Winsock, ...)   |
-|  - src/gpu/   (DXVK-Native Vulkan, D3D9, Direct2D/SDL3)           |
-|  - src/audio/ (WASAPI, DirectSound, WinMM -> SDL3 AAudio)         |
-|  - src/video/ (Media Foundation, DirectShow -> FFmpeg)            |
-|  - src/vfs/   (Read-only game dir + Android SAF / app storage)    |
+|  - src/ashes/kernel, vfs, wm, shell, net, crypto, steam, sys      |
+|  - src/ashes/gpu   (DXVK-Native Vulkan, GLES3 D3D9, WGL, D2D1)    |
+|  - src/ashes/audio (FAudio XAudio2/XAPO, WASAPI, DSound -> SDL3)  |
+|  - src/ashes/video (Media Foundation, DirectShow -> FFmpeg)       |
+|  - src/common/perf_stats.cpp (ADPF PerformanceHint + Deep Profile)|
 +-------------------------------------------------------------------+
 ```
 
@@ -65,14 +65,15 @@ All host-CPU-specific code lives strictly behind `urn::cpu::ExecutionBackend`:
 
 ## 3. Why PE32 & COM Thunks Port Cleanly to ARM64
 
-- **PE32 (`wow32`):** All 800+ 32-bit API handlers already accept `(const uint32_t* args, cpu::Guest32Regs* regs)`. Only the 10-byte stub generator (`alloc_host32_thunk`) and `call_guest32` change between `NativeX86_64Backend` and `FexArm64Backend`.
-- **PE64 (`src/win32/` & DXVK COM bridge):** On `arm64`, each registered 64-bit Win32 API and auto-generated DXGI/D3D11 COM vtable slot needs a lightweight signature descriptor (int vs float/double arg mask — trivial to infer at compile time via a C++20 `template<typename Fn>` trait in `Runtime::register_api` and `scripts/gen_dxvk_bridge.py`!) so `FexArm64Backend` marshals `RCX/RDX/R8/R9/XMM0..3/stack` automatically without hand-writing a single wrapper.
+- **PE32 (`wow32`):** All 1,500+ 32-bit API handlers accept `(const uint32_t* args, cpu::Guest32Regs* regs)` or forward via compile-time `Runtime::register_api_both` (verified against MIT `Win32Metadata`). Only the 10-byte stub generator (`alloc_host32_thunk`) and `call_guest32` change between `NativeX86_64Backend` and `FexArm64Backend`.
+- **PE64 (`src/ashes/` & DXVK/OpenGL bridges):** On `arm64`, each registered 64-bit Win32 API and auto-generated DXGI/D3D11/OpenGL slot uses compile-time C++20 `Win64MarshalFn` templates (`Runtime::register_api`, `wrap_com64_slot`, `scripts/gen_dxvk_bridge.py`, `scripts/gen_opengl_bridge.py`) so `FexArm64Backend` marshals `RCX/RDX/R8/R9/XMM0..3/stack` automatically with zero `libffi`.
 
 ---
 
-## 4. Android NDK Build & Wireless ADB Testing Plan
+## 4. Android NDK Build, ADPF & Wireless ADB Diagnostics
 
-1. **Stage 1 (Desktop `x86_64` refactor — zero behavior change):** Introduce `src/cpu/exec_backend.hpp` + `NativeX86_64Backend` + compile-time C++20 signature extraction on `register_api` and `gen_dxvk_bridge.py`, verified against all existing PE64 & PE32 tests.
-2. **Stage 2 (`FexArm64Backend` + `third_party/FEX` integration):** Wire `FEXCore` as a static library behind `FexArm64Backend`, implementing guest-to-host thunks (`ThunkHandler`), host-to-guest reentry, TEB `GS:`/`FS:` base mapping, `InvalidateGuestCodeRange`, and `CPUState` $\leftrightarrow$ `Win64Context` snapshots.
-3. **Stage 3 (Android NDK `arm64-v8a` cross-build + CLI smoke test over wireless `adb`):** Cross-compile `urn-run` + `FEXCore` + `DXVK-Native` + `SDL3` + `FFmpeg` + `FreeType2` + `Cairo` + `OpenSSL` for `aarch64-linux-android` (API 31+), push to `/data/local/tmp/urn/` via wireless `adb`, and verify PE64/PE32 execution + Vulkan rendering on-device.
-4. **Stage 4 (JoiPlay-style Android APK):** Kotlin + Jetpack Compose launcher (`android/`) hosting `liburn_android.so` via `SDLActivity`, with SAF folder picker, `.ico` auto-extracted cover grid, per-game save manager, and customizable touch/gamepad overlay.
+- **Implemented & Active:**
+  1. `src/cpu/exec_backend.hpp` + `NativeX86_64Backend` + `FexArm64Backend` (`third_party/FEX` static core with TSO atomics + inline pure-guest Win64 TEB stubs).
+  2. Full NDK r29 `arm64-v8a` cross-build (`scripts/build-android-deps.sh`, `scripts/build-fex-android.sh`, `scripts/build-android-apk.sh`) + automated CI release builds (`.github/workflows/release.yml`).
+  3. Jetpack Compose launcher (`android/`, `moe.shinon71.urn`) with dynamic refresh rate, `.ico` cover grid, per-game settings/saves, and customizable touch/gamepad overlay.
+  4. **Android ADPF (`APerformanceHintSession`)** in `src/common/perf_stats.cpp` reporting active frame work durations to PowerHAL/EAS, plus zero-rebuild `adb shell setprop debug.urn.*` overrides (`debug.urn.prof`, `debug.urn.fps`, `debug.urn.spin_pace`, `debug.urn.dxvk_log`, `debug.urn.dxvk_cfg`/`dxvk_cfg2`, `debug.urn.d3d11_diag`) logging to `UrnPerf`, `UrnDxvk`, and `Urn`.

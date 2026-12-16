@@ -9,8 +9,8 @@
 General-purpose Windows compatibility layers emulate an entire multi-process NT operating system: `wineserver`, system prefixes, `explorer.exe`, `services.exe`, WoW64 IPC, and decades of desktop shell plumbing.
 
 Game engines—especially **Unity** (`UnityPlayer.dll` + `GameAssembly.dll` / `mono-2.0-bdwgc.dll`) and **VN engines** (`*.xp3`, `*.pfs`, `*.int`, `*.pak` + native plugin DLLs)—need a much smaller, deterministic surface forwarded directly to native Linux/Android libraries:
-1. **One Host Core, Thin 64/32 ABI Adapters:** A single ABI-neutral 64-bit C++20 kernel, window/message manager, VFS, audio mixer, and media pipeline serves both PE64 and PE32 guests through thin boundary adapters.
-2. **Real OS forwarding:** Win32, COM, DirectX, GDI/GDI+, Audio, Input, Networking, and Crypto forward directly to **POSIX**, **SDL3**, **DXVK-Native (Vulkan)**, **FFmpeg**, **OpenSSL (`libcrypto`)**, **FreeType2**, and **Cairo**.
+1. **One Host Core, Thin 64/32 ABI Adapters (`src/ashes/`):** All Windows OS subsystems and thin 64/32 DLL adapters live together by domain under `src/ashes/<domain>/`, keeping the Urn engine lean at top-level `src/` (`pe/`, `cpu/`, `runtime/`, `common/`, `scanner/`, `redist/`, `tools/`, `android/`). Compile-time type-safe `Runtime::register_api_both` keeps 64-bit and 32-bit exports in lockstep by default.
+2. **Real OS forwarding:** Win32, COM, DirectX, OpenGL, GDI/GDI+, Audio, Input, Networking, and Crypto forward directly to **POSIX**, **SDL3**, **DXVK-Native (Vulkan)**, **FAudio**, **FFmpeg**, **OpenSSL (`libcrypto`)**, **FreeType2**, and **Cairo**.
 3. **Zero prefixes / zero containers:** Read-only game folders stay untouched; writes under `C:\Game\` route through a copy-on-write overlay (`<save_root>/_game_overlay/`), and `AppData` / `Documents` / `registry.bin` / `urn_latest.log` live under `<save_root>`.
 4. **Deterministic diagnostics:** Every crash emits a self-contained report (`<save_root>/crashes/crash_*.txt`) with guest registers, opcode bytes, `.pdata` / `FS:[0]` unwind, host PIE symbols, and module maps; `tools/pe_probe.py` and `urn-inspect` audit binaries, packers/protectors, and static/delay-load/dynamic imports offline.
 5. **100% Native Host GPU & OS Speed on Android:** DXVK-Native, SDL3, Vulkan drivers (Turnip/Adreno/Mali), FFmpeg, OpenSSL, FreeType2, Cairo, and POSIX I/O run as **native ARM64** code. Only guest x86_64/x86 PE instructions execute inside the embedded **FEX-Core** JIT, crossing into native ARM64 at the Win32/COM thunk boundary.
@@ -35,25 +35,26 @@ Urn enforces a strict top-down dependency flow (**Frontends $\rightarrow$ Thin 6
 │  • FexArm64Backend: Embedded FEX-Core x86_64/x86 JIT on Android arm64,    │
 │    compile-time C++20 Win64/Win32 syscall marshalers, TSO atomics         │
 ├─────────────────────────────────────┬─────────────────────────────────────┤
-│  LAYER 2 — Thin PE64 & PE32 Windows DLL / COM Surface                     │
+│  LAYER 2 — Thin PE64 & PE32 Windows DLL / COM Surface (src/ashes/)        │
 │  • Hot-patchable RWX Win64 & Win32 API trampolines + synthetic PE exports │
-│  • PE64 (`URN_MS_ABI`) & PE32 (`reg32_fwd` / `reg32_custom` + `lowmem32`) │
+│  • `register_api_both` (Win64 + Win32 auto-bridge) & `reg32_custom`       │
 │  • Outer `*A` CP932/UTF-8 string conversion (`utf::ansi_to_utf8/utf16`)   │
 │  • Guest-hooked `ntdll!ZwOpenFile` VFS bridge & `ShellExecute` chaining   │
 ├─────────────────────────────────────┬─────────────────────────────────────┤
-│  LAYER 1 — ABI-Neutral Host OS & Media Core (Portable C++20)              │
-│  • kernel/: ObjectTable, ThreadMgr, VM/heap, TLS/FLS, CS/SRW, NLS, timers │
-│  • vfs/:    Case-insensitive VFS, file/NT handles, _game_overlay, registry│
-│  • wm/:     WindowMgr, geometry/overlays, per-thread MsgQueue, SDL3 pump  │
-│  • gpu/:    DXVK D3D11/DXGI & D3D9, D2D1, DDraw7, GDI32 (FT2), GDI+(Cairo)│
-│  • audio/:  Pooled SDL3 AudioStream mixer (WASAPI, DSound, XAudio2, WinMM)│
-│  • video/:  FFmpeg demux/decode/convert (Media Foundation, DShow, ACM)    │
-│  • crypto/, net/, shell/: OpenSSL, POSIX Winsock/WinHTTP, Shell/OLE core  │
+│  LAYER 1 — ABI-Neutral Host OS & Media Core (src/ashes/<domain>/)         │
+│  • kernel/: ObjectTable, ThreadMgr, threadpool, VM/heap, TLS/FLS, CS/SRW  │
+│  • vfs/:    RAM-cached COW VFS, file/NT handles, _game_overlay, registry  │
+│  • wm/:     WindowMgr, geometry, phase-locked MsgQueue, SDL3 pump, user32 │
+│  • gpu/:    DXVK D3D11/D3D9, GLES3 D3D9, WGL/GL 4.6, D2D1, DWrite, WIC,   │
+│             DDraw7, GDI32 (FT2), GDI+ (Cairo), DXBC reflection            │
+│  • audio/:  FAudio XAudio2/X3DAudio/XAPO, WASAPI, DSound, WinMM, ACM      │
+│  • video/:  FFmpeg demux/decode/convert (Media Foundation, DShow)         │
+│  • crypto/, net/, shell/, script/, steam/, sys/: OpenSSL, POSIX, Steam    │
 └──────────────┬──────────────────────┬───────────────────────┬─────────────┘
                │                      │                       │
       ┌────────▼────────┐    ┌────────▼────────┐     ┌────────▼────────┐
-      │   DXVK-Native   │    │  SDL3 / Cairo   │     │ FFmpeg / OpenSSL│
-      │ (d3d11/d3d9/vk) │    │  FreeType2 / GL │     │   POSIX / Net   │
+      │   DXVK-Native   │    │ FAudio / SDL3   │     │ FFmpeg / OpenSSL│
+      │ (d3d11/d3d9/vk) │    │ Cairo / FT2 /GL │     │   POSIX / Net   │
       └────────┬────────┘    └────────┬────────┘     └────────┬────────┘
                └──────────────────────┼───────────────────────┘
                                       ▼
@@ -86,22 +87,22 @@ To support both 64-bit Unity games and 32-bit x86 VN engines without duplicating
 - **Win64 SEH & BoehmGC (`win64_ctx.cpp`, `win64_seh.cpp`):** `ARCH_SET_GS` TEB/PEB, `.pdata`/`.xdata` `RtlVirtualUnwind` / `RtlUnwindEx` / `STATUS_UNWIND_CONSOLIDATE`, `SIGRTMIN+5` thread suspension for Unity Mono BoehmGC, and 1 GHz `CLOCK_MONOTONIC` QPC.
 - **Win32 `< 2 GB` Execution & SEH (`win32_ctx.cpp`, `win32_thunk.cpp`, `win32_seh.cpp`, `lowmem32.*`):** 64 KB-aligned `< 2 GB` `lowmem32` virtual memory/heaps, `SYS_modify_ldt` `FS:` `TEB32`, `CS=0x23 <-> CS=0x33` far transitions, async-signal-safe hardware fault $\rightarrow$ `KiUserExceptionDispatcher` `FS:[0]` SEH dispatch, and O(1) host-stack reclamation on non-local unwinds.
 
-### 4.2 Unified Kernel, Window Manager & Guest-Hooked VFS (`src/kernel/`, `src/wm/`, `src/vfs/`)
-- **Kernel (`src/kernel/`):** Ref-counted `ObjectTable`, condition-variable wait bus (`WaitForSingleObject`, `WaitForMultipleObjects`, `MsgWaitForMultipleObjects[Ex]`), and `ThreadMgr` (with explicit 4 MB host stacks for Android Bionic).
-- **Window & Message Manager (`src/wm/`):** Per-thread `HWND` message queues, synchronous cross-thread `SendMessage`, `PM_NOREMOVE`/`PM_REMOVE` `WM_PAINT` synthesis, `WS_OVERLAPPED` vs. `WS_POPUP` border/fullscreen management (`WM_SYSCOMMAND` `SC_MAXIMIZE`/`SC_RESTORE`), and thread-safe primary-thread presentation marshaling.
-- **VFS, Guest-Hooked `ZwOpenFile` Bridge & Child-Exe Chaining (`src/vfs/`, `ntdll_fs.cpp`, `shell_ole.cpp`):** Case-insensitive path resolution, `_game_overlay/` copy-on-write redirection, persistent `registry.bin`, transparent extraction of virtualized DLLs/files (`memfd_create`) when in-process VFS bundlers detour `ntdll!ZwOpenFile`, and launcher $\rightarrow$ child `.exe` chaining via `ShellExecute*`.
+### 4.2 Unified Kernel, Window Manager & Guest-Hooked VFS (`src/ashes/{kernel,wm,vfs}/`)
+- **Kernel (`src/ashes/kernel/`):** Ref-counted `ObjectTable`, condition-variable + SDL wake-hook wait bus (`WaitForSingleObject`, `WaitForMultipleObjects`, `MsgWaitForMultipleObjects[Ex]`), Vista Threadpool/IOCP, and `ThreadMgr` (with warm 32-bit thread pooling and explicit 4 MB host stacks for Android Bionic).
+- **Window & Message Manager (`src/ashes/wm/`):** Per-thread `HWND` message queues, phase-locked `WM_TIMER` cadence, synchronous cross-thread `SendMessage`, real `CREATESTRUCT` on `WM_NCCREATE`/`WM_CREATE`, `PM_NOREMOVE`/`PM_REMOVE` `WM_PAINT` synthesis, Wayland focused-monitor borderless fullscreen, and primary-thread presentation marshaling.
+- **VFS, Guest-Hooked `ZwOpenFile` Bridge & Child-Exe Chaining (`src/ashes/vfs/`, `src/ashes/shell/`):** Case-insensitive RAM-cached directory resolution (`game_root` + `_game_overlay/`), copy-on-write redirection, persistent `registry.bin`, `memfd_create` anonymous file mappings, transparent extraction of virtualized DLLs/files when in-process VFS bundlers detour `ntdll!ZwOpenFile`, and launcher $\rightarrow$ child `.exe` chaining via `ShellExecute*`.
 
-### 4.3 Graphics & 2D Presentation (`src/gpu/`, `wow32_gdi32*.cpp`, `wow32_gdiplus*.cpp`)
-- **DXGI / D3D11 (`dxvk_bridge.cpp`):** Generated 89-interface `URN_MS_ABI` $\leftrightarrow$ SysV COM bridge over `libdxvk_dxgi.so` + `libdxvk_d3d11.so` (SDL3 WSI), with backbuffer PNG capture (`--tas shot`) and FFmpeg MP4 recording (`--record`).
-- **Direct3D 9 (`dxvk_d3d9_bridge.cpp`, `dxvk_d3d9_resources.cpp`):** Bridges 32-bit and 64-bit `d3d9.dll` to `libdxvk_d3d9.so` with `lowmem32` `LockRect` staging bounce buffers.
-- **Direct2D, DirectDraw 7 & DrawDib (`wow32_d2d1*.cpp`, `wow32_ddraw7.cpp`, `wow32_gdi32_draw.cpp`):** SDL3-accelerated 32-bit `ID2D1RenderTarget`, `IDirectDraw7` / `IDirectDrawSurface7` primary/backbuffer blitting, and `msvfw32.dll` `DrawDibDraw` (16/24/32-bpp DIB presentation).
-- **GDI32 & GDI+:** FreeType2 SFNT font aliasing, `OS/2` metrics, multi-bpp `BitBlt`/`StretchDIBits`/`GetGlyphOutline`, and Cairo 1.18-backed `gdiplus.dll`.
+### 4.3 Graphics & 2D Presentation (`src/ashes/gpu/`, `src/ashes/generated/`)
+- **DXGI / D3D11 (`dxvk_bridge.cpp`, `d3dcompiler_reflect.cpp`):** Generated 89-interface `URN_MS_ABI` $\leftrightarrow$ SysV COM bridge over `libdxvk_dxgi.so` + `libdxvk_d3d11.so` (SDL3 WSI), DXBC shader reflection, backbuffer PNG capture (`--tas shot`), and FFmpeg MP4 recording (`--record`).
+- **Direct3D 9 (`dxvk_d3d9_bridge.cpp`, `d3d9_gles3*.cpp`):** Bridges 32-bit and 64-bit `d3d9.dll` to `libdxvk_d3d9.so` with `lowmem32` `LockRect` staging bounce buffers, plus a state-cached native GLES 3.0 backend.
+- **OpenGL 1.1–4.6 & WGL (`wgl_opengl.cpp`, `opengl_bridge_gen.cpp`):** Header-free generated 2,776-entry `URN_MS_ABI` bridge over `SDL_GL_*` with `wglCreateContextAttribsARB`, `wglChoosePixelFormatARB`, and `SwapBuffers` TAS capture.
+- **Direct2D, DirectWrite, WIC, DirectDraw 7, GDI32 & GDI+:** SDL3-accelerated `ID2D1DeviceContext` + `StreamingSurface2D` SIMD swizzle, FreeType2 DirectWrite & GDI32 (`OS/2` metrics, `FT_Face` & glyph-advance caches), FFmpeg-backed 64/32-bit WIC, Cairo 1.18 `gdiplus.dll`, `IDirectDraw7`, and `msvfw32.dll` `DrawDibDraw`.
 
-### 4.4 Audio, Video, Input, Networking & Crypto (`src/audio/`, `src/video/`, `src/win32/`)
-- **Audio (`src/audio/`):** WASAPI (`IMMDeviceEnumerator`/`IAudioClient`), pooled single-device DirectSound (`IDirectSound8`), XAudio2 (`2.7`–`2.9`), WinMM (`waveOut*` / `mmio*`), and FFmpeg-backed `msacm32.dll` (`acmStreamConvert`).
-- **Video (`src/video/`):** FFmpeg-backed Media Foundation (`IMFSourceReader` for 64-bit & 32-bit) and 32-bit DirectShow (`IGraphBuilder` / `IMediaControl` / `IVideoWindow`).
-- **Input:** SDL3 keyboard/mouse `WM_*` + RawInput (`WM_INPUT`), `XInput` $\rightarrow$ `SDL_Gamepad` (inspired by [InputFusion](https://github.com/xan105/InputFusion)), `dinput8.dll` (`GUID_SysKeyboard` & `GUID_SysMouse`), `winmm` `joyGetPos[Ex]`, and decoupled Android virtual touch controls + PC mini-keyboard.
-- **Networking & Crypto:** POSIX BSD sockets (`ws2_32.dll`, `wsock32.dll`), `getifaddrs` (`iphlpapi.dll`), and OpenSSL `libcrypto` X.509 & `BCrypt`/`Crypt*` (`crypt32.dll`, `bcrypt.dll`).
+### 4.4 Audio, Video, Input, Networking & Crypto (`src/ashes/{audio,video,input,net,crypto,steam,sys}/`)
+- **Audio (`src/ashes/audio/`):** **`third_party/FAudio`** (SDL3 platform) powering 64-bit and 32-bit XAudio2 (`2.7`–`2.9`), X3DAudio, and XAPO/XAPOFX; plus SDL3 WASAPI (`IMMDeviceEnumerator`/`IAudioClient`), persistent DirectSound (`IDirectSound8`), WinMM (`waveOut*` / `mmio*` / multimedia timers), and FFmpeg-backed `msacm32.dll`.
+- **Video (`src/ashes/video/`):** FFmpeg-backed Media Foundation (`IMFSourceReader` for 64-bit & 32-bit) and 32-bit DirectShow (`IGraphBuilder` / `IMediaControl` / `IVideoWindow`).
+- **Input (`src/ashes/input/`):** SDL3 keyboard/mouse `WM_*` + RawInput (`WM_INPUT`), `XInput` $\rightarrow$ `SDL_Gamepad` (inspired by [InputFusion](https://github.com/xan105/InputFusion)), 64/32-bit `dinput8.dll`, `winmm` `joyGetPos[Ex]`, and Android virtual touch controls.
+- **Networking, Crypto, OpenMP & Steam (`src/ashes/{net,crypto,sys,steam}/`):** POSIX BSD sockets (`ws2_32.dll`, `wsock32.dll`), `getifaddrs` (`iphlpapi.dll`), OpenSSL `libcrypto` X.509 & CNG `BCrypt*`, OpenMP 2.0 (`vcomp140.dll`), and offline Steam Condenser (`steam_api*.dll` vtable + flat C API).
 
 ---
 
@@ -116,36 +117,31 @@ Urn/
 ├── tools/                   # Standalone Python utilities (pe_probe.py packer/PE triage)
 ├── scripts/                 # Build scripts (DXVK, FEX-Android, Android deps & APK, codegen)
 ├── android/                 # Android Studio / Gradle app (moe.shinon71.urn, Kotlin UI + touch)
-├── third_party/             # Git submodules (dxvk, SDL, FEX, box64)
+├── third_party/             # Git submodules (dxvk, FAudio, SDL, FEX, box64)
 └── src/
-    ├── common/              # Logging, UTF-8/UTF-16/CP932 conversion, crash reports, perf
-    ├── cpu/                 # ExecutionBackend (native x86_64 & FEX arm64), SEH64/32, thunks
-    ├── pe/                  # PE32/PE64 parser, section mapper, relocations, .tls, .pdata
-    ├── runtime/             # Runtime module loader, lowmem32, wow32_bridge, win32_types
-    ├── kernel/              # Unified 32-bit-safe ObjectTable, wait bus, ThreadMgr
-    ├── wm/                  # Unified WindowMgr, per-thread MsgQueue, SDL3 pump, icons/cursors
-    ├── input/               # Unified live_input, scancode/VK/RawInput ring & touch injection
-    ├── vfs/                 # Case-insensitive VFS, _game_overlay COW, SFNT font aliasing
-    ├── audio/               # WASAPI, pooled DirectSound, XAudio2, WinMM & FFmpeg ACM -> SDL3
-    ├── video/               # Media Foundation (64/32) & DirectShow -> FFmpeg
-    ├── gpu/                 # DXVK-Native D3D11/DXGI/D3D9, D2D1, DDraw7, PNG/MP4 capture
-    ├── generated/           # Auto-generated 89-interface DXVK COM vtables (dxvk_vtables_gen.cpp)
-    ├── dlls/                # Thin PE64 + PE32 Windows DLL surfaces grouped by domain:
-    │   ├── ntdll/           #   ntdll.dll (64/32) + guest-hooked ZwOpenFile VFS bridge
-    │   ├── kernel32/        #   kernel32.dll / kernelbase.dll (64/32)
-    │   ├── advapi_crypt/    #   advapi32.dll (64/32), crypt32.dll, bcrypt.dll (OpenSSL)
-    │   ├── user32/          #   user32.dll (64/32/ANSI), imm32.dll, dwmapi.dll
-    │   ├── gdi32/           #   gdi32.dll, msvfw32.dll DrawDib, opengl32.dll WGL
-    │   ├── gdiplus/         #   gdiplus.dll (Cairo 1.18)
-    │   ├── input/           #   dinput8.dll (unified 64/32), xinput (64/32), hid/setupapi
-    │   ├── shell_ole/       #   shell32, shlwapi, ole32, oleaut32, comdlg32, comctl32
-    │   ├── net/             #   ws2_32/wsock32 (64/32), iphlpapi, winhttp/wininet/secur32
-    │   ├── sys/             #   version.dll, dbghelp.dll, imagehlp.dll (64/32)
-    │   └── steam/           #   steam_api / SteamCondenser
+    ├── common/              # Logging, UTF-8/UTF-16/CP932 conversion, crash reports, perf/ADPF
+    ├── cpu/                 # ExecutionBackend (native x86_64 & FEX arm64), SEH64/32, VEH, thunks
+    ├── pe/                  # PE32/PE64 parser, 64KB-aligned mapper, relocations, .tls, .pdata
+    ├── runtime/             # Runtime module loader, register_api_both, lowmem32, wow32_bridge
     ├── scanner/             # JoiPlay-style engine/metadata/icon auto-detector
-    ├── redist/              # On-demand redistributable helper
-    ├── android/             # JNI bridge (liburn_android.so)
-    └── tools/               # urn-run, urn-inspect, tas_driver, 12-suite --self-test
+    ├── redist/              # On-demand redistributable auto-bootstrapper
+    ├── android/             # JNI bridge (liburn_android.so) + debug.urn.* ADB overrides
+    ├── tools/               # urn-run, urn-inspect, tas_driver, 12-suite --self-test
+    └── ashes/               # All Windows OS subsystems & 64/32 DLL implementations by domain:
+        ├── kernel/          #   ntdll, kernel32/kernelbase, ObjectTable, threadpool, VM, powrprof
+        ├── vfs/             #   RAM-cached COW VFS, file/NT I/O, _game_overlay, registry, fonts
+        ├── wm/              #   WindowMgr, phase-locked MsgQueue, SDL3 pump, user32 (64/32/ANSI)
+        ├── input/           #   Unified input core, dinput8 (64/32), xinput (64/32), hid, touch
+        ├── gpu/             #   DXVK D3D11/D3D9, GLES3 D3D9, WGL/GL 4.6, D2D1, DWrite, WIC, GDI/GDI+
+        ├── audio/           #   FAudio XAudio2/X3DAudio/XAPO, WASAPI, DirectSound, WinMM, ACM
+        ├── video/           #   FFmpeg Media Foundation (64/32) & DirectShow
+        ├── crypto/          #   OpenSSL crypt32, bcrypt (CNG), advapi32 crypto/reg (32-bit)
+        ├── net/             #   POSIX ws2_32/wsock32 (64/32), iphlpapi, winhttp/wininet
+        ├── shell/           #   shell32, shlwapi, shcore, comctl32, ole32, oleaut32, comdlg32, propsys
+        ├── script/          #   QuickJS-NG JScript & MSFT TypeLib
+        ├── steam/           #   Offline Steam Condenser (vtable + flat C API)
+        ├── sys/             #   vcomp140 (OpenMP), version, dbghelp, msvcrt (32-bit), avrt
+        └── generated/       #   Auto-generated DXVK (89 COM ifaces) & OpenGL (2,776 fns) bridges
 ```
 
 ---
@@ -158,5 +154,5 @@ Urn/
 - [x] **Milestone 4 — Unified Host Kernel & Window Manager:** Consolidated PE64 and PE32 synchronization, threads, `HWND`s, and per-thread message queues onto `src/kernel/` and `src/wm/` verified by 12 automated torture suites (`--self-test`).
 - [x] **Milestone 5 — Pluggable `FEX-Core` ARM64 Backend:** `urn::cpu::ExecutionBackend` (`NativeX86_64Backend` + `FexArm64Backend`) with compile-time C++20 Win64/Win32 marshalers and TSO atomics.
 - [x] **Milestone 6 — Android (`arm64-v8a`) APK (`△` Experimental):** NDK cross-build + Gradle APK (`moe.shinon71.urn`) with `/sdcard/UrnGames/` scanner, landscape `UrnGameActivity`, Turnip/Adreno Vulkan WSI, and virtual touch controls.
-- [x] **Milestone 7 — Domain-Grouped `src/dlls/` Layout & Core Unification:** Reorganized `src/win32/` into `src/runtime/`, `src/input/`, `src/generated/`, and per-DLL `src/dlls/<domain>/` folders with unified 64/32 `dinput8`, `advapi32`, `ntdll`, and `input_core` layers.
-- [ ] **Milestone 8 — Broader Engine & Android Device Hardening:** Promote Android device compatibility (`△` $\rightarrow$ `◯`) and continue expanding VN/Unity plugin coverage.
+- [x] **Milestone 7 — `src/ashes/` Domain Unification, `register_api_both`, FAudio, OpenGL 4.6, CoreCLR/VEH & ADPF:** Consolidated all Windows OS/DLL code under `src/ashes/<domain>/` with compile-time `register_api_both` verified against MIT `Win32Metadata` (`tools/verify_abi_winmd.py`), forwarded 64/32-bit XAudio2/X3DAudio/XAPO to `third_party/FAudio`, added a 2,776-entry OpenGL 1.1–4.6 WGL bridge, Win64 VEH + JIT unwind tables, CoreCLR/.NET 8 VM/XState/CNG support, RAM-cached VFS, and Android ADPF + Deep Wait/Frame-Strip telemetry.
+- [ ] **Milestone 8 — Broader Engine & Android Device Hardening:** Promote Android device compatibility (`△` $\rightarrow$ `◯`), resolve mobile GPU HDR shader quirks, and continue expanding modern 64-bit (.NET/DX11/OpenGL) and 32-bit coverage.
