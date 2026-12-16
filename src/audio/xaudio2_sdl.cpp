@@ -6,17 +6,19 @@
 #include "common/log.hpp"
 #include "runtime/win32_types.hpp"
 
+#include <FAudio.h>
+#include <FAudioFX.h>
+#include <FAPO.h>
+#include <FAPOFX.h>
+#include <F3DAudio.h>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <cmath>
 #include <cstring>
 #include <deque>
 #include <mutex>
-#include <pthread.h>
-#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace urn::audio {
@@ -24,8 +26,6 @@ namespace urn::audio {
 using namespace urn::win32;
 
 namespace {
-
-constexpr uint32_t kMixSampleRate = 48000;
 
 #pragma pack(push, 1)
 struct XA2_WAVEFORMATEX {
@@ -38,683 +38,714 @@ struct XA2_WAVEFORMATEX {
   uint16_t cbSize;
 };
 
-struct XA2_VOICE_DETAILS {
-  uint32_t CreationFlags;
-  uint32_t ActiveFlags;
-  uint32_t InputChannels;
-  uint32_t InputSampleRate;
-};
-
-struct XA2_BUFFER {
+struct XA2_SEND_DESCRIPTOR {
   uint32_t Flags;
-  uint32_t AudioBytes;
-  const uint8_t* pAudioData;
-  uint32_t PlayBegin;
-  uint32_t PlayLength;
-  uint32_t LoopBegin;
-  uint32_t LoopLength;
-  uint32_t LoopCount;
-  void* pContext;
+  void* pOutputVoice;
 };
 
-struct XA2_VOICE_STATE {
-  void* pCurrentBufferContext;
-  uint32_t BuffersQueued;
-  uint64_t SamplesPlayed;
+struct XA2_VOICE_SENDS {
+  uint32_t SendCount;
+  XA2_SEND_DESCRIPTOR* pSends;
+};
+
+struct XA2_EFFECT_DESCRIPTOR {
+  void* pEffect;
+  int32_t InitialState;
+  uint32_t OutputChannels;
+};
+
+struct XA2_EFFECT_CHAIN {
+  uint32_t EffectCount;
+  XA2_EFFECT_DESCRIPTOR* pEffectDescriptors;
 };
 #pragma pack(pop)
 
-struct XA2VoiceCallback {
+// Windows xapo.h uses natural struct alignment (16 bytes for LockForProcess buffer params),
+// whereas FAudio's FAPO.h packs FAPOLockForProcessBufferParameters to 12 bytes.
+struct WinXapoLockBuf {
+  const FAudioWaveFormatEx* pFormat;
+  uint32_t MaxFrameCount;
+};
+static_assert(sizeof(WinXapoLockBuf) == 16);
+static_assert(sizeof(FAPOProcessBufferParameters) == 16);
+
+struct ComObj {
   void** vtable;
 };
 
-struct XA2EngineCallback {
-  void** vtable;
-};
+constexpr FAudioGUID kIidIUnknown        = {0x00000000u, 0x0000u, 0x0000u, {0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
+constexpr FAudioGUID kIidIXAPO           = {0xa410b984u, 0x9839u, 0x4819u, {0xa0,0xbe,0x28,0x56,0xae,0x6b,0x3a,0xdb}};
+constexpr FAudioGUID kIidIXAPOParameters = {0x26d95c66u, 0x80f2u, 0x499au, {0xad,0x54,0x5a,0xe7,0xf0,0x1c,0x6d,0x98}};
+constexpr uint32_t   kNativeFapoMagic    = 0x4641504Fu; // 'FAPO'
 
-struct DecodedBuf {
-  std::vector<float> samples; // interleaved (channels * frames)
-  uint32_t total_frames = 0;
-  uint32_t play_begin = 0;
-  uint32_t play_end = 0;
-  uint32_t loop_begin = 0;
-  uint32_t loop_end = 0;
-  uint32_t loops_left = 0; // 255 = XAUDIO2_LOOP_INFINITE
-  double   pos = 0.0;      // fractional frame index within buffer
-  void*    context = nullptr;
-  uint32_t flags = 0;
-  bool     started_cb_fired = false;
-};
+// Bind a Win64 TEB once per FAudio/SDL3 audio worker thread before invoking guest callbacks / XAPOs.
+static void ensure_audio_thread_teb() {
+  static thread_local bool t_bound = false;
+  if (!t_bound) {
+    t_bound = true;
+    (void)cpu::backend().init_thread_teb64();
+  }
+}
 
-struct PendingVoiceCb {
-  enum Kind { BufStart, BufEnd, LoopEnd, StreamEnd } kind;
-  XA2VoiceCallback* cb = nullptr;
-  void* ctx = nullptr;
-};
-
-struct AdpcmCoefPair {
-  int16_t c1, c2;
-};
-
-static const AdpcmCoefPair kDefaultAdpcmCoefs[7] = {
-    {256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232},
-};
-
-static const int32_t kAdpcmAdapt[16] = {
-    230, 230, 230, 230, 307, 409, 512, 614,
-    768, 614, 512, 409, 307, 230, 230, 230,
-};
-
-struct XA2Voice {
-  void** vtable = nullptr;
-  bool is_master = false;
-  bool is_submix = false;
-  bool destroyed = false;
-  uint32_t channels = 2;
-  uint32_t sample_rate = 48000;
-  uint32_t bits_per_sample = 16;
-  uint16_t format_tag = 1; // 1=PCM, 2=MS-ADPCM, 3=IEEE_FLOAT
-  uint16_t block_align = 4;
-  uint16_t adpcm_samples_per_block = 32;
-  std::vector<AdpcmCoefPair> adpcm_coefs;
-
-  std::atomic<float> volume{1.0f};
-  std::atomic<float> freq_ratio{1.0f};
-  std::atomic<uint32_t> active_sample_rate{48000};
-  std::atomic<bool> running{false};
-
-  // Up to 8 source channels mapped to stereo [L, R] output gains
-  float mat_l[8]{1.0f, 0.0f, 0.7f, 0.7f, 0.7f, 0.0f, 0.7f, 0.0f};
-  float mat_r[8]{0.0f, 1.0f, 0.7f, 0.7f, 0.0f, 0.7f, 0.0f, 0.7f};
-  float ch_vol[8]{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-
-  XA2VoiceCallback* callback = nullptr;
-
-  std::mutex mtx;
-  uint64_t samples_played = 0;
-  double   samples_played_f = 0.0;
-  std::deque<DecodedBuf> queue;
-};
-
-struct XA2Engine {
-  void** vtable = nullptr;
-  std::atomic<uint32_t> refs{1};
-};
-
-// --- Global Persistent 48 kHz Stereo Float32 XAudio2 Mixer ---
-std::mutex g_xa2_mixer_mtx;
-std::vector<XA2Voice*> g_xa2_voices;
-std::vector<XA2EngineCallback*> g_xa2_engine_cbs;
-std::atomic<float> g_xa2_master_vol{1.0f};
-
-std::mutex g_xa2_cb_mtx;
-std::deque<PendingVoiceCb> g_xa2_pending_cbs;
-
-SDL_AudioStream* g_xa2_sdl_stream = nullptr;
-std::atomic<bool> g_xa2_mixer_started{false};
-std::atomic<bool> g_xa2_engine_running{true};
-
-static void decode_ms_adpcm(const uint8_t* src, uint32_t len, uint32_t channels,
-                            uint16_t block_align, uint16_t spb,
-                            const std::vector<AdpcmCoefPair>& coefs,
-                            std::vector<float>& out) {
-  out.clear();
-  if (!src || len == 0 || channels == 0 || channels > 2 || block_align < 7 * channels) return;
-  const AdpcmCoefPair* cp = coefs.empty() ? kDefaultAdpcmCoefs : coefs.data();
-  const size_t ncoef = coefs.empty() ? 7 : coefs.size();
-
-  auto rd16 = [](const uint8_t* p) -> int16_t {
-    int16_t v = 0;
-    std::memcpy(&v, p, 2);
-    return v;
-  };
-  auto step_nibble = [&](uint8_t nib, int32_t c1, int32_t c2,
-                         int32_t& delta, int32_t& s1, int32_t& s2) -> int16_t {
-    int32_t sn = (nib >= 8) ? (static_cast<int32_t>(nib) - 16) : static_cast<int32_t>(nib);
-    int32_t pred = ((s1 * c1) + (s2 * c2)) / 256 + sn * delta;
-    pred = std::clamp(pred, -32768, 32767);
-    s2 = s1;
-    s1 = pred;
-    delta = std::max<int32_t>(16, (delta * kAdpcmAdapt[nib & 0xF]) / 256);
-    return static_cast<int16_t>(pred);
-  };
-
-  uint32_t num_blocks = len / block_align;
-  if (num_blocks == 0) return;
-  uint32_t est_spb = spb ? spb : (2u + (block_align - 7u * channels) * 2u / channels);
-  out.reserve(static_cast<size_t>(num_blocks) * est_spb * channels);
-  constexpr float kInv32768 = 1.0f / 32768.0f;
-
-  for (uint32_t b = 0; b < num_blocks; ++b) {
-    const uint8_t* blk = src + static_cast<size_t>(b) * block_align;
-    if (channels == 1) {
-      uint8_t pred_idx = blk[0];
-      if (pred_idx >= ncoef) pred_idx = 0;
-      int32_t c1 = cp[pred_idx].c1, c2 = cp[pred_idx].c2;
-      int32_t delta = rd16(blk + 1);
-      int32_t s1    = rd16(blk + 3);
-      int32_t s2    = rd16(blk + 5);
-      out.push_back(static_cast<float>(s2) * kInv32768);
-      out.push_back(static_cast<float>(s1) * kInv32768);
-      uint32_t emitted = 2;
-      for (uint32_t i = 7; i < block_align; ++i) {
-        uint8_t byte = blk[i];
-        if (spb && emitted >= spb) break;
-        out.push_back(static_cast<float>(step_nibble((byte >> 4) & 0xF, c1, c2, delta, s1, s2)) * kInv32768);
-        ++emitted;
-        if (spb && emitted >= spb) break;
-        out.push_back(static_cast<float>(step_nibble(byte & 0xF, c1, c2, delta, s1, s2)) * kInv32768);
-        ++emitted;
-      }
-    } else {
-      uint8_t p0 = blk[0], p1 = blk[1];
-      if (p0 >= ncoef) p0 = 0;
-      if (p1 >= ncoef) p1 = 0;
-      int32_t c1_0 = cp[p0].c1, c2_0 = cp[p0].c2;
-      int32_t c1_1 = cp[p1].c1, c2_1 = cp[p1].c2;
-      int32_t d0 = rd16(blk + 2),  d1 = rd16(blk + 4);
-      int32_t s1_0 = rd16(blk + 6), s1_1 = rd16(blk + 8);
-      int32_t s2_0 = rd16(blk + 10), s2_1 = rd16(blk + 12);
-      out.push_back(static_cast<float>(s2_0) * kInv32768);
-      out.push_back(static_cast<float>(s2_1) * kInv32768);
-      out.push_back(static_cast<float>(s1_0) * kInv32768);
-      out.push_back(static_cast<float>(s1_1) * kInv32768);
-      uint32_t emitted = 2;
-      for (uint32_t i = 14; i < block_align; ++i) {
-        if (spb && emitted >= spb) break;
-        uint8_t byte = blk[i];
-        out.push_back(static_cast<float>(step_nibble((byte >> 4) & 0xF, c1_0, c2_0, d0, s1_0, s2_0)) * kInv32768);
-        out.push_back(static_cast<float>(step_nibble(byte & 0xF, c1_1, c2_1, d1, s1_1, s2_1)) * kInv32768);
-        ++emitted;
-      }
+static bool g_sdl_audio_inited = false;
+void ensure_sdl_audio() {
+  if (g_sdl_audio_inited) return;
+  g_sdl_audio_inited = true;
+  if (!SDL_WasInit(SDL_INIT_AUDIO)) {
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+      URN_WARN("xaudio2", "SDL_InitSubSystem(AUDIO) failed: %s", SDL_GetError());
     }
   }
 }
 
-static void decode_voice_buffer(const XA2Voice* v, const uint8_t* data, uint32_t bytes,
-                                std::vector<float>& out) {
-  out.clear();
-  if (!v || !data || bytes == 0) return;
-  if (v->format_tag == 2 /*WAVE_FORMAT_ADPCM*/) {
-    decode_ms_adpcm(data, bytes, v->channels, v->block_align,
-                    v->adpcm_samples_per_block, v->adpcm_coefs, out);
-    return;
-  }
-  if (v->format_tag == 3 /*WAVE_FORMAT_IEEE_FLOAT*/ && v->bits_per_sample == 32) {
-    size_t n = bytes / 4;
-    out.resize(n);
-    std::memcpy(out.data(), data, n * 4);
-    return;
-  }
-  if (v->bits_per_sample == 8) {
-    out.resize(bytes);
-    for (uint32_t i = 0; i < bytes; ++i) {
-      out[i] = (static_cast<float>(data[i]) - 128.0f) * (1.0f / 128.0f);
-    }
-  } else if (v->bits_per_sample == 24) {
-    size_t n = bytes / 3;
-    out.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-      int32_t s = static_cast<int32_t>(data[i * 3]) |
-                  (static_cast<int32_t>(data[i * 3 + 1]) << 8) |
-                  (static_cast<int32_t>(static_cast<int8_t>(data[i * 3 + 2])) << 16);
-      out[i] = static_cast<float>(s) * (1.0f / 8388608.0f);
-    }
-  } else if (v->bits_per_sample == 32) {
-    size_t n = bytes / 4;
-    out.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-      int32_t s = 0;
-      std::memcpy(&s, data + i * 4, 4);
-      out[i] = static_cast<float>(s) * (1.0f / 2147483648.0f);
-    }
-  } else {
-    // Default 16-bit signed PCM
-    size_t n = bytes / 2;
-    out.resize(n);
-    for (size_t i = 0; i < n; ++i) {
-      int16_t s = 0;
-      std::memcpy(&s, data + i * 2, 2);
-      out[i] = static_cast<float>(s) * (1.0f / 32768.0f);
-    }
-  }
-}
-
-static void SDLCALL xa2_sdl_mixer_cb(void*, SDL_AudioStream* stream, int additional_amount, int) {
-  if (additional_amount <= 0) return;
-  uint32_t frames = static_cast<uint32_t>(additional_amount) / (2u * sizeof(float));
-  if (frames == 0) return;
-  if (frames > 4096u) frames = 4096u;
-
-  float mix[4096 * 2];
-  std::memset(mix, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
-
-  std::vector<PendingVoiceCb> cbs;
-  const float master_vol = g_xa2_master_vol.load(std::memory_order_relaxed);
-
-  {
-    std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
-    if (!g_xa2_engine_running.load(std::memory_order_relaxed)) {
-      SDL_PutAudioStreamData(stream, mix, static_cast<int>(frames * 2 * sizeof(float)));
-      return;
-    }
-    for (XA2Voice* v : g_xa2_voices) {
-      if (!v || v->destroyed || v->is_master || !v->running.load(std::memory_order_relaxed)) continue;
-      std::unique_lock<std::mutex> vlk(v->mtx, std::try_to_lock);
-      if (!vlk.owns_lock() || v->queue.empty()) continue;
-
-      const uint32_t ch = std::clamp<uint32_t>(v->channels, 1u, 8u);
-      const float vvol = v->volume.load(std::memory_order_relaxed) * master_vol;
-      const double step = (static_cast<double>(v->active_sample_rate.load(std::memory_order_relaxed)) *
-                           static_cast<double>(v->freq_ratio.load(std::memory_order_relaxed))) /
-                          static_cast<double>(kMixSampleRate);
-
-      uint32_t out_i = 0;
-      while (out_i < frames && !v->queue.empty()) {
-        DecodedBuf& b = v->queue.front();
-        if (!b.started_cb_fired) {
-          b.started_cb_fired = true;
-          if (v->callback) cbs.push_back({PendingVoiceCb::BufStart, v->callback, b.context});
-        }
-        if (b.total_frames == 0 || b.play_end <= b.play_begin) {
-          if (v->callback) {
-            cbs.push_back({PendingVoiceCb::BufEnd, v->callback, b.context});
-            if (b.flags & 0x40u) cbs.push_back({PendingVoiceCb::StreamEnd, v->callback, nullptr});
-          }
-          v->queue.pop_front();
-          continue;
-        }
-
-        const float* src = b.samples.data();
-        double pos = b.pos;
-        uint32_t limit = (b.loops_left > 0 && b.loop_end > b.loop_begin) ? b.loop_end : b.play_end;
-        if (limit > b.total_frames) limit = b.total_frames;
-
-        bool hit_end = false;
-        while (out_i < frames) {
-          uint32_t idx = static_cast<uint32_t>(pos);
-          if (idx >= limit) {
-            hit_end = true;
-            break;
-          }
-          uint32_t idx1 = (idx + 1 < b.total_frames) ? (idx + 1) : idx;
-          float frac = static_cast<float>(pos - static_cast<double>(idx));
-
-          float out_l = 0.0f, out_r = 0.0f;
-          if (ch == 1) {
-            float s = (src[idx] + (src[idx1] - src[idx]) * frac) * v->ch_vol[0] * vvol;
-            out_l = s * v->mat_l[0];
-            out_r = s * v->mat_r[0];
-          } else {
-            const float* p0 = src + static_cast<size_t>(idx) * ch;
-            const float* p1 = src + static_cast<size_t>(idx1) * ch;
-            for (uint32_t c = 0; c < ch; ++c) {
-              float s = (p0[c] + (p1[c] - p0[c]) * frac) * v->ch_vol[c] * vvol;
-              out_l += s * v->mat_l[c];
-              out_r += s * v->mat_r[c];
-            }
-          }
-          mix[out_i * 2 + 0] += out_l;
-          mix[out_i * 2 + 1] += out_r;
-          ++out_i;
-          pos += step;
-        }
-
-        double delta_frames = pos - b.pos;
-        if (delta_frames > 0.0) {
-          v->samples_played_f += delta_frames;
-          v->samples_played = static_cast<uint64_t>(v->samples_played_f);
-        }
-        b.pos = pos;
-
-        if (hit_end) {
-          if (b.loops_left > 0 && b.loop_end > b.loop_begin) {
-            if (b.loops_left != 255u /*XAUDIO2_LOOP_INFINITE*/) --b.loops_left;
-            b.pos = static_cast<double>(b.loop_begin);
-            if (v->callback) cbs.push_back({PendingVoiceCb::LoopEnd, v->callback, b.context});
-          } else {
-            if (v->callback) {
-              cbs.push_back({PendingVoiceCb::BufEnd, v->callback, b.context});
-              if (b.flags & 0x40u) cbs.push_back({PendingVoiceCb::StreamEnd, v->callback, nullptr});
-            }
-            v->queue.pop_front();
-          }
-        }
-      }
-    }
-  }
-
-  // Soft-clamp mixed output to [-1.0, 1.0]
-  for (uint32_t i = 0; i < frames * 2; ++i) {
-    mix[i] = std::clamp(mix[i], -1.0f, 1.0f);
-  }
-  SDL_PutAudioStreamData(stream, mix, static_cast<int>(frames * 2 * sizeof(float)));
-
-  if (!cbs.empty()) {
-    std::lock_guard<std::mutex> clk(g_xa2_cb_mtx);
-    for (const auto& item : cbs) g_xa2_pending_cbs.push_back(item);
-  }
-}
-
-static void* xa2_callback_pump_thread(void*) {
-  (void)cpu::backend().init_thread_teb64();
-  for (;;) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    if (!g_xa2_engine_running.load(std::memory_order_relaxed)) continue;
-
-    // Fire IXAudio2EngineCallback::OnProcessingPassStart (slot 0)
-    std::vector<XA2EngineCallback*> ecbs;
-    {
-      std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
-      ecbs = g_xa2_engine_cbs;
-    }
-    for (auto* ecb : ecbs) {
-      if (ecb && ecb->vtable && ecb->vtable[0]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(ecb->vtable[0]),
-                                    reinterpret_cast<uint64_t>(ecb));
-      }
-    }
-
-    // Snapshot active voice callbacks for OnVoiceProcessingPassStart / End (slots 0 & 1)
-    std::vector<XA2VoiceCallback*> vcbs;
-    {
-      std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
-      for (XA2Voice* v : g_xa2_voices) {
-        if (v && !v->destroyed && v->callback && v->callback->vtable) {
-          vcbs.push_back(v->callback);
-        }
-      }
-    }
-    for (auto* vcb : vcbs) {
-      if (vcb->vtable[0]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(vcb->vtable[0]),
-                                    reinterpret_cast<uint64_t>(vcb), 0);
-      }
-    }
-
-    // Drain voice callbacks without holding any lock!
-    std::vector<PendingVoiceCb> batch;
-    {
-      std::lock_guard<std::mutex> lk(g_xa2_cb_mtx);
-      while (!g_xa2_pending_cbs.empty()) {
-        batch.push_back(g_xa2_pending_cbs.front());
-        g_xa2_pending_cbs.pop_front();
-      }
-    }
-    for (const auto& item : batch) {
-      if (!item.cb || !item.cb->vtable) continue;
-      // IXAudio2VoiceCallback vtable:
-      // [0]=OnVoiceProcessingPassStart [1]=OnVoiceProcessingPassEnd [2]=OnStreamEnd
-      // [3]=OnBufferStart [4]=OnBufferEnd [5]=OnLoopEnd [6]=OnVoiceError
-      if (item.kind == PendingVoiceCb::BufStart && item.cb->vtable[3]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[3]),
-                                    reinterpret_cast<uint64_t>(item.cb),
-                                    reinterpret_cast<uint64_t>(item.ctx));
-      } else if (item.kind == PendingVoiceCb::BufEnd && item.cb->vtable[4]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[4]),
-                                    reinterpret_cast<uint64_t>(item.cb),
-                                    reinterpret_cast<uint64_t>(item.ctx));
-      } else if (item.kind == PendingVoiceCb::LoopEnd && item.cb->vtable[5]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[5]),
-                                    reinterpret_cast<uint64_t>(item.cb),
-                                    reinterpret_cast<uint64_t>(item.ctx));
-      } else if (item.kind == PendingVoiceCb::StreamEnd && item.cb->vtable[2]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[2]),
-                                    reinterpret_cast<uint64_t>(item.cb));
-      }
-    }
-
-    for (auto* vcb : vcbs) {
-      if (vcb->vtable[1]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(vcb->vtable[1]),
-                                    reinterpret_cast<uint64_t>(vcb));
-      }
-    }
-
-    for (auto* ecb : ecbs) {
-      if (ecb && ecb->vtable && ecb->vtable[1]) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(ecb->vtable[1]),
-                                    reinterpret_cast<uint64_t>(ecb));
-      }
-    }
-  }
-  return nullptr;
-}
-
-static SDL_AudioFormat pick_sdl_format(uint16_t tag, uint16_t bits) {
-  if (tag == 3 && bits == 32) return SDL_AUDIO_F32LE;
-  if (bits == 8) return SDL_AUDIO_U8;
-  if (bits == 32) return SDL_AUDIO_S32LE;
+SDL_AudioFormat pick_sdl_format(uint16_t tag, uint16_t bps) {
+  if (tag == 3 && bps == 32) return SDL_AUDIO_F32LE;
+  if (bps == 8) return SDL_AUDIO_U8;
+  if (bps == 32) return SDL_AUDIO_S32LE;
   return SDL_AUDIO_S16LE;
 }
 
-static void ensure_sdl_audio() {
-  if (g_xa2_mixer_started.exchange(true, std::memory_order_acq_rel)) return;
-  if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
-    SDL_InitSubSystem(SDL_INIT_AUDIO);
+// ---------------------------------------------------------------------------
+// Native FAudio FAPO -> Guest COM wrapper (CreateAudioReverb, VolumeMeter, CreateFX)
+// ---------------------------------------------------------------------------
+struct NativeFapoCom64 {
+  void** vtable = nullptr;
+  uint32_t magic = kNativeFapoMagic;
+  FAPO* real_fapo = nullptr;
+  bool is_reverb = false;
+  std::atomic<uint32_t> refs{1};
+};
+
+void* g_vt_native_fapo[16]{};
+
+URN_MS_ABI LONG nfapo_QI(NativeFapoCom64* self, const FAudioGUID* riid, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  if (!riid || std::memcmp(riid, &kIidIUnknown, 16) == 0 ||
+      std::memcmp(riid, &kIidIXAPO, 16) == 0 ||
+      std::memcmp(riid, &kIidIXAPOParameters, 16) == 0) {
+    self->refs.fetch_add(1, std::memory_order_relaxed);
+    *ppv = self;
+    return 0;
   }
-  SDL_AudioSpec spec{};
-  spec.format = SDL_AUDIO_F32;
-  spec.channels = 2;
-  spec.freq = static_cast<int>(kMixSampleRate);
-  g_xa2_sdl_stream = SDL_OpenAudioDeviceStream(
-      SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &xa2_sdl_mixer_cb, nullptr);
-  if (g_xa2_sdl_stream) {
-    SDL_ResumeAudioStreamDevice(g_xa2_sdl_stream);
-    URN_INFO("xaudio2", "Opened persistent 48 kHz stereo float32 SDL3 mixer stream");
-  } else {
-    URN_WARN("xaudio2", "SDL_OpenAudioDeviceStream failed: %s", SDL_GetError());
+  *ppv = nullptr;
+  return static_cast<LONG>(0x80004002u);
+}
+URN_MS_ABI uint32_t nfapo_AddRef(NativeFapoCom64* self) {
+  return self->refs.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+URN_MS_ABI uint32_t nfapo_Release(NativeFapoCom64* self) {
+  uint32_t r = self->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (r == 0) {
+    if (self->real_fapo && self->real_fapo->Release) self->real_fapo->Release(self->real_fapo);
+    delete self;
   }
-  pthread_t pt{};
-  if (pthread_create(&pt, nullptr, &xa2_callback_pump_thread, nullptr) == 0) {
-    pthread_detach(pt);
+  return r;
+}
+URN_MS_ABI LONG nfapo_GetRegProps(NativeFapoCom64* self, FAPORegistrationProperties** pp) {
+  return (self->real_fapo && self->real_fapo->GetRegistrationProperties)
+             ? static_cast<LONG>(self->real_fapo->GetRegistrationProperties(self->real_fapo, pp))
+             : 0;
+}
+URN_MS_ABI LONG nfapo_IsInFmt(NativeFapoCom64* self, const FAudioWaveFormatEx* out,
+                              const FAudioWaveFormatEx* req, FAudioWaveFormatEx** sup) {
+  return (self->real_fapo && self->real_fapo->IsInputFormatSupported)
+             ? static_cast<LONG>(self->real_fapo->IsInputFormatSupported(self->real_fapo, out, req, sup))
+             : 0;
+}
+URN_MS_ABI LONG nfapo_IsOutFmt(NativeFapoCom64* self, const FAudioWaveFormatEx* in,
+                               const FAudioWaveFormatEx* req, FAudioWaveFormatEx** sup) {
+  return (self->real_fapo && self->real_fapo->IsOutputFormatSupported)
+             ? static_cast<LONG>(self->real_fapo->IsOutputFormatSupported(self->real_fapo, in, req, sup))
+             : 0;
+}
+URN_MS_ABI LONG nfapo_Initialize(NativeFapoCom64* self, const void* data, uint32_t size) {
+  return (self->real_fapo && self->real_fapo->Initialize)
+             ? static_cast<LONG>(self->real_fapo->Initialize(self->real_fapo, data, size))
+             : 0;
+}
+URN_MS_ABI void nfapo_Reset(NativeFapoCom64* self) {
+  if (self->real_fapo && self->real_fapo->Reset) self->real_fapo->Reset(self->real_fapo);
+}
+URN_MS_ABI LONG nfapo_Ok(void*) { return 0; }
+
+NativeFapoCom64* wrap_native_fapo(FAPO* fapo, bool is_reverb = false) {
+  if (!g_vt_native_fapo[0]) {
+    g_vt_native_fapo[0] = ::urn::cpu::wrap_com64_slot(&nfapo_QI);
+    g_vt_native_fapo[1] = ::urn::cpu::wrap_com64_slot(&nfapo_AddRef);
+    g_vt_native_fapo[2] = ::urn::cpu::wrap_com64_slot(&nfapo_Release);
+    g_vt_native_fapo[3] = ::urn::cpu::wrap_com64_slot(&nfapo_GetRegProps);
+    g_vt_native_fapo[4] = ::urn::cpu::wrap_com64_slot(&nfapo_IsInFmt);
+    g_vt_native_fapo[5] = ::urn::cpu::wrap_com64_slot(&nfapo_IsOutFmt);
+    g_vt_native_fapo[6] = ::urn::cpu::wrap_com64_slot(&nfapo_Initialize);
+    g_vt_native_fapo[7] = ::urn::cpu::wrap_com64_slot(&nfapo_Reset);
+    for (int i = 8; i < 16; ++i) g_vt_native_fapo[i] = ::urn::cpu::wrap_com64_slot(&nfapo_Ok);
+  }
+  auto* obj = new NativeFapoCom64();
+  obj->vtable = g_vt_native_fapo;
+  obj->real_fapo = fapo;
+  obj->is_reverb = is_reverb;
+  return obj;
+}
+
+// ---------------------------------------------------------------------------
+// Guest IXAPO / IXAPOParameters -> FAudio FAPO bridge
+// ---------------------------------------------------------------------------
+struct GuestXapoBridge {
+  FAPO fapo{}; // MUST be first member so FAPO* casts directly to GuestXapoBridge*
+  ComObj* xapo = nullptr;        // Guest IXAPO*
+  ComObj* xapo_params = nullptr; // Guest IXAPOParameters* (optional)
+  uint32_t in_ch = 2;
+  uint32_t out_ch = 2;
+  std::atomic<int32_t> refs{1};
+};
+
+int32_t gxapo_AddRef(void* raw) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  return b->refs.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+int32_t gxapo_Release(void* raw) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  int32_t r = b->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (r == 0) {
+    ensure_audio_thread_teb();
+    if (b->xapo && b->xapo->vtable && b->xapo->vtable[2]) {
+      cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo->vtable[2]),
+                                  reinterpret_cast<uint64_t>(b->xapo));
+    }
+    if (b->xapo_params && b->xapo_params->vtable && b->xapo_params->vtable[2]) {
+      cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo_params->vtable[2]),
+                                  reinterpret_cast<uint64_t>(b->xapo_params));
+    }
+    delete b;
+  }
+  return r;
+}
+
+uint32_t gxapo_GetRegProps(void* raw, FAPORegistrationProperties** pp) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[3]) return 0x80004001u;
+  ensure_audio_thread_teb();
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[3]),
+      reinterpret_cast<uint64_t>(b->xapo),
+      reinterpret_cast<uint64_t>(pp)));
+}
+
+uint32_t gxapo_IsInFmt(void* raw, const FAudioWaveFormatEx* out,
+                       const FAudioWaveFormatEx* req, FAudioWaveFormatEx** sup) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[4]) return 0;
+  ensure_audio_thread_teb();
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[4]),
+      reinterpret_cast<uint64_t>(b->xapo),
+      reinterpret_cast<uint64_t>(out),
+      reinterpret_cast<uint64_t>(req),
+      reinterpret_cast<uint64_t>(sup)));
+}
+
+uint32_t gxapo_IsOutFmt(void* raw, const FAudioWaveFormatEx* in,
+                        const FAudioWaveFormatEx* req, FAudioWaveFormatEx** sup) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[5]) return 0;
+  ensure_audio_thread_teb();
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[5]),
+      reinterpret_cast<uint64_t>(b->xapo),
+      reinterpret_cast<uint64_t>(in),
+      reinterpret_cast<uint64_t>(req),
+      reinterpret_cast<uint64_t>(sup)));
+}
+
+uint32_t gxapo_Initialize(void* raw, const void* data, uint32_t size) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[6]) return 0;
+  ensure_audio_thread_teb();
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[6]),
+      reinterpret_cast<uint64_t>(b->xapo),
+      reinterpret_cast<uint64_t>(data), size));
+}
+
+void gxapo_Reset(void* raw) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[7]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo->vtable[7]),
+                              reinterpret_cast<uint64_t>(b->xapo));
+}
+
+uint32_t gxapo_LockForProcess(void* raw,
+                              uint32_t in_cnt, const FAPOLockForProcessBufferParameters* in_p,
+                              uint32_t out_cnt, const FAPOLockForProcessBufferParameters* out_p) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[8]) return 0;
+  ensure_audio_thread_teb();
+  // Convert packed 12B FAudio lock structs -> Windows 16B natural-aligned structs
+  WinXapoLockBuf win_in[8]{}, win_out[8]{};
+  uint32_t ni = std::min<uint32_t>(in_cnt, 8u);
+  uint32_t no = std::min<uint32_t>(out_cnt, 8u);
+  for (uint32_t i = 0; i < ni; ++i) {
+    win_in[i].pFormat = in_p[i].pFormat;
+    win_in[i].MaxFrameCount = in_p[i].MaxFrameCount;
+  }
+  for (uint32_t i = 0; i < no; ++i) {
+    win_out[i].pFormat = out_p[i].pFormat;
+    win_out[i].MaxFrameCount = out_p[i].MaxFrameCount;
+  }
+  if (ni && in_p[0].pFormat) b->in_ch = std::max<uint32_t>(1u, in_p[0].pFormat->nChannels);
+  if (no && out_p[0].pFormat) b->out_ch = std::max<uint32_t>(1u, out_p[0].pFormat->nChannels);
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[8]),
+      reinterpret_cast<uint64_t>(b->xapo),
+      ni, reinterpret_cast<uint64_t>(ni ? win_in : nullptr),
+      no, reinterpret_cast<uint64_t>(no ? win_out : nullptr)));
+}
+
+void gxapo_UnlockForProcess(void* raw) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[9]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo->vtable[9]),
+                              reinterpret_cast<uint64_t>(b->xapo));
+}
+
+void gxapo_Process(void* raw,
+                   uint32_t in_cnt, const FAPOProcessBufferParameters* in_p,
+                   uint32_t out_cnt, FAPOProcessBufferParameters* out_p,
+                   int32_t is_enabled) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[10]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo->vtable[10]),
+                              reinterpret_cast<uint64_t>(b->xapo),
+                              in_cnt, reinterpret_cast<uint64_t>(in_p),
+                              out_cnt, reinterpret_cast<uint64_t>(out_p),
+                              static_cast<uint64_t>(is_enabled ? 1 : 0));
+}
+
+uint32_t gxapo_CalcInputFrames(void* raw, uint32_t out_frames) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[11]) return out_frames;
+  ensure_audio_thread_teb();
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[11]),
+      reinterpret_cast<uint64_t>(b->xapo), out_frames));
+}
+
+uint32_t gxapo_CalcOutputFrames(void* raw, uint32_t in_frames) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo || !b->xapo->vtable || !b->xapo->vtable[12]) return in_frames;
+  ensure_audio_thread_teb();
+  return static_cast<uint32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(b->xapo->vtable[12]),
+      reinterpret_cast<uint64_t>(b->xapo), in_frames));
+}
+
+void gxapo_SetParameters(void* raw, const void* params, uint32_t size) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo_params || !b->xapo_params->vtable || !b->xapo_params->vtable[3]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo_params->vtable[3]),
+                              reinterpret_cast<uint64_t>(b->xapo_params),
+                              reinterpret_cast<uint64_t>(params), size);
+}
+
+void gxapo_GetParameters(void* raw, void* params, uint32_t size) {
+  auto* b = static_cast<GuestXapoBridge*>(raw);
+  if (!b->xapo_params || !b->xapo_params->vtable || !b->xapo_params->vtable[4]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->xapo_params->vtable[4]),
+                              reinterpret_cast<uint64_t>(b->xapo_params),
+                              reinterpret_cast<uint64_t>(params), size);
+}
+
+FAPO* wrap_guest_or_native_effect(void* pEffect, std::vector<FAPO*>& temp_refs, bool& out_is_reverb) {
+  out_is_reverb = false;
+  if (!pEffect) return nullptr;
+  auto* unk = static_cast<ComObj*>(pEffect);
+  if (unk->vtable == g_vt_native_fapo) {
+    auto* nf = static_cast<NativeFapoCom64*>(pEffect);
+    if (nf->magic == kNativeFapoMagic && nf->real_fapo) {
+      out_is_reverb = nf->is_reverb;
+      return nf->real_fapo;
+    }
+  }
+  if (!unk->vtable || !unk->vtable[0]) return nullptr;
+
+  void* raw_xapo = nullptr;
+  LONG hr = static_cast<LONG>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(unk->vtable[0]),
+      reinterpret_cast<uint64_t>(unk),
+      reinterpret_cast<uint64_t>(&kIidIXAPO),
+      reinterpret_cast<uint64_t>(&raw_xapo)));
+  if (hr < 0 || !raw_xapo) {
+    URN_WARN("xaudio2", "QI(IID_IXAPO) on %p failed hr=0x%x", pEffect, static_cast<uint32_t>(hr));
+    return nullptr;
+  }
+
+  void* raw_params = nullptr;
+  LONG phr = static_cast<LONG>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(unk->vtable[0]),
+      reinterpret_cast<uint64_t>(unk),
+      reinterpret_cast<uint64_t>(&kIidIXAPOParameters),
+      reinterpret_cast<uint64_t>(&raw_params)));
+
+  auto* b = new GuestXapoBridge();
+  b->xapo = static_cast<ComObj*>(raw_xapo);
+  b->xapo_params = (phr >= 0 && raw_params) ? static_cast<ComObj*>(raw_params) : nullptr;
+  b->fapo.AddRef                    = &gxapo_AddRef;
+  b->fapo.Release                   = &gxapo_Release;
+  b->fapo.GetRegistrationProperties = &gxapo_GetRegProps;
+  b->fapo.IsInputFormatSupported    = &gxapo_IsInFmt;
+  b->fapo.IsOutputFormatSupported   = &gxapo_IsOutFmt;
+  b->fapo.Initialize                = &gxapo_Initialize;
+  b->fapo.Reset                     = &gxapo_Reset;
+  b->fapo.LockForProcess            = &gxapo_LockForProcess;
+  b->fapo.UnlockForProcess          = &gxapo_UnlockForProcess;
+  b->fapo.Process                   = &gxapo_Process;
+  b->fapo.CalcInputFrames           = &gxapo_CalcInputFrames;
+  b->fapo.CalcOutputFrames          = &gxapo_CalcOutputFrames;
+  b->fapo.SetParameters             = &gxapo_SetParameters;
+  b->fapo.GetParameters             = &gxapo_GetParameters;
+  temp_refs.push_back(&b->fapo);
+  return &b->fapo;
+}
+
+// ---------------------------------------------------------------------------
+// Guest Callback Bridges (IXAudio2EngineCallback & IXAudio2VoiceCallback)
+// ---------------------------------------------------------------------------
+struct GuestEngineCbBridge {
+  FAudioEngineCallback cb{};
+  ComObj* guest = nullptr;
+};
+
+void gcb_OnPassStart(FAudioEngineCallback* raw) {
+  auto* b = reinterpret_cast<GuestEngineCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[0]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[0]),
+                              reinterpret_cast<uint64_t>(b->guest));
+}
+void gcb_OnPassEnd(FAudioEngineCallback* raw) {
+  auto* b = reinterpret_cast<GuestEngineCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[1]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[1]),
+                              reinterpret_cast<uint64_t>(b->guest));
+}
+void gcb_OnCritErr(FAudioEngineCallback* raw, uint32_t err) {
+  auto* b = reinterpret_cast<GuestEngineCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[2]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[2]),
+                              reinterpret_cast<uint64_t>(b->guest), err);
+}
+
+struct GuestVoiceCbBridge {
+  FAudioVoiceCallback cb{};
+  ComObj* guest = nullptr;
+};
+
+void gvcb_OnPassStart(FAudioVoiceCallback* raw, uint32_t bytes_req) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[0]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[0]),
+                              reinterpret_cast<uint64_t>(b->guest), bytes_req);
+}
+void gvcb_OnPassEnd(FAudioVoiceCallback* raw) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[1]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[1]),
+                              reinterpret_cast<uint64_t>(b->guest));
+}
+void gvcb_OnStreamEnd(FAudioVoiceCallback* raw) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[2]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[2]),
+                              reinterpret_cast<uint64_t>(b->guest));
+}
+void gvcb_OnBufStart(FAudioVoiceCallback* raw, void* ctx) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[3]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[3]),
+                              reinterpret_cast<uint64_t>(b->guest),
+                              reinterpret_cast<uint64_t>(ctx));
+}
+void gvcb_OnBufEnd(FAudioVoiceCallback* raw, void* ctx) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[4]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[4]),
+                              reinterpret_cast<uint64_t>(b->guest),
+                              reinterpret_cast<uint64_t>(ctx));
+}
+void gvcb_OnLoopEnd(FAudioVoiceCallback* raw, void* ctx) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[5]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[5]),
+                              reinterpret_cast<uint64_t>(b->guest),
+                              reinterpret_cast<uint64_t>(ctx));
+}
+void gvcb_OnError(FAudioVoiceCallback* raw, void* ctx, uint32_t err) {
+  auto* b = reinterpret_cast<GuestVoiceCbBridge*>(raw);
+  if (!b->guest || !b->guest->vtable || !b->guest->vtable[6]) return;
+  ensure_audio_thread_teb();
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(b->guest->vtable[6]),
+                              reinterpret_cast<uint64_t>(b->guest),
+                              reinterpret_cast<uint64_t>(ctx), err);
+}
+
+// ---------------------------------------------------------------------------
+// IXAudio2 / IXAudio2Voice COM Wrappers over FAudio
+// ---------------------------------------------------------------------------
+struct XA2Voice64 {
+  void** vtable = nullptr;
+  FAudioVoice* real = nullptr;
+  GuestVoiceCbBridge* vcb = nullptr;
+  std::vector<bool> fx_is_reverb;
+};
+
+struct XA2Engine64 {
+  void** vtable = nullptr;
+  FAudio* real = nullptr;
+  std::atomic<uint32_t> refs{1};
+  std::mutex cb_mtx;
+  std::unordered_map<void*, GuestEngineCbBridge*> eng_cbs;
+};
+
+void* g_vt_xaudio2[15]{};
+void* g_vt_master_voice[20]{};
+void* g_vt_submix_voice[19]{};
+void* g_vt_source_voice[29]{};
+bool  g_xa2_vt_inited = false;
+
+static const FAudioVoiceSends* unwrap_sends(const XA2_VOICE_SENDS* in,
+                                            FAudioVoiceSends& out_hdr,
+                                            std::vector<FAudioSendDescriptor>& out_vec) {
+  if (!in) return nullptr;
+  out_vec.resize(in->SendCount);
+  for (uint32_t i = 0; i < in->SendCount; ++i) {
+    out_vec[i].Flags = in->pSends[i].Flags;
+    auto* v = static_cast<XA2Voice64*>(in->pSends[i].pOutputVoice);
+    out_vec[i].pOutputVoice = v ? v->real : nullptr;
+  }
+  out_hdr.SendCount = in->SendCount;
+  out_hdr.pSends = out_vec.empty() ? nullptr : out_vec.data();
+  return &out_hdr;
+}
+
+static const FAudioEffectChain* unwrap_effects(const XA2_EFFECT_CHAIN* in,
+                                               FAudioEffectChain& out_hdr,
+                                               std::vector<FAudioEffectDescriptor>& out_vec,
+                                               std::vector<FAPO*>& temp_refs,
+                                               std::vector<bool>& out_is_reverb) {
+  out_is_reverb.clear();
+  if (!in) return nullptr;
+  out_vec.reserve(in->EffectCount);
+  for (uint32_t i = 0; i < in->EffectCount; ++i) {
+    bool is_rev = false;
+    FAPO* fapo = wrap_guest_or_native_effect(in->pEffectDescriptors[i].pEffect, temp_refs, is_rev);
+    if (!fapo) continue;
+    FAudioEffectDescriptor d{};
+    d.pEffect = fapo;
+    d.InitialState = in->pEffectDescriptors[i].InitialState ? 1 : 0;
+    d.OutputChannels = in->pEffectDescriptors[i].OutputChannels;
+    out_vec.push_back(d);
+    out_is_reverb.push_back(is_rev);
+  }
+  out_hdr.EffectCount = static_cast<uint32_t>(out_vec.size());
+  out_hdr.pEffectDescriptors = out_vec.empty() ? nullptr : out_vec.data();
+  return &out_hdr;
+}
+
+static void release_temp_fapos(std::vector<FAPO*>& temp_refs) {
+  for (FAPO* f : temp_refs) {
+    if (f && f->Release) f->Release(f);
   }
 }
 
-// ============================================================================
-// IXAudio2Voice (slots 0..18)
-// ============================================================================
-URN_MS_ABI void xv_GetVoiceDetails(XA2Voice* v, XA2_VOICE_DETAILS* out) {
-  if (!v || !out) return;
-  out->CreationFlags = 0;
-  out->ActiveFlags = 0;
-  out->InputChannels = v->channels;
-  out->InputSampleRate = v->active_sample_rate.load(std::memory_order_relaxed);
+// --- IXAudio2Voice (slots 0..18) ---
+URN_MS_ABI void xv_GetVoiceDetails(XA2Voice64* v, FAudioVoiceDetails* d) {
+  if (v && v->real && d) FAudioVoice_GetVoiceDetails(v->real, d);
 }
-URN_MS_ABI LONG xv_ReturnOk(XA2Voice*) { return 0; }
-URN_MS_ABI void xv_GetEffectState(XA2Voice*, uint32_t, BOOL* pEnabled) {
-  if (pEnabled) *pEnabled = 0;
+URN_MS_ABI LONG xv_SetOutputVoices(XA2Voice64* v, const XA2_VOICE_SENDS* sends) {
+  if (!v || !v->real) return static_cast<LONG>(0x80070057u);
+  FAudioVoiceSends hdr{};
+  std::vector<FAudioSendDescriptor> vec;
+  return static_cast<LONG>(FAudioVoice_SetOutputVoices(v->real, unwrap_sends(sends, hdr, vec)));
 }
-URN_MS_ABI void xv_GetFilterParameters(XA2Voice*, void* pParams) {
-  if (pParams) std::memset(pParams, 0, 12);
+URN_MS_ABI LONG xv_SetEffectChain(XA2Voice64* v, const XA2_EFFECT_CHAIN* chain) {
+  if (!v || !v->real) return static_cast<LONG>(0x80070057u);
+  FAudioEffectChain hdr{};
+  std::vector<FAudioEffectDescriptor> vec;
+  std::vector<FAPO*> temp_refs;
+  std::vector<bool> is_rev;
+  uint32_t hr = FAudioVoice_SetEffectChain(v->real, unwrap_effects(chain, hdr, vec, temp_refs, is_rev));
+  if (hr == 0) v->fx_is_reverb = std::move(is_rev);
+  release_temp_fapos(temp_refs);
+  return static_cast<LONG>(hr);
 }
-URN_MS_ABI void xv_GetOutputFilterParameters(XA2Voice*, void*, void* pParams) {
-  if (pParams) std::memset(pParams, 0, 12);
+URN_MS_ABI LONG xv_EnableEffect(XA2Voice64* v, uint32_t idx, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioVoice_EnableEffect(v->real, idx, op)) : 0;
 }
-URN_MS_ABI LONG xv_SetVolume(XA2Voice* v, float vol, uint32_t /*opSet*/) {
-  if (!v) return static_cast<LONG>(0x80070057u);
-  float c = std::clamp(vol, 0.0f, 4.0f);
-  v->volume.store(c, std::memory_order_relaxed);
-  if (v->is_master && !v->is_submix) g_xa2_master_vol.store(c, std::memory_order_relaxed);
-  return 0;
+URN_MS_ABI LONG xv_DisableEffect(XA2Voice64* v, uint32_t idx, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioVoice_DisableEffect(v->real, idx, op)) : 0;
 }
-URN_MS_ABI void xv_GetVolume(XA2Voice* v, float* pVol) {
-  if (pVol) *pVol = v ? v->volume.load(std::memory_order_relaxed) : 1.0f;
+URN_MS_ABI void xv_GetEffectState(XA2Voice64* v, uint32_t idx, int32_t* pEnabled) {
+  if (v && v->real && pEnabled) FAudioVoice_GetEffectState(v->real, idx, pEnabled);
 }
-URN_MS_ABI LONG xv_SetChannelVolumes(XA2Voice* v, uint32_t ch, const float* pVols, uint32_t) {
-  if (!v || !pVols) return 0;
-  std::lock_guard<std::mutex> lk(v->mtx);
-  for (uint32_t i = 0; i < std::min<uint32_t>(ch, 8u); ++i) {
-    v->ch_vol[i] = std::clamp(pVols[i], 0.0f, 4.0f);
+URN_MS_ABI LONG xv_SetEffectParameters(XA2Voice64* v, uint32_t idx, const void* params,
+                                       uint32_t size, uint32_t op) {
+  if (!v || !v->real) return 0;
+  // Windows XAudio2 2.8/2.9 XAUDIO2FX_REVERB_PARAMETERS is 56B (52B + BOOL DisableLateField)
+  // or 57B (53B with SideDelay at byte 10 + BOOL DisableLateField), whereas FAudioCreateReverb
+  // expects 52B FAudioFXReverbParameters (passing >52B overflows FAPOBase's parameter ring!).
+  if (params && idx < v->fx_is_reverb.size() && v->fx_is_reverb[idx]) {
+    FAudioFXReverbParameters p52{};
+    if (size == 56) {
+      std::memcpy(&p52, params, sizeof(p52));
+      return static_cast<LONG>(FAudioVoice_SetEffectParameters(v->real, idx, &p52, sizeof(p52), op));
+    }
+    if (size == 57) {
+      const auto* b = static_cast<const uint8_t*>(params);
+      auto* dst = reinterpret_cast<uint8_t*>(&p52);
+      std::memcpy(dst, b, 10);
+      std::memcpy(dst + 10, b + 11, sizeof(p52) - 10);
+      return static_cast<LONG>(FAudioVoice_SetEffectParameters(v->real, idx, &p52, sizeof(p52), op));
+    }
+    if (size > sizeof(p52)) {
+      std::memcpy(&p52, params, sizeof(p52));
+      return static_cast<LONG>(FAudioVoice_SetEffectParameters(v->real, idx, &p52, sizeof(p52), op));
+    }
   }
-  return 0;
+  return static_cast<LONG>(FAudioVoice_SetEffectParameters(v->real, idx, params, size, op));
 }
-URN_MS_ABI void xv_GetChannelVolumes(XA2Voice* v, uint32_t ch, float* pVols) {
-  if (!pVols) return;
-  for (uint32_t i = 0; i < ch; ++i) pVols[i] = (v && i < 8) ? v->ch_vol[i] : 1.0f;
-}
-URN_MS_ABI LONG xv_SetOutputMatrix(XA2Voice* v, void*, uint32_t srcCh, uint32_t dstCh,
-                                   const float* pMatrix, uint32_t) {
-  if (!v || !pMatrix || srcCh == 0 || dstCh == 0) return 0;
-  // XAudio2 layout: pMatrix[dst * srcCh + src]
-  std::lock_guard<std::mutex> lk(v->mtx);
-  uint32_t nsrc = std::min<uint32_t>(srcCh, 8u);
-  for (uint32_t s = 0; s < nsrc; ++s) {
-    float l = pMatrix[0 * srcCh + s];
-    float r = (dstCh >= 2) ? pMatrix[1 * srcCh + s] : l;
-    v->mat_l[s] = std::clamp(l, 0.0f, 4.0f);
-    v->mat_r[s] = std::clamp(r, 0.0f, 4.0f);
+URN_MS_ABI LONG xv_GetEffectParameters(XA2Voice64* v, uint32_t idx, void* params, uint32_t size) {
+  if (!v || !v->real) return 0;
+  if (params && idx < v->fx_is_reverb.size() && v->fx_is_reverb[idx] && size > sizeof(FAudioFXReverbParameters)) {
+    FAudioFXReverbParameters p52{};
+    uint32_t hr = FAudioVoice_GetEffectParameters(v->real, idx, &p52, sizeof(p52));
+    if (hr == 0) {
+      std::memset(params, 0, size);
+      if (size == 57) {
+        auto* dst = static_cast<uint8_t*>(params);
+        const auto* src = reinterpret_cast<const uint8_t*>(&p52);
+        std::memcpy(dst, src, 10);
+        dst[10] = p52.RearDelay;
+        std::memcpy(dst + 11, src + 10, sizeof(p52) - 10);
+      } else {
+        std::memcpy(params, &p52, sizeof(p52));
+      }
+    }
+    return static_cast<LONG>(hr);
   }
-  return 0;
+  return static_cast<LONG>(FAudioVoice_GetEffectParameters(v->real, idx, params, size));
 }
-URN_MS_ABI void xv_GetOutputMatrix(XA2Voice* v, void*, uint32_t srcCh, uint32_t dstCh, float* pMatrix) {
-  if (!pMatrix) return;
-  std::memset(pMatrix, 0, static_cast<size_t>(srcCh) * dstCh * sizeof(float));
+URN_MS_ABI LONG xv_SetFilterParameters(XA2Voice64* v, const FAudioFilterParameters* p, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioVoice_SetFilterParameters(v->real, p, op)) : 0;
+}
+URN_MS_ABI void xv_GetFilterParameters(XA2Voice64* v, FAudioFilterParameters* p) {
+  if (v && v->real && p) FAudioVoice_GetFilterParameters(v->real, p);
+}
+URN_MS_ABI LONG xv_SetOutputFilterParameters(XA2Voice64* v, XA2Voice64* dst,
+                                             const FAudioFilterParameters* p, uint32_t op) {
+  return (v && v->real)
+             ? static_cast<LONG>(FAudioVoice_SetOutputFilterParameters(v->real, dst ? dst->real : nullptr, p, op))
+             : 0;
+}
+URN_MS_ABI void xv_GetOutputFilterParameters(XA2Voice64* v, XA2Voice64* dst,
+                                             FAudioFilterParameters* p) {
+  if (v && v->real && p)
+    FAudioVoice_GetOutputFilterParameters(v->real, dst ? dst->real : nullptr, p);
+}
+URN_MS_ABI LONG xv_SetVolume(XA2Voice64* v, float vol, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioVoice_SetVolume(v->real, vol, op)) : 0;
+}
+URN_MS_ABI void xv_GetVolume(XA2Voice64* v, float* pVol) {
+  if (v && v->real && pVol) FAudioVoice_GetVolume(v->real, pVol);
+}
+URN_MS_ABI LONG xv_SetChannelVolumes(XA2Voice64* v, uint32_t ch, const float* vols, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioVoice_SetChannelVolumes(v->real, ch, vols, op)) : 0;
+}
+URN_MS_ABI void xv_GetChannelVolumes(XA2Voice64* v, uint32_t ch, float* vols) {
+  if (v && v->real && vols) FAudioVoice_GetChannelVolumes(v->real, ch, vols);
+}
+URN_MS_ABI LONG xv_SetOutputMatrix(XA2Voice64* v, XA2Voice64* dst, uint32_t src_ch,
+                                   uint32_t dst_ch, const float* mat, uint32_t op) {
+  return (v && v->real)
+             ? static_cast<LONG>(FAudioVoice_SetOutputMatrix(v->real, dst ? dst->real : nullptr, src_ch, dst_ch, mat, op))
+             : 0;
+}
+URN_MS_ABI void xv_GetOutputMatrix(XA2Voice64* v, XA2Voice64* dst, uint32_t src_ch,
+                                   uint32_t dst_ch, float* mat) {
+  if (v && v->real && mat)
+    FAudioVoice_GetOutputMatrix(v->real, dst ? dst->real : nullptr, src_ch, dst_ch, mat);
+}
+URN_MS_ABI void xv_DestroyVoice(XA2Voice64* v) {
   if (!v) return;
-  uint32_t nsrc = std::min<uint32_t>(srcCh, 8u);
-  for (uint32_t s = 0; s < nsrc; ++s) {
-    if (dstCh >= 1) pMatrix[0 * srcCh + s] = v->mat_l[s];
-    if (dstCh >= 2) pMatrix[1 * srcCh + s] = v->mat_r[s];
-  }
-}
-URN_MS_ABI void xv_DestroyVoice(XA2Voice* v) {
-  if (!v) return;
-  XA2VoiceCallback* old_cb = v->callback;
-  {
-    std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
-    v->destroyed = true;
-    v->running.store(false, std::memory_order_release);
-    g_xa2_voices.erase(std::remove(g_xa2_voices.begin(), g_xa2_voices.end(), v), g_xa2_voices.end());
-  }
-  if (old_cb) {
-    std::lock_guard<std::mutex> clk(g_xa2_cb_mtx);
-    g_xa2_pending_cbs.erase(
-        std::remove_if(g_xa2_pending_cbs.begin(), g_xa2_pending_cbs.end(),
-                       [old_cb](const PendingVoiceCb& item) { return item.cb == old_cb; }),
-        g_xa2_pending_cbs.end());
-  }
-  {
-    std::lock_guard<std::mutex> vlk(v->mtx);
-    v->queue.clear();
-  }
+  if (v->real) FAudioVoice_DestroyVoice(v->real);
+  delete v->vcb;
   delete v;
 }
 
-// ============================================================================
-// IXAudio2MasteringVoice (slot 19)
-// ============================================================================
-URN_MS_ABI LONG xmv_GetChannelMask(XA2Voice*, DWORD* pMask) {
-  if (pMask) *pMask = 0x3; // SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT
-  return 0;
+// --- IXAudio2MasteringVoice (slot 19) ---
+URN_MS_ABI LONG xmv_GetChannelMask(XA2Voice64* v, uint32_t* pMask) {
+  if (!v || !v->real || !pMask) return static_cast<LONG>(0x80070057u);
+  return static_cast<LONG>(FAudioMasteringVoice_GetChannelMask(v->real, pMask));
 }
 
-// ============================================================================
-// IXAudio2SourceVoice (slots 19..28)
-// ============================================================================
-URN_MS_ABI LONG xsv_Start(XA2Voice* v, uint32_t /*flags*/, uint32_t /*opSet*/) {
-  if (!v) return static_cast<LONG>(0x80070057u);
-  v->running.store(true, std::memory_order_release);
-  return 0;
+// --- IXAudio2SourceVoice (slots 19..28) ---
+URN_MS_ABI LONG xsv_Start(XA2Voice64* v, uint32_t flags, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_Start(v->real, flags, op)) : 0;
 }
-URN_MS_ABI LONG xsv_Stop(XA2Voice* v, uint32_t /*flags*/, uint32_t /*opSet*/) {
-  if (!v) return static_cast<LONG>(0x80070057u);
-  v->running.store(false, std::memory_order_release);
-  return 0;
+URN_MS_ABI LONG xsv_Stop(XA2Voice64* v, uint32_t flags, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_Stop(v->real, flags, op)) : 0;
 }
-URN_MS_ABI LONG xsv_SubmitSourceBuffer(XA2Voice* v, const XA2_BUFFER* buf, const void* /*wma*/) {
-  if (!v || !buf) return static_cast<LONG>(0x80070057u);
-  DecodedBuf db;
-  decode_voice_buffer(v, buf->pAudioData, buf->AudioBytes, db.samples);
-  uint32_t ch = std::max<uint32_t>(1u, v->channels);
-  db.total_frames = static_cast<uint32_t>(db.samples.size() / ch);
-  db.play_begin = std::min<uint32_t>(buf->PlayBegin, db.total_frames);
-  db.play_end = (buf->PlayLength > 0)
-                    ? std::min<uint32_t>(db.play_begin + buf->PlayLength, db.total_frames)
-                    : db.total_frames;
-  db.loop_begin = std::min<uint32_t>(buf->LoopBegin, db.total_frames);
-  db.loop_end = (buf->LoopLength > 0)
-                    ? std::min<uint32_t>(db.loop_begin + buf->LoopLength, db.total_frames)
-                    : db.play_end;
-  db.loops_left = buf->LoopCount;
-  db.pos = static_cast<double>(db.play_begin);
-  db.context = buf->pContext;
-  db.flags = buf->Flags;
-
-  std::lock_guard<std::mutex> lk(v->mtx);
-  v->queue.push_back(std::move(db));
-  return 0;
+URN_MS_ABI LONG xsv_SubmitSourceBuffer(XA2Voice64* v, const FAudioBuffer* buf,
+                                       const FAudioBufferWMA* wma) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_SubmitSourceBuffer(v->real, buf, wma)) : 0;
 }
-URN_MS_ABI LONG xsv_FlushSourceBuffers(XA2Voice* v) {
-  if (!v) return static_cast<LONG>(0x80070057u);
-  std::vector<PendingVoiceCb> cbs;
-  {
-    std::lock_guard<std::mutex> lk(v->mtx);
-    if (v->callback) {
-      for (const auto& b : v->queue) {
-        cbs.push_back({PendingVoiceCb::BufEnd, v->callback, b.context});
-      }
-    }
-    v->queue.clear();
-  }
-  if (!cbs.empty()) {
-    std::lock_guard<std::mutex> clk(g_xa2_cb_mtx);
-    for (const auto& c : cbs) g_xa2_pending_cbs.push_back(c);
-  }
-  return 0;
+URN_MS_ABI LONG xsv_FlushSourceBuffers(XA2Voice64* v) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_FlushSourceBuffers(v->real)) : 0;
 }
-URN_MS_ABI LONG xsv_Discontinuity(XA2Voice* v) {
-  if (!v) return 0;
-  std::lock_guard<std::mutex> lk(v->mtx);
-  if (!v->queue.empty()) v->queue.back().flags |= 0x40u /*XAUDIO2_END_OF_STREAM*/;
-  return 0;
+URN_MS_ABI LONG xsv_Discontinuity(XA2Voice64* v) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_Discontinuity(v->real)) : 0;
 }
-URN_MS_ABI LONG xsv_ExitLoop(XA2Voice* v, uint32_t) {
-  if (!v) return 0;
-  std::lock_guard<std::mutex> lk(v->mtx);
-  if (!v->queue.empty()) v->queue.front().loops_left = 0;
-  return 0;
+URN_MS_ABI LONG xsv_ExitLoop(XA2Voice64* v, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_ExitLoop(v->real, op)) : 0;
 }
-URN_MS_ABI void xsv_GetState(XA2Voice* v, XA2_VOICE_STATE* out, uint32_t /*flags*/) {
-  if (!v || !out) return;
-  std::lock_guard<std::mutex> lk(v->mtx);
-  out->pCurrentBufferContext = v->queue.empty() ? nullptr : v->queue.front().context;
-  out->BuffersQueued = static_cast<uint32_t>(v->queue.size());
-  out->SamplesPlayed = v->samples_played;
+URN_MS_ABI void xsv_GetState(XA2Voice64* v, FAudioVoiceState* st, uint32_t flags) {
+  if (v && v->real && st) FAudioSourceVoice_GetState(v->real, st, flags);
 }
-URN_MS_ABI LONG xsv_SetFrequencyRatio(XA2Voice* v, float ratio, uint32_t) {
-  if (!v) return static_cast<LONG>(0x80070057u);
-  v->freq_ratio.store(std::clamp(ratio, 0.05f, 4.0f), std::memory_order_relaxed);
-  return 0;
+URN_MS_ABI LONG xsv_SetFrequencyRatio(XA2Voice64* v, float ratio, uint32_t op) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_SetFrequencyRatio(v->real, ratio, op)) : 0;
 }
-URN_MS_ABI void xsv_GetFrequencyRatio(XA2Voice* v, float* pRatio) {
-  if (pRatio) *pRatio = v ? v->freq_ratio.load(std::memory_order_relaxed) : 1.0f;
+URN_MS_ABI void xsv_GetFrequencyRatio(XA2Voice64* v, float* pRatio) {
+  if (v && v->real && pRatio) FAudioSourceVoice_GetFrequencyRatio(v->real, pRatio);
 }
-URN_MS_ABI LONG xsv_SetSourceSampleRate(XA2Voice* v, uint32_t sr) {
-  if (v && sr >= 1000 && sr <= 192000) {
-    v->sample_rate = sr;
-    v->active_sample_rate.store(sr, std::memory_order_relaxed);
-  }
-  return 0;
+URN_MS_ABI LONG xsv_SetSourceSampleRate(XA2Voice64* v, uint32_t sr) {
+  return (v && v->real) ? static_cast<LONG>(FAudioSourceVoice_SetSourceSampleRate(v->real, sr)) : 0;
 }
-
-void* g_vt_master_voice[24];
-void* g_vt_source_voice[32];
-void* g_vt_xaudio2[20];
-bool g_xa2_vt_inited = false;
 
 void init_voice_base_vtable(void** vt) {
-  static void* s_ok = ::urn::cpu::wrap_com64_slot(&xv_ReturnOk);
   vt[0]  = ::urn::cpu::wrap_com64_slot(&xv_GetVoiceDetails);
-  vt[1]  = s_ok; // SetOutputVoices
-  vt[2]  = s_ok; // SetEffectChain
-  vt[3]  = s_ok; // EnableEffect
-  vt[4]  = s_ok; // DisableEffect
+  vt[1]  = ::urn::cpu::wrap_com64_slot(&xv_SetOutputVoices);
+  vt[2]  = ::urn::cpu::wrap_com64_slot(&xv_SetEffectChain);
+  vt[3]  = ::urn::cpu::wrap_com64_slot(&xv_EnableEffect);
+  vt[4]  = ::urn::cpu::wrap_com64_slot(&xv_DisableEffect);
   vt[5]  = ::urn::cpu::wrap_com64_slot(&xv_GetEffectState);
-  vt[6]  = s_ok; // SetEffectParameters
-  vt[7]  = s_ok; // GetEffectParameters
-  vt[8]  = s_ok; // SetFilterParameters
+  vt[6]  = ::urn::cpu::wrap_com64_slot(&xv_SetEffectParameters);
+  vt[7]  = ::urn::cpu::wrap_com64_slot(&xv_GetEffectParameters);
+  vt[8]  = ::urn::cpu::wrap_com64_slot(&xv_SetFilterParameters);
   vt[9]  = ::urn::cpu::wrap_com64_slot(&xv_GetFilterParameters);
-  vt[10] = s_ok; // SetOutputFilterParameters
+  vt[10] = ::urn::cpu::wrap_com64_slot(&xv_SetOutputFilterParameters);
   vt[11] = ::urn::cpu::wrap_com64_slot(&xv_GetOutputFilterParameters);
   vt[12] = ::urn::cpu::wrap_com64_slot(&xv_SetVolume);
   vt[13] = ::urn::cpu::wrap_com64_slot(&xv_GetVolume);
@@ -725,150 +756,196 @@ void init_voice_base_vtable(void** vt) {
   vt[18] = ::urn::cpu::wrap_com64_slot(&xv_DestroyVoice);
 }
 
-// ============================================================================
-// IXAudio2 (slots 0..14)
-// ============================================================================
-URN_MS_ABI LONG xa2_QueryInterface(XA2Engine* self, const void*, void** ppv) {
-  if (ppv) *ppv = self;
-  if (self) self->refs.fetch_add(1);
+// --- IXAudio2 (slots 0..14) ---
+URN_MS_ABI LONG xa2_QueryInterface(XA2Engine64* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  self->refs.fetch_add(1, std::memory_order_relaxed);
+  *ppv = self;
   return 0;
 }
-URN_MS_ABI uint32_t xa2_AddRef(XA2Engine* self) {
-  return self ? self->refs.fetch_add(1) + 1 : 1;
+URN_MS_ABI uint32_t xa2_AddRef(XA2Engine64* self) {
+  return self->refs.fetch_add(1, std::memory_order_relaxed) + 1;
 }
-URN_MS_ABI uint32_t xa2_Release(XA2Engine* self) {
-  if (!self) return 0;
-  uint32_t r = self->refs.fetch_sub(1) - 1;
-  if (r == 0) delete self;
+URN_MS_ABI uint32_t xa2_Release(XA2Engine64* self) {
+  uint32_t r = self->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (r == 0) {
+    std::vector<GuestEngineCbBridge*> dead_cbs;
+    {
+      std::lock_guard<std::mutex> lk(self->cb_mtx);
+      for (auto& [k, v] : self->eng_cbs) {
+        if (self->real) FAudio_UnregisterForCallbacks(self->real, &v->cb);
+        dead_cbs.push_back(v);
+      }
+      self->eng_cbs.clear();
+    }
+    if (self->real) FAudio_Release(self->real);
+    for (auto* b : dead_cbs) delete b;
+    delete self;
+  }
   return r;
 }
-URN_MS_ABI void xa2_ReturnVoid(XA2Engine*) {}
 
-URN_MS_ABI LONG xa2_StartEngine(XA2Engine*) {
-  g_xa2_engine_running.store(true, std::memory_order_release);
-  return 0;
-}
-URN_MS_ABI void xa2_StopEngine(XA2Engine*) {
-  g_xa2_engine_running.store(false, std::memory_order_release);
-}
-URN_MS_ABI LONG xa2_CommitChanges(XA2Engine*, uint32_t /*opSet*/) {
-  return 0;
-}
-
-URN_MS_ABI LONG xa2_RegisterForCallbacks(XA2Engine*, XA2EngineCallback* cb) {
-  if (!cb) return static_cast<LONG>(0x80070057u);
-  std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
-  if (std::find(g_xa2_engine_cbs.begin(), g_xa2_engine_cbs.end(), cb) == g_xa2_engine_cbs.end()) {
-    g_xa2_engine_cbs.push_back(cb);
-  }
-  return 0;
-}
-URN_MS_ABI void xa2_UnregisterForCallbacks(XA2Engine*, XA2EngineCallback* cb) {
-  std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
-  g_xa2_engine_cbs.erase(std::remove(g_xa2_engine_cbs.begin(), g_xa2_engine_cbs.end(), cb),
-                         g_xa2_engine_cbs.end());
-}
-
-URN_MS_ABI LONG xa2_CreateSourceVoice(XA2Engine*, XA2Voice** ppVoice,
-                                      const XA2_WAVEFORMATEX* fmt, uint32_t /*flags*/,
-                                      float /*maxFreqRatio*/, XA2VoiceCallback* cb,
-                                      const void* /*sendList*/, const void* /*effectChain*/) {
-  if (!ppVoice) return static_cast<LONG>(0x80070057u);
-  ensure_sdl_audio();
-  auto* v = new XA2Voice();
-  v->vtable = g_vt_source_voice;
-  v->is_master = false;
-  v->callback = cb;
-  if (fmt) {
-    v->format_tag = fmt->wFormatTag;
-    v->channels = std::clamp<uint32_t>(fmt->nChannels, 1u, 8u);
-    v->sample_rate = std::max<uint32_t>(1000u, fmt->nSamplesPerSec);
-    v->active_sample_rate.store(v->sample_rate, std::memory_order_relaxed);
-    v->bits_per_sample = fmt->wBitsPerSample ? fmt->wBitsPerSample : 16u;
-    v->block_align = fmt->nBlockAlign;
-
-    // WAVE_FORMAT_EXTENSIBLE (0xFFFE): read SubFormat.Data1 at offset +24
-    if (v->format_tag == 0xFFFEu && fmt->cbSize >= 22) {
-      uint32_t sub_d1 = 1;
-      std::memcpy(&sub_d1, reinterpret_cast<const uint8_t*>(fmt) + 24, 4);
-      v->format_tag = static_cast<uint16_t>(sub_d1 & 0xFFFFu);
-    }
-    // WAVE_FORMAT_ADPCM (2): read wSamplesPerBlock (+18), wNumCoef (+20), aCoef[] (+22)
-    if (v->format_tag == 2u && fmt->cbSize >= 4) {
-      const auto* raw = reinterpret_cast<const uint8_t*>(fmt);
-      uint16_t spb = 0, ncoef = 0;
-      std::memcpy(&spb, raw + 18, 2);
-      std::memcpy(&ncoef, raw + 20, 2);
-      if (spb > 0) v->adpcm_samples_per_block = spb;
-      if (ncoef > 0 && ncoef <= 32 && fmt->cbSize >= 4 + ncoef * 4) {
-        v->adpcm_coefs.resize(ncoef);
-        std::memcpy(v->adpcm_coefs.data(), raw + 22, ncoef * sizeof(AdpcmCoefPair));
-      }
-    }
-  }
-  // Default mono -> center stereo (L=1, R=1); stereo -> L=ch0, R=ch1
-  if (v->channels == 1) {
-    v->mat_l[0] = 1.0f;
-    v->mat_r[0] = 1.0f;
-  }
+URN_MS_ABI LONG xa2_RegisterForCallbacks(XA2Engine64* eng, ComObj* guest_cb) {
+  if (!eng || !eng->real || !guest_cb) return static_cast<LONG>(0x80070057u);
+  auto* b = new GuestEngineCbBridge();
+  b->guest = guest_cb;
+  b->cb.OnProcessingPassStart = &gcb_OnPassStart;
+  b->cb.OnProcessingPassEnd   = &gcb_OnPassEnd;
+  b->cb.OnCriticalError       = &gcb_OnCritErr;
   {
-    std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
-    g_xa2_voices.push_back(v);
+    std::lock_guard<std::mutex> lk(eng->cb_mtx);
+    eng->eng_cbs[guest_cb] = b;
   }
+  return static_cast<LONG>(FAudio_RegisterForCallbacks(eng->real, &b->cb));
+}
+
+URN_MS_ABI void xa2_UnregisterForCallbacks(XA2Engine64* eng, ComObj* guest_cb) {
+  if (!eng || !eng->real || !guest_cb) return;
+  GuestEngineCbBridge* b = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(eng->cb_mtx);
+    auto it = eng->eng_cbs.find(guest_cb);
+    if (it != eng->eng_cbs.end()) {
+      b = it->second;
+      eng->eng_cbs.erase(it);
+    }
+  }
+  if (b) {
+    FAudio_UnregisterForCallbacks(eng->real, &b->cb);
+    delete b;
+  }
+}
+
+URN_MS_ABI LONG xa2_CreateSourceVoice(XA2Engine64* eng, XA2Voice64** ppVoice,
+                                      const FAudioWaveFormatEx* fmt, uint32_t flags,
+                                      float maxFreqRatio, ComObj* guest_cb,
+                                      const XA2_VOICE_SENDS* sends,
+                                      const XA2_EFFECT_CHAIN* effects) {
+  if (!eng || !eng->real || !ppVoice) return static_cast<LONG>(0x80070057u);
+  GuestVoiceCbBridge* vcb = nullptr;
+  if (guest_cb) {
+    vcb = new GuestVoiceCbBridge();
+    vcb->guest = guest_cb;
+    vcb->cb.OnVoiceProcessingPassStart = &gvcb_OnPassStart;
+    vcb->cb.OnVoiceProcessingPassEnd   = &gvcb_OnPassEnd;
+    vcb->cb.OnStreamEnd                = &gvcb_OnStreamEnd;
+    vcb->cb.OnBufferStart              = &gvcb_OnBufStart;
+    vcb->cb.OnBufferEnd                = &gvcb_OnBufEnd;
+    vcb->cb.OnLoopEnd                  = &gvcb_OnLoopEnd;
+    vcb->cb.OnVoiceError               = &gvcb_OnError;
+  }
+  FAudioVoiceSends send_hdr{};
+  std::vector<FAudioSendDescriptor> send_vec;
+  FAudioEffectChain fx_hdr{};
+  std::vector<FAudioEffectDescriptor> fx_vec;
+  std::vector<FAPO*> temp_refs;
+  std::vector<bool> is_rev;
+
+  FAudioSourceVoice* real = nullptr;
+  uint32_t hr = FAudio_CreateSourceVoice(
+      eng->real, &real, fmt, flags, maxFreqRatio,
+      vcb ? &vcb->cb : nullptr,
+      unwrap_sends(sends, send_hdr, send_vec),
+      unwrap_effects(effects, fx_hdr, fx_vec, temp_refs, is_rev));
+  release_temp_fapos(temp_refs);
+  if (hr != 0 || !real) {
+    delete vcb;
+    return static_cast<LONG>(hr ? hr : 0x80004005u);
+  }
+  auto* v = new XA2Voice64();
+  v->vtable = g_vt_source_voice;
+  v->real = real;
+  v->vcb = vcb;
+  v->fx_is_reverb = std::move(is_rev);
   *ppVoice = v;
-  URN_TRACE("xaudio2", "CreateSourceVoice(%u Hz, %u ch, %u-bit, tag=%u, blk=%u, spb=%u) -> %p",
-            v->sample_rate, v->channels, v->bits_per_sample, v->format_tag,
-            v->block_align, v->adpcm_samples_per_block, static_cast<void*>(v));
   return 0;
 }
 
-URN_MS_ABI LONG xa2_CreateSubmixVoice(XA2Engine*, XA2Voice** ppVoice,
-                                      uint32_t ch, uint32_t sr, uint32_t, uint32_t,
-                                      const void*, const void*) {
-  if (!ppVoice) return static_cast<LONG>(0x80070057u);
-  auto* v = new XA2Voice();
+URN_MS_ABI LONG xa2_CreateSubmixVoice(XA2Engine64* eng, XA2Voice64** ppVoice,
+                                      uint32_t ch, uint32_t sr, uint32_t flags, uint32_t stage,
+                                      const XA2_VOICE_SENDS* sends,
+                                      const XA2_EFFECT_CHAIN* effects) {
+  if (!eng || !eng->real || !ppVoice) return static_cast<LONG>(0x80070057u);
+  FAudioVoiceSends send_hdr{};
+  std::vector<FAudioSendDescriptor> send_vec;
+  FAudioEffectChain fx_hdr{};
+  std::vector<FAudioEffectDescriptor> fx_vec;
+  std::vector<FAPO*> temp_refs;
+  std::vector<bool> is_rev;
+
+  FAudioSubmixVoice* real = nullptr;
+  uint32_t hr = FAudio_CreateSubmixVoice(
+      eng->real, &real, ch, sr, flags, stage,
+      unwrap_sends(sends, send_hdr, send_vec),
+      unwrap_effects(effects, fx_hdr, fx_vec, temp_refs, is_rev));
+  release_temp_fapos(temp_refs);
+  if (hr != 0 || !real) return static_cast<LONG>(hr ? hr : 0x80004005u);
+  auto* v = new XA2Voice64();
+  v->vtable = g_vt_submix_voice;
+  v->real = real;
+  v->fx_is_reverb = std::move(is_rev);
+  *ppVoice = v;
+  return 0;
+}
+
+URN_MS_ABI LONG xa2_CreateMasteringVoice(XA2Engine64* eng, XA2Voice64** ppVoice,
+                                         uint32_t ch, uint32_t sr, uint32_t flags,
+                                         LPCWSTR /*deviceId*/,
+                                         const XA2_EFFECT_CHAIN* effects,
+                                         uint32_t /*streamCategory*/) {
+  if (!eng || !eng->real || !ppVoice) return static_cast<LONG>(0x80070057u);
+  FAudioEffectChain fx_hdr{};
+  std::vector<FAudioEffectDescriptor> fx_vec;
+  std::vector<FAPO*> temp_refs;
+  std::vector<bool> is_rev;
+
+  FAudioMasteringVoice* real = nullptr;
+  uint32_t hr = FAudio_CreateMasteringVoice(
+      eng->real, &real, ch, sr, flags, /*DeviceIndex=*/0,
+      unwrap_effects(effects, fx_hdr, fx_vec, temp_refs, is_rev));
+  release_temp_fapos(temp_refs);
+  if (hr != 0 || !real) return static_cast<LONG>(hr ? hr : 0x80004005u);
+  auto* v = new XA2Voice64();
   v->vtable = g_vt_master_voice;
-  v->is_master = true;
-  v->is_submix = true;
-  v->channels = ch ? ch : 2;
-  v->sample_rate = sr ? sr : 48000;
-  v->active_sample_rate.store(v->sample_rate, std::memory_order_relaxed);
+  v->real = real;
+  v->fx_is_reverb = std::move(is_rev);
   *ppVoice = v;
+  URN_INFO("xaudio2", "CreateMasteringVoice(ch=%u, sr=%u) -> %p (FAudio SDL3)", ch, sr, static_cast<void*>(v));
   return 0;
 }
 
-URN_MS_ABI LONG xa2_CreateMasteringVoice(XA2Engine*, XA2Voice** ppVoice,
-                                         uint32_t ch, uint32_t sr, uint32_t,
-                                         LPCWSTR, const void*, uint32_t) {
-  if (!ppVoice) return static_cast<LONG>(0x80070057u);
-  ensure_sdl_audio();
-  auto* v = new XA2Voice();
-  v->vtable = g_vt_master_voice;
-  v->is_master = true;
-  v->channels = ch ? ch : 2;
-  v->sample_rate = sr ? sr : 48000;
-  v->active_sample_rate.store(v->sample_rate, std::memory_order_relaxed);
-  *ppVoice = v;
-  URN_INFO("xaudio2", "CreateMasteringVoice(%u Hz, %u ch) -> %p",
-           v->sample_rate, v->channels, static_cast<void*>(v));
-  return 0;
+URN_MS_ABI LONG xa2_StartEngine(XA2Engine64* eng) {
+  return (eng && eng->real) ? static_cast<LONG>(FAudio_StartEngine(eng->real)) : 0;
 }
-
-URN_MS_ABI void xa2_GetPerformanceData(XA2Engine*, void* pPerf) {
-  if (pPerf) std::memset(pPerf, 0, 64);
+URN_MS_ABI void xa2_StopEngine(XA2Engine64* eng) {
+  if (eng && eng->real) FAudio_StopEngine(eng->real);
 }
-URN_MS_ABI void xa2_GetProcessingQuantum(XA2Engine*, uint32_t* num, uint32_t* den) {
-  if (num) *num = 1;
-  if (den) *den = 100;
+URN_MS_ABI LONG xa2_CommitChanges(XA2Engine64* eng, uint32_t op) {
+  return (eng && eng->real) ? static_cast<LONG>(FAudio_CommitOperationSet(eng->real, op)) : 0;
 }
-URN_MS_ABI void xa2_GetProcessor(XA2Engine*, uint32_t* proc) {
-  if (proc) *proc = 1;
+URN_MS_ABI void xa2_GetPerformanceData(XA2Engine64* eng, FAudioPerformanceData* d) {
+  if (eng && eng->real && d) FAudio_GetPerformanceData(eng->real, d);
+}
+URN_MS_ABI void xa2_SetDebugConfiguration(XA2Engine64* eng, FAudioDebugConfiguration* cfg, void* res) {
+  if (eng && eng->real) FAudio_SetDebugConfiguration(eng->real, cfg, res);
+}
+URN_MS_ABI void xa2_GetProcessingQuantum(XA2Engine64* eng, uint32_t* num, uint32_t* den) {
+  if (eng && eng->real) {
+    FAudio_GetProcessingQuantum(eng->real, num, den);
+  } else {
+    if (num) *num = 1;
+    if (den) *den = 100;
+  }
+}
+URN_MS_ABI void xa2_GetProcessor(XA2Engine64*, uint32_t* proc) {
+  if (proc) *proc = FAUDIO_DEFAULT_PROCESSOR;
 }
 
 void init_xaudio2_vtables() {
   if (g_xa2_vt_inited) return;
   g_xa2_vt_inited = true;
 
+  init_voice_base_vtable(g_vt_submix_voice);
   init_voice_base_vtable(g_vt_master_voice);
   g_vt_master_voice[19] = ::urn::cpu::wrap_com64_slot(&xmv_GetChannelMask);
 
@@ -884,7 +961,6 @@ void init_xaudio2_vtables() {
   g_vt_source_voice[27] = ::urn::cpu::wrap_com64_slot(&xsv_GetFrequencyRatio);
   g_vt_source_voice[28] = ::urn::cpu::wrap_com64_slot(&xsv_SetSourceSampleRate);
 
-  void* xa2_void = ::urn::cpu::wrap_com64_slot(&xa2_ReturnVoid);
   g_vt_xaudio2[0]  = ::urn::cpu::wrap_com64_slot(&xa2_QueryInterface);
   g_vt_xaudio2[1]  = ::urn::cpu::wrap_com64_slot(&xa2_AddRef);
   g_vt_xaudio2[2]  = ::urn::cpu::wrap_com64_slot(&xa2_Release);
@@ -897,82 +973,72 @@ void init_xaudio2_vtables() {
   g_vt_xaudio2[9]  = ::urn::cpu::wrap_com64_slot(&xa2_StopEngine);
   g_vt_xaudio2[10] = ::urn::cpu::wrap_com64_slot(&xa2_CommitChanges);
   g_vt_xaudio2[11] = ::urn::cpu::wrap_com64_slot(&xa2_GetPerformanceData);
-  g_vt_xaudio2[12] = xa2_void; // SetDebugConfiguration
+  g_vt_xaudio2[12] = ::urn::cpu::wrap_com64_slot(&xa2_SetDebugConfiguration);
   g_vt_xaudio2[13] = ::urn::cpu::wrap_com64_slot(&xa2_GetProcessingQuantum);
   g_vt_xaudio2[14] = ::urn::cpu::wrap_com64_slot(&xa2_GetProcessor);
 }
 
-URN_MS_ABI LONG xaudio2_Create(XA2Engine** ppXAudio2, uint32_t flags, uint32_t /*processor*/) {
+URN_MS_ABI LONG xaudio2_Create(XA2Engine64** ppXAudio2, uint32_t flags, uint32_t /*processor*/) {
   if (!ppXAudio2) return static_cast<LONG>(0x80070057u);
   init_xaudio2_vtables();
-  ensure_sdl_audio();
-  auto* eng = new XA2Engine{g_vt_xaudio2};
+  FAudio* real = nullptr;
+  // FAudio asserts XAudio2Processor == FAUDIO_DEFAULT_PROCESSOR (0xFFFFFFFF);
+  // Windows games commonly pass core affinity masks like Processor1 (0x1).
+  uint32_t hr = FAudioCreate(&real, flags, FAUDIO_DEFAULT_PROCESSOR);
+  if (hr != 0 || !real) {
+    URN_WARN("xaudio2", "FAudioCreate(flags=0x%x) failed hr=0x%x", flags, hr);
+    return static_cast<LONG>(hr ? hr : 0x80004005u);
+  }
+  auto* eng = new XA2Engine64();
+  eng->vtable = g_vt_xaudio2;
+  eng->real = real;
   *ppXAudio2 = eng;
-  URN_INFO("xaudio2", "XAudio2Create(flags=0x%x) -> %p (SDL3 audio)", flags, static_cast<void*>(eng));
+  URN_INFO("xaudio2", "XAudio2Create(flags=0x%x) -> %p (FAudio %u.%u.%u SDL3)",
+           flags, static_cast<void*>(eng),
+           FAUDIO_MAJOR_VERSION, FAUDIO_MINOR_VERSION, FAUDIO_PATCH_VERSION);
   return 0;
 }
 
-struct XA2DummyFx {
-  void** vtbl;
-  std::atomic<uint32_t> refs{1};
-};
-void* g_vt_xa2_fx[12]{};
-
-URN_MS_ABI LONG xa2_fx_qi(XA2DummyFx* self, const void*, void** ppv) {
-  if (!ppv) return static_cast<LONG>(0x80004003u);
-  self->refs.fetch_add(1, std::memory_order_relaxed);
-  *ppv = self;
-  return 0;
-}
-URN_MS_ABI uint32_t xa2_fx_addref(XA2DummyFx* self) {
-  return self->refs.fetch_add(1, std::memory_order_relaxed) + 1;
-}
-URN_MS_ABI uint32_t xa2_fx_release(XA2DummyFx* self) {
-  uint32_t r = self->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
-  if (r == 0) delete self;
-  return r;
-}
-URN_MS_ABI LONG xa2_fx_ok(void*) { return 0; }
-
-URN_MS_ABI LONG xaudio2_CreateFxObj(void** ppApo) {
+URN_MS_ABI LONG xaudio2_CreateReverb(void** ppApo) {
   if (!ppApo) return static_cast<LONG>(0x80070057u);
-  if (!g_vt_xa2_fx[0]) {
-    g_vt_xa2_fx[0] = ::urn::cpu::wrap_com64_slot(&xa2_fx_qi);
-    g_vt_xa2_fx[1] = ::urn::cpu::wrap_com64_slot(&xa2_fx_addref);
-    g_vt_xa2_fx[2] = ::urn::cpu::wrap_com64_slot(&xa2_fx_release);
-    for (int i = 3; i < 12; ++i) g_vt_xa2_fx[i] = ::urn::cpu::wrap_com64_slot(&xa2_fx_ok);
-  }
-  *ppApo = new XA2DummyFx{g_vt_xa2_fx};
+  FAPO* fapo = nullptr;
+  uint32_t hr = FAudioCreateReverb(&fapo, 0);
+  if (hr != 0 || !fapo) return static_cast<LONG>(hr ? hr : 0x80004005u);
+  *ppApo = wrap_native_fapo(fapo, /*is_reverb=*/true);
   return 0;
 }
 
-URN_MS_ABI LONG xaudio2_CreateFX(const void*, void** ppApo, const void*, uint32_t) {
-  return xaudio2_CreateFxObj(ppApo);
-}
-
-URN_MS_ABI LONG x3daudio_Initialize64(uint32_t mask, float, void* instance) {
-  if (instance) {
-    std::memset(instance, 0, 20);
-    uint32_t m = mask ? mask : 3u;
-    std::memcpy(instance, &m, 4);
-  }
+URN_MS_ABI LONG xaudio2_CreateVolumeMeter(void** ppApo) {
+  if (!ppApo) return static_cast<LONG>(0x80070057u);
+  FAPO* fapo = nullptr;
+  uint32_t hr = FAudioCreateVolumeMeter(&fapo, 0);
+  if (hr != 0 || !fapo) return static_cast<LONG>(hr ? hr : 0x80004005u);
+  *ppApo = wrap_native_fapo(fapo);
   return 0;
 }
 
-URN_MS_ABI void x3daudio_Calculate64(const void*, const void*, const void*, uint32_t, void* dsp_raw) {
-  if (!dsp_raw) return;
-  // X3DAUDIO_DSP_SETTINGS64: [0]=pMatrix(8B), [8]=pDelay(8B), [16]=SrcCh(4B), [20]=DstCh(4B), ..., [40]=Doppler(4B)
-  auto* b = static_cast<uint8_t*>(dsp_raw);
-  float* mat = nullptr;
-  uint32_t src_ch = 0, dst_ch = 0;
-  std::memcpy(&mat, b + 0, 8);
-  std::memcpy(&src_ch, b + 16, 4);
-  std::memcpy(&dst_ch, b + 20, 4);
-  if (mat && src_ch >= 1 && src_ch <= 8 && dst_ch >= 1 && dst_ch <= 8) {
-    for (uint32_t i = 0; i < src_ch * dst_ch; ++i) mat[i] = 1.0f / static_cast<float>(src_ch);
-  }
-  float one = 1.0f;
-  std::memcpy(b + 40, &one, 4);
+URN_MS_ABI LONG xaudio2_CreateFX(const FAudioGUID* clsid, void** ppApo,
+                                 const void* pInitData, uint32_t initSize) {
+  if (!clsid || !ppApo) return static_cast<LONG>(0x80070057u);
+  FAPO* fapo = nullptr;
+  uint32_t hr = FAPOFX_CreateFX(clsid, &fapo, pInitData, initSize);
+  if (hr != 0 || !fapo) return static_cast<LONG>(hr ? hr : 0x80004005u);
+  *ppApo = wrap_native_fapo(fapo);
+  return 0;
+}
+
+URN_MS_ABI LONG x3daudio_Initialize64(uint32_t mask, float speedOfSound, uint8_t* instance) {
+  if (!instance) return static_cast<LONG>(0x80070057u);
+  return static_cast<LONG>(F3DAudioInitialize8(mask ? mask : 3u, speedOfSound, instance));
+}
+
+URN_MS_ABI void x3daudio_Calculate64(const uint8_t* instance,
+                                     const F3DAUDIO_LISTENER* listener,
+                                     const F3DAUDIO_EMITTER* emitter,
+                                     uint32_t flags,
+                                     F3DAUDIO_DSP_SETTINGS* dsp) {
+  if (!instance || !listener || !emitter || !dsp) return;
+  F3DAudioCalculate(instance, listener, emitter, flags, dsp);
 }
 
 } // namespace
@@ -981,10 +1047,10 @@ void register_xaudio2_apis(Runtime& rt) {
   for (const char* dll : {"xaudio2_9.dll", "xaudio2_9redist.dll", "xaudio2_8.dll"}) {
     rt.register_api(dll, "XAudio2Create",                &xaudio2_Create);
     rt.register_api(dll, "ord_1",                        &xaudio2_Create);
-    rt.register_api(dll, "CreateAudioReverb",            &xaudio2_CreateFxObj);
-    rt.register_api(dll, "ord_2",                        &xaudio2_CreateFxObj);
-    rt.register_api(dll, "CreateAudioVolumeMeter",       &xaudio2_CreateFxObj);
-    rt.register_api(dll, "ord_3",                        &xaudio2_CreateFxObj);
+    rt.register_api(dll, "CreateAudioReverb",            &xaudio2_CreateReverb);
+    rt.register_api(dll, "ord_2",                        &xaudio2_CreateReverb);
+    rt.register_api(dll, "CreateAudioVolumeMeter",       &xaudio2_CreateVolumeMeter);
+    rt.register_api(dll, "ord_3",                        &xaudio2_CreateVolumeMeter);
     rt.register_api(dll, "CreateFX",                     &xaudio2_CreateFX);
     rt.register_api(dll, "ord_4",                        &xaudio2_CreateFX);
     rt.register_api(dll, "X3DAudioCalculate",            &x3daudio_Calculate64);

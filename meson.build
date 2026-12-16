@@ -117,6 +117,40 @@ if not sdl3_dep.found()
   sdl3_dep = sdl_sub.dependency('SDL3-shared')
 endif
 
+faudio_sources = files(
+  'third_party/FAudio/src/F3DAudio.c',
+  'third_party/FAudio/src/FACT.c',
+  'third_party/FAudio/src/FACT3D.c',
+  'third_party/FAudio/src/FACT_internal.c',
+  'third_party/FAudio/src/FAPOBase.c',
+  'third_party/FAudio/src/FAPOFX.c',
+  'third_party/FAudio/src/FAPOFX_echo.c',
+  'third_party/FAudio/src/FAPOFX_eq.c',
+  'third_party/FAudio/src/FAPOFX_masteringlimiter.c',
+  'third_party/FAudio/src/FAPOFX_reverb.c',
+  'third_party/FAudio/src/FAudio.c',
+  'third_party/FAudio/src/FAudioFX_collector.c',
+  'third_party/FAudio/src/FAudioFX_reverb.c',
+  'third_party/FAudio/src/FAudioFX_volumemeter.c',
+  'third_party/FAudio/src/FAudio_internal.c',
+  'third_party/FAudio/src/FAudio_internal_simd.c',
+  'third_party/FAudio/src/FAudio_operationset.c',
+  'third_party/FAudio/src/FAudio_platform_sdl3.c',
+)
+faudio_inc = include_directories('third_party/FAudio/include', 'third_party/FAudio/src')
+faudio_lib = static_library('faudio',
+  faudio_sources,
+  include_directories : faudio_inc,
+  c_args : ['-std=c99', '-DFAUDIO_SDL3_PLATFORM=1', '-DFAUDIO_DISABLE_DEBUGCONFIGURATION=1',
+            '-Wno-unused-parameter', '-Wno-sign-compare', '-Wno-unused-function',
+            '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-pointer-sign'],
+  dependencies : [sdl3_dep, threads_dep],
+)
+faudio_dep = declare_dependency(
+  link_with : faudio_lib,
+  include_directories : include_directories('third_party/FAudio/include'),
+)
+
 if is_android
   if host_cpu == 'x86_64'
     urn_inc = include_directories('src', 'out/android-x86_64/include/dxvk')
@@ -255,13 +289,13 @@ urn_core_sources = files(
 urn_core_lib = static_library('urn_core',
   urn_core_sources,
   include_directories : [urn_inc, fex_inc, qjs_inc],
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep, faudio_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
 )
 
 urn_core_dep = declare_dependency(
   link_with : urn_core_lib,
   include_directories : [urn_inc, fex_inc, qjs_inc],
-  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
+  dependencies : [threads_dep, dl_dep, crypto_dep, freetype_dep, cairo_dep, sdl3_dep, faudio_dep] + ffmpeg_deps + fex_deps + android_deps + redist_deps,
 )
 
 if is_android

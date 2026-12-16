@@ -10,3 +10,6 @@
 [submodule "third_party/dxvk"]
 	path = third_party/dxvk
 	url = https://github.com/doitsujin/dxvk.git
+[submodule "third_party/FAudio"]
+	path = third_party/FAudio
+	url = https://github.com/FNA-XNA/FAudio.git
