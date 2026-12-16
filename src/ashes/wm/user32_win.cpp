@@ -730,12 +730,12 @@ void register_user32_apis(Runtime& rt) {
   reg("FindWindowW",               &u32_FindWindowW);
   reg("FindWindowA",               &u32_FindWindowA);
   reg("LoadStringW",               &u32_LoadStringW);
-  reg("GetDpiForSystem",           &u32_GetDpiForSystem);
-  reg("GetThreadDpiAwarenessContext",        &u32_GetThreadDpiAwarenessContext);
-  reg("SetThreadDpiAwarenessContext",        &u32_SetThreadDpiAwarenessContext);
-  reg("GetAwarenessFromDpiAwarenessContext", &u32_GetAwarenessFromDpiAwarenessContext);
-  reg("AreDpiAwarenessContextsEqual",        &u32_AreDpiAwarenessContextsEqual);
-  reg("UpdateLayeredWindow",                 &u32_UpdateLayeredWindow);
+  rt.register_api_both("user32.dll", "GetDpiForSystem",                     &u32_GetDpiForSystem);
+  rt.register_api_both("user32.dll", "GetThreadDpiAwarenessContext",        &u32_GetThreadDpiAwarenessContext);
+  rt.register_api_both("user32.dll", "SetThreadDpiAwarenessContext",        &u32_SetThreadDpiAwarenessContext);
+  rt.register_api_both("user32.dll", "GetAwarenessFromDpiAwarenessContext", &u32_GetAwarenessFromDpiAwarenessContext);
+  rt.register_api_both("user32.dll", "AreDpiAwarenessContextsEqual",        &u32_AreDpiAwarenessContextsEqual);
+  rt.register_api_both("user32.dll", "UpdateLayeredWindow",                 &u32_UpdateLayeredWindow);
   reg("GetClassNameW",             &u32_GetClassNameW);
   reg("GetClassNameA",             &u32_GetClassNameA);
   rt.register_soft_stub("user32.dll", "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);

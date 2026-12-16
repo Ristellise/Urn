@@ -648,15 +648,15 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
   rt.register_api("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
   rt.register_api("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
-  rt.register_api("shcore.dll",  "GetDpiForMonitor",         &shcore_GetDpiForMonitor);
-  rt.register_api("shcore.dll",  "SetProcessDpiAwareness",   &shcore_SetProcessDpiAwareness);
-  rt.register_api("shcore.dll",  "GetProcessDpiAwareness",   &shcore_GetProcessDpiAwareness);
-  rt.register_api("shcore.dll",  "GetScaleFactorForMonitor", &shcore_GetScaleFactorForMonitor);
-  rt.register_api("comctl32.dll", "InitCommonControlsEx",    &cc_InitCommonControlsEx);
-  rt.register_api("comctl32.dll", "InitCommonControls",      &cc_InitCommonControls);
-  rt.register_api("comctl32.dll", "ord_17",                  &cc_InitCommonControls);
-  rt.register_api("comctl32.dll", "ImageList_Create",        &cc_ImageList_Create);
-  rt.register_api("comctl32.dll", "ImageList_Destroy",       &cc_ImageList_Destroy);
+  rt.register_api_both("shcore.dll",  "GetDpiForMonitor",         &shcore_GetDpiForMonitor);
+  rt.register_api_both("shcore.dll",  "SetProcessDpiAwareness",   &shcore_SetProcessDpiAwareness);
+  rt.register_api_both("shcore.dll",  "GetProcessDpiAwareness",   &shcore_GetProcessDpiAwareness);
+  rt.register_api_both("shcore.dll",  "GetScaleFactorForMonitor", &shcore_GetScaleFactorForMonitor);
+  rt.register_api_both("comctl32.dll", "InitCommonControlsEx",    &cc_InitCommonControlsEx);
+  rt.register_api_both("comctl32.dll", "InitCommonControls",      &cc_InitCommonControls);
+  rt.register_api_both("comctl32.dll", "ord_17",                  &cc_InitCommonControls);
+  rt.register_api("comctl32.dll", "ImageList_Create",             &cc_ImageList_Create);
+  rt.register_api("comctl32.dll", "ImageList_Destroy",            &cc_ImageList_Destroy);
 }
 
 } // namespace urn::win32

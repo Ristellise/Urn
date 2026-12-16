@@ -752,6 +752,14 @@ void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool r
   g_specs[make_key(dll, fn)] = Reg32Spec{nargs, ret64, nullptr, 0};
 }
 
+void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64) {
+  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::string key = make_key(utf::ascii_lower(dll), fn);
+  auto it = g_specs.find(key);
+  if (it != g_specs.end() && it->second.custom_fn != nullptr) return;
+  g_specs[std::move(key)] = Reg32Spec{nargs, ret64, nullptr, 0};
+}
+
 void reg32_data(std::string_view dll, std::string_view fn, uint32_t data_va32) {
   g_specs[make_key(dll, fn)] = Reg32Spec{0, false, nullptr, data_va32};
 }
@@ -935,7 +943,9 @@ void init_wow32_bridge(Runtime& rt) {
 
   {
     std::lock_guard<std::mutex> lock(g_w32_mtx);
-    if (!g_specs.empty()) goto build_exports;
+    static bool g_wow32_tables_initialized = false;
+    if (g_wow32_tables_initialized) goto build_exports;
+    g_wow32_tables_initialized = true;
 
   // Custom 32-bit handlers (low-4GB memory & 32-bit struct layouts)
   reg32_custom("kernel32.dll", "GetProcessHeap",         0, w32_GetProcessHeap);

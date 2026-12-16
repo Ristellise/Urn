@@ -21,6 +21,7 @@ import verify_abi_winmd as vm  # noqa: E402
 
 REPO_ROOT = vm.REPO_ROOT
 REG64_RE = re.compile(r'\.register_api\(\s*"([^"]+)"\s*,\s*"([^"]+)"')
+REG_BOTH_RE = re.compile(r'\.register_api_both\(\s*"([^"]+)"\s*,\s*"([^"]+)"')
 REG32_RE = vm.REG32_RE
 
 
@@ -32,6 +33,10 @@ def scan_urn_exports() -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
         text = vm.strip_comments(cpp.read_text(encoding="utf-8", errors="replace"))
         for m in REG64_RE.finditer(text):
             exp64[m.group(1).lower()].add(m.group(2))
+        for m in REG_BOTH_RE.finditer(text):
+            dll_l = m.group(1).lower()
+            exp64[dll_l].add(m.group(2))
+            exp32[dll_l].add(m.group(2))
         for m in REG32_RE.finditer(text):
             exp32[m.group(2).lower()].add(m.group(3))
     return exp64, exp32

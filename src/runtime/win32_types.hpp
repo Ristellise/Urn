@@ -143,3 +143,7 @@ inline size_t w16len(LPCWSTR s) {
 #define URN_REG_K32(rt, name, fn) do { \
   (rt).register_api("kernel32.dll", name, &(fn)); \
 } while (0)
+
+#define URN_REG_K32_BOTH(rt, name, fn) do { \
+  (rt).register_api_both("kernel32.dll", name, &(fn)); \
+} while (0)

@@ -12,11 +12,51 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 namespace urn::win32 {
+
+// Defined in wow32_bridge.cpp; registers a 32-bit stdcall -> 64-bit ms_abi forwarder safely.
+void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64);
+
+namespace detail {
+
+// Compile-time safety check for automatic 32-bit stdcall -> 64-bit ms_abi forwarding.
+// Safe 1-dword Win32 parameters:
+//   - 1/2/4-byte integral or enum types (BOOL, DWORD, LONG, UINT, int32_t, WORD, BYTE)
+//   - Single-level pointers T* where T is NOT a pointer (LPCWSTR, LPWSTR, DWORD*, HANDLE=void*, const void*)
+// Explicitly rejected at compile time:
+//   - Double-pointers T** (e.g. HANDLE*, void**) where Win64 writes 8 bytes into a 4-byte Win32 slot
+//   - 64-bit integers (uint64_t, size_t, uintptr_t) where Win32 width may be 1 or 2 dwords
+//   - Floating-point args (float, double) passed in XMM on Win64 vs stack on Win32
+template <typename T>
+struct IsSafeFwd32Arg {
+  using U = std::remove_cv_t<T>;
+  static constexpr bool value =
+      ((std::is_integral_v<U> || std::is_enum_v<U>) && sizeof(U) <= 4) ||
+      (std::is_pointer_v<U> && !std::is_pointer_v<std::remove_cv_t<std::remove_pointer_t<U>>>);
+};
+
+template <typename R>
+struct IsSafeFwd32Ret {
+  using U = std::remove_cv_t<R>;
+  static constexpr bool value =
+      ((std::is_integral_v<U> || std::is_enum_v<U>) && sizeof(U) <= 8) ||
+      std::is_pointer_v<U>;
+  static constexpr bool ret64 =
+      (std::is_integral_v<U> || std::is_enum_v<U>) && sizeof(U) == 8;
+};
+
+template <>
+struct IsSafeFwd32Ret<void> {
+  static constexpr bool value = true;
+  static constexpr bool ret64 = false;
+};
+
+} // namespace detail
 
 enum class StubBehavior : uint8_t {
   AbortOnCall = 0, // Logs [UNIMPLEMENTED] with caller RIP + args and exits cleanly
@@ -90,6 +130,22 @@ public:
     register_api_marshaled(dll_name, func_name,
                            reinterpret_cast<void*>(fn),
                            &cpu::win64_marshal_trampoline<FnPtr, Ret, Args...>);
+  }
+
+  // Registers BOTH Win64 (URN_MS_ABI + ARM64 FEX marshaler) AND Win32 (stdcall -> 64-bit forwarder)
+  // in one call, with compile-time safety checks rejecting T** out-params, 64-bit/float args, etc.
+  template <typename Ret, typename... Args>
+  void register_api_both(std::string_view dll_name,
+                         std::string_view func_name,
+                         Ret (URN_MS_ABI *fn)(Args...)) {
+    static_assert((detail::IsSafeFwd32Arg<Args>::value && ...),
+                  "register_api_both: parameter type is not 1-dword Win32 stdcall safe "
+                  "(avoid T** out-params, 64-bit ints, or floats; use register_api + reg32_custom)");
+    static_assert(detail::IsSafeFwd32Ret<Ret>::value,
+                  "register_api_both: return type is not Win32 stdcall safe");
+    register_api(dll_name, func_name, fn);
+    reg32_fwd_from_both(dll_name, func_name, static_cast<uint32_t>(sizeof...(Args)),
+                        detail::IsSafeFwd32Ret<Ret>::ret64);
   }
 
   // Registers a safe non-fatal stub policy for harmless telemetry/desktop-only APIs.
