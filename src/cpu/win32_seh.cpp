@@ -86,6 +86,14 @@ uint32_t get_execute_handler2_32() {
     0xFF, 0x75, 0x0C,                         // push dword ptr [ebp+0x0c] ; EstablisherFrame
     0xFF, 0x75, 0x08,                         // push dword ptr [ebp+0x08] ; ExceptionRecord
     0xFC,                                     // cld
+    // Seed callee-saved EDI/ESI/EBX from ContextRecord ([ebp+0x10]) so non-local
+    // `jmp catch` exits (MSVC __CxxFrameHandler3) preserve guest registers even under -O3!
+    0x8B, 0x45, 0x10,                         // mov  eax, [ebp+0x10]
+    0x85, 0xC0,                               // test eax, eax
+    0x74, 0x12,                               // jz   +18
+    0x8B, 0xB8, 0x9C, 0x00, 0x00, 0x00,       // mov  edi, [eax+0x9c]
+    0x8B, 0xB0, 0xA0, 0x00, 0x00, 0x00,       // mov  esi, [eax+0xa0]
+    0x8B, 0x98, 0xA4, 0x00, 0x00, 0x00,       // mov  ebx, [eax+0xa4]
     0x8B, 0x4D, 0x18,                         // mov  ecx, [ebp+0x18]      ; Handler
     0xFF, 0xD1,                               // call ecx
     0x83, 0xC4, 0x10,                         // add  esp, 16
