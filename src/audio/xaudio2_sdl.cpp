@@ -10,9 +10,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <pthread.h>
+#include <thread>
 #include <vector>
 
 namespace urn::audio {
@@ -20,6 +24,8 @@ namespace urn::audio {
 using namespace urn::win32;
 
 namespace {
+
+constexpr uint32_t kMixSampleRate = 48000;
 
 #pragma pack(push, 1)
 struct XA2_WAVEFORMATEX {
@@ -62,30 +68,71 @@ struct XA2VoiceCallback {
   void** vtable;
 };
 
-struct QueuedBuf {
-  void* context = nullptr;
-  uint64_t end_bytes = 0;
+struct XA2EngineCallback {
+  void** vtable;
+};
+
+struct DecodedBuf {
+  std::vector<float> samples; // interleaved (channels * frames)
+  uint32_t total_frames = 0;
+  uint32_t play_begin = 0;
+  uint32_t play_end = 0;
+  uint32_t loop_begin = 0;
+  uint32_t loop_end = 0;
+  uint32_t loops_left = 0; // 255 = XAUDIO2_LOOP_INFINITE
+  double   pos = 0.0;      // fractional frame index within buffer
+  void*    context = nullptr;
   uint32_t flags = 0;
+  bool     started_cb_fired = false;
+};
+
+struct PendingVoiceCb {
+  enum Kind { BufStart, BufEnd, LoopEnd, StreamEnd } kind;
+  XA2VoiceCallback* cb = nullptr;
+  void* ctx = nullptr;
+};
+
+struct AdpcmCoefPair {
+  int16_t c1, c2;
+};
+
+static const AdpcmCoefPair kDefaultAdpcmCoefs[7] = {
+    {256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232},
+};
+
+static const int32_t kAdpcmAdapt[16] = {
+    230, 230, 230, 230, 307, 409, 512, 614,
+    768, 614, 512, 409, 307, 230, 230, 230,
 };
 
 struct XA2Voice {
   void** vtable = nullptr;
   bool is_master = false;
+  bool is_submix = false;
+  bool destroyed = false;
   uint32_t channels = 2;
   uint32_t sample_rate = 48000;
   uint32_t bits_per_sample = 16;
-  uint16_t format_tag = 1; // WAVE_FORMAT_PCM
-  float volume = 1.0f;
-  float freq_ratio = 1.0f;
-  bool running = false;
+  uint16_t format_tag = 1; // 1=PCM, 2=MS-ADPCM, 3=IEEE_FLOAT
+  uint16_t block_align = 4;
+  uint16_t adpcm_samples_per_block = 32;
+  std::vector<AdpcmCoefPair> adpcm_coefs;
 
-  SDL_AudioStream* stream = nullptr;
+  std::atomic<float> volume{1.0f};
+  std::atomic<float> freq_ratio{1.0f};
+  std::atomic<uint32_t> active_sample_rate{48000};
+  std::atomic<bool> running{false};
+
+  // Up to 8 source channels mapped to stereo [L, R] output gains
+  float mat_l[8]{1.0f, 0.0f, 0.7f, 0.7f, 0.7f, 0.0f, 0.7f, 0.0f};
+  float mat_r[8]{0.0f, 1.0f, 0.7f, 0.7f, 0.0f, 0.7f, 0.0f, 0.7f};
+  float ch_vol[8]{1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+
   XA2VoiceCallback* callback = nullptr;
 
   std::mutex mtx;
-  uint64_t bytes_submitted = 0;
-  uint64_t bytes_played = 0;
-  std::deque<QueuedBuf> queue;
+  uint64_t samples_played = 0;
+  std::deque<DecodedBuf> queue;
 };
 
 struct XA2Engine {
@@ -93,60 +140,340 @@ struct XA2Engine {
   std::atomic<uint32_t> refs{1};
 };
 
-static void ensure_sdl_audio() {
-  static bool s_inited = false;
-  if (!s_inited) {
-    s_inited = true;
-    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
-      SDL_InitSubSystem(SDL_INIT_AUDIO);
+// --- Global Persistent 48 kHz Stereo Float32 XAudio2 Mixer ---
+std::mutex g_xa2_mixer_mtx;
+std::vector<XA2Voice*> g_xa2_voices;
+std::vector<XA2EngineCallback*> g_xa2_engine_cbs;
+std::atomic<float> g_xa2_master_vol{1.0f};
+
+std::mutex g_xa2_cb_mtx;
+std::deque<PendingVoiceCb> g_xa2_pending_cbs;
+
+SDL_AudioStream* g_xa2_sdl_stream = nullptr;
+std::atomic<bool> g_xa2_mixer_started{false};
+
+static void decode_ms_adpcm(const uint8_t* src, uint32_t len, uint32_t channels,
+                            uint16_t block_align, uint16_t spb,
+                            const std::vector<AdpcmCoefPair>& coefs,
+                            std::vector<float>& out) {
+  out.clear();
+  if (!src || len == 0 || channels == 0 || channels > 2 || block_align < 7 * channels) return;
+  const AdpcmCoefPair* cp = coefs.empty() ? kDefaultAdpcmCoefs : coefs.data();
+  const size_t ncoef = coefs.empty() ? 7 : coefs.size();
+
+  auto rd16 = [](const uint8_t* p) -> int16_t {
+    int16_t v = 0;
+    std::memcpy(&v, p, 2);
+    return v;
+  };
+  auto step_nibble = [&](uint8_t nib, int32_t c1, int32_t c2,
+                         int32_t& delta, int32_t& s1, int32_t& s2) -> int16_t {
+    int32_t sn = (nib >= 8) ? (static_cast<int32_t>(nib) - 16) : static_cast<int32_t>(nib);
+    int32_t pred = ((s1 * c1) + (s2 * c2)) / 256 + sn * delta;
+    pred = std::clamp(pred, -32768, 32767);
+    s2 = s1;
+    s1 = pred;
+    delta = std::max<int32_t>(16, (delta * kAdpcmAdapt[nib & 0xF]) / 256);
+    return static_cast<int16_t>(pred);
+  };
+
+  uint32_t num_blocks = len / block_align;
+  if (num_blocks == 0) return;
+  uint32_t est_spb = spb ? spb : (2u + (block_align - 7u * channels) * 2u / channels);
+  out.reserve(static_cast<size_t>(num_blocks) * est_spb * channels);
+  constexpr float kInv32768 = 1.0f / 32768.0f;
+
+  for (uint32_t b = 0; b < num_blocks; ++b) {
+    const uint8_t* blk = src + static_cast<size_t>(b) * block_align;
+    if (channels == 1) {
+      uint8_t pred_idx = blk[0];
+      if (pred_idx >= ncoef) pred_idx = 0;
+      int32_t c1 = cp[pred_idx].c1, c2 = cp[pred_idx].c2;
+      int32_t delta = rd16(blk + 1);
+      int32_t s1    = rd16(blk + 3);
+      int32_t s2    = rd16(blk + 5);
+      out.push_back(static_cast<float>(s2) * kInv32768);
+      out.push_back(static_cast<float>(s1) * kInv32768);
+      uint32_t emitted = 2;
+      for (uint32_t i = 7; i < block_align; ++i) {
+        uint8_t byte = blk[i];
+        if (spb && emitted >= spb) break;
+        out.push_back(static_cast<float>(step_nibble((byte >> 4) & 0xF, c1, c2, delta, s1, s2)) * kInv32768);
+        ++emitted;
+        if (spb && emitted >= spb) break;
+        out.push_back(static_cast<float>(step_nibble(byte & 0xF, c1, c2, delta, s1, s2)) * kInv32768);
+        ++emitted;
+      }
+    } else {
+      uint8_t p0 = blk[0], p1 = blk[1];
+      if (p0 >= ncoef) p0 = 0;
+      if (p1 >= ncoef) p1 = 0;
+      int32_t c1_0 = cp[p0].c1, c2_0 = cp[p0].c2;
+      int32_t c1_1 = cp[p1].c1, c2_1 = cp[p1].c2;
+      int32_t d0 = rd16(blk + 2),  d1 = rd16(blk + 4);
+      int32_t s1_0 = rd16(blk + 6), s1_1 = rd16(blk + 8);
+      int32_t s2_0 = rd16(blk + 10), s2_1 = rd16(blk + 12);
+      out.push_back(static_cast<float>(s2_0) * kInv32768);
+      out.push_back(static_cast<float>(s2_1) * kInv32768);
+      out.push_back(static_cast<float>(s1_0) * kInv32768);
+      out.push_back(static_cast<float>(s1_1) * kInv32768);
+      uint32_t emitted = 2;
+      for (uint32_t i = 14; i < block_align; ++i) {
+        if (spb && emitted >= spb) break;
+        uint8_t byte = blk[i];
+        out.push_back(static_cast<float>(step_nibble((byte >> 4) & 0xF, c1_0, c2_0, d0, s1_0, s2_0)) * kInv32768);
+        out.push_back(static_cast<float>(step_nibble(byte & 0xF, c1_1, c2_1, d1, s1_1, s2_1)) * kInv32768);
+        ++emitted;
+      }
     }
   }
 }
 
+static void decode_voice_buffer(const XA2Voice* v, const uint8_t* data, uint32_t bytes,
+                                std::vector<float>& out) {
+  out.clear();
+  if (!v || !data || bytes == 0) return;
+  if (v->format_tag == 2 /*WAVE_FORMAT_ADPCM*/) {
+    decode_ms_adpcm(data, bytes, v->channels, v->block_align,
+                    v->adpcm_samples_per_block, v->adpcm_coefs, out);
+    return;
+  }
+  if (v->format_tag == 3 /*WAVE_FORMAT_IEEE_FLOAT*/ && v->bits_per_sample == 32) {
+    size_t n = bytes / 4;
+    out.resize(n);
+    std::memcpy(out.data(), data, n * 4);
+    return;
+  }
+  if (v->bits_per_sample == 8) {
+    out.resize(bytes);
+    for (uint32_t i = 0; i < bytes; ++i) {
+      out[i] = (static_cast<float>(data[i]) - 128.0f) * (1.0f / 128.0f);
+    }
+  } else if (v->bits_per_sample == 24) {
+    size_t n = bytes / 3;
+    out.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      int32_t s = static_cast<int32_t>(data[i * 3]) |
+                  (static_cast<int32_t>(data[i * 3 + 1]) << 8) |
+                  (static_cast<int32_t>(static_cast<int8_t>(data[i * 3 + 2])) << 16);
+      out[i] = static_cast<float>(s) * (1.0f / 8388608.0f);
+    }
+  } else if (v->bits_per_sample == 32) {
+    size_t n = bytes / 4;
+    out.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      int32_t s = 0;
+      std::memcpy(&s, data + i * 4, 4);
+      out[i] = static_cast<float>(s) * (1.0f / 2147483648.0f);
+    }
+  } else {
+    // Default 16-bit signed PCM
+    size_t n = bytes / 2;
+    out.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      int16_t s = 0;
+      std::memcpy(&s, data + i * 2, 2);
+      out[i] = static_cast<float>(s) * (1.0f / 32768.0f);
+    }
+  }
+}
+
+static void SDLCALL xa2_sdl_mixer_cb(void*, SDL_AudioStream* stream, int additional_amount, int) {
+  if (additional_amount <= 0) return;
+  uint32_t frames = static_cast<uint32_t>(additional_amount) / (2u * sizeof(float));
+  if (frames == 0) return;
+  if (frames > 4096u) frames = 4096u;
+
+  float mix[4096 * 2];
+  std::memset(mix, 0, static_cast<size_t>(frames) * 2 * sizeof(float));
+
+  std::vector<PendingVoiceCb> cbs;
+  const float master_vol = g_xa2_master_vol.load(std::memory_order_relaxed);
+
+  {
+    std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
+    for (XA2Voice* v : g_xa2_voices) {
+      if (!v || v->destroyed || v->is_master || !v->running.load(std::memory_order_relaxed)) continue;
+      std::unique_lock<std::mutex> vlk(v->mtx, std::try_to_lock);
+      if (!vlk.owns_lock() || v->queue.empty()) continue;
+
+      const uint32_t ch = std::clamp<uint32_t>(v->channels, 1u, 8u);
+      const float vvol = v->volume.load(std::memory_order_relaxed) * master_vol;
+      const double step = (static_cast<double>(v->active_sample_rate.load(std::memory_order_relaxed)) *
+                           static_cast<double>(v->freq_ratio.load(std::memory_order_relaxed))) /
+                          static_cast<double>(kMixSampleRate);
+
+      uint32_t out_i = 0;
+      while (out_i < frames && !v->queue.empty()) {
+        DecodedBuf& b = v->queue.front();
+        if (!b.started_cb_fired) {
+          b.started_cb_fired = true;
+          if (v->callback) cbs.push_back({PendingVoiceCb::BufStart, v->callback, b.context});
+        }
+        if (b.total_frames == 0 || b.play_end <= b.play_begin) {
+          if (v->callback) {
+            cbs.push_back({PendingVoiceCb::BufEnd, v->callback, b.context});
+            if (b.flags & 0x40u) cbs.push_back({PendingVoiceCb::StreamEnd, v->callback, nullptr});
+          }
+          v->queue.pop_front();
+          continue;
+        }
+
+        const float* src = b.samples.data();
+        double pos = b.pos;
+        uint32_t limit = (b.loops_left > 0 && b.loop_end > b.loop_begin) ? b.loop_end : b.play_end;
+        if (limit > b.total_frames) limit = b.total_frames;
+
+        bool hit_end = false;
+        while (out_i < frames) {
+          uint32_t idx = static_cast<uint32_t>(pos);
+          if (idx >= limit) {
+            hit_end = true;
+            break;
+          }
+          uint32_t idx1 = (idx + 1 < b.total_frames) ? (idx + 1) : idx;
+          float frac = static_cast<float>(pos - static_cast<double>(idx));
+
+          float out_l = 0.0f, out_r = 0.0f;
+          if (ch == 1) {
+            float s = (src[idx] + (src[idx1] - src[idx]) * frac) * v->ch_vol[0] * vvol;
+            out_l = s * v->mat_l[0];
+            out_r = s * v->mat_r[0];
+          } else {
+            const float* p0 = src + static_cast<size_t>(idx) * ch;
+            const float* p1 = src + static_cast<size_t>(idx1) * ch;
+            for (uint32_t c = 0; c < ch; ++c) {
+              float s = (p0[c] + (p1[c] - p0[c]) * frac) * v->ch_vol[c] * vvol;
+              out_l += s * v->mat_l[c];
+              out_r += s * v->mat_r[c];
+            }
+          }
+          mix[out_i * 2 + 0] += out_l;
+          mix[out_i * 2 + 1] += out_r;
+          ++out_i;
+          pos += step;
+        }
+
+        double delta_frames = pos - b.pos;
+        if (delta_frames > 0.0) v->samples_played += static_cast<uint64_t>(delta_frames);
+        b.pos = pos;
+
+        if (hit_end) {
+          if (b.loops_left > 0 && b.loop_end > b.loop_begin) {
+            if (b.loops_left != 255u /*XAUDIO2_LOOP_INFINITE*/) --b.loops_left;
+            b.pos = static_cast<double>(b.loop_begin);
+            if (v->callback) cbs.push_back({PendingVoiceCb::LoopEnd, v->callback, b.context});
+          } else {
+            if (v->callback) {
+              cbs.push_back({PendingVoiceCb::BufEnd, v->callback, b.context});
+              if (b.flags & 0x40u) cbs.push_back({PendingVoiceCb::StreamEnd, v->callback, nullptr});
+            }
+            v->queue.pop_front();
+          }
+        }
+      }
+    }
+  }
+
+  // Soft-clamp mixed output to [-1.0, 1.0]
+  for (uint32_t i = 0; i < frames * 2; ++i) {
+    mix[i] = std::clamp(mix[i], -1.0f, 1.0f);
+  }
+  SDL_PutAudioStreamData(stream, mix, static_cast<int>(frames * 2 * sizeof(float)));
+
+  if (!cbs.empty()) {
+    std::lock_guard<std::mutex> clk(g_xa2_cb_mtx);
+    for (const auto& item : cbs) g_xa2_pending_cbs.push_back(item);
+  }
+}
+
+static void* xa2_callback_pump_thread(void*) {
+  (void)cpu::backend().init_thread_teb64();
+  for (;;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    // Fire IXAudio2EngineCallback::OnProcessingPassStart (slot 0)
+    std::vector<XA2EngineCallback*> ecbs;
+    {
+      std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
+      ecbs = g_xa2_engine_cbs;
+    }
+    for (auto* ecb : ecbs) {
+      if (ecb && ecb->vtable && ecb->vtable[0]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(ecb->vtable[0]),
+                                    reinterpret_cast<uint64_t>(ecb));
+      }
+    }
+
+    // Drain voice callbacks without holding any lock!
+    std::vector<PendingVoiceCb> batch;
+    {
+      std::lock_guard<std::mutex> lk(g_xa2_cb_mtx);
+      while (!g_xa2_pending_cbs.empty()) {
+        batch.push_back(g_xa2_pending_cbs.front());
+        g_xa2_pending_cbs.pop_front();
+      }
+    }
+    for (const auto& item : batch) {
+      if (!item.cb || !item.cb->vtable) continue;
+      // IXAudio2VoiceCallback vtable:
+      // [0]=OnVoiceProcessingPassStart [1]=OnVoiceProcessingPassEnd [2]=OnStreamEnd
+      // [3]=OnBufferStart [4]=OnBufferEnd [5]=OnLoopEnd [6]=OnVoiceError
+      if (item.kind == PendingVoiceCb::BufStart && item.cb->vtable[3]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[3]),
+                                    reinterpret_cast<uint64_t>(item.cb),
+                                    reinterpret_cast<uint64_t>(item.ctx));
+      } else if (item.kind == PendingVoiceCb::BufEnd && item.cb->vtable[4]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[4]),
+                                    reinterpret_cast<uint64_t>(item.cb),
+                                    reinterpret_cast<uint64_t>(item.ctx));
+      } else if (item.kind == PendingVoiceCb::LoopEnd && item.cb->vtable[5]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[5]),
+                                    reinterpret_cast<uint64_t>(item.cb),
+                                    reinterpret_cast<uint64_t>(item.ctx));
+      } else if (item.kind == PendingVoiceCb::StreamEnd && item.cb->vtable[2]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(item.cb->vtable[2]),
+                                    reinterpret_cast<uint64_t>(item.cb));
+      }
+    }
+
+    for (auto* ecb : ecbs) {
+      if (ecb && ecb->vtable && ecb->vtable[1]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(ecb->vtable[1]),
+                                    reinterpret_cast<uint64_t>(ecb));
+      }
+    }
+  }
+  return nullptr;
+}
+
 static SDL_AudioFormat pick_sdl_format(uint16_t tag, uint16_t bits) {
-  if (tag == 3 && bits == 32) return SDL_AUDIO_F32LE; // WAVE_FORMAT_IEEE_FLOAT
+  if (tag == 3 && bits == 32) return SDL_AUDIO_F32LE;
   if (bits == 8) return SDL_AUDIO_U8;
   if (bits == 32) return SDL_AUDIO_S32LE;
   return SDL_AUDIO_S16LE;
 }
 
-static void pump_voice_progress(XA2Voice* v) {
-  if (!v || v->is_master) return;
-
-  std::vector<QueuedBuf> finished;
-  {
-    std::lock_guard<std::mutex> lk(v->mtx);
-    uint64_t queued_bytes = 0;
-    if (v->stream) {
-      int q = SDL_GetAudioStreamQueued(v->stream);
-      queued_bytes = (q > 0) ? static_cast<uint64_t>(q) : 0;
-    }
-    if (v->bytes_submitted >= queued_bytes) {
-      uint64_t played = v->bytes_submitted - queued_bytes;
-      if (played > v->bytes_played) v->bytes_played = played;
-    }
-    while (!v->queue.empty() && v->bytes_played >= v->queue.front().end_bytes) {
-      finished.push_back(v->queue.front());
-      v->queue.pop_front();
-    }
+static void ensure_sdl_audio() {
+  if (g_xa2_mixer_started.exchange(true, std::memory_order_acq_rel)) return;
+  if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
+    SDL_InitSubSystem(SDL_INIT_AUDIO);
   }
-
-  if (v->callback && v->callback->vtable) {
-    void* on_buf_end    = v->callback->vtable[4];
-    void* on_stream_end = v->callback->vtable[2];
-    for (const auto& b : finished) {
-      if (on_buf_end) {
-        cpu::backend().call_guest64(
-            reinterpret_cast<uint64_t>(on_buf_end),
-            reinterpret_cast<uint64_t>(v->callback),
-            reinterpret_cast<uint64_t>(b.context));
-      }
-      if ((b.flags & 0x40u) && on_stream_end) {
-        cpu::backend().call_guest64(
-            reinterpret_cast<uint64_t>(on_stream_end),
-            reinterpret_cast<uint64_t>(v->callback));
-      }
-    }
+  SDL_AudioSpec spec{};
+  spec.format = SDL_AUDIO_F32;
+  spec.channels = 2;
+  spec.freq = static_cast<int>(kMixSampleRate);
+  g_xa2_sdl_stream = SDL_OpenAudioDeviceStream(
+      SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &xa2_sdl_mixer_cb, nullptr);
+  if (g_xa2_sdl_stream) {
+    SDL_ResumeAudioStreamDevice(g_xa2_sdl_stream);
+    URN_INFO("xaudio2", "Opened persistent 48 kHz stereo float32 SDL3 mixer stream");
+  } else {
+    URN_WARN("xaudio2", "SDL_OpenAudioDeviceStream failed: %s", SDL_GetError());
+  }
+  pthread_t pt{};
+  if (pthread_create(&pt, nullptr, &xa2_callback_pump_thread, nullptr) == 0) {
+    pthread_detach(pt);
   }
 }
 
@@ -158,7 +485,7 @@ URN_MS_ABI void xv_GetVoiceDetails(XA2Voice* v, XA2_VOICE_DETAILS* out) {
   out->CreationFlags = 0;
   out->ActiveFlags = 0;
   out->InputChannels = v->channels;
-  out->InputSampleRate = v->sample_rate;
+  out->InputSampleRate = v->active_sample_rate.load(std::memory_order_relaxed);
 }
 URN_MS_ABI LONG xv_ReturnOk(XA2Voice*) { return 0; }
 URN_MS_ABI void xv_GetEffectState(XA2Voice*, uint32_t, BOOL* pEnabled) {
@@ -172,28 +499,57 @@ URN_MS_ABI void xv_GetOutputFilterParameters(XA2Voice*, void*, void* pParams) {
 }
 URN_MS_ABI LONG xv_SetVolume(XA2Voice* v, float vol, uint32_t /*opSet*/) {
   if (!v) return static_cast<LONG>(0x80070057u);
-  v->volume = std::clamp(vol, 0.0f, 4.0f);
-  if (v->stream) SDL_SetAudioStreamGain(v->stream, v->volume);
+  float c = std::clamp(vol, 0.0f, 4.0f);
+  v->volume.store(c, std::memory_order_relaxed);
+  if (v->is_master && !v->is_submix) g_xa2_master_vol.store(c, std::memory_order_relaxed);
   return 0;
 }
 URN_MS_ABI void xv_GetVolume(XA2Voice* v, float* pVol) {
-  if (pVol) *pVol = v ? v->volume : 1.0f;
+  if (pVol) *pVol = v ? v->volume.load(std::memory_order_relaxed) : 1.0f;
 }
-URN_MS_ABI LONG xv_SetChannelVolumes(XA2Voice*, uint32_t, const float*, uint32_t) { return 0; }
-URN_MS_ABI void xv_GetChannelVolumes(XA2Voice*, uint32_t ch, float* pVols) {
-  if (pVols) {
-    for (uint32_t i = 0; i < ch; ++i) pVols[i] = 1.0f;
+URN_MS_ABI LONG xv_SetChannelVolumes(XA2Voice* v, uint32_t ch, const float* pVols, uint32_t) {
+  if (!v || !pVols) return 0;
+  std::lock_guard<std::mutex> lk(v->mtx);
+  for (uint32_t i = 0; i < std::min<uint32_t>(ch, 8u); ++i) {
+    v->ch_vol[i] = std::clamp(pVols[i], 0.0f, 4.0f);
   }
+  return 0;
 }
-URN_MS_ABI LONG xv_SetOutputMatrix(XA2Voice*, void*, uint32_t, uint32_t, const float*, uint32_t) { return 0; }
-URN_MS_ABI void xv_GetOutputMatrix(XA2Voice*, void*, uint32_t srcCh, uint32_t dstCh, float* pMatrix) {
-  if (pMatrix) std::memset(pMatrix, 0, static_cast<size_t>(srcCh) * dstCh * sizeof(float));
+URN_MS_ABI void xv_GetChannelVolumes(XA2Voice* v, uint32_t ch, float* pVols) {
+  if (!pVols) return;
+  for (uint32_t i = 0; i < ch; ++i) pVols[i] = (v && i < 8) ? v->ch_vol[i] : 1.0f;
+}
+URN_MS_ABI LONG xv_SetOutputMatrix(XA2Voice* v, void*, uint32_t srcCh, uint32_t dstCh,
+                                   const float* pMatrix, uint32_t) {
+  if (!v || !pMatrix || srcCh == 0 || dstCh == 0) return 0;
+  // XAudio2 layout: pMatrix[dst * srcCh + src]
+  std::lock_guard<std::mutex> lk(v->mtx);
+  uint32_t nsrc = std::min<uint32_t>(srcCh, 8u);
+  for (uint32_t s = 0; s < nsrc; ++s) {
+    float l = pMatrix[0 * srcCh + s];
+    float r = (dstCh >= 2) ? pMatrix[1 * srcCh + s] : l;
+    v->mat_l[s] = std::clamp(l, 0.0f, 4.0f);
+    v->mat_r[s] = std::clamp(r, 0.0f, 4.0f);
+  }
+  return 0;
+}
+URN_MS_ABI void xv_GetOutputMatrix(XA2Voice* v, void*, uint32_t srcCh, uint32_t dstCh, float* pMatrix) {
+  if (!pMatrix) return;
+  std::memset(pMatrix, 0, static_cast<size_t>(srcCh) * dstCh * sizeof(float));
+  if (!v) return;
+  uint32_t nsrc = std::min<uint32_t>(srcCh, 8u);
+  for (uint32_t s = 0; s < nsrc; ++s) {
+    if (dstCh >= 1) pMatrix[0 * srcCh + s] = v->mat_l[s];
+    if (dstCh >= 2) pMatrix[1 * srcCh + s] = v->mat_r[s];
+  }
 }
 URN_MS_ABI void xv_DestroyVoice(XA2Voice* v) {
   if (!v) return;
-  if (v->stream) {
-    SDL_DestroyAudioStream(v->stream);
-    v->stream = nullptr;
+  {
+    std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
+    v->destroyed = true;
+    v->running.store(false, std::memory_order_relaxed);
+    g_xa2_voices.erase(std::remove(g_xa2_voices.begin(), g_xa2_voices.end(), v), g_xa2_voices.end());
   }
   delete v;
 }
@@ -211,77 +567,82 @@ URN_MS_ABI LONG xmv_GetChannelMask(XA2Voice*, DWORD* pMask) {
 // ============================================================================
 URN_MS_ABI LONG xsv_Start(XA2Voice* v, uint32_t /*flags*/, uint32_t /*opSet*/) {
   if (!v) return static_cast<LONG>(0x80070057u);
-  v->running = true;
-  if (v->stream) SDL_ResumeAudioStreamDevice(v->stream);
+  v->running.store(true, std::memory_order_release);
   return 0;
 }
 URN_MS_ABI LONG xsv_Stop(XA2Voice* v, uint32_t /*flags*/, uint32_t /*opSet*/) {
   if (!v) return static_cast<LONG>(0x80070057u);
-  v->running = false;
-  if (v->stream) SDL_PauseAudioStreamDevice(v->stream);
+  v->running.store(false, std::memory_order_release);
   return 0;
 }
 URN_MS_ABI LONG xsv_SubmitSourceBuffer(XA2Voice* v, const XA2_BUFFER* buf, const void* /*wma*/) {
   if (!v || !buf) return static_cast<LONG>(0x80070057u);
-  pump_voice_progress(v);
+  DecodedBuf db;
+  decode_voice_buffer(v, buf->pAudioData, buf->AudioBytes, db.samples);
+  uint32_t ch = std::max<uint32_t>(1u, v->channels);
+  db.total_frames = static_cast<uint32_t>(db.samples.size() / ch);
+  db.play_begin = std::min<uint32_t>(buf->PlayBegin, db.total_frames);
+  db.play_end = (buf->PlayLength > 0)
+                    ? std::min<uint32_t>(db.play_begin + buf->PlayLength, db.total_frames)
+                    : db.total_frames;
+  db.loop_begin = std::min<uint32_t>(buf->LoopBegin, db.total_frames);
+  db.loop_end = (buf->LoopLength > 0)
+                    ? std::min<uint32_t>(db.loop_begin + buf->LoopLength, db.total_frames)
+                    : db.play_end;
+  db.loops_left = buf->LoopCount;
+  db.pos = static_cast<double>(db.play_begin);
+  db.context = buf->pContext;
+  db.flags = buf->Flags;
 
-  uint32_t bytes_per_sample = std::max<uint32_t>(1, (v->bits_per_sample / 8) * std::max<uint32_t>(1, v->channels));
-  const uint8_t* ptr = buf->pAudioData;
-  uint32_t len = buf->AudioBytes;
-  if (buf->PlayBegin > 0) {
-    uint32_t off = buf->PlayBegin * bytes_per_sample;
-    if (off < len) {
-      ptr += off;
-      len -= off;
-    } else {
-      len = 0;
-    }
-  }
-  if (buf->PlayLength > 0) {
-    uint32_t want = buf->PlayLength * bytes_per_sample;
-    if (want < len) len = want;
-  }
-
-  {
-    std::lock_guard<std::mutex> lk(v->mtx);
-    if (v->stream && ptr && len > 0) {
-      SDL_PutAudioStreamData(v->stream, ptr, static_cast<int>(len));
-    }
-    v->bytes_submitted += len;
-    v->queue.push_back(QueuedBuf{buf->pContext, v->bytes_submitted, buf->Flags});
-  }
+  std::lock_guard<std::mutex> lk(v->mtx);
+  v->queue.push_back(std::move(db));
   return 0;
 }
 URN_MS_ABI LONG xsv_FlushSourceBuffers(XA2Voice* v) {
   if (!v) return static_cast<LONG>(0x80070057u);
-  std::lock_guard<std::mutex> lk(v->mtx);
-  if (v->stream) SDL_ClearAudioStream(v->stream);
-  v->bytes_played = v->bytes_submitted;
-  v->queue.clear();
+  std::vector<PendingVoiceCb> cbs;
+  {
+    std::lock_guard<std::mutex> lk(v->mtx);
+    if (v->callback) {
+      for (const auto& b : v->queue) {
+        cbs.push_back({PendingVoiceCb::BufEnd, v->callback, b.context});
+      }
+    }
+    v->queue.clear();
+  }
+  if (!cbs.empty()) {
+    std::lock_guard<std::mutex> clk(g_xa2_cb_mtx);
+    for (const auto& c : cbs) g_xa2_pending_cbs.push_back(c);
+  }
   return 0;
 }
 URN_MS_ABI LONG xsv_Discontinuity(XA2Voice*) { return 0; }
-URN_MS_ABI LONG xsv_ExitLoop(XA2Voice*, uint32_t) { return 0; }
+URN_MS_ABI LONG xsv_ExitLoop(XA2Voice* v, uint32_t) {
+  if (!v) return 0;
+  std::lock_guard<std::mutex> lk(v->mtx);
+  if (!v->queue.empty()) v->queue.front().loops_left = 0;
+  return 0;
+}
 URN_MS_ABI void xsv_GetState(XA2Voice* v, XA2_VOICE_STATE* out, uint32_t /*flags*/) {
   if (!v || !out) return;
-  pump_voice_progress(v);
   std::lock_guard<std::mutex> lk(v->mtx);
-  uint32_t frame_bytes = std::max<uint32_t>(1, (v->bits_per_sample / 8) * std::max<uint32_t>(1, v->channels));
   out->pCurrentBufferContext = v->queue.empty() ? nullptr : v->queue.front().context;
   out->BuffersQueued = static_cast<uint32_t>(v->queue.size());
-  out->SamplesPlayed = v->bytes_played / frame_bytes;
+  out->SamplesPlayed = v->samples_played;
 }
 URN_MS_ABI LONG xsv_SetFrequencyRatio(XA2Voice* v, float ratio, uint32_t) {
   if (!v) return static_cast<LONG>(0x80070057u);
-  v->freq_ratio = std::clamp(ratio, 0.05f, 4.0f);
-  if (v->stream) SDL_SetAudioStreamFrequencyRatio(v->stream, v->freq_ratio);
+  v->freq_ratio.store(std::clamp(ratio, 0.05f, 4.0f), std::memory_order_relaxed);
   return 0;
 }
 URN_MS_ABI void xsv_GetFrequencyRatio(XA2Voice* v, float* pRatio) {
-  if (pRatio) *pRatio = v ? v->freq_ratio : 1.0f;
+  if (pRatio) *pRatio = v ? v->freq_ratio.load(std::memory_order_relaxed) : 1.0f;
 }
 URN_MS_ABI LONG xsv_SetSourceSampleRate(XA2Voice* v, uint32_t sr) {
-  if (v && sr > 0) v->sample_rate = sr;
+  if (v && sr >= 1000 && sr <= 192000) {
+    v->sample_rate = sr;
+    v->active_sample_rate.store(sr, std::memory_order_relaxed);
+  }
   return 0;
 }
 
@@ -333,6 +694,20 @@ URN_MS_ABI uint32_t xa2_Release(XA2Engine* self) {
 URN_MS_ABI LONG xa2_ReturnOk(XA2Engine*) { return 0; }
 URN_MS_ABI void xa2_ReturnVoid(XA2Engine*) {}
 
+URN_MS_ABI LONG xa2_RegisterForCallbacks(XA2Engine*, XA2EngineCallback* cb) {
+  if (!cb) return static_cast<LONG>(0x80070057u);
+  std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
+  if (std::find(g_xa2_engine_cbs.begin(), g_xa2_engine_cbs.end(), cb) == g_xa2_engine_cbs.end()) {
+    g_xa2_engine_cbs.push_back(cb);
+  }
+  return 0;
+}
+URN_MS_ABI void xa2_UnregisterForCallbacks(XA2Engine*, XA2EngineCallback* cb) {
+  std::lock_guard<std::mutex> lk(g_xa2_mixer_mtx);
+  g_xa2_engine_cbs.erase(std::remove(g_xa2_engine_cbs.begin(), g_xa2_engine_cbs.end(), cb),
+                         g_xa2_engine_cbs.end());
+}
+
 URN_MS_ABI LONG xa2_CreateSourceVoice(XA2Engine*, XA2Voice** ppVoice,
                                       const XA2_WAVEFORMATEX* fmt, uint32_t /*flags*/,
                                       float /*maxFreqRatio*/, XA2VoiceCallback* cb,
@@ -345,18 +720,44 @@ URN_MS_ABI LONG xa2_CreateSourceVoice(XA2Engine*, XA2Voice** ppVoice,
   v->callback = cb;
   if (fmt) {
     v->format_tag = fmt->wFormatTag;
-    v->channels = std::max<uint32_t>(1, fmt->nChannels);
-    v->sample_rate = std::max<uint32_t>(8000, fmt->nSamplesPerSec);
-    v->bits_per_sample = std::max<uint32_t>(8, fmt->wBitsPerSample);
+    v->channels = std::clamp<uint32_t>(fmt->nChannels, 1u, 8u);
+    v->sample_rate = std::max<uint32_t>(1000u, fmt->nSamplesPerSec);
+    v->active_sample_rate.store(v->sample_rate, std::memory_order_relaxed);
+    v->bits_per_sample = fmt->wBitsPerSample ? fmt->wBitsPerSample : 16u;
+    v->block_align = fmt->nBlockAlign;
+
+    // WAVE_FORMAT_EXTENSIBLE (0xFFFE): read SubFormat.Data1 at offset +24
+    if (v->format_tag == 0xFFFEu && fmt->cbSize >= 22) {
+      uint32_t sub_d1 = 1;
+      std::memcpy(&sub_d1, reinterpret_cast<const uint8_t*>(fmt) + 24, 4);
+      v->format_tag = static_cast<uint16_t>(sub_d1 & 0xFFFFu);
+    }
+    // WAVE_FORMAT_ADPCM (2): read wSamplesPerBlock (+18), wNumCoef (+20), aCoef[] (+22)
+    if (v->format_tag == 2u && fmt->cbSize >= 4) {
+      const auto* raw = reinterpret_cast<const uint8_t*>(fmt);
+      uint16_t spb = 0, ncoef = 0;
+      std::memcpy(&spb, raw + 18, 2);
+      std::memcpy(&ncoef, raw + 20, 2);
+      if (spb > 0) v->adpcm_samples_per_block = spb;
+      if (ncoef > 0 && ncoef <= 32 && fmt->cbSize >= 4 + ncoef * 4) {
+        v->adpcm_coefs.resize(ncoef);
+        std::memcpy(v->adpcm_coefs.data(), raw + 22, ncoef * sizeof(AdpcmCoefPair));
+      }
+    }
   }
-  SDL_AudioSpec spec{};
-  spec.format = pick_sdl_format(v->format_tag, static_cast<uint16_t>(v->bits_per_sample));
-  spec.channels = static_cast<int>(v->channels);
-  spec.freq = static_cast<int>(v->sample_rate);
-  v->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+  // Default mono -> center stereo (L=1, R=1); stereo -> L=ch0, R=ch1
+  if (v->channels == 1) {
+    v->mat_l[0] = 1.0f;
+    v->mat_r[0] = 1.0f;
+  }
+  {
+    std::lock_guard<std::mutex> mlk(g_xa2_mixer_mtx);
+    g_xa2_voices.push_back(v);
+  }
   *ppVoice = v;
-  URN_TRACE("xaudio2", "CreateSourceVoice(%u Hz, %u ch, %u-bit, tag=%u) -> %p",
-            v->sample_rate, v->channels, v->bits_per_sample, v->format_tag, static_cast<void*>(v));
+  URN_TRACE("xaudio2", "CreateSourceVoice(%u Hz, %u ch, %u-bit, tag=%u, blk=%u, spb=%u) -> %p",
+            v->sample_rate, v->channels, v->bits_per_sample, v->format_tag,
+            v->block_align, v->adpcm_samples_per_block, static_cast<void*>(v));
   return 0;
 }
 
@@ -367,8 +768,10 @@ URN_MS_ABI LONG xa2_CreateSubmixVoice(XA2Engine*, XA2Voice** ppVoice,
   auto* v = new XA2Voice();
   v->vtable = g_vt_master_voice;
   v->is_master = true;
+  v->is_submix = true;
   v->channels = ch ? ch : 2;
   v->sample_rate = sr ? sr : 48000;
+  v->active_sample_rate.store(v->sample_rate, std::memory_order_relaxed);
   *ppVoice = v;
   return 0;
 }
@@ -383,6 +786,7 @@ URN_MS_ABI LONG xa2_CreateMasteringVoice(XA2Engine*, XA2Voice** ppVoice,
   v->is_master = true;
   v->channels = ch ? ch : 2;
   v->sample_rate = sr ? sr : 48000;
+  v->active_sample_rate.store(v->sample_rate, std::memory_order_relaxed);
   *ppVoice = v;
   URN_INFO("xaudio2", "CreateMasteringVoice(%u Hz, %u ch) -> %p",
            v->sample_rate, v->channels, static_cast<void*>(v));
@@ -424,8 +828,8 @@ void init_xaudio2_vtables() {
   g_vt_xaudio2[0]  = ::urn::cpu::wrap_com64_slot(&xa2_QueryInterface);
   g_vt_xaudio2[1]  = ::urn::cpu::wrap_com64_slot(&xa2_AddRef);
   g_vt_xaudio2[2]  = ::urn::cpu::wrap_com64_slot(&xa2_Release);
-  g_vt_xaudio2[3]  = xa2_ok;   // RegisterForCallbacks
-  g_vt_xaudio2[4]  = xa2_void; // UnregisterForCallbacks
+  g_vt_xaudio2[3]  = ::urn::cpu::wrap_com64_slot(&xa2_RegisterForCallbacks);
+  g_vt_xaudio2[4]  = ::urn::cpu::wrap_com64_slot(&xa2_UnregisterForCallbacks);
   g_vt_xaudio2[5]  = ::urn::cpu::wrap_com64_slot(&xa2_CreateSourceVoice);
   g_vt_xaudio2[6]  = ::urn::cpu::wrap_com64_slot(&xa2_CreateSubmixVoice);
   g_vt_xaudio2[7]  = ::urn::cpu::wrap_com64_slot(&xa2_CreateMasteringVoice);
