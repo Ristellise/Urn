@@ -514,6 +514,61 @@ URN_MS_ABI int32_t k32_CompareStringA(DWORD, DWORD flags, const char* s1, int32_
   return (l1 < l2) ? 1 : (l1 > l2) ? 3 : 2;
 }
 
+struct WinCpInfoExW {
+  DWORD MaxCharSize;
+  uint8_t DefaultChar[2];
+  uint8_t LeadByte[12];
+  char16_t UnicodeDefaultChar;
+  DWORD CodePage;
+  char16_t CodePageName[260];
+};
+
+URN_MS_ABI BOOL k32_GetCPInfoExW(DWORD cp, DWORD, WinCpInfoExW* info) {
+  if (!info) return 0;
+  std::memset(info, 0, sizeof(*info));
+  DWORD real_cp = (cp == 0 || cp == 3) ? 65001u : cp;
+  info->CodePage = real_cp;
+  info->MaxCharSize = (real_cp == 65001u) ? 4u : ((real_cp == 932u || real_cp == 936u || real_cp == 949u || real_cp == 950u) ? 2u : 1u);
+  info->DefaultChar[0] = '?';
+  info->UnicodeDefaultChar = u'?';
+  std::u16string nm = (real_cp == 65001u) ? u"65001 (UTF-8)" : u"1252 (ANSI - Latin I)";
+  std::memcpy(info->CodePageName, nm.data(), (nm.size() + 1) * sizeof(char16_t));
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_VerLanguageNameW(DWORD, LPWSTR szLang, DWORD cchLang) {
+  const char16_t* s = u"English (United States)";
+  DWORD len = 23;
+  if (!szLang || cchLang == 0) return len;
+  DWORD copy = std::min(len, cchLang - 1);
+  std::memcpy(szLang, s, copy * sizeof(char16_t));
+  szLang[copy] = 0;
+  return copy;
+}
+
+URN_MS_ABI LPSTR k32_lstrcpyA(LPSTR dst, LPCSTR src) {
+  if (!dst || !src) return dst;
+  return std::strcpy(dst, src);
+}
+URN_MS_ABI LPWSTR k32_lstrcpyW(LPWSTR dst, LPCWSTR src) {
+  if (!dst || !src) return dst;
+  size_t n = w16len(src);
+  std::memcpy(dst, src, (n + 1) * sizeof(char16_t));
+  return dst;
+}
+URN_MS_ABI int k32_lstrlenA(LPCSTR s) { return s ? static_cast<int>(std::strlen(s)) : 0; }
+URN_MS_ABI int k32_lstrlenW(LPCWSTR s) { return s ? static_cast<int>(w16len(s)) : 0; }
+URN_MS_ABI LPSTR k32_lstrcatA(LPSTR dst, LPCSTR src) {
+  if (!dst || !src) return dst;
+  return std::strcat(dst, src);
+}
+URN_MS_ABI LPWSTR k32_lstrcatW(LPWSTR dst, LPCWSTR src) {
+  if (!dst || !src) return dst;
+  size_t dn = w16len(dst), sn = w16len(src);
+  std::memcpy(dst + dn, src, (sn + 1) * sizeof(char16_t));
+  return dst;
+}
+
 void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetACP",              k32_GetACP);
   URN_REG_K32(rt, "GetOEMCP",            k32_GetOEMCP);
@@ -557,6 +612,14 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "IsBadReadPtr",        k32_IsBadReadPtr);
   URN_REG_K32(rt, "IsBadWritePtr",       k32_IsBadWritePtr);
   URN_REG_K32(rt, "IsBadCodePtr",        k32_IsBadCodePtr);
+  URN_REG_K32(rt, "GetCPInfoExW",        k32_GetCPInfoExW);
+  URN_REG_K32(rt, "VerLanguageNameW",    k32_VerLanguageNameW);
+  URN_REG_K32(rt, "lstrcpyA",            k32_lstrcpyA);
+  URN_REG_K32(rt, "lstrcpyW",            k32_lstrcpyW);
+  URN_REG_K32(rt, "lstrlenA",            k32_lstrlenA);
+  URN_REG_K32(rt, "lstrlenW",            k32_lstrlenW);
+  URN_REG_K32(rt, "lstrcatA",            k32_lstrcatA);
+  URN_REG_K32(rt, "lstrcatW",            k32_lstrcatW);
 }
 
 } // namespace urn::win32

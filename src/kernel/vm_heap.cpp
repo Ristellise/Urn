@@ -276,6 +276,11 @@ URN_MS_ABI LPVOID k32_GlobalAlloc(DWORD uFlags, SIZE_T dwBytes) {
   return k32_HeapAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, dwBytes);
 }
 
+URN_MS_ABI LPVOID k32_GlobalReAlloc(HANDLE hMem, SIZE_T dwBytes, DWORD uFlags) {
+  if (!hMem) return k32_GlobalAlloc(uFlags, dwBytes);
+  return k32_HeapReAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, hMem, dwBytes);
+}
+
 URN_MS_ABI HANDLE k32_GlobalFree(HANDLE hMem) {
   k32_HeapFree(k32_GetProcessHeap(), 0, hMem);
   return nullptr;
@@ -283,6 +288,11 @@ URN_MS_ABI HANDLE k32_GlobalFree(HANDLE hMem) {
 
 URN_MS_ABI LPVOID k32_LocalAlloc(DWORD uFlags, SIZE_T dwBytes) {
   return (uFlags & 0x0040) ? std::calloc(1, dwBytes ? dwBytes : 1) : std::malloc(dwBytes ? dwBytes : 1);
+}
+
+URN_MS_ABI LPVOID k32_LocalReAlloc(HANDLE hMem, SIZE_T dwBytes, DWORD uFlags) {
+  if (!hMem) return k32_LocalAlloc(uFlags, dwBytes);
+  return std::realloc(hMem, dwBytes ? dwBytes : 1);
 }
 
 URN_MS_ABI HANDLE k32_LocalFree(HANDLE hMem) {
@@ -307,8 +317,10 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "VirtualQuery",       k32_VirtualQuery);
   URN_REG_K32(rt, "FlushInstructionCache", k32_FlushInstructionCache);
   URN_REG_K32(rt, "GlobalAlloc",        k32_GlobalAlloc);
+  URN_REG_K32(rt, "GlobalReAlloc",      k32_GlobalReAlloc);
   URN_REG_K32(rt, "GlobalFree",         k32_GlobalFree);
   URN_REG_K32(rt, "LocalAlloc",         k32_LocalAlloc);
+  URN_REG_K32(rt, "LocalReAlloc",       k32_LocalReAlloc);
   URN_REG_K32(rt, "LocalFree",          k32_LocalFree);
   rt.register_api("ntdll.dll", "RtlAllocateHeap",   &k32_HeapAlloc);
   rt.register_api("ntdll.dll", "RtlReAllocateHeap", &k32_HeapReAlloc);

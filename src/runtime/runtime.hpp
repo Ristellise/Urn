@@ -111,6 +111,7 @@ public:
   pe::LoadedModule* find_loaded_module(std::string_view name_or_path);
   pe::LoadedModule* find_module_by_handle(void* hmodule);
   pe::LoadedModule* find_module_containing_address(uint64_t addr);
+  std::vector<pe::LoadedModule*> list_loaded_modules();
 
   // Resolves an export from a module for GUEST execution (returns x86_64 FEX thunk on ARM64).
   void* get_proc_address(pe::LoadedModule* mod,
@@ -139,6 +140,8 @@ public:
   pe::LoadedModule* main_module() const { return main_module_; }
 
   void set_host_argv(int argc, char** argv);
+  void set_dll_directory(const std::filesystem::path& dir);
+  void add_dll_directory(const std::filesystem::path& dir);
   void set_main_exe_override(const std::filesystem::path& host_exe, std::string_view win_name);
   void queue_chain_launch(const std::filesystem::path& host_exe, std::string_view win_name);
   [[noreturn]] void exit_or_chain_launch(int code);
@@ -192,6 +195,8 @@ private:
   std::vector<std::string> host_argv_;
   std::filesystem::path main_exe_override_;
   std::string main_exe_override_win_name_;
+  std::filesystem::path dll_dir_;
+  std::vector<std::filesystem::path> extra_dll_dirs_;
   std::filesystem::path pending_chain_exe_;
   std::string pending_chain_win_name_;
 };

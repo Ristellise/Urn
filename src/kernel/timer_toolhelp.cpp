@@ -4,6 +4,7 @@
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "kernel/object_table.hpp"
+#include "kernel/thread_mgr.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "common/log.hpp"
@@ -205,6 +206,9 @@ URN_MS_ABI HANDLE k32_OpenFileMappingW(DWORD /*access*/, BOOL /*inherit*/, LPCWS
 URN_MS_ABI HANDLE k32_OpenThread(DWORD /*access*/, BOOL /*inherit*/, DWORD tid) {
   if (tid == 0) return nullptr;
   if (auto h = lookup_thread_handle_by_tid(tid)) return h;
+  if (cpu::current_teb() && tid == static_cast<DWORD>(cpu::current_teb()->ClientIdUniqueThread)) {
+    return kernel::duplicate_current_thread_handle();
+  }
   cpu::set_last_error(kErrorInvalidParameter);
   return nullptr;
 }

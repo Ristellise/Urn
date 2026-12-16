@@ -188,6 +188,8 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
   spec.menu         = reinterpret_cast<uint64_t>(menu);
   spec.hinstance    = reinterpret_cast<uint64_t>(inst);
   spec.create_param = reinterpret_cast<uint64_t>(param);
+  spec.raw_class64  = reinterpret_cast<uint64_t>(cls);
+  spec.raw_title64  = reinterpret_cast<uint64_t>(title);
   return hw64(wm::create_window(spec));
 }
 
@@ -209,6 +211,8 @@ URN_MS_ABI HANDLE u32_CreateWindowExA(DWORD ex_style, LPCSTR cls, LPCSTR title, 
   spec.menu         = reinterpret_cast<uint64_t>(menu);
   spec.hinstance    = reinterpret_cast<uint64_t>(inst);
   spec.create_param = reinterpret_cast<uint64_t>(param);
+  spec.raw_class64  = reinterpret_cast<uint64_t>(cls);
+  spec.raw_title64  = reinterpret_cast<uint64_t>(title);
   return hw64(wm::create_window(spec));
 }
 
@@ -542,6 +546,48 @@ URN_MS_ABI BOOL u32_GetWindowInfo(HANDLE hwnd, WINDOWINFO_U* pwi) {
   return 1;
 }
 
+URN_MS_ABI HANDLE u32_GetTopWindow(HANDLE hwnd) {
+  return hwnd ? nullptr : hw64(wm::primary_hwnd());
+}
+URN_MS_ABI HANDLE u32_GetWindow(HANDLE hwnd, uint32_t cmd) {
+  if (cmd == 5 /*GW_CHILD*/ && !hwnd) return hw64(wm::primary_hwnd());
+  return nullptr;
+}
+URN_MS_ABI intptr_t u32_SendMessageTimeoutW(HANDLE hwnd, uint32_t msg, uintptr_t wp, intptr_t lp,
+                                            uint32_t, uint32_t, ULONG_PTR* res_out) {
+  intptr_t r = u32_SendMessageW(hwnd, msg, wp, lp);
+  if (res_out) *res_out = static_cast<ULONG_PTR>(r);
+  return 1;
+}
+URN_MS_ABI DWORD u32_WaitForInputIdle(HANDLE, DWORD) { return 0; }
+URN_MS_ABI HANDLE u32_FindWindowW(LPCWSTR cls, LPCWSTR title) {
+  (void)cls; (void)title;
+  return nullptr;
+}
+URN_MS_ABI HANDLE u32_FindWindowA(LPCSTR cls, LPCSTR title) {
+  (void)cls; (void)title;
+  return nullptr;
+}
+URN_MS_ABI int32_t u32_GetClassNameW(HANDLE hwnd, LPWSTR buf, int32_t max_count) {
+  if (!buf || max_count <= 0) return 0;
+  std::string cls = wm::get_window_class_name(hw32(hwnd));
+  if (cls.empty()) cls = "UnityWndClass";
+  std::u16string w = utf::utf8_to_utf16(cls);
+  int32_t n = std::min<int32_t>(static_cast<int32_t>(w.size()), max_count - 1);
+  if (n > 0) std::memcpy(buf, w.data(), static_cast<size_t>(n) * sizeof(char16_t));
+  buf[n] = 0;
+  return n;
+}
+URN_MS_ABI int32_t u32_GetClassNameA(HANDLE hwnd, LPSTR buf, int32_t max_count) {
+  if (!buf || max_count <= 0) return 0;
+  std::string cls = wm::get_window_class_name(hw32(hwnd));
+  if (cls.empty()) cls = "UnityWndClass";
+  int32_t n = std::min<int32_t>(static_cast<int32_t>(cls.size()), max_count - 1);
+  if (n > 0) std::memcpy(buf, cls.data(), static_cast<size_t>(n));
+  buf[n] = '\0';
+  return n;
+}
+
 } // namespace
 
 SDL_Window* get_sdl_window_for_hwnd(HANDLE hwnd) { return wm::sdl_window_for_hwnd(hw32(hwnd)); }
@@ -667,6 +713,14 @@ void register_user32_apis(Runtime& rt) {
   reg("MessageBoxIndirectW",       &u32_MessageBoxIndirectW);
   reg("AdjustWindowRect",          &u32_AdjustWindowRect);
   reg("GetWindowInfo",             &u32_GetWindowInfo);
+  reg("GetTopWindow",              &u32_GetTopWindow);
+  reg("GetWindow",                 &u32_GetWindow);
+  reg("SendMessageTimeoutW",       &u32_SendMessageTimeoutW);
+  reg("WaitForInputIdle",          &u32_WaitForInputIdle);
+  reg("FindWindowW",               &u32_FindWindowW);
+  reg("FindWindowA",               &u32_FindWindowA);
+  reg("GetClassNameW",             &u32_GetClassNameW);
+  reg("GetClassNameA",             &u32_GetClassNameA);
   rt.register_soft_stub("user32.dll", "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);
   rt.register_soft_stub("user32.dll", "SetProcessDPIAware",            StubBehavior::ReturnOne);
 }

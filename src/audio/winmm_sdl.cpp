@@ -2,8 +2,10 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
+#include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"
+#include "kernel/object_table.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -14,6 +16,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <mutex>
 #include <sys/prctl.h>
 #include <thread>
@@ -539,12 +542,62 @@ uint32_t w32_timeGetDevCaps(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+URN_MS_ABI uint32_t mm_timeGetDevCaps(uint32_t* ptc, uint32_t cbtc) {
+  if (!ptc || cbtc < 8) return 11u;
+  ptc[0] = 1;
+  ptc[1] = 1000000;
+  return 0;
+}
+
+std::mutex g_mm64_timer_mtx;
+std::unordered_map<uint32_t, std::shared_ptr<std::atomic<bool>>> g_mm64_timers;
+std::atomic<uint32_t> g_next_mm64_timer{0x4000};
+
+URN_MS_ABI uint32_t mm_timeSetEvent(uint32_t delay_ms, uint32_t /*res*/, void* cb,
+                                    uint64_t user, uint32_t flags) {
+  if (!cb) return 0;
+  uint32_t id = g_next_mm64_timer.fetch_add(1, std::memory_order_relaxed);
+  auto cancel = std::make_shared<std::atomic<bool>>(false);
+  {
+    std::lock_guard<std::mutex> lk(g_mm64_timer_mtx);
+    g_mm64_timers[id] = cancel;
+  }
+  uint32_t period = std::max<uint32_t>(1u, delay_ms);
+  bool periodic = (flags & 0x0001u) != 0;
+  uint32_t cb_type = flags & 0x0030u;
+  std::thread([id, period, periodic, cb_type, cb, user, cancel]() {
+    if (cb_type == 0) (void)cpu::backend().init_thread_teb64();
+    do {
+      std::this_thread::sleep_for(std::chrono::milliseconds(period));
+      if (cancel->load(std::memory_order_acquire)) break;
+      if (cb_type == 0) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb), id, 0, user, 0, 0);
+      } else {
+        kernel::set_event(cb);
+      }
+    } while (periodic && !cancel->load(std::memory_order_acquire));
+  }).detach();
+  return id;
+}
+
+URN_MS_ABI uint32_t mm_timeKillEvent(uint32_t id) {
+  std::lock_guard<std::mutex> lk(g_mm64_timer_mtx);
+  auto it = g_mm64_timers.find(id);
+  if (it == g_mm64_timers.end()) return 11u;
+  it->second->store(true, std::memory_order_release);
+  g_mm64_timers.erase(it);
+  return 0;
+}
+
 } // namespace
 
 void register_winmm_sdl(Runtime& rt) {
   rt.register_api("winmm.dll", "timeGetTime",             &mm_timeGetTime);
   rt.register_api("winmm.dll", "timeBeginPeriod",         &mm_timeBeginPeriod);
   rt.register_api("winmm.dll", "timeEndPeriod",           &mm_timeEndPeriod);
+  rt.register_api("winmm.dll", "timeGetDevCaps",          &mm_timeGetDevCaps);
+  rt.register_api("winmm.dll", "timeSetEvent",            &mm_timeSetEvent);
+  rt.register_api("winmm.dll", "timeKillEvent",           &mm_timeKillEvent);
   rt.register_api("winmm.dll", "waveOutGetNumDevs",       &mm_waveOutGetNumDevs);
   rt.register_api("winmm.dll", "waveOutGetDevCapsA",      &mm_waveOutGetDevCapsA);
   rt.register_api("winmm.dll", "waveOutGetDevCapsW",      &mm_waveOutGetDevCapsW);

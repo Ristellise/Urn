@@ -286,7 +286,7 @@ void* create_guest_thread(const GuestThreadSpec& spec, uint32_t* out_tid) {
 
 void* duplicate_current_thread_handle() {
   if (t_self_sync) {
-    return duplicate_object_handle_new(id_to_handle(t_self_sync->handle_id));
+    return allocate_handle_for_object(t_self_sync);
   }
   uint32_t id = 0;
   SyncObject* obj = create_sync_object(SyncKind::Thread, &id);

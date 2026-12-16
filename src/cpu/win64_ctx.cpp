@@ -1,5 +1,6 @@
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
+#include "cpu/win64_seh.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
@@ -34,6 +35,9 @@ void crash_signal_handler(int sig, siginfo_t* info, void* uctx_raw) {
     return;
   }
   if (try_dispatch_win32_seh_signal(sig, info, uctx_raw)) {
+    return;
+  }
+  if (try_dispatch_win64_veh_signal(sig, info, uctx_raw)) {
     return;
   }
 
@@ -239,13 +243,16 @@ void install_exception_handlers() {
   struct sigaction sa{};
   sa.sa_sigaction = crash_signal_handler;
   sigemptyset(&sa.sa_mask);
-  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  // Keep SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP on the thread's real stack (not heap sigaltstack)
+  // so Win64 VEH handlers (Mono JIT / BoehmGC) see consistent StackBase/GC_stackbottom!
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER;
 
   sigaction(SIGSEGV, &sa, nullptr);
   sigaction(SIGILL,  &sa, nullptr);
   sigaction(SIGBUS,  &sa, nullptr);
   sigaction(SIGFPE,  &sa, nullptr);
   sigaction(SIGTRAP, &sa, nullptr);
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
   sigaction(SIGABRT, &sa, nullptr);
 }
 

@@ -293,15 +293,22 @@ URN_MS_ABI HMODULE k32_LoadLibraryA(LPCSTR lpLibFileName) {
 }
 
 URN_MS_ABI BOOL k32_SetDllDirectoryW(LPCWSTR path) {
-  if (path) {
+  if (path && path[0] != 0) {
     std::string p = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
     URN_INFO("loader", "SetDllDirectoryW('%s')", p.c_str());
+    Runtime::instance().set_dll_directory(Runtime::instance().vfs.to_host_path(p));
+  } else {
+    Runtime::instance().set_dll_directory({});
   }
   return 1;
 }
 
 URN_MS_ABI void* k32_AddDllDirectory(LPCWSTR path) {
-  k32_SetDllDirectoryW(path);
+  if (path && path[0] != 0) {
+    std::string p = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+    URN_INFO("loader", "AddDllDirectory('%s')", p.c_str());
+    Runtime::instance().add_dll_directory(Runtime::instance().vfs.to_host_path(p));
+  }
   return reinterpret_cast<void*>(0x1);
 }
 
@@ -476,23 +483,6 @@ URN_MS_ABI void* k32_RtlPcToFileHeader(void* pc, void** base_out) {
   return b;
 }
 
-URN_MS_ABI void* k32_RtlLookupFunctionEntry(uint64_t control_pc, uint64_t* image_base_out, void* /*hist*/) {
-  auto* m = Runtime::instance().find_module_containing_address(control_pc);
-  if (!m) {
-    if (image_base_out) *image_base_out = 0;
-    return nullptr;
-  }
-  uint64_t base = reinterpret_cast<uint64_t>(m->base);
-  if (image_base_out) *image_base_out = base;
-  uint32_t rva = static_cast<uint32_t>(control_pc - base);
-  for (auto& rf : m->pdata) {
-    if (rva >= rf.begin_rva && rva < rf.end_rva) {
-      return &rf;
-    }
-  }
-  return nullptr;
-}
-
 std::atomic<void*> g_unhandled_exc_filter{nullptr};
 std::atomic<DWORD> g_proc_error_mode{0};
 thread_local DWORD t_thread_error_mode = 0;
@@ -604,9 +594,6 @@ URN_MS_ABI BOOL  k32_SetThreadErrorMode(DWORD mode, DWORD* old_mode) {
   t_thread_error_mode = mode;
   return 1;
 }
-URN_MS_ABI void* k32_AddVectoredExceptionHandler(ULONG /*first*/, void* handler) { return handler; }
-URN_MS_ABI ULONG k32_RemoveVectoredExceptionHandler(void* /*handle*/) { return 1; }
-
 URN_MS_ABI BOOL k32_CreateProcessW(LPCWSTR app, LPWSTR cmdline, void*, void*, BOOL,
                                    DWORD, void*, LPCWSTR, void*, void*) {
   std::string a = app ? utf::utf16_to_utf8(std::u16string_view(app, w16len(app))) : "";
@@ -679,6 +666,69 @@ URN_MS_ABI void* k32_ResolveDelayLoadedAPI(void* parent_base, const IMAGE_DELAYL
   return fn;
 }
 
+struct WinModuleInfo {
+  void* lpBaseOfDll;
+  DWORD SizeOfImage;
+  void* EntryPoint;
+};
+
+URN_MS_ABI BOOL k32_EnumProcessModules(HANDLE, HMODULE* lphModule, DWORD cb, DWORD* lpcbNeeded) {
+  auto mods = Runtime::instance().list_loaded_modules();
+  DWORD needed = static_cast<DWORD>(mods.size() * sizeof(HMODULE));
+  if (lpcbNeeded) *lpcbNeeded = needed;
+  if (lphModule && cb >= sizeof(HMODULE)) {
+    size_t cap = cb / sizeof(HMODULE);
+    size_t n = std::min(mods.size(), cap);
+    for (size_t i = 0; i < n; ++i) lphModule[i] = mods[i]->base;
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_EnumProcesses(DWORD* pids, DWORD cb, DWORD* lpcbNeeded) {
+  if (lpcbNeeded) *lpcbNeeded = sizeof(DWORD);
+  if (pids && cb >= sizeof(DWORD)) pids[0] = static_cast<DWORD>(getpid());
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_GetModuleFileNameExW(HANDLE, HMODULE hMod, LPWSTR buf, DWORD size) {
+  return k32_GetModuleFileNameW(hMod, buf, size);
+}
+
+URN_MS_ABI DWORD k32_GetModuleFileNameExA(HANDLE, HMODULE hMod, LPSTR buf, DWORD size) {
+  return k32_GetModuleFileNameA(hMod, buf, size);
+}
+
+URN_MS_ABI BOOL k32_GetModuleInformation(HANDLE, HMODULE hMod, WinModuleInfo* info, DWORD cb) {
+  if (!info || cb < sizeof(WinModuleInfo)) return 0;
+  auto* m = Runtime::instance().find_module_by_handle(hMod);
+  if (!m) {
+    cpu::set_last_error(6); // ERROR_INVALID_HANDLE
+    return 0;
+  }
+  info->lpBaseOfDll = m->base;
+  info->SizeOfImage = static_cast<DWORD>(m->mapped_size);
+  info->EntryPoint  = m->entry_rva ? (m->base + m->entry_rva) : nullptr;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetThreadStackGuarantee(DWORD* stack_bytes) {
+  if (!stack_bytes) return 0;
+  static thread_local DWORD t_guard = 0x4000;
+  DWORD prev = t_guard;
+  if (*stack_bytes > t_guard) t_guard = *stack_bytes;
+  *stack_bytes = prev;
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_GetPriorityClass(HANDLE) { return 0x20u; /* NORMAL_PRIORITY_CLASS */ }
+URN_MS_ABI BOOL  k32_SetPriorityClass(HANDLE, DWORD) { return 1; }
+URN_MS_ABI BOOL  k32_GetProcessWorkingSetSize(HANDLE, SIZE_T* min_ws, SIZE_T* max_ws) {
+  if (min_ws) *min_ws = 4u * 1024u * 1024u;
+  if (max_ws) *max_ws = 512u * 1024u * 1024u;
+  return 1;
+}
+URN_MS_ABI BOOL k32_SetProcessWorkingSetSize(HANDLE, SIZE_T, SIZE_T) { return 1; }
+
 } // namespace
 
 void register_k32_proc(Runtime& rt) {
@@ -740,14 +790,11 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "SetEnvironmentVariableW",    k32_SetEnvironmentVariableW);
   URN_REG_K32(rt, "OpenProcess",                k32_OpenProcess);
   URN_REG_K32(rt, "RtlPcToFileHeader",          k32_RtlPcToFileHeader);
-  URN_REG_K32(rt, "RtlLookupFunctionEntry",     k32_RtlLookupFunctionEntry);
   URN_REG_K32(rt, "SetUnhandledExceptionFilter",k32_SetUnhandledExceptionFilter);
   URN_REG_K32(rt, "UnhandledExceptionFilter",   k32_UnhandledExceptionFilter);
   URN_REG_K32(rt, "SetErrorMode",               k32_SetErrorMode);
   URN_REG_K32(rt, "GetErrorMode",               k32_GetErrorMode);
   URN_REG_K32(rt, "SetThreadErrorMode",         k32_SetThreadErrorMode);
-  URN_REG_K32(rt, "AddVectoredExceptionHandler",    k32_AddVectoredExceptionHandler);
-  URN_REG_K32(rt, "RemoveVectoredExceptionHandler", k32_RemoveVectoredExceptionHandler);
   URN_REG_K32(rt, "ExitProcess",                k32_ExitProcess);
   URN_REG_K32(rt, "TerminateProcess",           k32_TerminateProcess);
   URN_REG_K32(rt, "CreateProcessW",             k32_CreateProcessW);
@@ -759,9 +806,23 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "LoadLibraryExA",                    k32_LoadLibraryExA);
   URN_REG_K32(rt, "SetEnvironmentVariableA",           k32_SetEnvironmentVariableA);
   URN_REG_K32(rt, "ResolveDelayLoadedAPI",             k32_ResolveDelayLoadedAPI);
+  URN_REG_K32(rt, "K32EnumProcessModules",             k32_EnumProcessModules);
+  URN_REG_K32(rt, "K32EnumProcesses",                  k32_EnumProcesses);
+  URN_REG_K32(rt, "K32GetModuleFileNameExW",           k32_GetModuleFileNameExW);
+  URN_REG_K32(rt, "K32GetModuleFileNameExA",           k32_GetModuleFileNameExA);
+  URN_REG_K32(rt, "K32GetModuleInformation",           k32_GetModuleInformation);
+  URN_REG_K32(rt, "SetThreadStackGuarantee",           k32_SetThreadStackGuarantee);
+  URN_REG_K32(rt, "GetPriorityClass",                  k32_GetPriorityClass);
+  URN_REG_K32(rt, "SetPriorityClass",                  k32_SetPriorityClass);
+  URN_REG_K32(rt, "GetProcessWorkingSetSize",          k32_GetProcessWorkingSetSize);
+  URN_REG_K32(rt, "SetProcessWorkingSetSize",          k32_SetProcessWorkingSetSize);
+  rt.register_api("psapi.dll", "EnumProcessModules",     &k32_EnumProcessModules);
+  rt.register_api("psapi.dll", "EnumProcesses",          &k32_EnumProcesses);
+  rt.register_api("psapi.dll", "GetModuleFileNameExW",   &k32_GetModuleFileNameExW);
+  rt.register_api("psapi.dll", "GetModuleFileNameExA",   &k32_GetModuleFileNameExA);
+  rt.register_api("psapi.dll", "GetModuleInformation",   &k32_GetModuleInformation);
   rt.register_api("ntdll.dll", "LdrResolveDelayLoadedAPI", &k32_ResolveDelayLoadedAPI);
   rt.register_api("ntdll.dll", "RtlPcToFileHeader",        &k32_RtlPcToFileHeader);
-  rt.register_api("ntdll.dll", "RtlLookupFunctionEntry",   &k32_RtlLookupFunctionEntry);
 }
 
 } // namespace urn::win32

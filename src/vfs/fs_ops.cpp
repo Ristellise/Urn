@@ -327,6 +327,47 @@ URN_MS_ABI BOOL k32_FlushViewOfFile(const void* base, SIZE_T bytes) {
   return 1;
 }
 
+URN_MS_ABI BOOL k32_DeleteFileA(LPCSTR lpFileName) {
+  if (!lpFileName) return 0;
+  std::u16string w = utf::ansi_to_utf16(lpFileName);
+  return k32_DeleteFileW(w.c_str());
+}
+
+URN_MS_ABI DWORD k32_GetLogicalDriveStringsW(DWORD nBufferLength, LPWSTR lpBuffer) {
+  const char16_t drives[] = u"C:\\\0";
+  constexpr DWORD kChars = 4; // 'C', ':', '\\', '\0' (+ extra '\0' terminator)
+  if (!lpBuffer || nBufferLength <= kChars) return kChars + 1;
+  std::memcpy(lpBuffer, drives, sizeof(drives));
+  lpBuffer[kChars] = 0;
+  return kChars;
+}
+
+URN_MS_ABI BOOL k32_GetVolumeInformationW(LPCWSTR, LPWSTR vol_name, DWORD vol_sz,
+                                          DWORD* serial, DWORD* max_comp, DWORD* fs_flags,
+                                          LPWSTR fs_name, DWORD fs_sz) {
+  if (vol_name && vol_sz > 0) {
+    const char16_t* vn = u"UrnDisk";
+    DWORD c = std::min<DWORD>(7u, vol_sz - 1);
+    std::memcpy(vol_name, vn, c * sizeof(char16_t));
+    vol_name[c] = 0;
+  }
+  if (serial)   *serial   = 0x55524E30u;
+  if (max_comp) *max_comp = 255u;
+  if (fs_flags) *fs_flags = 0x0000000Fu; // CASE_PRESERVED | UNICODE_ON_DISK
+  if (fs_name && fs_sz > 0) {
+    const char16_t* fn = u"NTFS";
+    DWORD c = std::min<DWORD>(4u, fs_sz - 1);
+    std::memcpy(fs_name, fn, c * sizeof(char16_t));
+    fs_name[c] = 0;
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_CancelSynchronousIo(HANDLE) {
+  cpu::set_last_error(1168); // ERROR_NOT_FOUND
+  return 0;
+}
+
 } // namespace
 
 bool close_mapping_handle(HANDLE h) {
@@ -348,6 +389,10 @@ void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "CopyFileW",          k32_CopyFileW);
   URN_REG_K32(rt, "ReplaceFileW",       k32_ReplaceFileW);
   URN_REG_K32(rt, "DeleteFileW",        k32_DeleteFileW);
+  URN_REG_K32(rt, "DeleteFileA",        k32_DeleteFileA);
+  URN_REG_K32(rt, "GetLogicalDriveStringsW", k32_GetLogicalDriveStringsW);
+  URN_REG_K32(rt, "GetVolumeInformationW",   k32_GetVolumeInformationW);
+  URN_REG_K32(rt, "CancelSynchronousIo",     k32_CancelSynchronousIo);
   URN_REG_K32(rt, "RemoveDirectoryW",   k32_RemoveDirectoryW);
   URN_REG_K32(rt, "SetEndOfFile",       k32_SetEndOfFile);
   URN_REG_K32(rt, "SetFilePointer",     k32_SetFilePointer);

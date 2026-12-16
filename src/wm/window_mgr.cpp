@@ -373,7 +373,27 @@ uint32_t create_window(const WindowCreateSpec& spec) {
     invoke_wndproc(obj->hwnd, 0x0001u /*WM_CREATE*/, 0, cs_va);
     win32::low32_free(cs);
   } else {
-    invoke_wndproc(obj->hwnd, 0x0001u /*WM_CREATE*/, 0, 0);
+    struct CreateStruct64 {
+      uint64_t lpCreateParams, hInstance, hMenu, hwndParent;
+      int32_t  cy, cx, y, x;
+      int32_t  style;
+      uint32_t pad0;
+      uint64_t lpszName, lpszClass;
+      uint32_t dwExStyle;
+      uint32_t pad1;
+    } cs{};
+    cs.lpCreateParams = spec.create_param;
+    cs.hInstance      = spec.hinstance;
+    cs.hMenu          = spec.menu;
+    cs.hwndParent     = spec.parent_hwnd;
+    cs.cy = h; cs.cx = w; cs.y = obj->y; cs.x = obj->x;
+    cs.style          = static_cast<int32_t>(spec.style);
+    cs.lpszName       = spec.raw_title64;
+    cs.lpszClass      = spec.raw_class64;
+    cs.dwExStyle      = spec.ex_style;
+    int64_t cs_lp = static_cast<int64_t>(reinterpret_cast<uintptr_t>(&cs));
+    invoke_wndproc(obj->hwnd, 0x0081u /*WM_NCCREATE*/, 0, cs_lp);
+    invoke_wndproc(obj->hwnd, 0x0001u /*WM_CREATE*/, 0, cs_lp);
   }
   return obj->hwnd;
 }

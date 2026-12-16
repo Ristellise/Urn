@@ -107,6 +107,12 @@ void put_sync_object(SyncObject* obj) {
   }
 }
 
+void* allocate_handle_for_object(SyncObject* obj) {
+  if (!obj) return nullptr;
+  std::lock_guard<std::mutex> lk(g_table_mtx);
+  return id_to_handle(alloc_handle_id_locked(obj, /*add_ref=*/true));
+}
+
 void* duplicate_object_handle_new(const void* handle) {
   uint32_t id = handle_to_id(handle);
   if (!id) return nullptr;

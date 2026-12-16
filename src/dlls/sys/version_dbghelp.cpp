@@ -3,6 +3,7 @@
 #include "runtime/wow32_bridge.hpp"
 #include "pe/pe_image.hpp"
 #include "common/log.hpp"
+#include "common/utf.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -202,6 +203,40 @@ URN_MS_ABI BOOL dbg_MiniDumpWriteDump(HANDLE, DWORD, HANDLE hFile, int, void*, v
   return (w == static_cast<ssize_t>(sizeof(hdr))) ? 1 : 0;
 }
 
+URN_MS_ABI DWORD ver_GetFileVersionInfoSizeW(LPCWSTR filename, DWORD* handle) {
+  if (!filename) { if (handle) *handle = 0; return 0; }
+  std::string f8 = utf::utf16_to_utf8(std::u16string_view(filename, w16len(filename)));
+  return ver_GetFileVersionInfoSizeA(f8.c_str(), handle);
+}
+
+URN_MS_ABI BOOL ver_GetFileVersionInfoW(LPCWSTR filename, DWORD h, DWORD len, LPVOID data) {
+  if (!filename) return 0;
+  std::string f8 = utf::utf16_to_utf8(std::u16string_view(filename, w16len(filename)));
+  return ver_GetFileVersionInfoA(f8.c_str(), h, len, data);
+}
+
+URN_MS_ABI BOOL ver_VerQueryValueW(LPCVOID block, LPCWSTR sub, LPVOID* out_buf, uint32_t* out_len) {
+  if (!block || !sub || !out_buf || !out_len) return 0;
+  std::string s8 = utf::utf16_to_utf8(std::u16string_view(sub, w16len(sub)));
+  if (s8 == "\\" || s8 == "\\VarFileInfo\\Translation") {
+    return ver_VerQueryValueA(block, s8.c_str(), out_buf, out_len);
+  }
+  static const char16_t kEmptyW[] = u"";
+  *out_buf = const_cast<char16_t*>(kEmptyW);
+  *out_len = 1;
+  return 1;
+}
+
+URN_MS_ABI HANDLE avrt_SetMmThreadCharacteristicsA(LPCSTR, DWORD* task_idx) {
+  if (task_idx && *task_idx == 0) *task_idx = 1;
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0xA70001u));
+}
+URN_MS_ABI HANDLE avrt_SetMmThreadCharacteristicsW(LPCWSTR, DWORD* task_idx) {
+  if (task_idx && *task_idx == 0) *task_idx = 1;
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0xA70001u));
+}
+URN_MS_ABI BOOL avrt_RevertMmThreadCharacteristics(HANDLE) { return 1; }
+
 uint32_t w32_MiniDumpWriteDump(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(dbg_MiniDumpWriteDump(
       unwrap_h32(a[0]), a[1], unwrap_h32(a[2]), static_cast<int>(a[3]), p32(a[4]), p32(a[5]), p32(a[6])));
@@ -214,6 +249,12 @@ void register_version_dbghelp_apis(Runtime& rt) {
   rt.register_api("version.dll",  "GetFileVersionInfoSizeA",     &ver_GetFileVersionInfoSizeA);
   rt.register_api("version.dll",  "GetFileVersionInfoA",         &ver_GetFileVersionInfoA);
   rt.register_api("version.dll",  "VerQueryValueA",              &ver_VerQueryValueA);
+  rt.register_api("version.dll",  "GetFileVersionInfoSizeW",     &ver_GetFileVersionInfoSizeW);
+  rt.register_api("version.dll",  "GetFileVersionInfoW",         &ver_GetFileVersionInfoW);
+  rt.register_api("version.dll",  "VerQueryValueW",              &ver_VerQueryValueW);
+  rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsA",   &avrt_SetMmThreadCharacteristicsA);
+  rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsW",   &avrt_SetMmThreadCharacteristicsW);
+  rt.register_api("avrt.dll",     "AvRevertMmThreadCharacteristics", &avrt_RevertMmThreadCharacteristics);
   rt.register_api("dbghelp.dll",  "SymInitialize",               &dbg_SymInitialize);
   rt.register_api("dbghelp.dll",  "SymFromAddr",                 &dbg_SymFromAddr);
   rt.register_api("dbghelp.dll",  "MiniDumpWriteDump",           &dbg_MiniDumpWriteDump);

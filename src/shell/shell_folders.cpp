@@ -32,8 +32,34 @@ URN_MS_ABI LPVOID ole_CoTaskMemAlloc(SIZE_T cb) {
   return std::malloc(cb ? cb : 1);
 }
 
+URN_MS_ABI LPVOID ole_CoTaskMemRealloc(LPVOID pv, SIZE_T cb) {
+  if (!pv) return std::malloc(cb ? cb : 1);
+  if (cb == 0) { std::free(pv); return nullptr; }
+  return std::realloc(pv, cb);
+}
+
 URN_MS_ABI void ole_CoTaskMemFree(LPVOID pv) {
   std::free(pv);
+}
+
+URN_MS_ABI LONG propsys_PropVariantToStringAlloc(const void* propvar, LPWSTR* ppszOut) {
+  if (!ppszOut) return static_cast<LONG>(0x80070057u);
+  const char16_t* src = u"";
+  if (propvar) {
+    uint16_t vt = 0;
+    std::memcpy(&vt, propvar, 2);
+    if (vt == 31 /*VT_LPWSTR*/) {
+      const char16_t* p = nullptr;
+      std::memcpy(&p, static_cast<const uint8_t*>(propvar) + 8, sizeof(p));
+      if (p) src = p;
+    }
+  }
+  size_t n = w16len(src);
+  auto* out = static_cast<LPWSTR>(ole_CoTaskMemAlloc((n + 1) * sizeof(char16_t)));
+  if (!out) return static_cast<LONG>(0x8007000Eu);
+  std::memcpy(out, src, (n + 1) * sizeof(char16_t));
+  *ppszOut = out;
+  return 0;
 }
 
 URN_MS_ABI LONG ole_CoInitializeEx(LPVOID, DWORD) { return 0; } // S_OK
@@ -489,6 +515,7 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("ole32.dll",   "CoInitialize",         &ole_CoInitialize);
   rt.register_api("ole32.dll",   "CoUninitialize",       &ole_CoUninitialize);
   rt.register_api("ole32.dll",   "CoTaskMemAlloc",       &ole_CoTaskMemAlloc);
+  rt.register_api("ole32.dll",   "CoTaskMemRealloc",     &ole_CoTaskMemRealloc);
   rt.register_api("ole32.dll",   "CoTaskMemFree",        &ole_CoTaskMemFree);
   rt.register_api("ole32.dll",   "CoCreateGuid",         &ole_CoCreateGuid);
   rt.register_api("ole32.dll",   "CoCreateInstance",     &ole_CoCreateInstance);
@@ -498,7 +525,9 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("combase.dll", "CoInitializeEx",       &ole_CoInitializeEx);
   rt.register_api("combase.dll", "CoUninitialize",       &ole_CoUninitialize);
   rt.register_api("combase.dll", "CoTaskMemAlloc",       &ole_CoTaskMemAlloc);
+  rt.register_api("combase.dll", "CoTaskMemRealloc",     &ole_CoTaskMemRealloc);
   rt.register_api("combase.dll", "CoTaskMemFree",        &ole_CoTaskMemFree);
+  rt.register_api("propsys.dll", "PropVariantToStringAlloc", &propsys_PropVariantToStringAlloc);
   rt.register_api("combase.dll", "CoGetContextToken",    &ole_CoGetContextToken);
   rt.register_api("combase.dll", "CoGetApartmentType",   &ole_CoGetApartmentType);
   rt.register_api("combase.dll", "RoInitialize",         &ole_CoInitialize);

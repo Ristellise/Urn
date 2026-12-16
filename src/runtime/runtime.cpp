@@ -445,6 +445,16 @@ pe::LoadedModule* Runtime::find_module_by_handle(void* hmodule) {
   return nullptr;
 }
 
+std::vector<pe::LoadedModule*> Runtime::list_loaded_modules() {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::vector<pe::LoadedModule*> out;
+  out.reserve(modules_.size());
+  for (const auto& m : modules_) {
+    if (m && m->base) out.push_back(m.get());
+  }
+  return out;
+}
+
 pe::LoadedModule* Runtime::find_module_containing_address(uint64_t addr) {
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   for (const auto& m : modules_) {
@@ -707,6 +717,16 @@ void Runtime::set_host_argv(int argc, char** argv) {
   for (int i = 0; i < argc; ++i) host_argv_.emplace_back(argv[i]);
 }
 
+void Runtime::set_dll_directory(const std::filesystem::path& dir) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  dll_dir_ = dir;
+}
+
+void Runtime::add_dll_directory(const std::filesystem::path& dir) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  if (!dir.empty()) extra_dll_dirs_.push_back(dir);
+}
+
 void Runtime::set_main_exe_override(const std::filesystem::path& host_exe, std::string_view win_name) {
   main_exe_override_ = host_exe;
   main_exe_override_win_name_ = std::string(win_name);
@@ -816,6 +836,21 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
     } else if (key.starts_with("lib") && key.size() > 7) {
       fs::path pl = vfs.to_host_path("C:\\Game\\" + key.substr(3));
       if (fs::is_regular_file(pl, ec)) candidate_host = pl;
+    }
+    if (candidate_host.empty() && !dll_dir_.empty()) {
+      fs::path pd = dll_dir_ / key;
+      if (fs::is_regular_file(pd, ec)) {
+        candidate_host = pd;
+      } else {
+        fs::path pd2 = dll_dir_ / std::string(name_or_path);
+        if (fs::is_regular_file(pd2, ec)) candidate_host = pd2;
+      }
+    }
+    if (candidate_host.empty()) {
+      for (const auto& ed : extra_dll_dirs_) {
+        fs::path pd = ed / key;
+        if (fs::is_regular_file(pd, ec)) { candidate_host = pd; break; }
+      }
     }
     if (candidate_host.empty()) {
       if (fs::path pp = vfs.to_host_path("C:\\Game\\plugin\\" + key); fs::is_regular_file(pp, ec)) {

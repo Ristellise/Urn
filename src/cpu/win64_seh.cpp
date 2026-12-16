@@ -1,4 +1,5 @@
 #include "cpu/exec_backend.hpp"
+#include "cpu/win64_ctx.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
@@ -8,9 +9,13 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/syscall.h>
+#include <ucontext.h>
 #include <unistd.h>
+#include <vector>
 
 namespace urn::cpu {
 
@@ -93,29 +98,164 @@ uint64_t* gpr_slot(FullWin64Context* ctx, uint8_t reg) {
   return (&ctx->Rax) + (reg & 0xF);
 }
 
+struct DynamicFuncTable {
+  RUNTIME_FUNCTION* entries = nullptr;
+  DWORD count = 0;
+  DWORD max_count = 0;
+  uint64_t base = 0;
+  uint64_t end = 0;
+  uint64_t table_id = 0;
+  uint64_t callback = 0;
+  void* context = nullptr;
+};
+
+std::mutex g_dyn_ft_mtx;
+std::vector<DynamicFuncTable*> g_dyn_fts;
+
 RUNTIME_FUNCTION* lookup_pdata(uint64_t pc, uint64_t* image_base_out) {
   auto* mod = win32::Runtime::instance().find_module_containing_address(pc);
-  if (!mod) {
-    if (image_base_out) *image_base_out = 0;
+  if (mod) {
+    uint64_t base = reinterpret_cast<uint64_t>(mod->base);
+    if (image_base_out) *image_base_out = base;
+    uint32_t rva = static_cast<uint32_t>(pc - base);
+    // Binary search sorted .pdata array!
+    auto& pd = mod->pdata;
+    size_t lo = 0, hi = pd.size();
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo) / 2;
+      if (rva < pd[mid].begin_rva) {
+        hi = mid;
+      } else if (rva >= pd[mid].end_rva) {
+        lo = mid + 1;
+      } else {
+        return reinterpret_cast<RUNTIME_FUNCTION*>(&pd[mid]);
+      }
+    }
     return nullptr;
   }
-  uint64_t base = reinterpret_cast<uint64_t>(mod->base);
-  if (image_base_out) *image_base_out = base;
-  uint32_t rva = static_cast<uint32_t>(pc - base);
-  // Binary search sorted .pdata array!
-  auto& pd = mod->pdata;
-  size_t lo = 0, hi = pd.size();
-  while (lo < hi) {
-    size_t mid = lo + (hi - lo) / 2;
-    if (rva < pd[mid].begin_rva) {
-      hi = mid;
-    } else if (rva >= pd[mid].end_rva) {
-      lo = mid + 1;
-    } else {
-      return reinterpret_cast<RUNTIME_FUNCTION*>(&pd[mid]);
+
+  // Fallback: check dynamic / growable / callback Win64 function tables (Mono JIT, V8, .NET, etc.)
+  uint64_t cb_fn = 0;
+  void* cb_ctx = nullptr;
+  uint64_t cb_base = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+    for (DynamicFuncTable* t : g_dyn_fts) {
+      if (pc < t->base) continue;
+      if (t->end && pc >= t->end) continue;
+      if (t->callback) {
+        cb_fn = t->callback;
+        cb_ctx = t->context;
+        cb_base = t->base;
+        break;
+      }
+      if (t->entries && t->count > 0) {
+        uint64_t off = pc - t->base;
+        if (off <= 0xFFFFFFFFULL) {
+          uint32_t rva = static_cast<uint32_t>(off);
+          for (DWORD i = 0; i < t->count; ++i) {
+            if (rva >= t->entries[i].BeginAddress && rva < t->entries[i].EndAddress) {
+              if (image_base_out) *image_base_out = t->base;
+              return &t->entries[i];
+            }
+          }
+        }
+      }
     }
   }
+  if (cb_fn) {
+    uint64_t rf = backend().call_guest64(cb_fn, pc, reinterpret_cast<uint64_t>(cb_ctx));
+    if (rf) {
+      if (image_base_out) *image_base_out = cb_base;
+      return reinterpret_cast<RUNTIME_FUNCTION*>(rf);
+    }
+  }
+  if (image_base_out) *image_base_out = 0;
   return nullptr;
+}
+
+URN_MS_ABI RUNTIME_FUNCTION* seh_RtlLookupFunctionEntry(uint64_t pc, uint64_t* base_out, void* /*hist*/) {
+  return lookup_pdata(pc, base_out);
+}
+
+URN_MS_ABI uint8_t seh_RtlAddFunctionTable(RUNTIME_FUNCTION* entries, DWORD count, uint64_t base) {
+  if (!entries || count == 0) return 0;
+  auto* t = new DynamicFuncTable();
+  t->entries = entries;
+  t->count = count;
+  t->max_count = count;
+  t->base = base;
+  std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+  g_dyn_fts.push_back(t);
+  return 1;
+}
+
+URN_MS_ABI uint8_t seh_RtlDeleteFunctionTable(RUNTIME_FUNCTION* entries_or_id) {
+  std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+  uint64_t key = reinterpret_cast<uint64_t>(entries_or_id);
+  for (auto it = g_dyn_fts.begin(); it != g_dyn_fts.end(); ++it) {
+    if ((*it)->entries == entries_or_id || ((*it)->table_id && (*it)->table_id == key)) {
+      delete *it;
+      g_dyn_fts.erase(it);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+URN_MS_ABI uint8_t seh_RtlInstallFunctionTableCallback(uint64_t table_id, uint64_t base, DWORD length,
+                                                       void* callback, void* context, LPCWSTR /*dll*/) {
+  if (!callback || !length) return 0;
+  auto* t = new DynamicFuncTable();
+  t->table_id = table_id;
+  t->base = base;
+  t->end = base + length;
+  t->callback = reinterpret_cast<uint64_t>(callback);
+  t->context = context;
+  std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+  g_dyn_fts.push_back(t);
+  return 1;
+}
+
+URN_MS_ABI LONG seh_RtlAddGrowableFunctionTable(void** dynamic_table, RUNTIME_FUNCTION* entries,
+                                                DWORD count, DWORD max_count,
+                                                uint64_t range_base, uint64_t range_end) {
+  if (!dynamic_table || !entries) return static_cast<LONG>(0xC000000Du); // STATUS_INVALID_PARAMETER
+  auto* t = new DynamicFuncTable();
+  t->entries = entries;
+  t->count = count;
+  t->max_count = max_count;
+  t->base = range_base;
+  t->end = range_end;
+  {
+    std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+    g_dyn_fts.push_back(t);
+  }
+  *dynamic_table = t;
+  return 0; // STATUS_SUCCESS
+}
+
+URN_MS_ABI void seh_RtlGrowFunctionTable(void* dynamic_table, DWORD new_count) {
+  if (!dynamic_table) return;
+  std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+  for (DynamicFuncTable* t : g_dyn_fts) {
+    if (t == dynamic_table) {
+      t->count = new_count;
+      return;
+    }
+  }
+}
+
+URN_MS_ABI void seh_RtlDeleteGrowableFunctionTable(void* dynamic_table) {
+  if (!dynamic_table) return;
+  std::lock_guard<std::mutex> lk(g_dyn_ft_mtx);
+  for (auto it = g_dyn_fts.begin(); it != g_dyn_fts.end(); ++it) {
+    if (*it == dynamic_table) {
+      delete *it;
+      g_dyn_fts.erase(it);
+      return;
+    }
+  }
 }
 
 #if defined(URN_HOST_X86_64)
@@ -443,7 +583,22 @@ URN_MS_ABI void* seh_RtlVirtualUnwind(DWORD handler_type,
   return lang_handler;
 }
 
+thread_local int t_veh_depth = 0;
+thread_local uint64_t t_veh_orig_stack_base = 0;
+thread_local uint64_t t_veh_orig_stack_limit = 0;
+
 URN_MS_ABI void seh_RtlRestoreContext(FullWin64Context* ctx, EXCEPTION_RECORD*) {
+  t_veh_depth = 0;
+  if (t_veh_orig_stack_base && t_veh_orig_stack_limit) {
+    if (auto* teb = try_current_teb()) {
+      if (ctx && ctx->Rsp >= t_veh_orig_stack_limit && ctx->Rsp <= t_veh_orig_stack_base) {
+        teb->StackBase = t_veh_orig_stack_base;
+        teb->StackLimit = t_veh_orig_stack_limit;
+      }
+    }
+    t_veh_orig_stack_base = 0;
+    t_veh_orig_stack_limit = 0;
+  }
 #if defined(URN_HOST_X86_64)
   urn_seh_restore_context_asm(ctx);
 #else
@@ -552,6 +707,66 @@ extern "C" [[noreturn]] void urn_seh_unwind_ex_dispatch(void* target_frame,
   std::_Exit(43);
 }
 
+struct VehEntry {
+  uint64_t handler = 0;
+};
+
+std::mutex g_veh_mtx;
+std::vector<VehEntry*> g_veh_list;
+
+struct EXCEPTION_POINTERS {
+  EXCEPTION_RECORD* ExceptionRecord;
+  FullWin64Context* ContextRecord;
+};
+
+URN_MS_ABI void* seh_AddVectoredExceptionHandler(ULONG first, void* handler) {
+  if (!handler) return nullptr;
+  auto* e = new VehEntry{reinterpret_cast<uint64_t>(handler)};
+  std::lock_guard<std::mutex> lk(g_veh_mtx);
+  if (first) {
+    g_veh_list.insert(g_veh_list.begin(), e);
+  } else {
+    g_veh_list.push_back(e);
+  }
+  return e;
+}
+
+URN_MS_ABI ULONG seh_RemoveVectoredExceptionHandler(void* handle) {
+  if (!handle) return 0;
+  std::lock_guard<std::mutex> lk(g_veh_mtx);
+  for (auto it = g_veh_list.begin(); it != g_veh_list.end(); ++it) {
+    if (*it == handle) {
+      delete *it;
+      g_veh_list.erase(it);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+bool invoke_veh_handlers(EXCEPTION_RECORD* rec, FullWin64Context* ctx) {
+  if (t_veh_depth >= 4) return false;
+  std::vector<uint64_t> snap;
+  {
+    std::lock_guard<std::mutex> lk(g_veh_mtx);
+    if (g_veh_list.empty()) return false;
+    snap.reserve(g_veh_list.size());
+    for (VehEntry* e : g_veh_list) snap.push_back(e->handler);
+  }
+  EXCEPTION_POINTERS ep{rec, ctx};
+  ++t_veh_depth;
+  bool handled = false;
+  for (uint64_t fn : snap) {
+    int32_t res = static_cast<int32_t>(backend().call_guest64(fn, reinterpret_cast<uint64_t>(&ep)));
+    if (res == -1 /* EXCEPTION_CONTINUE_EXECUTION */) {
+      handled = true;
+      break;
+    }
+  }
+  --t_veh_depth;
+  return handled;
+}
+
 extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD argc,
                                                  const ULONG_PTR* args, FullWin64Context* ctx) {
   EXCEPTION_RECORD rec{};
@@ -565,6 +780,10 @@ extern "C" void urn_seh_raise_exception_dispatch(DWORD code, DWORD flags, DWORD 
 
   URN_TRACE("seh", "RaiseException(code=0x%x, flags=0x%x, argc=%u) from %s",
             code, flags, argc, win32::Runtime::instance().format_guest_address(ctx->Rip).c_str());
+
+  if (invoke_veh_handlers(&rec, ctx)) {
+    return;
+  }
 
   SehBridgeFrame* prev_head = t_bridge_head;
   SehBridgeFrame raise_frame{*ctx, prev_head};
@@ -725,6 +944,127 @@ URN_MS_ABI void seh_arm64_RtlUnwindEx(void* target_frame, void* target_ip,
 } // namespace
 #endif
 
+bool try_dispatch_win64_veh_signal(int sig, void* siginfo_raw, void* uctx_raw) {
+  if (!uctx_raw) return false;
+  if (sig != SIGSEGV && sig != SIGBUS && sig != SIGFPE && sig != SIGILL && sig != SIGTRAP) {
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_veh_mtx);
+    if (g_veh_list.empty()) return false;
+  }
+#if defined(URN_HOST_X86_64)
+  auto* uc = static_cast<ucontext_t*>(uctx_raw);
+  auto& g  = uc->uc_mcontext.gregs;
+  uint16_t cs = static_cast<uint16_t>(g[REG_CSGSFS] & 0xFFFF);
+  if (cs == 0x0023) return false; // 32-bit mode belongs to win32_seh
+
+  FullWin64Context ctx{};
+  ctx.ContextFlags = 0x0010001Fu; // CONTEXT_AMD64 | CONTROL | INTEGER | SEGMENTS | FLOATING_POINT
+  ctx.SegCs  = cs;
+  ctx.EFlags = static_cast<DWORD>(g[REG_EFL]);
+  ctx.Rax    = static_cast<uint64_t>(g[REG_RAX]);
+  ctx.Rcx    = static_cast<uint64_t>(g[REG_RCX]);
+  ctx.Rdx    = static_cast<uint64_t>(g[REG_RDX]);
+  ctx.Rbx    = static_cast<uint64_t>(g[REG_RBX]);
+  ctx.Rsp    = static_cast<uint64_t>(g[REG_RSP]);
+  ctx.Rbp    = static_cast<uint64_t>(g[REG_RBP]);
+  ctx.Rsi    = static_cast<uint64_t>(g[REG_RSI]);
+  ctx.Rdi    = static_cast<uint64_t>(g[REG_RDI]);
+  ctx.R8     = static_cast<uint64_t>(g[REG_R8]);
+  ctx.R9     = static_cast<uint64_t>(g[REG_R9]);
+  ctx.R10    = static_cast<uint64_t>(g[REG_R10]);
+  ctx.R11    = static_cast<uint64_t>(g[REG_R11]);
+  ctx.R12    = static_cast<uint64_t>(g[REG_R12]);
+  ctx.R13    = static_cast<uint64_t>(g[REG_R13]);
+  ctx.R14    = static_cast<uint64_t>(g[REG_R14]);
+  ctx.R15    = static_cast<uint64_t>(g[REG_R15]);
+  ctx.Rip    = static_cast<uint64_t>(g[REG_RIP]);
+  if (uc->uc_mcontext.fpregs) {
+    ctx.MxCsr = uc->uc_mcontext.fpregs->mxcsr;
+    std::memcpy(ctx.Xmm, uc->uc_mcontext.fpregs->_xmm, sizeof(ctx.Xmm));
+  }
+
+  auto* info = static_cast<siginfo_t*>(siginfo_raw);
+  EXCEPTION_RECORD rec{};
+  rec.ExceptionAddress = reinterpret_cast<void*>(ctx.Rip);
+  if (sig == SIGSEGV || sig == SIGBUS) {
+    rec.ExceptionCode = 0xC0000005u; // STATUS_ACCESS_VIOLATION
+    rec.NumberParameters = 2;
+    rec.ExceptionInformation[0] = (g[REG_ERR] & 0x2) ? 1u : 0u;
+    rec.ExceptionInformation[1] = info ? reinterpret_cast<ULONG_PTR>(info->si_addr) : 0u;
+  } else if (sig == SIGFPE) {
+    rec.ExceptionCode = (info && info->si_code == FPE_INTOVF) ? 0xC0000095u : 0xC0000094u;
+  } else if (sig == SIGILL) {
+    rec.ExceptionCode = 0xC000001Du; // STATUS_ILLEGAL_INSTRUCTION
+  } else {
+    rec.ExceptionCode = 0x80000003u; // STATUS_BREAKPOINT
+  }
+
+  // Temporarily align TEB->StackBase/StackLimit with the current signal stack (sigaltstack)
+  // so MSVC `__chkstk` inside guest VEH handlers (e.g. Mono JIT) does not probe from the
+  // main stack's StackLimit down into the heap-allocated altstack!
+  auto* teb = try_current_teb();
+  uint64_t saved_base = 0, saved_limit = 0;
+  if (teb) {
+    uint64_t cur_sp = reinterpret_cast<uint64_t>(&rec);
+    if (cur_sp < teb->StackLimit || cur_sp > teb->StackBase) {
+      saved_base = teb->StackBase;
+      saved_limit = teb->StackLimit;
+      if (!t_veh_orig_stack_base) {
+        t_veh_orig_stack_base = saved_base;
+        t_veh_orig_stack_limit = saved_limit;
+      }
+      teb->StackBase = (cur_sp + 0x4000ULL) & ~0xFFFULL;
+      teb->StackLimit = (cur_sp > 0x30000ULL) ? ((cur_sp - 0x30000ULL) & ~0xFFFULL) : 0x1000ULL;
+    }
+  }
+
+  bool veh_handled = invoke_veh_handlers(&rec, &ctx);
+
+  if (teb && saved_base) {
+    teb->StackBase = saved_base;
+    teb->StackLimit = saved_limit;
+    if (t_veh_depth == 0) {
+      t_veh_orig_stack_base = 0;
+      t_veh_orig_stack_limit = 0;
+    }
+  }
+
+  if (!veh_handled) {
+    return false;
+  }
+
+  // Write back any register/RIP changes made by the VEH handler (e.g. Mono throw trampoline!)
+  g[REG_RAX] = static_cast<greg_t>(ctx.Rax);
+  g[REG_RCX] = static_cast<greg_t>(ctx.Rcx);
+  g[REG_RDX] = static_cast<greg_t>(ctx.Rdx);
+  g[REG_RBX] = static_cast<greg_t>(ctx.Rbx);
+  g[REG_RSP] = static_cast<greg_t>(ctx.Rsp);
+  g[REG_RBP] = static_cast<greg_t>(ctx.Rbp);
+  g[REG_RSI] = static_cast<greg_t>(ctx.Rsi);
+  g[REG_RDI] = static_cast<greg_t>(ctx.Rdi);
+  g[REG_R8]  = static_cast<greg_t>(ctx.R8);
+  g[REG_R9]  = static_cast<greg_t>(ctx.R9);
+  g[REG_R10] = static_cast<greg_t>(ctx.R10);
+  g[REG_R11] = static_cast<greg_t>(ctx.R11);
+  g[REG_R12] = static_cast<greg_t>(ctx.R12);
+  g[REG_R13] = static_cast<greg_t>(ctx.R13);
+  g[REG_R14] = static_cast<greg_t>(ctx.R14);
+  g[REG_R15] = static_cast<greg_t>(ctx.R15);
+  g[REG_RIP] = static_cast<greg_t>(ctx.Rip);
+  g[REG_EFL] = static_cast<greg_t>(ctx.EFlags);
+  if (uc->uc_mcontext.fpregs) {
+    uc->uc_mcontext.fpregs->mxcsr = ctx.MxCsr;
+    std::memcpy(uc->uc_mcontext.fpregs->_xmm, ctx.Xmm, sizeof(ctx.Xmm));
+  }
+  return true;
+#else
+  (void)siginfo_raw;
+  return false;
+#endif
+}
+
 void register_seh_apis(win32::Runtime& rt) {
 #if defined(URN_HOST_X86_64)
   rt.register_api("kernel32.dll", "RaiseException",    reinterpret_cast<void*>(&urn_seh_raise_exception_asm));
@@ -737,8 +1077,23 @@ void register_seh_apis(win32::Runtime& rt) {
 #endif
   rt.register_api("kernel32.dll", "RtlVirtualUnwind",  &seh_RtlVirtualUnwind);
   rt.register_api("kernel32.dll", "RtlRestoreContext", &seh_RtlRestoreContext);
-  rt.register_api("ntdll.dll",    "RtlVirtualUnwind",  &seh_RtlVirtualUnwind);
-  rt.register_api("ntdll.dll",    "RtlRestoreContext", &seh_RtlRestoreContext);
+  rt.register_api("kernel32.dll", "RtlLookupFunctionEntry",          &seh_RtlLookupFunctionEntry);
+  rt.register_api("kernel32.dll", "RtlAddFunctionTable",             &seh_RtlAddFunctionTable);
+  rt.register_api("kernel32.dll", "RtlDeleteFunctionTable",          &seh_RtlDeleteFunctionTable);
+  rt.register_api("kernel32.dll", "RtlInstallFunctionTableCallback", &seh_RtlInstallFunctionTableCallback);
+  rt.register_api("ntdll.dll",    "RtlVirtualUnwind",                &seh_RtlVirtualUnwind);
+  rt.register_api("ntdll.dll",    "RtlRestoreContext",               &seh_RtlRestoreContext);
+  rt.register_api("ntdll.dll",    "RtlLookupFunctionEntry",          &seh_RtlLookupFunctionEntry);
+  rt.register_api("ntdll.dll",    "RtlAddFunctionTable",             &seh_RtlAddFunctionTable);
+  rt.register_api("ntdll.dll",    "RtlDeleteFunctionTable",          &seh_RtlDeleteFunctionTable);
+  rt.register_api("ntdll.dll",    "RtlInstallFunctionTableCallback", &seh_RtlInstallFunctionTableCallback);
+  rt.register_api("ntdll.dll",    "RtlAddGrowableFunctionTable",     &seh_RtlAddGrowableFunctionTable);
+  rt.register_api("ntdll.dll",    "RtlGrowFunctionTable",            &seh_RtlGrowFunctionTable);
+  rt.register_api("kernel32.dll", "AddVectoredExceptionHandler",     &seh_AddVectoredExceptionHandler);
+  rt.register_api("kernel32.dll", "RemoveVectoredExceptionHandler",  &seh_RemoveVectoredExceptionHandler);
+  rt.register_api("ntdll.dll",    "RtlAddVectoredExceptionHandler",  &seh_AddVectoredExceptionHandler);
+  rt.register_api("ntdll.dll",    "RtlRemoveVectoredExceptionHandler", &seh_RemoveVectoredExceptionHandler);
+  rt.register_api("ntdll.dll",    "RtlDeleteGrowableFunctionTable",  &seh_RtlDeleteGrowableFunctionTable);
 }
 
 } // namespace urn::cpu

@@ -210,6 +210,30 @@ URN_MS_ABI BOOL k32_GetNumaNodeProcessorMaskEx(WORD, GROUP_AFFINITY* aff) {
   return k32_GetThreadGroupAffinity(nullptr, aff);
 }
 
+constexpr uint64_t kEpoch1970Ticks = 116444736000000000ULL;
+constexpr uint64_t kEpoch1980Ticks = 119600064000000000ULL;
+
+URN_MS_ABI uint8_t nt_RtlTimeToSecondsSince1970(const uint64_t* time_ptr, uint32_t* sec_out) {
+  if (!time_ptr || !sec_out || *time_ptr < kEpoch1970Ticks) return 0;
+  uint64_t sec = (*time_ptr - kEpoch1970Ticks) / 10000000ULL;
+  if (sec > 0xFFFFFFFFULL) return 0;
+  *sec_out = static_cast<uint32_t>(sec);
+  return 1;
+}
+URN_MS_ABI void nt_RtlSecondsSince1970ToTime(uint32_t sec, uint64_t* time_out) {
+  if (time_out) *time_out = kEpoch1970Ticks + static_cast<uint64_t>(sec) * 10000000ULL;
+}
+URN_MS_ABI uint8_t nt_RtlTimeToSecondsSince1980(const uint64_t* time_ptr, uint32_t* sec_out) {
+  if (!time_ptr || !sec_out || *time_ptr < kEpoch1980Ticks) return 0;
+  uint64_t sec = (*time_ptr - kEpoch1980Ticks) / 10000000ULL;
+  if (sec > 0xFFFFFFFFULL) return 0;
+  *sec_out = static_cast<uint32_t>(sec);
+  return 1;
+}
+URN_MS_ABI void nt_RtlSecondsSince1980ToTime(uint32_t sec, uint64_t* time_out) {
+  if (time_out) *time_out = kEpoch1980Ticks + static_cast<uint64_t>(sec) * 10000000ULL;
+}
+
 } // namespace
 
 void register_k32_sys(Runtime& rt) {
@@ -228,6 +252,10 @@ void register_k32_sys(Runtime& rt) {
   URN_REG_K32(rt, "GetCurrentProcessorNumberEx",      k32_GetCurrentProcessorNumberEx);
   URN_REG_K32(rt, "GetNumaHighestNodeNumber",         k32_GetNumaHighestNodeNumber);
   URN_REG_K32(rt, "GetNumaNodeProcessorMaskEx",       k32_GetNumaNodeProcessorMaskEx);
+  rt.register_api("ntdll.dll", "RtlTimeToSecondsSince1970", &nt_RtlTimeToSecondsSince1970);
+  rt.register_api("ntdll.dll", "RtlSecondsSince1970ToTime", &nt_RtlSecondsSince1970ToTime);
+  rt.register_api("ntdll.dll", "RtlTimeToSecondsSince1980", &nt_RtlTimeToSecondsSince1980);
+  rt.register_api("ntdll.dll", "RtlSecondsSince1980ToTime", &nt_RtlSecondsSince1980ToTime);
 }
 
 } // namespace urn::win32

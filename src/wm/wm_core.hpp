@@ -38,8 +38,10 @@ struct WindowCreateSpec {
   uint32_t ex_style = 0;
   std::string class_lower;
   uint32_t raw_class32 = 0;
+  uint64_t raw_class64 = 0;
   std::string title_utf8;
   uint32_t raw_title32 = 0;
+  uint64_t raw_title64 = 0;
   uint32_t style = 0;
   int32_t x = 0, y = 0, width = 1280, height = 720;
   uint32_t parent_hwnd = 0;

@@ -62,6 +62,7 @@ SyncObject* get_sync_object(const void* handle);
 void        put_sync_object(SyncObject* obj);
 
 // Duplicates (allocates a distinct handle ID pointing to the same SyncObject*) or closes a handle.
+void* allocate_handle_for_object(SyncObject* obj);
 void* duplicate_object_handle_new(const void* handle);
 bool  duplicate_object_handle(const void* handle);
 bool  close_object_handle(const void* handle);

@@ -247,6 +247,7 @@ urn_core_sources = files(
   'src/gpu/gdiplus_brushes.cpp',
   'src/gpu/gdiplus_text_img.cpp',
   'src/generated/dxvk_vtables_gen.cpp',
+  'src/generated/opengl_bridge_gen.cpp',
 
   # Thin PE64 & PE32 Windows DLL / COM Surfaces (grouped by DLL domain)
   'src/dlls/register_all.cpp',
