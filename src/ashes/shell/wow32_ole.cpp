@@ -302,7 +302,7 @@ uint32_t w32_StringFromGUID2(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_CLSIDFromString(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[1]) return 0x80070057u;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string s = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string s = utf::wstr_to_utf8(ws);
   GUID32 g{};
   unsigned d1, d2, d3, b0, b1, b2, b3, b4, b5, b6, b7;
   if (std::sscanf(s.c_str(), "{%x-%x-%x-%2x%2x-%2x%2x%2x%2x%2x%2x}",

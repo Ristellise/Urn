@@ -269,7 +269,7 @@ uint32_t gdi32_CreateFontIndirectW(const uint32_t* a, cpu::Guest32Regs*) {
   obj->font.height = std::max(6, std::abs(obj->font.raw_lf_height));
   obj->font.weight = lf->lfWeight ? lf->lfWeight : 400;
   obj->font.italic = (lf->lfItalic != 0);
-  obj->font.face_name = utf::utf16_to_utf8(std::u16string_view(lf->lfFaceName, w16len(lf->lfFaceName)));
+  obj->font.face_name = utf::wstr_to_utf8(lf->lfFaceName);
 
   if (g_ft_lib) {
     std::string req_low = utf::ascii_lower(obj->font.face_name);
@@ -462,7 +462,7 @@ uint32_t gdi32_AddFontMemResourceEx(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t gdi32_AddFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string wp = utf::wstr_to_utf8(ws);
   auto hp = Runtime::instance().vfs.to_host_path(wp);
   std::error_code ec;
   if (!std::filesystem::is_regular_file(hp, ec)) return 0;
@@ -485,7 +485,7 @@ uint32_t gdi32_AddFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t gdi32_RemoveFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string wp = utf::wstr_to_utf8(ws);
   auto hp = Runtime::instance().vfs.to_host_path(wp).string();
   std::lock_guard<std::mutex> lock(gdi_mutex());
   std::erase_if(g_disk_fonts, [&](const auto& p) { return p.second == hp; });
@@ -920,7 +920,7 @@ uint32_t gdi32_get_text_face_w_impl(uint32_t hdc, int32_t cch, char16_t* out) {
 
 uint32_t gdi32_add_font_file_w_impl(const char16_t* path) {
   if (!path || !*path) return 0;
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  std::string wp = utf::wstr_to_utf8(path);
   auto hp = Runtime::instance().vfs.to_host_path(wp);
   std::error_code ec;
   if (!std::filesystem::is_regular_file(hp, ec)) return 0;
@@ -979,7 +979,7 @@ uint32_t gdi32_GetTextFaceW(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t gdi32_GetTextFaceA(const uint32_t* a, cpu::Guest32Regs*) {
   char16_t wbuf[64]{};
   gdi32_get_text_face_w_impl(a[0], 64, wbuf);
-  std::string s = utf::utf16_to_utf8(std::u16string_view(wbuf, w16len(wbuf)));
+  std::string s = utf::wstr_to_utf8(wbuf);
   if (!a[2] || static_cast<int32_t>(a[1]) <= 0) return static_cast<uint32_t>(s.size() + 1);
   int32_t copy = std::min<int32_t>(static_cast<int32_t>(a[1]) - 1, static_cast<int32_t>(s.size()));
   if (copy > 0) std::memcpy(p32(a[2]), s.data(), static_cast<size_t>(copy));

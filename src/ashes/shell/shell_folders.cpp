@@ -288,7 +288,7 @@ URN_MS_ABI LONG shell_SHGetFolderPathA(HANDLE hwnd, int32_t csidl, HANDLE tok, D
   char16_t wbuf[260]{};
   LONG hr = shell_SHGetFolderPathW(hwnd, csidl, tok, flags, wbuf);
   if (hr != 0) return hr;
-  std::string u8 = utf::utf16_to_utf8(std::u16string_view(wbuf, w16len(wbuf)));
+  std::string u8 = utf::wstr_to_utf8(wbuf);
   std::snprintf(pszPath, 260, "%s", u8.c_str());
   return 0;
 }
@@ -416,9 +416,9 @@ bool open_shell_target(const std::string& target, const std::string& params) {
 
 URN_MS_ABI HANDLE shell_ShellExecuteW(HANDLE /*hwnd*/, LPCWSTR lpOperation, LPCWSTR lpFile,
                                       LPCWSTR lpParameters, LPCWSTR /*lpDirectory*/, int32_t /*nShowCmd*/) {
-  std::string op = lpOperation ? utf::utf16_to_utf8(std::u16string_view(lpOperation, w16len(lpOperation))) : "open";
-  std::string file = lpFile ? utf::utf16_to_utf8(std::u16string_view(lpFile, w16len(lpFile))) : "";
-  std::string params = lpParameters ? utf::utf16_to_utf8(std::u16string_view(lpParameters, w16len(lpParameters))) : "";
+  std::string op = lpOperation ? utf::wstr_to_utf8(lpOperation) : "open";
+  std::string file = utf::wstr_to_utf8(lpFile);
+  std::string params = utf::wstr_to_utf8(lpParameters);
   std::string op_low = utf::ascii_lower(op);
   if (!op_low.empty() && op_low != "open" && op_low != "explore") {
     URN_WARN("shell32", "ShellExecuteW unsupported verb '%s' on '%s'", op.c_str(), file.c_str());
@@ -463,7 +463,7 @@ URN_MS_ABI BOOL shell_ShellExecuteExW(SHELLEXECUTEINFOW_MIN* pExecInfo) {
 
 URN_MS_ABI BOOL shlw_PathCanonicalizeW(LPWSTR dst, LPCWSTR src) {
   if (!dst || !src) return 0;
-  std::string s = utf::utf16_to_utf8(std::u16string_view(src, w16len(src)));
+  std::string s = utf::wstr_to_utf8(src);
   std::string prefix;
   size_t i = 0;
   if (s.size() >= 2 && s[1] == ':') {
@@ -509,7 +509,7 @@ URN_MS_ABI LONG shlw_SHDeleteKeyW(HANDLE hkey, LPCWSTR subkey) {
 
 URN_MS_ABI int32_t shell_SHCreateDirectoryExW(HANDLE, LPCWSTR path, void*) {
   if (!path) return 87;
-  std::string p8 = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  std::string p8 = utf::wstr_to_utf8(path);
   auto hp = Runtime::instance().vfs.to_host_path(p8, true);
   std::error_code ec;
   std::filesystem::create_directories(hp, ec);
@@ -537,7 +537,7 @@ URN_MS_ABI BOOL shell_ShellExecuteExA(void* pExecInfo) {
 
 URN_MS_ABI BOOL shlw_PathFileExistsW(LPCWSTR path) {
   if (!path || !*path) return 0;
-  std::string p8 = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  std::string p8 = utf::wstr_to_utf8(path);
   auto hp = Runtime::instance().vfs.to_host_path(p8, false);
   std::error_code ec;
   return std::filesystem::exists(hp, ec) ? 1 : 0;
@@ -552,7 +552,7 @@ URN_MS_ABI BOOL shlw_PathFileExistsA(LPCSTR path) {
 
 URN_MS_ABI BOOL shlw_PathIsDirectoryW(LPCWSTR path) {
   if (!path || !*path) return 0;
-  std::string p8 = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  std::string p8 = utf::wstr_to_utf8(path);
   auto hp = Runtime::instance().vfs.to_host_path(p8, false);
   std::error_code ec;
   return std::filesystem::is_directory(hp, ec) ? 1 : 0;

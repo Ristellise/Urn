@@ -3,6 +3,7 @@
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -492,11 +493,7 @@ URN_MS_ABI const char* ntdll_wine_dbg_strdup(const char*) {
 }
 URN_MS_ABI int32_t ntdll_NtQuerySystemTime(int64_t* sys_time) {
   if (!sys_time) return static_cast<int32_t>(0xC0000005u);
-  struct timespec ts{};
-  clock_gettime(CLOCK_REALTIME, &ts);
-  *sys_time = static_cast<int64_t>(ts.tv_sec) * 10000000LL +
-              static_cast<int64_t>(ts.tv_nsec) / 100LL +
-              116444736000000000LL;
+  *sys_time = static_cast<int64_t>(urn::realtime_filetime_100ns());
   return 0;
 }
 

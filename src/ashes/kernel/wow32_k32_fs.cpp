@@ -59,8 +59,8 @@ uint32_t fs_GetTempPathA(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t fs_GetTempFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
   static std::atomic<uint32_t> s_seq{1};
   uint32_t id = a[2] ? a[2] : s_seq.fetch_add(1);
-  std::string dir = a[0] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))) : "C:\\Temp\\";
-  std::string pfx = a[1] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1]))))) : "urn";
+  std::string dir = a[0] ? wstr32_to_utf8(a[0]) : "C:\\Temp\\";
+  std::string pfx = a[1] ? wstr32_to_utf8(a[1]) : "urn";
   if (!dir.empty() && dir.back() != '\\') dir.push_back('\\');
   char num[16];
   std::snprintf(num, sizeof(num), "%04X.tmp", id & 0xFFFFu);
@@ -222,14 +222,14 @@ uint32_t fs_PathFileExistsW(const uint32_t* a, cpu::Guest32Regs*) {
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
   std::error_code ec;
   return std::filesystem::exists(Runtime::instance().vfs.to_host_path(
-      utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)))), ec) ? 1u : 0u;
+      utf::wstr_to_utf8(ws)), ec) ? 1u : 0u;
 }
 uint32_t fs_PathIsDirectoryW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
   std::error_code ec;
   return std::filesystem::is_directory(Runtime::instance().vfs.to_host_path(
-      utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)))), ec) ? 16u : 0u;
+      utf::wstr_to_utf8(ws)), ec) ? 16u : 0u;
 }
 uint32_t fs_PathFindFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
@@ -279,7 +279,7 @@ uint32_t fs_GetFileVersionInfoSizeW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string name = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string name = utf::wstr_to_utf8(ws);
   if (auto* mod = find_disk_ver_module(name)) {
     const uint8_t* data = nullptr;
     uint32_t sz = 0;
@@ -290,7 +290,7 @@ uint32_t fs_GetFileVersionInfoSizeW(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t fs_GetFileVersionInfoW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[3] || a[2] < 40) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string name = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string name = utf::wstr_to_utf8(ws);
   if (auto* mod = find_disk_ver_module(name)) {
     const uint8_t* data = nullptr;
     uint32_t sz = 0;
@@ -330,7 +330,7 @@ uint32_t fs_GetFileVersionInfoA(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t fs_VerQueryValueW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[1] || !a[2] || !a[3]) return 0;
   auto* sub = static_cast<LPCWSTR>(p32(a[1]));
-  if (utf::utf16_to_utf8(std::u16string_view(sub, w16len(sub))) == "\\") {
+  if (utf::wstr_to_utf8(sub) == "\\") {
     const auto* blk = static_cast<const uint8_t*>(p32(a[0]));
     for (size_t off = 32; off + 52 <= 128; off += 4) {
       uint32_t sig = 0;

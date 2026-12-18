@@ -1,5 +1,6 @@
 #include "ashes/kernel/thread_mgr.hpp"
 #include "ashes/kernel/object_table.hpp"
+#include "common/win_clock.hpp"
 
 #include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
@@ -51,7 +52,6 @@ std::vector<PooledWorker32*> g_idle_pool32;
 thread_local SyncObject* t_self_sync = nullptr;
 thread_local bool t_exit_done = false;
 thread_local bool t_is_32bit_thread = false;
-thread_local PooledWorker32* t_pooled_worker = nullptr;
 
 void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* out_code) {
   // Caller (`create_guest_thread`) already added the worker's internal reference on `sync`.
@@ -82,9 +82,8 @@ void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* ou
 }
 
 void* pooled_guest32_pthread(void* raw) {
-  ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+  urn::ensure_low_timerslack();
   auto* w = static_cast<PooledWorker32*>(raw);
-  t_pooled_worker = w;
   t_is_32bit_thread = true;
 
   auto* teb64 = cpu::backend().init_thread_teb64();
@@ -160,7 +159,7 @@ void* pooled_guest32_pthread(void* raw) {
 }
 
 void* guest_pthread_entry(void* raw) {
-  ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+  urn::ensure_low_timerslack();
   auto* ctx = static_cast<ThreadStartCtx*>(raw);
   SyncObject* sync = ctx->sync;
   const GuestThreadSpec spec = ctx->spec;

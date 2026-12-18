@@ -2,6 +2,7 @@
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
+#include "common/win_clock.hpp"
 #include "common/utf.hpp"
 
 #include <algorithm>
@@ -350,9 +351,7 @@ URN_MS_ABI BOOL k32_SetThreadIdealProcessorEx(HANDLE, const uint32_t*, uint32_t*
 }
 URN_MS_ABI BOOL k32_QueryUnbiasedInterruptTime(uint64_t* unbiased_time) {
   if (!unbiased_time) return 0;
-  struct timespec ts{};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  *unbiased_time = static_cast<uint64_t>(ts.tv_sec) * 10000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 100ULL;
+  *unbiased_time = urn::mono_ns() / 100ULL;
   return 1;
 }
 

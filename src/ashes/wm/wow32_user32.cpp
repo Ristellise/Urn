@@ -49,13 +49,13 @@ std::string resolve_class32(uint32_t ptr_or_atom) {
   if (ptr_or_atom == 0) return {};
   if (ptr_or_atom < 0x10000u) return wm::resolve_atom_class_name(static_cast<uint16_t>(ptr_or_atom));
   auto* ws = static_cast<LPCWSTR>(p32(ptr_or_atom));
-  return utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))));
+  return utf::wstr_to_lower_utf8(ws);
 }
 
 std::string resolve_prop_key32(uint32_t ptr_or_atom) {
   if (ptr_or_atom < 0x10000u) return "#" + std::to_string(ptr_or_atom);
   auto* ws = static_cast<LPCWSTR>(p32(ptr_or_atom));
-  return utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))));
+  return utf::wstr_to_lower_utf8(ws);
 }
 
 uint32_t u32_32_RegisterClassExW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -108,7 +108,7 @@ uint32_t u32_32_CreateWindowExW(const uint32_t* a, cpu::Guest32Regs*) {
   spec.raw_title32  = a[2];
   if (a[2]) {
     auto* ts = static_cast<LPCWSTR>(p32(a[2]));
-    spec.title_utf8 = utf::utf16_to_utf8(std::u16string_view(ts, w16len(ts)));
+    spec.title_utf8 = utf::wstr_to_utf8(ts);
   }
   spec.style        = a[3];
   spec.x            = static_cast<int32_t>(a[4]);
@@ -132,7 +132,7 @@ uint32_t u32_32_GetWindowTextW(const uint32_t* a, cpu::Guest32Regs*);
 uint32_t u32_32_DefWindowProcW(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1] == 0x000Cu /*WM_SETTEXT*/) {
     auto* ws = a[3] ? static_cast<LPCWSTR>(p32(a[3])) : nullptr;
-    wm::set_window_text(a[0], ws ? utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))) : "");
+    wm::set_window_text(a[0], utf::wstr_to_utf8(ws));
     return 1;
   }
   if (a[1] == 0x000Du /*WM_GETTEXT*/) {
@@ -255,7 +255,7 @@ uint32_t u32_32_MoveWindow(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_32_SetWindowTextW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 1;
   auto* ws = static_cast<LPCWSTR>(p32(a[1]));
-  wm::set_window_text(a[0], utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))));
+  wm::set_window_text(a[0], utf::wstr_to_utf8(ws));
   return 1;
 }
 uint32_t u32_32_GetWindowTextW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -274,8 +274,8 @@ uint32_t u32_32_GetSysColor(const uint32_t* a, cpu::Guest32Regs*)      { return 
 uint32_t u32_32_GetSysColorBrush(const uint32_t* a, cpu::Guest32Regs*) { return 0x006D0080u + (a[0] & 0x3Fu); }
 
 uint32_t u32_32_MessageBoxW(const uint32_t* a, cpu::Guest32Regs*) {
-  std::string text = a[1] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1]))))) : "";
-  std::string cap  = a[2] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[2])), w16len(static_cast<LPCWSTR>(p32(a[2]))))) : "";
+  std::string text = wstr32_to_utf8(a[1]);
+  std::string cap  = wstr32_to_utf8(a[2]);
   URN_WARN("user32", "MessageBoxW(32) [%s]: %s", cap.c_str(), text.c_str());
   return 1;
 }
@@ -431,7 +431,7 @@ uint32_t u32_32_FindWindowW(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_32_RegisterWindowMessageW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  return wm::register_window_message(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))));
+  return wm::register_window_message(utf::wstr_to_utf8(ws));
 }
 uint32_t u32_32_GetWindowPlacement(const uint32_t* a, cpu::Guest32Regs*) {
   return wm::get_window_placement(a[0], static_cast<uint32_t*>(p32(a[1]))) ? 1u : 0u;

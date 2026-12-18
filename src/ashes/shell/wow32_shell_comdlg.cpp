@@ -29,7 +29,7 @@ uint32_t sh32_ShellExecuteExW(const uint32_t* a, cpu::Guest32Regs*) {
   auto* sei = static_cast<SHELLEXECUTEINFOW32*>(p32(a[0]));
   if (sei->lpFile) {
     auto* ws = static_cast<LPCWSTR>(p32(sei->lpFile));
-    std::string f = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+    std::string f = utf::wstr_to_utf8(ws);
     URN_INFO("shell32_32", "ShellExecuteExW('%s')", f.c_str());
     if (f.starts_with("http://") || f.starts_with("https://") || f.starts_with("mailto:")) {
       SDL_OpenURL(f.c_str());

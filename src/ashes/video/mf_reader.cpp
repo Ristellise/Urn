@@ -581,7 +581,7 @@ static const void* const* get_kVtblMediaSource() {
 
 URN_MS_ABI LONG res_CreateFromURL(MfSourceResolver*, LPCWSTR url, DWORD, void*, DWORD* obj_type, void** ppObj) {
   if (!url || !ppObj) return kE_FAIL;
-  std::string win = utf::utf16_to_utf8(std::u16string_view(url, w16len(url)));
+  std::string win = utf::wstr_to_utf8(url);
   if (win.starts_with("file:///")) win.erase(0, 8);
   auto* ms = new MfMediaSource{get_kVtblMediaSource(), 1, Runtime::instance().vfs.to_host_path(win).string(), nullptr};
   if (obj_type) *obj_type = 0; // MF_OBJECT_MEDIASOURCE
@@ -641,7 +641,7 @@ URN_MS_ABI LONG mf_MFCreateSourceResolver(MfSourceResolver** out) { if (out) *ou
 
 URN_MS_ABI LONG mf_MFCreateSourceReaderFromURL(LPCWSTR url, MfAttributes*, MfSourceReader** out) {
   if (!url || !out) return kE_FAIL;
-  std::string win = utf::utf16_to_utf8(std::u16string_view(url, w16len(url)));
+  std::string win = utf::wstr_to_utf8(url);
   if (win.starts_with("file:///")) win.erase(0, 8);
   std::string host = Runtime::instance().vfs.to_host_path(win).string();
   *out = open_ffmpeg_reader(&host, nullptr);
@@ -694,7 +694,7 @@ URN_MS_ABI LONG mf_MFInvokeCallback(void*) { return 0; }
 
 URN_MS_ABI LONG mf_MFCreateFile(DWORD, DWORD, DWORD, LPCWSTR url, void** ppBs) {
   if (ppBs) *ppBs = nullptr;
-  URN_INFO("video", "MFCreateFile('%s')", url ? utf::utf16_to_utf8(std::u16string_view(url, w16len(url))).c_str() : "");
+  URN_INFO("video", "MFCreateFile('%s')", url ? utf::wstr_to_utf8(url).c_str() : "");
   return kE_NOTIMPL;
 }
 

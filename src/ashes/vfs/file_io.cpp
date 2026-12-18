@@ -3,6 +3,7 @@
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -106,11 +107,8 @@ struct OVERLAPPED {
   HANDLE hEvent;
 };
 
-constexpr uint64_t kWinEpochDiff100ns = 116444736000000000ULL;
-
 FILETIME timespec_to_filetime(const struct timespec& ts) {
-  uint64_t t100 = static_cast<uint64_t>(ts.tv_sec) * 10000000ULL +
-                  static_cast<uint64_t>(ts.tv_nsec) / 100ULL + kWinEpochDiff100ns;
+  uint64_t t100 = urn::timespec_to_filetime_100ns(ts);
   return FILETIME{static_cast<DWORD>(t100 & 0xFFFFFFFFULL), static_cast<DWORD>(t100 >> 32)};
 }
 
@@ -244,7 +242,7 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
     cpu::set_last_error(kErrorInvalidParameter);
     return kInvalidHandle;
   }
-  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string win_path = utf::wstr_to_utf8(lpFileName);
   if (win_path == "CONOUT$" || win_path == "CONIN$" || win_path == "NUL") {
     return (win_path == "CONIN$") ? kStdInHandle : kStdOutHandle;
   }
@@ -459,7 +457,7 @@ URN_MS_ABI BOOL k32_FlushFileBuffers(HANDLE h) {
 
 URN_MS_ABI DWORD k32_GetFileAttributesW(LPCWSTR lpFileName) {
   if (!lpFileName) return 0xFFFFFFFFu;
-  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string win_path = utf::wstr_to_utf8(lpFileName);
   std::string low = utf::ascii_lower(win_path);
   for (char& c : low) { if (c == '/') c = '\\'; }
   while (low.size() > 3 && low.back() == '\\') low.pop_back();
@@ -488,7 +486,7 @@ URN_MS_ABI DWORD k32_GetFileAttributesW(LPCWSTR lpFileName) {
 
 URN_MS_ABI BOOL k32_GetFileAttributesExW(LPCWSTR lpFileName, DWORD /*info_level*/, WIN32_FILE_ATTRIBUTE_DATA* out) {
   if (!lpFileName || !out) return 0;
-  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string win_path = utf::wstr_to_utf8(lpFileName);
   fs::path host = Runtime::instance().vfs.to_host_path(win_path);
   struct stat st{};
   if (::stat(host.c_str(), &st) != 0) {
@@ -511,7 +509,7 @@ URN_MS_ABI BOOL k32_GetFileAttributesExW(LPCWSTR lpFileName, DWORD /*info_level*
 
 URN_MS_ABI HANDLE k32_FindFirstFileExW(LPCWSTR lpFileName, DWORD, WIN32_FIND_DATAW* lpFindData, DWORD, void*, DWORD) {
   if (!lpFileName || !lpFindData) return kInvalidHandle;
-  std::string win_path = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string win_path = utf::wstr_to_utf8(lpFileName);
   for (char& c : win_path) if (c == '\\') c = '/';
 
   auto slash = win_path.find_last_of('/');
@@ -594,13 +592,13 @@ URN_MS_ABI DWORD k32_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR lpBuffer) 
 
 URN_MS_ABI BOOL k32_SetCurrentDirectoryW(LPCWSTR lpPathName) {
   if (!lpPathName) return 0;
-  std::string p = utf::utf16_to_utf8(std::u16string_view(lpPathName, w16len(lpPathName)));
+  std::string p = utf::wstr_to_utf8(lpPathName);
   return Runtime::instance().vfs.set_current_win_dir(p) ? 1 : 0;
 }
 
 URN_MS_ABI BOOL k32_CreateDirectoryW(LPCWSTR lpPathName, void* /*sa*/) {
   if (!lpPathName) return 0;
-  std::string win = utf::utf16_to_utf8(std::u16string_view(lpPathName, w16len(lpPathName)));
+  std::string win = utf::wstr_to_utf8(lpPathName);
   fs::path host = Runtime::instance().vfs.to_host_path(win, false);
   std::error_code ec;
   if (fs::exists(host, ec)) {
@@ -646,7 +644,7 @@ URN_MS_ABI DWORD k32_GetLongPathNameW(LPCWSTR lpszShortPath, LPWSTR lpszLongPath
 
 URN_MS_ABI DWORD k32_GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLength, LPWSTR lpBuffer, LPWSTR* lpFilePart) {
   if (!lpFileName) return 0;
-  std::string win = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string win = utf::wstr_to_utf8(lpFileName);
   fs::path host = Runtime::instance().vfs.to_host_path(win, false);
   std::string canon = Runtime::instance().vfs.to_win_path(host);
   std::u16string w = utf::utf8_to_utf16(canon);
@@ -684,9 +682,9 @@ void find_data_w_to_a(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA_LOCAL* a) {
   a->nFileSizeLow     = w.nFileSizeLow;
   a->dwReserved0      = w.dwReserved0;
   a->dwReserved1      = w.dwReserved1;
-  std::string fn = utf::utf16_to_utf8(std::u16string_view(w.cFileName, w16len(w.cFileName)));
+  std::string fn = utf::wstr_to_utf8(w.cFileName);
   std::snprintf(a->cFileName, sizeof(a->cFileName), "%s", fn.c_str());
-  std::string alt = utf::utf16_to_utf8(std::u16string_view(w.cAlternateFileName, w16len(w.cAlternateFileName)));
+  std::string alt = utf::wstr_to_utf8(w.cAlternateFileName);
   std::snprintf(a->cAlternateFileName, sizeof(a->cAlternateFileName), "%s", alt.c_str());
 }
 

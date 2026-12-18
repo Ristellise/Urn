@@ -325,7 +325,7 @@ uint32_t gp_DeleteRegion(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t gp_CreateFontFamilyFromName(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[2]) return 2;
-  std::string nm = a[0] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))) : "sans-serif";
+  std::string nm = a[0] ? wstr32_to_utf8(a[0]) : "sans-serif";
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
   uint32_t id = st.next_id++;

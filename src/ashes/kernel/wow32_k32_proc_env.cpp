@@ -31,10 +31,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-void* host64_fn(const char* dll, const char* fn) {
-  return Runtime::instance().get_host_proc_address(dll, fn);
-}
-
 // ---------------------------------------------------------------------------
 // 32-bit kernel32.dll process / pipe / environment / locale / string adapters
 // ---------------------------------------------------------------------------
@@ -49,7 +45,7 @@ uint32_t w32_CreatePipe(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_PeekNamedPipe(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = BOOL (URN_MS_ABI*)(HANDLE, void*, DWORD, DWORD*, DWORD*, DWORD*);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "PeekNamedPipe"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "PeekNamedPipe"));
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), p32(a[1]), a[2],
                                        static_cast<DWORD*>(p32(a[3])), static_cast<DWORD*>(p32(a[4])),
                                        static_cast<DWORD*>(p32(a[5])))) : 0;
@@ -65,8 +61,8 @@ static_assert(sizeof(PROCESS_INFORMATION32) == 16);
 
 uint32_t w32_CreateProcessW(const uint32_t* a, cpu::Guest32Regs*) {
   // BOOL CreateProcessW(app, cmd, psa, tsa, inherit, flags, env, cwd, si, pi)
-  std::string app = a[0] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0]))))) : "";
-  std::string cmd = a[1] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1]))))) : app;
+  std::string app = wstr32_to_utf8(a[0]);
+  std::string cmd = a[1] ? wstr32_to_utf8(a[1]) : app;
   URN_INFO("k32_32", "CreateProcessW(app='%s', cmd='%s')", app.c_str(), cmd.c_str());
 
   // Unwrap URL launches (`explorer https://...` or `cmd /c start https://...`) to SDL_OpenURL
@@ -78,7 +74,7 @@ uint32_t w32_CreateProcessW(const uint32_t* a, cpu::Guest32Regs*) {
     SDL_OpenURL(url.c_str());
     if (a[9]) {
       using EvFn = HANDLE (URN_MS_ABI*)(void*, BOOL, BOOL, LPCWSTR);
-      auto ev_fn = reinterpret_cast<EvFn>(host64_fn("kernel32.dll", "CreateEventW"));
+      auto ev_fn = reinterpret_cast<EvFn>(dll_host64("kernel32.dll", "CreateEventW"));
       uint32_t sig_h = ev_fn ? wrap_h32(ev_fn(nullptr, 1, 1, nullptr)) : 0x10000u;
       *static_cast<PROCESS_INFORMATION32*>(p32(a[9])) = PROCESS_INFORMATION32{sig_h, sig_h, 1000, 1001};
     }
@@ -99,7 +95,7 @@ uint32_t w32_CreateProcessW(const uint32_t* a, cpu::Guest32Regs*) {
     char* argv[] = {hp_s.data(), nullptr};
     if (::posix_spawn(&pid, hp_s.c_str(), nullptr, nullptr, argv, environ) == 0) {
       using EvFn = HANDLE (URN_MS_ABI*)(void*, BOOL, BOOL, LPCWSTR);
-      auto ev_fn = reinterpret_cast<EvFn>(host64_fn("kernel32.dll", "CreateEventW"));
+      auto ev_fn = reinterpret_cast<EvFn>(dll_host64("kernel32.dll", "CreateEventW"));
       uint32_t ph = ev_fn ? wrap_h32(ev_fn(nullptr, 1, 1, nullptr)) : 0x10000u;
       if (a[9]) {
         *static_cast<PROCESS_INFORMATION32*>(p32(a[9])) =
@@ -114,7 +110,7 @@ uint32_t w32_CreateProcessW(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_GetExitCodeThread(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = BOOL (URN_MS_ABI*)(HANDLE, DWORD*);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "GetExitCodeThread"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetExitCodeThread"));
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<DWORD*>(p32(a[1])))) : 0;
 }
 
@@ -134,7 +130,7 @@ struct FindDataW {
 uint32_t w32_FindFirstFileExW(const uint32_t* a, cpu::Guest32Regs*) {
   // HANDLE FindFirstFileExW(lpFileName, fInfoLevelId, lpFindFileData, fSearchOp, lpSearchFilter, dwAdditionalFlags)
   using Fn = HANDLE (URN_MS_ABI*)(LPCWSTR, FindDataW*);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "FindFirstFileW"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindFirstFileW"));
   HANDLE h = fn ? fn(static_cast<LPCWSTR>(p32(a[0])), static_cast<FindDataW*>(p32(a[2]))) : kInvalidHandle;
   return (h == kInvalidHandle) ? 0xFFFFFFFFu : wrap_h32(h);
 }
@@ -142,7 +138,7 @@ uint32_t w32_FindFirstFileExW(const uint32_t* a, cpu::Guest32Regs*) {
 void find_data_w_to_a(const FindDataW& w, uint8_t* dst32) {
   std::memset(dst32, 0, 320); // sizeof(WIN32_FIND_DATAA) = 320
   std::memcpy(dst32, &w, 44); // attributes + 3 FILETIMEs + sizes + reserved (identical!)
-  std::string fn = utf::utf16_to_utf8(std::u16string_view(w.cFileName, w16len(w.cFileName)));
+  std::string fn = utf::wstr_to_utf8(w.cFileName);
   std::strncpy(reinterpret_cast<char*>(dst32 + 44), fn.c_str(), 259);
 }
 
@@ -151,7 +147,7 @@ uint32_t w32_FindFirstFileExA(const uint32_t* a, cpu::Guest32Regs*) {
   std::u16string wp = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
   FindDataW fd{};
   using Fn = HANDLE (URN_MS_ABI*)(LPCWSTR, FindDataW*);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "FindFirstFileW"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindFirstFileW"));
   HANDLE h = fn ? fn(wp.c_str(), &fd) : kInvalidHandle;
   if (h == kInvalidHandle) return 0xFFFFFFFFu;
   find_data_w_to_a(fd, static_cast<uint8_t*>(p32(a[2])));
@@ -167,7 +163,7 @@ uint32_t w32_FindNextFileA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   FindDataW fd{};
   using Fn = BOOL (URN_MS_ABI*)(HANDLE, FindDataW*);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "FindNextFileW"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindNextFileW"));
   BOOL ok = fn ? fn(unwrap_h32(a[0]), &fd) : 0;
   if (ok) find_data_w_to_a(fd, static_cast<uint8_t*>(p32(a[1])));
   return ok;
@@ -176,10 +172,10 @@ uint32_t w32_FindNextFileA(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_SearchPathW(const uint32_t* a, cpu::Guest32Regs*) {
   // DWORD SearchPathW(lpPath, lpFileName, lpExtension, nBufferLength, lpBuffer, lpFilePart)
   if (!a[1]) return 0;
-  std::string fn = utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[1])), w16len(static_cast<LPCWSTR>(p32(a[1])))));
-  std::string ext = a[2] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[2])), w16len(static_cast<LPCWSTR>(p32(a[2]))))) : "";
+  std::string fn = wstr32_to_utf8(a[1]);
+  std::string ext = wstr32_to_utf8(a[2]);
   if (!ext.empty() && fn.find('.') == std::string::npos) fn += ext;
-  std::string base = a[0] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[0])), w16len(static_cast<LPCWSTR>(p32(a[0])))))
+  std::string base = a[0] ? wstr32_to_utf8(a[0])
                           : Runtime::instance().vfs.current_win_dir();
   if (!base.empty() && base.back() != '\\' && base.back() != '/') base.push_back('\\');
   std::string cand = base + fn;
@@ -250,7 +246,7 @@ uint32_t w32_SetEnvironmentVariableA(const uint32_t* a, cpu::Guest32Regs*) {
   std::u16string wn = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
   std::u16string wv = a[1] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[1]))) : std::u16string{};
   using Fn = BOOL (URN_MS_ABI*)(LPCWSTR, LPCWSTR);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "SetEnvironmentVariableW"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetEnvironmentVariableW"));
   return fn ? static_cast<uint32_t>(fn(wn.c_str(), a[1] ? wv.c_str() : nullptr)) : 0;
 }
 
@@ -283,13 +279,13 @@ uint32_t w32_GetSystemDefaultUILanguage(const uint32_t*, cpu::Guest32Regs*) { re
 uint32_t w32_LoadLibraryExA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   using Fn = HMODULE (URN_MS_ABI*)(LPCSTR);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "LoadLibraryA"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "LoadLibraryA"));
   HMODULE m = fn ? fn(static_cast<LPCSTR>(p32(a[0]))) : nullptr;
   return to32(m);
 }
 uint32_t w32_FreeLibraryAndExitThread(const uint32_t* a, cpu::Guest32Regs*) {
   using ExFn = void (URN_MS_ABI*)(DWORD);
-  if (auto fn = reinterpret_cast<ExFn>(host64_fn("kernel32.dll", "ExitThread"))) fn(a[1]);
+  if (auto fn = reinterpret_cast<ExFn>(dll_host64("kernel32.dll", "ExitThread"))) fn(a[1]);
   return 0;
 }
 uint32_t w32_FlushInstructionCache(const uint32_t* a, cpu::Guest32Regs*) {
@@ -302,7 +298,7 @@ uint32_t w32_FlushInstructionCache(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_MapViewOfFileEx(const uint32_t* a, cpu::Guest32Regs*) {
   // LPVOID MapViewOfFileEx(hMap, access, offHi, offLo, bytes, baseAddr) -> forward to MapViewOfFile
   using Fn = LPVOID (URN_MS_ABI*)(HANDLE, DWORD, DWORD, DWORD, size_t);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "MapViewOfFile"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "MapViewOfFile"));
   void* view = fn ? fn(unwrap_h32(a[0]), a[1], a[2], a[3], a[4]) : nullptr;
   if (!view) return 0;
   if (is_low32_ptr(view)) return to32(view);
@@ -396,7 +392,7 @@ uint32_t w32_IsBadPtr(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_WaitForSingleObjectEx(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = DWORD (URN_MS_ABI*)(HANDLE, DWORD, BOOL);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "WaitForSingleObjectEx"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "WaitForSingleObjectEx"));
   return fn ? fn(unwrap_h32(a[0]), a[1], static_cast<BOOL>(a[2])) : 0;
 }
 
@@ -439,13 +435,13 @@ static_assert(sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION32) == 24);
 
 uint32_t w32_SetThreadPriority(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = BOOL (URN_MS_ABI*)(HANDLE, int32_t);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "SetThreadPriority"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetThreadPriority"));
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<int32_t>(a[1]))) : 1u;
 }
 
 uint32_t w32_GetThreadPriority(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = int32_t (URN_MS_ABI*)(HANDLE);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "GetThreadPriority"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetThreadPriority"));
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 0u;
 }
 
@@ -519,7 +515,7 @@ uint32_t w32_GetLogicalProcessorInformationEx(const uint32_t* a, cpu::Guest32Reg
 
 uint32_t w32_TryAcquireSRWLockExclusive(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = uint8_t (URN_MS_ABI*)(void*);
-  auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "TryAcquireSRWLockExclusive"));
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "TryAcquireSRWLockExclusive"));
   return fn ? fn(p32(a[0])) : 1;
 }
 
@@ -722,19 +718,19 @@ void register_wow32_k32_proc_env() {
   });
   reg32_custom("kernel32.dll", "CreateWaitableTimerA",          3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     using Fn = HANDLE (URN_MS_ABI*)(void*, BOOL, LPCWSTR);
-    auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "CreateWaitableTimerW"));
+    auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateWaitableTimerW"));
     if (!fn) return 0u;
     std::u16string w = a[2] ? utf::ansi_to_utf16(static_cast<const char*>(p32(a[2]))) : std::u16string{};
     return wrap_h32(fn(p32(a[0]), static_cast<BOOL>(a[1]), a[2] ? w.c_str() : nullptr));
   });
   reg32_custom("kernel32.dll", "CreateWaitableTimerW",          3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     using Fn = HANDLE (URN_MS_ABI*)(void*, BOOL, LPCWSTR);
-    auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "CreateWaitableTimerW"));
+    auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "CreateWaitableTimerW"));
     return fn ? wrap_h32(fn(p32(a[0]), static_cast<BOOL>(a[1]), static_cast<LPCWSTR>(p32(a[2])))) : 0u;
   });
   reg32_custom("kernel32.dll", "SetWaitableTimer",              6, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     using Fn = BOOL (URN_MS_ABI*)(HANDLE, const int64_t*, int32_t, void*, void*, BOOL);
-    auto fn = reinterpret_cast<Fn>(host64_fn("kernel32.dll", "SetWaitableTimer"));
+    auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetWaitableTimer"));
     return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<const int64_t*>(p32(a[1])),
                                          static_cast<int32_t>(a[2]), nullptr, nullptr, static_cast<BOOL>(a[5]))) : 1u;
   });

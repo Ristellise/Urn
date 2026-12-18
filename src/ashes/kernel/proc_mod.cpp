@@ -19,7 +19,7 @@ namespace urn::win32 {
 
 namespace {
 
-constexpr uint64_t kWinEpochDiff100ns = 116444736000000000ULL;
+using urn::kWinEpochDiff100ns;
 
 struct STARTUPINFOW {
   DWORD  cb;
@@ -75,10 +75,8 @@ URN_MS_ABI BOOL k32_QueryPerformanceFrequency(int64_t* freq) {
 }
 
 URN_MS_ABI BOOL k32_QueryPerformanceCounter(int64_t* counter) {
-  struct timespec ts{};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
   if (counter) {
-    *counter = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
+    *counter = static_cast<int64_t>(urn::mono_ns());
   }
   return 1;
 }
@@ -93,10 +91,7 @@ URN_MS_ABI DWORD k32_GetTickCount() {
 
 URN_MS_ABI void k32_GetSystemTimeAsFileTime(FILETIME* ft) {
   if (!ft) return;
-  struct timespec ts{};
-  clock_gettime(CLOCK_REALTIME, &ts);
-  uint64_t t100 = static_cast<uint64_t>(ts.tv_sec) * 10000000ULL +
-                  static_cast<uint64_t>(ts.tv_nsec) / 100ULL + kWinEpochDiff100ns;
+  uint64_t t100 = urn::realtime_filetime_100ns();
   ft->dwLowDateTime  = static_cast<DWORD>(t100 & 0xFFFFFFFFULL);
   ft->dwHighDateTime = static_cast<DWORD>(t100 >> 32);
 }
@@ -234,7 +229,7 @@ URN_MS_ABI HMODULE k32_GetModuleHandleW(LPCWSTR lpModuleName) {
     auto* m = Runtime::instance().main_module();
     return m ? m->base : nullptr;
   }
-  std::string name = utf::utf16_to_utf8(std::u16string_view(lpModuleName, w16len(lpModuleName)));
+  std::string name = utf::wstr_to_utf8(lpModuleName);
   auto* m = Runtime::instance().find_loaded_module(name);
   if (!m) {
     cpu::set_last_error(kErrorModNotFound);
@@ -274,7 +269,7 @@ URN_MS_ABI BOOL k32_GetModuleHandleExW(DWORD dwFlags, LPCWSTR lpModuleName, HMOD
 
 URN_MS_ABI HMODULE k32_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE /*hFile*/, DWORD dwFlags) {
   if (!lpLibFileName) return nullptr;
-  std::string name = utf::utf16_to_utf8(std::u16string_view(lpLibFileName, w16len(lpLibFileName)));
+  std::string name = utf::wstr_to_utf8(lpLibFileName);
   bool run_init = (dwFlags & (0x00000001u /*DONT_RESOLVE*/ | 0x00000002u /*AS_DATAFILE*/ |
                               0x00000020u /*AS_IMAGE_RESOURCE*/ | 0x00000040u /*AS_DATAFILE_EXCLUSIVE*/)) == 0;
   auto* m = Runtime::instance().load_module(name, run_init);
@@ -301,7 +296,7 @@ URN_MS_ABI HMODULE k32_LoadLibraryA(LPCSTR lpLibFileName) {
 
 URN_MS_ABI BOOL k32_SetDllDirectoryW(LPCWSTR path) {
   if (path && path[0] != 0) {
-    std::string p = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+    std::string p = utf::wstr_to_utf8(path);
     URN_INFO("loader", "SetDllDirectoryW('%s')", p.c_str());
     Runtime::instance().set_dll_directory(Runtime::instance().vfs.to_host_path(p));
   } else {
@@ -312,7 +307,7 @@ URN_MS_ABI BOOL k32_SetDllDirectoryW(LPCWSTR path) {
 
 URN_MS_ABI void* k32_AddDllDirectory(LPCWSTR path) {
   if (path && path[0] != 0) {
-    std::string p = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+    std::string p = utf::wstr_to_utf8(path);
     URN_INFO("loader", "AddDllDirectory('%s')", p.c_str());
     Runtime::instance().add_dll_directory(Runtime::instance().vfs.to_host_path(p));
   }
@@ -454,7 +449,7 @@ std::unordered_map<std::string, std::string> g_env_vars = {
 
 URN_MS_ABI DWORD k32_GetEnvironmentVariableW(LPCWSTR name, LPWSTR buf, DWORD size) {
   if (!name) return 0;
-  std::string key = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  std::string key = utf::wstr_to_lower_utf8(name);
   std::string val;
   {
     std::lock_guard<std::mutex> lock(g_env_mtx);
@@ -474,12 +469,12 @@ URN_MS_ABI DWORD k32_GetEnvironmentVariableW(LPCWSTR name, LPWSTR buf, DWORD siz
 
 URN_MS_ABI BOOL k32_SetEnvironmentVariableW(LPCWSTR name, LPCWSTR value) {
   if (!name) return 0;
-  std::string key = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  std::string key = utf::wstr_to_lower_utf8(name);
   std::lock_guard<std::mutex> lock(g_env_mtx);
   if (!value) {
     g_env_vars.erase(key);
   } else {
-    g_env_vars[key] = utf::utf16_to_utf8(std::u16string_view(value, w16len(value)));
+    g_env_vars[key] = utf::wstr_to_utf8(value);
   }
   return 1;
 }
@@ -604,8 +599,8 @@ URN_MS_ABI BOOL  k32_SetThreadErrorMode(DWORD mode, DWORD* old_mode) {
 }
 URN_MS_ABI BOOL k32_CreateProcessW(LPCWSTR app, LPWSTR cmdline, void*, void*, BOOL,
                                    DWORD, void*, LPCWSTR, void*, void*) {
-  std::string a = app ? utf::utf16_to_utf8(std::u16string_view(app, w16len(app))) : "";
-  std::string c = cmdline ? utf::utf16_to_utf8(std::u16string_view(cmdline, w16len(cmdline))) : "";
+  std::string a = utf::wstr_to_utf8(app);
+  std::string c = utf::wstr_to_utf8(cmdline);
   URN_INFO("proc", "CreateProcessW(app='%s', cmd='%s') -> skipped (returning 0)", a.c_str(), c.c_str());
   cpu::set_last_error(kErrorFileNotFound);
   return 0;
@@ -625,7 +620,7 @@ URN_MS_ABI void k32_OutputDebugStringA(LPCSTR s) {
 
 URN_MS_ABI void k32_OutputDebugStringW(LPCWSTR s) {
   if (!s || !*s) return;
-  std::string msg = utf::utf16_to_utf8(std::u16string_view(s, w16len(s)));
+  std::string msg = utf::wstr_to_utf8(s);
   while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
   if (!msg.empty()) URN_INFO("dbg", "%s", msg.c_str());
 }

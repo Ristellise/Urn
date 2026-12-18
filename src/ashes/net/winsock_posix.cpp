@@ -609,8 +609,8 @@ URN_MS_ABI int32_t ws2_GetAddrInfoW(LPCWSTR node, LPCWSTR service,
                                     const WinAddrInfoW* hints, WinAddrInfoW** res) {
   if (!res) return 10014;
   *res = nullptr;
-  std::string n8 = node ? utf::utf16_to_utf8(std::u16string_view(node, w16len(node))) : "";
-  std::string s8 = service ? utf::utf16_to_utf8(std::u16string_view(service, w16len(service))) : "";
+  std::string n8 = utf::wstr_to_utf8(node);
+  std::string s8 = utf::wstr_to_utf8(service);
   WinAddrInfoA ha{};
   if (hints) {
     ha.ai_flags    = hints->ai_flags;

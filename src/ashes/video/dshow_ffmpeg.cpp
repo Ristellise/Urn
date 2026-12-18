@@ -224,8 +224,7 @@ uint32_t dsg_ok0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
 uint32_t dsg_AddFilter(const uint32_t* a, cpu::Guest32Regs*) {
   auto* g = static_cast<DShowGraph32*>(p32(a[0]));
-  std::string nm = a[2] ? utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(a[2])),
-                                                                  w16len(static_cast<LPCWSTR>(p32(a[2]))))) : "";
+  std::string nm = wstr32_to_utf8(a[2]);
   if (a[1] && g) {
     // Bind standalone VMR/EVR filters created via CoCreateInstance to this graph!
     auto* cand = static_cast<DShowFilter32*>(p32(a[1]));
@@ -256,7 +255,7 @@ uint32_t dsg_RenderFile(const uint32_t* a, cpu::Guest32Regs*) {
   auto* g = static_cast<DShowGraph32*>(p32(a[0]));
   if (!a[1]) return 0x80070057u;
   auto* ws = static_cast<LPCWSTR>(p32(a[1]));
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string wp = utf::wstr_to_utf8(ws);
   auto hp = Runtime::instance().vfs.to_host_path(wp);
   g->file_path = hp.string();
   URN_INFO("dshow", "IGraphBuilder::RenderFile('%s' -> '%s')", wp.c_str(), g->file_path.c_str());

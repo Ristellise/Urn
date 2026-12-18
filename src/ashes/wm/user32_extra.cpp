@@ -80,7 +80,7 @@ URN_MS_ABI HANDLE u32_SetClipboardData(uint32_t fmt, HANDLE hMem) {
   if (!hMem) return nullptr;
   if (fmt == 13 /*CF_UNICODETEXT*/) {
     auto* ws = static_cast<LPCWSTR>(hMem);
-    std::string u8 = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+    std::string u8 = utf::wstr_to_utf8(ws);
     SDL_SetClipboardText(u8.c_str());
     return hMem;
   }
@@ -196,8 +196,7 @@ URN_MS_ABI uint16_t u32_RegisterClassW(const void* wc_raw) {
   };
   const auto* wc = static_cast<const WNDCLASSW64*>(wc_raw);
   if (!wc->lpszClassName) return 0;
-  std::string cname = utf::ascii_lower(
-      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  std::string cname = utf::wstr_to_lower_utf8(wc->lpszClassName);
   return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
 }
 
@@ -207,7 +206,7 @@ URN_MS_ABI uint32_t u32_RegisterWindowMessageA(LPCSTR name) {
 
 URN_MS_ABI uint32_t u32_RegisterWindowMessageW(LPCWSTR name) {
   if (!name) return 0;
-  return wm::register_window_message(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  return wm::register_window_message(utf::wstr_to_utf8(name));
 }
 
 URN_MS_ABI int64_t u32_SendMessageTimeoutA(HWND hwnd, uint32_t msg, uint64_t wp, int64_t lp,
@@ -267,7 +266,7 @@ URN_MS_ABI int32_t sh32_SHFileOperationW(SHFILEOPSTRUCTW64* op) {
   }
   std::string dst_str;
   if (op->pTo && *op->pTo) {
-    dst_str = utf::utf16_to_utf8(std::u16string_view(op->pTo, w16len(op->pTo)));
+    dst_str = utf::wstr_to_utf8(op->pTo);
   }
   std::error_code ec;
   for (const auto& s : srcs) {

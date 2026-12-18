@@ -1,15 +1,15 @@
 #pragma once
 
+#include "common/log.hpp"
+#include "common/win_clock.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <ctime>
+#include <string>
 #include <sys/syscall.h>
 #include <unistd.h>
-#ifdef __ANDROID__
-#include <android/log.h>
-#endif
 
 namespace urn::stall_trace {
 
@@ -52,14 +52,11 @@ inline void set_enabled(bool on) {
 }
 
 inline uint64_t now_ns() {
-  struct timespec ts{};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+  return urn::mono_ns();
 }
 
 inline uint32_t cur_linux_tid() {
-  thread_local uint32_t t_tid = 0;
-  if (!t_tid) t_tid = static_cast<uint32_t>(::syscall(SYS_gettid));
+  thread_local uint32_t t_tid = static_cast<uint32_t>(::syscall(SYS_gettid));
   return t_tid;
 }
 
@@ -98,50 +95,45 @@ inline void dump_on_slow_frame(double frame_ms, uint32_t count = 48) {
   uint64_t start = end - n;
   uint64_t base_ns = (n > 0) ? r.slots[start & kRingMask].ts_ns : now;
 
-  auto emit = [](const char* line) {
-#ifdef __ANDROID__
-    __android_log_print(ANDROID_LOG_WARN, "UrnPerf", "%s", line);
-#else
-    std::fprintf(stderr, "[STALL-DUMP] %s\n", line);
-#endif
-  };
-
+  std::string out;
+  out.reserve(n * 80 + 128);
   char buf[256];
-  std::snprintf(buf, sizeof(buf), "=== [STALL-DUMP] slow frame=%.1fms (last %llu events) ===",
+  std::snprintf(buf, sizeof(buf), "=== [STALL-DUMP] slow frame=%.1fms (last %llu events) ===\n",
                 frame_ms, static_cast<unsigned long long>(n));
-  emit(buf);
+  out += buf;
 
   for (uint64_t i = start; i < end; ++i) {
     const Event e = r.slots[i & kRingMask];
     double rel_ms = (e.ts_ns >= base_ns) ? (static_cast<double>(e.ts_ns - base_ns) * 1e-6) : 0.0;
     switch (e.kind) {
       case Kind::Wfso:
-        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] WFSO h=0x%x req=%ums actual=%.2fms res=0x%x",
+        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] WFSO h=0x%x req=%ums actual=%.2fms res=0x%x\n",
                       rel_ms, e.tid, e.a, e.b, static_cast<double>(e.c) * 1e-3, e.d);
         break;
       case Kind::Post:
-        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] POST hwnd=0x%x msg=0x%x to_tid=%u q=%u",
+        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] POST hwnd=0x%x msg=0x%x to_tid=%u q=%u\n",
                       rel_ms, e.tid, e.a, e.b, e.c, e.d);
         break;
       case Kind::WmWait:
-        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] WM_WAIT dur=%.2fms woke_msg=0x%x q=%u iters=%u",
+        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] WM_WAIT dur=%.2fms woke_msg=0x%x q=%u iters=%u\n",
                       rel_ms, e.tid, static_cast<double>(e.a) * 1e-3, e.b, e.c, e.d);
         break;
       case Kind::Present:
-        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] PRESENT si=%u work=%.2fms gpu=%.2fms pace=%.2fms",
+        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] PRESENT si=%u work=%.2fms gpu=%.2fms pace=%.2fms\n",
                       rel_ms, e.tid, e.a, static_cast<double>(e.b) * 1e-3,
                       static_cast<double>(e.c) * 1e-3, static_cast<double>(e.d) * 1e-3);
         break;
       case Kind::Timer:
-        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] WM_TIMER hwnd=0x%x id=%u step=%ums late=%ums",
+        std::snprintf(buf, sizeof(buf), "  +%6.2fms [t=%u] WM_TIMER hwnd=0x%x id=%u step=%ums late=%ums\n",
                       rel_ms, e.tid, e.a, e.b, e.c, e.d);
         break;
       default:
         continue;
     }
-    emit(buf);
+    out += buf;
   }
-  emit("=== [/STALL-DUMP] ===");
+  out += "=== [/STALL-DUMP] ===";
+  log::write_block(log::Level::Warn, "stall", out);
 }
 
 } // namespace urn::stall_trace

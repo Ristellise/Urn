@@ -86,8 +86,7 @@ URN_MS_ABI int32_t u32_GetSystemMetrics(int32_t idx) { return wm::get_system_met
 
 URN_MS_ABI WORD u32_RegisterClassExW(const WNDCLASSEXW* wc) {
   if (!wc || !wc->lpszClassName) return 0;
-  std::string cname = utf::ascii_lower(
-      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  std::string cname = utf::wstr_to_lower_utf8(wc->lpszClassName);
   return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
 }
 
@@ -99,8 +98,7 @@ URN_MS_ABI WORD u32_RegisterClassExA(const WNDCLASSEXA* wc) {
 
 URN_MS_ABI WORD u32_RegisterClassW(const WNDCLASSW_64* wc) {
   if (!wc || !wc->lpszClassName) return 0;
-  std::string cname = utf::ascii_lower(
-      utf::utf16_to_utf8(std::u16string_view(wc->lpszClassName, w16len(wc->lpszClassName))));
+  std::string cname = utf::wstr_to_lower_utf8(wc->lpszClassName);
   return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
 }
 
@@ -116,7 +114,7 @@ URN_MS_ABI BOOL u32_GetClassInfoExW(HANDLE hinst, LPCWSTR cls, WNDCLASSEXW* out)
   if (reinterpret_cast<uintptr_t>(cls) < 0x10000ULL) {
     cname = wm::resolve_atom_class_name(static_cast<uint16_t>(reinterpret_cast<uintptr_t>(cls)));
   } else {
-    cname = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(cls, w16len(cls))));
+    cname = utf::wstr_to_lower_utf8(cls);
   }
   uint64_t wp = 0;
   if (!wm::get_window_class_info(cname, &wp)) return 0;
@@ -150,7 +148,7 @@ URN_MS_ABI BOOL u32_GetClassInfoExA(HANDLE hinst, LPCSTR cls, WNDCLASSEXA* out) 
 
 URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR name, HANDLE) {
   if (!name) return 1;
-  std::string cname = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  std::string cname = utf::wstr_to_lower_utf8(name);
   return wm::unregister_window_class(cname) ? 1 : 1;
 }
 
@@ -180,9 +178,9 @@ URN_MS_ABI HANDLE u32_CreateWindowExW(DWORD ex_style, LPCWSTR cls, LPCWSTR title
   if (reinterpret_cast<uintptr_t>(cls) != 0 && reinterpret_cast<uintptr_t>(cls) < 0x10000ULL) {
     spec.class_lower = wm::resolve_atom_class_name(static_cast<uint16_t>(reinterpret_cast<uintptr_t>(cls)));
   } else if (cls) {
-    spec.class_lower = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(cls, w16len(cls))));
+    spec.class_lower = utf::wstr_to_lower_utf8(cls);
   }
-  spec.title_utf8 = title ? utf::utf16_to_utf8(std::u16string_view(title, w16len(title))) : "Urn";
+  spec.title_utf8 = title ? utf::wstr_to_utf8(title) : "Urn";
   spec.style = style;
   spec.x = x; spec.y = y; spec.width = w; spec.height = h;
   spec.parent_hwnd  = hw32(parent);
@@ -408,7 +406,7 @@ URN_MS_ABI HANDLE u32_GetDesktopWindow()        { return reinterpret_cast<HANDLE
 
 URN_MS_ABI BOOL u32_SetWindowTextW(HANDLE hwnd, LPCWSTR title) {
   if (!title) return 1;
-  wm::set_window_text(hw32(hwnd), utf::utf16_to_utf8(std::u16string_view(title, w16len(title))));
+  wm::set_window_text(hw32(hwnd), utf::wstr_to_utf8(title));
   return 1;
 }
 URN_MS_ABI DWORD u32_GetWindowThreadProcessId(HANDLE hwnd, DWORD* pid_out) {
@@ -509,8 +507,8 @@ URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD a, DWORD u, void* p, DWORD f) {
   return u32_SystemParametersInfoForDpi(a, u, p, f, 96);
 }
 URN_MS_ABI int32_t u32_MessageBoxW(HANDLE, LPCWSTR text, LPCWSTR cap, DWORD) {
-  std::string t = text ? utf::utf16_to_utf8(std::u16string_view(text, w16len(text))) : "";
-  std::string c = cap  ? utf::utf16_to_utf8(std::u16string_view(cap, w16len(cap))) : "";
+  std::string t = utf::wstr_to_utf8(text);
+  std::string c = utf::wstr_to_utf8(cap);
   URN_WARN("msgbox", "[%s] %s", c.c_str(), t.c_str());
   return 1;
 }

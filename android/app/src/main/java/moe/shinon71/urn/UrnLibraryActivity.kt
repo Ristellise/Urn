@@ -604,16 +604,9 @@ private fun SettingsPage(
             }
         }
 
-        // 2. Performance & Audio
+        // 2. Audio
         item(key = "perf") {
-            SettingsSectionCard(title = "Performance & Audio") {
-                SwitchSettingRow(
-                    title = "Precision Frame Pacer",
-                    subtitle = "Hybrid sleep + yield/spin tail for flat frametimes",
-                    checked = settings.spinPace,
-                    onCheckedChange = { onSettingsChanged(settings.copy(spinPace = it)) }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            SettingsSectionCard(title = "Audio") {
                 SwitchSettingRow(
                     title = "Mute Audio",
                     subtitle = "Use dummy SDL audio driver (zero audio mixer overhead)",

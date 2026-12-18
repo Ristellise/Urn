@@ -255,7 +255,7 @@ uint32_t g_next_mm_timer = 1;
 bool g_mmt_started = false;
 
 void mmt_worker_loop() {
-  prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+  urn::ensure_low_timerslack();
   bool teb_inited = false;
   while (true) {
     std::vector<MmTimerEntry32> due;
@@ -382,7 +382,7 @@ uint32_t w32_mmioOpenW(const uint32_t* a, cpu::Guest32Regs*) {
   }
   if (!fname32) return 0;
   const auto* ws = static_cast<LPCWSTR>(p32(fname32));
-  std::string upath = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string upath = utf::wstr_to_utf8(ws);
   auto hp = Runtime::instance().vfs.to_host_path(upath, (a[2] & 0x1003u) != 0);
   int flags = ((a[2] & 3u) == 1u) ? (O_WRONLY | O_CREAT) : ((a[2] & 3u) == 2u) ? (O_RDWR | O_CREAT) : O_RDONLY;
   if (a[2] & 0x1000u /*MMIO_CREATE*/) flags = O_RDWR | O_CREAT | O_TRUNC;
@@ -570,7 +570,7 @@ URN_MS_ABI uint32_t mm_timeSetEvent(uint32_t delay_ms, uint32_t /*res*/, void* c
   bool periodic = (flags & 0x0001u) != 0;
   uint32_t cb_type = flags & 0x0030u;
   std::thread([id, period, periodic, cb_type, cb, user, cancel]() {
-    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+    urn::ensure_low_timerslack();
     if (cb_type == 0) (void)cpu::backend().init_thread_teb64();
     auto step = std::chrono::milliseconds(period);
     auto next_fire = std::chrono::steady_clock::now() + step;

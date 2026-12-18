@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/utf.hpp"
 #include "cpu/win32_thunk.hpp"
 
 #include <cstdint>
@@ -28,34 +29,20 @@ void     release_h32(uint32_t h32);
 inline void* p32(uint32_t addr) { return reinterpret_cast<void*>(static_cast<uintptr_t>(addr)); }
 inline uint32_t to32(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
 
+// Null-safe 32-bit guest string decoders (UTF-16LE `*W` and CP932/UTF-8 `*A` -> host UTF-8):
+inline std::string wstr32_to_utf8(uint32_t addr32) {
+  return addr32 ? utf::wstr_to_utf8(static_cast<const char16_t*>(p32(addr32))) : std::string{};
+}
+inline std::string cstr32_to_utf8(uint32_t addr32) {
+  return addr32 ? utf::ansi_to_utf8(static_cast<const char*>(p32(addr32))) : std::string{};
+}
+
 // Initializes the 32-bit WoW32 API bridge (low-4GB trampolines + 32->64 Win32 dispatch table).
 void init_wow32_bridge(Runtime& rt);
 
-// Sub-registrars grouped by DLL domain:
-void register_wow32_ntdll();
-void register_wow32_k32_extra();
-void register_wow32_advapi32();
-void register_wow32_user32();
-void register_wow32_user32_extra();
-void register_wow32_gdi32();
-void register_wow32_gdiplus();
-void register_wow32_shell_comdlg();
-void register_wow32_ole();
-void register_wow32_dinput();
-void register_wow32_xinput();
-void register_wow32_dsound();
-void register_wow32_winmm_extra();
-void register_wow32_msacm();
-void register_wow32_ddraw7();
-void register_wow32_d2d1();
-void register_wow32_d3d9();
-void register_wow32_d3dx9();
-void register_wow32_dshow();
-void register_wow32_mf();
-void register_wow32_ws2();
-void register_wow32_version_dbghelp();
-void register_wow32_msvcrt();
-void register_wow32_seh();
+// Unified registrar for all 32-bit subsystem tables (defined in src/ashes/register_all.cpp).
+void register_all_wow32_apis();
+
 bool try_read_guest_hooked_nt_file32(std::string_view win_path, std::vector<uint8_t>* out_bytes);
 void bind_wow32_ki_dispatcher_thunk();
 

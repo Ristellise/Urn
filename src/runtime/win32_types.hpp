@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/utf.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "runtime/runtime.hpp"
 
@@ -83,19 +84,7 @@ struct MEMORY_BASIC_INFORMATION {
   DWORD  Type;
 };
 
-// Internal registration helpers split by domain
-void register_k32_mem(Runtime& rt);
-void register_k32_tls(Runtime& rt);
-void register_k32_sync(Runtime& rt);
-void register_k32_proc(Runtime& rt);
-void register_k32_str(Runtime& rt);
-void register_k32_file(Runtime& rt);
-void register_k32_sys(Runtime& rt);
-void register_shell_ole_apis(Runtime& rt);
-void register_advapi_ntdll_apis(Runtime& rt);
-void register_ws2_apis(Runtime& rt);
-
-// Shared handle cleanup (implemented in k32_file.cpp / k32_sync.cpp)
+// Shared kernel / VFS / GC handle & sync helpers:
 bool close_sync_handle(HANDLE h);
 bool close_file_handle(HANDLE h);
 int  get_host_fd(HANDLE h);
@@ -107,35 +96,12 @@ bool close_mapping_handle(HANDLE h);
 bool close_ntdir_handle(HANDLE h);
 void run_thread_fls_destructors();
 void on_current_thread_exit(DWORD exit_code);
-void register_k32_fs_extra(Runtime& rt);
-void register_ntdll_fs_apis(Runtime& rt);
-void register_crypt32_apis(Runtime& rt);
-void register_iphlpapi_apis(Runtime& rt);
-void register_dxvk_d3d9_apis(Runtime& rt);
-void register_k32_gc_ctx(Runtime& rt);
-void register_k32_timer_toolhelp(Runtime& rt);
-void register_k32_atom_ini_io(Runtime& rt);
-void register_k32_threadpool(Runtime& rt);
-void register_version_dbghelp_apis(Runtime& rt);
-void register_vcomp_apis(Runtime& rt);
-void register_d3dcompiler_apis(Runtime& rt);
-void register_user32_extra(Runtime& rt);
-void register_oleaut_com(Runtime& rt);
-void register_net_extra(Runtime& rt);
-void register_winmm_sdl(Runtime& rt);
-void register_wgl_opengl(Runtime& rt);
-void register_gdi32_apis(Runtime& rt);
-void register_gdiplus_apis(Runtime& rt);
-void register_wic64_apis(Runtime& rt);
 DWORD gc_suspend_thread_handle(HANDLE h);
 bool  gc_resume_thread_handle(HANDLE h, DWORD* out_prev);
 
 // Utility: measure null-terminated UTF-16 string
-inline size_t w16len(LPCWSTR s) {
-  if (!s) return 0;
-  size_t n = 0;
-  while (s[n] != 0) ++n;
-  return n;
+inline constexpr size_t w16len(LPCWSTR s) noexcept {
+  return utf::w16len(s);
 }
 
 } // namespace urn::win32

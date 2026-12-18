@@ -9,6 +9,7 @@
 #include "cpu/win64_ctx.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <SDL3/SDL.h>
 #include <atomic>
@@ -74,7 +75,7 @@ URN_MS_ABI BOOL k32_CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE /*queue*/, 
   t->period_ms = period_ms;
   bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
   t->th = std::thread([t, cb, param, execute_once]() {
-    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+    urn::ensure_low_timerslack();
     cpu::backend().init_thread_teb64();
     struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
     std::unique_lock<std::mutex> lock(t->mtx);
@@ -425,7 +426,7 @@ URN_MS_ABI BOOL  k32_DeleteVolumeMountPointW(LPCWSTR /*mp*/) { return 0; }
 
 URN_MS_ABI DWORD k32_ExpandEnvironmentStringsW(LPCWSTR src, LPWSTR dst, DWORD nsize) {
   if (!src) return 0;
-  std::string in = utf::utf16_to_utf8(std::u16string_view(src, w16len(src)));
+  std::string in = utf::wstr_to_utf8(src);
   std::string out;
   for (size_t i = 0; i < in.size();) {
     if (in[i] == '%') {
@@ -499,7 +500,7 @@ URN_MS_ABI DWORD k32_GetFileAttributesA(LPCSTR path) {
 
 URN_MS_ABI BOOL k32_SetFileAttributesW(LPCWSTR path, DWORD attrs) {
   if (!path) return 0;
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
+  std::string wp = utf::wstr_to_utf8(path);
   fs::path hp = Runtime::instance().vfs.to_host_path(wp, false);
   struct stat st{};
   if (::stat(hp.c_str(), &st) != 0) { cpu::set_last_error(kErrorFileNotFound); return 0; }
@@ -528,7 +529,7 @@ URN_MS_ABI uint32_t k32_GetTempFileNameW(LPCWSTR dir, LPCWSTR prefix, uint32_t u
   if (!dir || !out) return 0;
   static std::atomic<uint32_t> s_seq{1};
   uint32_t n = uniq ? uniq : s_seq.fetch_add(1);
-  std::string d = utf::utf16_to_utf8(std::u16string_view(dir, w16len(dir)));
+  std::string d = utf::wstr_to_utf8(dir);
   std::string p = prefix ? utf::utf16_to_utf8(std::u16string_view(prefix, std::min<size_t>(3, w16len(prefix)))) : "urn";
   if (!d.empty() && d.back() != '\\' && d.back() != '/') d.push_back('\\');
   char nm[64];

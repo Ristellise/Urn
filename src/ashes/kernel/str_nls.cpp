@@ -219,7 +219,7 @@ const LocaleEntry& find_locale_by_lcid(DWORD lcid) {
 
 const LocaleEntry& find_locale_by_name(LPCWSTR loc_name) {
   if (!loc_name || !*loc_name) return detect_host_locale();
-  std::string s = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(loc_name, w16len(loc_name))));
+  std::string s = utf::wstr_to_lower_utf8(loc_name);
   for (char& c : s) {
     if (c == '_') c = '-';
   }

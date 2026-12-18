@@ -122,7 +122,7 @@ uint32_t gp_PrivateAddFontFile(const uint32_t* a, cpu::Guest32Regs*) {
   auto it = st.fcolls.find(a[0]);
   if (it != st.fcolls.end() && a[1]) {
     auto* ws = static_cast<LPCWSTR>(p32(a[1]));
-    it->second->families.push_back(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))));
+    it->second->families.push_back(utf::wstr_to_utf8(ws));
   }
   return kGdipOk;
 }
@@ -617,7 +617,7 @@ uint32_t decode_bytes_to_gp_image(const uint8_t* bytes, size_t len) {
 uint32_t gp_CreateBitmapFromFile(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[1]) return 2;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string wp = utf::wstr_to_utf8(ws);
   auto hp = Runtime::instance().vfs.to_host_path(wp, false);
   FILE* f = std::fopen(hp.c_str(), "rb");
   if (!f) return 2;
@@ -687,7 +687,7 @@ uint32_t gp_SaveImageToFile(const uint32_t* a, cpu::Guest32Regs*) {
   auto it = st.images.find(a[0]);
   if (it == st.images.end() || !it->second->surf || !a[1]) return 2;
   auto* ws = static_cast<LPCWSTR>(p32(a[1]));
-  std::string wp = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string wp = utf::wstr_to_utf8(ws);
   auto hp = Runtime::instance().vfs.to_host_path(wp, true);
   return (cairo_surface_write_to_png(it->second->surf, hp.c_str()) == CAIRO_STATUS_SUCCESS) ? kGdipOk : 1;
 }

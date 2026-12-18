@@ -358,11 +358,7 @@ bool set_waitable_timer(const void* handle, const int64_t* due_100ns, int32_t pe
       tm->timer_due = now_mono + std::chrono::nanoseconds((-dt) * 100LL);
     } else if (dt > 0) {
       // Positive: absolute UTC Windows FILETIME (100ns ticks since 1601-01-01)
-      constexpr int64_t kWinEpochDiff100ns = 116444736000000000LL;
-      struct timespec rts{};
-      clock_gettime(CLOCK_REALTIME, &rts);
-      int64_t now_ft = static_cast<int64_t>(rts.tv_sec) * 10000000LL +
-                       static_cast<int64_t>(rts.tv_nsec) / 100LL + kWinEpochDiff100ns;
+      int64_t now_ft = static_cast<int64_t>(urn::realtime_filetime_100ns());
       int64_t diff_100ns = dt - now_ft;
       tm->timer_due = (diff_100ns > 0)
           ? (now_mono + std::chrono::nanoseconds(diff_100ns * 100LL))
@@ -398,11 +394,7 @@ bool cancel_waitable_timer(const void* handle) {
 }
 
 uint32_t wait_single(const void* handle, uint32_t timeout_ms) {
-  static thread_local bool t_slack_set = false;
-  if (!t_slack_set) {
-    t_slack_set = true;
-    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-  }
+  urn::ensure_low_timerslack();
   SyncObject* obj = get_sync_object(handle);
   if (!obj) return kWaitFailed;
 
@@ -447,11 +439,7 @@ uint32_t wait_single(const void* handle, uint32_t timeout_ms) {
 }
 
 uint32_t wait_multiple(uint32_t count, void* const* handles, bool wait_all, uint32_t timeout_ms) {
-  static thread_local bool t_slack_set = false;
-  if (!t_slack_set) {
-    t_slack_set = true;
-    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-  }
+  urn::ensure_low_timerslack();
   if (count == 0 || count > 64 || !handles) return kWaitFailed;
   if (wait_all) {
     for (uint32_t i = 0; i < count; ++i) {

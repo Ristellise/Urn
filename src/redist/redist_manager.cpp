@@ -1,6 +1,7 @@
 #include "redist/redist_manager.hpp"
 
 #include "common/log.hpp"
+#include "common/utf.hpp"
 
 #if defined(URN_WITH_REDIST_DOWNLOAD)
 #include <curl/curl.h>
@@ -20,6 +21,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
+constexpr const char* kRequiredX64[] = {
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "concrt140.dll",
+    "ucrtbase.dll",
+    "d3dcompiler_47.dll",
+};
+
+constexpr const char* kRequiredX86[] = {
+    "vcruntime140.dll",
+    "msvcp140.dll",
+    "concrt140.dll",
+    "ucrtbase.dll",
+    "d3dcompiler_47.dll",
+};
+
+#if defined(URN_WITH_REDIST_DOWNLOAD)
 struct RedistPackage {
   const char* name;
   const char* url;
@@ -40,37 +59,11 @@ constexpr RedistPackage kPackages[] = {
     },
 };
 
-constexpr const char* kRequiredX64[] = {
-    "vcruntime140.dll",
-    "vcruntime140_1.dll",
-    "msvcp140.dll",
-    "concrt140.dll",
-    "ucrtbase.dll",
-    "d3dcompiler_47.dll",
-};
-
-constexpr const char* kRequiredX86[] = {
-    "vcruntime140.dll",
-    "msvcp140.dll",
-    "concrt140.dll",
-    "ucrtbase.dll",
-    "d3dcompiler_47.dll",
-};
-
 constexpr const char* kSystemFallbackDlls[] = {
     "ucrtbase.dll",
     "d3dcompiler_47.dll",
 };
 
-std::string to_lower_ascii(std::string_view s) {
-  std::string out(s);
-  std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
-  return out;
-}
-
-#if defined(URN_WITH_REDIST_DOWNLOAD)
 size_t curl_write_to_vec(void* ptr, size_t size, size_t nmemb, void* userdata) {
   auto* buf = static_cast<std::vector<uint8_t>*>(userdata);
   size_t total = size * nmemb;
@@ -161,7 +154,7 @@ bool extract_nupkg_dlls(const std::vector<uint8_t>& zip_bytes,
 
     // Only extract top-level .dll files under the target native/ directory
     if (rel_file.empty() || rel_file.find('/') != std::string_view::npos) continue;
-    std::string lower_name = to_lower_ascii(rel_file);
+    std::string lower_name = utf::ascii_lower(rel_file);
     if (!lower_name.ends_with(".dll")) continue;
 
     zip_file_t* zf = zip_fopen_index(za, i, 0);

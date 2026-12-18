@@ -553,8 +553,7 @@ URN_MS_ABI BOOL crypt32_CertVerifyCertificateChainPolicy(LPCSTR pszPolicyOID,
       pPolicyPara && pPolicyPara->pvExtraPolicyPara && pChainCtx->leaf) {
     const auto* ssl_para = static_cast<const SSL_EXTRA_CERT_CHAIN_POLICY_PARA*>(pPolicyPara->pvExtraPolicyPara);
     if (ssl_para->pwszServerName && *ssl_para->pwszServerName) {
-      std::string host = utf::utf16_to_utf8(
-          std::u16string_view(ssl_para->pwszServerName, w16len(ssl_para->pwszServerName)));
+      std::string host = utf::wstr_to_utf8(ssl_para->pwszServerName);
       // Verify hostname or IP literal via non-deprecated X509_STORE_CTX + X509_VERIFY_PARAM
       X509_STORE* store = X509_STORE_new();
       X509_STORE_CTX* vctx = store ? X509_STORE_CTX_new() : nullptr;
@@ -618,7 +617,7 @@ static const EVP_MD* bcrypt_name_to_md(const std::string& upper, uint32_t* out_b
 
 URN_MS_ABI LONG bcrypt_OpenAlgorithmProvider(HANDLE* phAlg, LPCWSTR pszAlgId, LPCWSTR /*impl*/, ULONG dwFlags) {
   if (!phAlg || !pszAlgId) return static_cast<LONG>(0xC000000Du);
-  std::string s = utf::utf16_to_utf8(std::u16string_view(pszAlgId, w16len(pszAlgId)));
+  std::string s = utf::wstr_to_utf8(pszAlgId);
   for (char& c : s) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
   auto* obj = new BcryptAlgObj();
   obj->alg_upper = s;
@@ -642,7 +641,7 @@ URN_MS_ABI LONG bcrypt_CloseAlgorithmProvider(HANDLE hAlg, ULONG) {
 
 URN_MS_ABI LONG bcrypt_GetProperty(HANDLE hObj, LPCWSTR pszProp, BYTE* pbOut, ULONG cbOut, ULONG* pcbRes, ULONG) {
   if (!pszProp || !pcbRes) return static_cast<LONG>(0xC000000Du);
-  std::string p = utf::utf16_to_utf8(std::u16string_view(pszProp, w16len(pszProp)));
+  std::string p = utf::wstr_to_utf8(pszProp);
   uint32_t val = 0;
   auto* alg = (hObj && reinterpret_cast<uintptr_t>(hObj) > 0x1000u)
                   ? static_cast<BcryptAlgObj*>(hObj)

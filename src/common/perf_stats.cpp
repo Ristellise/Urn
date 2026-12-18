@@ -1,5 +1,6 @@
 #include "common/perf_stats.hpp"
 #include "common/log.hpp"
+#include "common/win_clock.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -18,24 +19,10 @@
 #include <sys/syscall.h>
 #include <vector>
 #ifdef __ANDROID__
-#include <android/log.h>
 #include <dlfcn.h>
 #endif
 
 namespace urn::perf {
-
-#ifdef __ANDROID__
-static void logcat_lines(int prio, const char* tag, const std::string& text) {
-  size_t pos = 0;
-  while (pos < text.size()) {
-    size_t nl = text.find('\n', pos);
-    if (nl == std::string::npos) nl = text.size();
-    std::string line = text.substr(pos, nl - pos);
-    if (!line.empty()) __android_log_print(prio, tag, "%s", line.c_str());
-    pos = nl + 1;
-  }
-}
-#endif
 
 static inline int cur_linux_tid() {
   thread_local int t_tid = static_cast<int>(::syscall(SYS_gettid));
@@ -97,9 +84,8 @@ void adpf_report_frame(int tid, uint64_t frame_ns, uint64_t actual_work_ns) {
     int32_t tids[1] = {tid};
     a.sess = a.create_sess(a.mgr, tids, 1, a.target_ns);
     if (a.sess) {
-      __android_log_print(ANDROID_LOG_INFO, "UrnPerf",
-                          "[ADPF] PerformanceHintSession active (tid=%d, target=%.2fms)",
-                          tid, static_cast<double>(a.target_ns) * 1e-6);
+      URN_INFO("perf", "[ADPF] PerformanceHintSession active (tid=%d, target=%.2fms)",
+               tid, static_cast<double>(a.target_ns) * 1e-6);
     }
   }
   // Report active work on frames up to 250ms (so 10 FPS idle animations don't drop ADPF
@@ -130,9 +116,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 inline uint64_t now_ns() {
-  struct timespec ts{};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+  return urn::mono_ns();
 }
 
 inline uint64_t thread_cpu_ns() {
@@ -804,7 +788,7 @@ void start_cli_profile_reporter() {
       std::this_thread::sleep_for(std::chrono::seconds(1));
       if (!is_deep_profile_enabled()) continue;
       std::string txt = sample_hud_text(-1.0f);
-      URN_INFO("prof", "\n%s", txt.c_str());
+      log::write_block(log::Level::Info, "prof", txt, /*also_file=*/false);
     }
   }).detach();
 }
@@ -846,11 +830,7 @@ void start_auto_hitch_watchdog() {
             static_cast<double>(h_work) * 1e-6,
             static_cast<double>(h_gpu) * 1e-6,
             static_cast<double>(h_pace) * 1e-6);
-#ifdef __ANDROID__
-        __android_log_print(ANDROID_LOG_WARN, "UrnPerf", "%s", hdr);
-#else
         URN_WARN("perf", "%s", hdr);
-#endif
         uint32_t hw = std::min<uint32_t>(g_api_high_water.load(std::memory_order_acquire), kMaxApiSlots);
         for (uint32_t i = 0; i < hw; ++i) {
           g_api_slots[i].win_calls.exchange(0, std::memory_order_relaxed);
@@ -868,11 +848,7 @@ void start_auto_hitch_watchdog() {
         uint64_t last_hud = g_last_hud_sample_ns.load(std::memory_order_relaxed);
         if (now_ns() - last_hud >= 1500000000ULL) {
           std::string txt = sample_hud_text(-1.0f);
-#ifdef __ANDROID__
-          logcat_lines(ANDROID_LOG_INFO, "UrnPerf", txt);
-#else
-          URN_INFO("perf", "\n%s", txt.c_str());
-#endif
+          log::write_block(log::Level::Info, "perf", txt, /*also_file=*/false);
         }
         continue;
       }
@@ -940,11 +916,7 @@ void start_auto_hitch_watchdog() {
           }
         }
         rep += format_recent_frames_strip(16);
-#ifdef __ANDROID__
-        logcat_lines(ANDROID_LOG_WARN, "UrnPerf", rep);
-#else
-        URN_WARN("perf", "\n%s", rep.c_str());
-#endif
+        log::write_block(log::Level::Warn, "perf", rep);
         if (burst_rem == 0) {
           if (!g_user_deep_profile.load(std::memory_order_relaxed)) {
             g_deep_profile_enabled.store(false, std::memory_order_relaxed);

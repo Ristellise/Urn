@@ -252,7 +252,7 @@ URN_MS_ABI LONG adv_RegOpenKeyExW(HANDLE hKey, LPCWSTR lpSubKey, DWORD, DWORD, H
   std::lock_guard<std::mutex> lock(g_reg_mtx);
   init_default_registry_keys();
   std::string base = root_key_name(hKey);
-  std::string sub = lpSubKey ? utf::utf16_to_utf8(std::u16string_view(lpSubKey, w16len(lpSubKey))) : "";
+  std::string sub = utf::wstr_to_utf8(lpSubKey);
   std::string full = sub.empty() ? base : (base + "\\" + sub);
   std::string low = utf::ascii_lower(full);
   auto it = g_reg_keys.find(low);
@@ -270,7 +270,7 @@ URN_MS_ABI LONG adv_RegCreateKeyExW(HANDLE hKey, LPCWSTR lpSubKey, DWORD, LPWSTR
   std::lock_guard<std::mutex> lock(g_reg_mtx);
   init_default_registry_keys();
   std::string base = root_key_name(hKey);
-  std::string sub = lpSubKey ? utf::utf16_to_utf8(std::u16string_view(lpSubKey, w16len(lpSubKey))) : "";
+  std::string sub = utf::wstr_to_utf8(lpSubKey);
   std::string full = sub.empty() ? base : (base + "\\" + sub);
   bool existed = g_reg_keys.contains(utf::ascii_lower(full));
   *phkResult = get_or_create_key(full);
@@ -293,7 +293,7 @@ URN_MS_ABI LONG adv_RegQueryValueExW(HANDLE hKey, LPCWSTR lpValueName, DWORD*, D
   std::lock_guard<std::mutex> lock(g_reg_mtx);
   auto it = g_reg_handles.find(hKey);
   if (it == g_reg_handles.end()) return kErrorFileNotFound;
-  std::string vname = lpValueName ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(lpValueName, w16len(lpValueName)))) : "";
+  std::string vname = utf::wstr_to_lower_utf8(lpValueName);
   auto vit = it->second->values.find(vname);
   if (vit == it->second->values.end()) return kErrorFileNotFound;
   const auto& rv = vit->second;
@@ -318,7 +318,7 @@ URN_MS_ABI LONG adv_RegSetValueExW(HANDLE hKey, LPCWSTR lpValueName, DWORD, DWOR
   std::lock_guard<std::mutex> lock(g_reg_mtx);
   auto it = g_reg_handles.find(hKey);
   if (it == g_reg_handles.end()) return kErrorInvalidHandle;
-  std::string raw_name = lpValueName ? utf::utf16_to_utf8(std::u16string_view(lpValueName, w16len(lpValueName))) : "";
+  std::string raw_name = utf::wstr_to_utf8(lpValueName);
   std::string vname = utf::ascii_lower(raw_name);
   RegValue rv;
   rv.orig_name = raw_name;
@@ -333,7 +333,7 @@ URN_MS_ABI LONG adv_RegDeleteValueW(HANDLE hKey, LPCWSTR lpValueName) {
   std::lock_guard<std::mutex> lock(g_reg_mtx);
   auto it = g_reg_handles.find(hKey);
   if (it == g_reg_handles.end()) return kErrorFileNotFound;
-  std::string vname = lpValueName ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(lpValueName, w16len(lpValueName)))) : "";
+  std::string vname = utf::wstr_to_lower_utf8(lpValueName);
   it->second->values.erase(vname);
   save_hkcu_registry();
   return kErrorSuccess;

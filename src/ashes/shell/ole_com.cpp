@@ -203,7 +203,7 @@ URN_MS_ABI int32_t oa_VariantChangeType(VARIANT64* dst, const VARIANT64* src, ui
   else if (src->vt == 11 /*VT_BOOL*/) num = (src->data1 & 0xFFFFu) ? 1.0 : 0.0;
   else if (src->vt == 8 /*VT_BSTR*/ && src->data1) {
     auto* ws = reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(src->data1));
-    num = std::strtod(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))).c_str(), nullptr);
+    num = std::strtod(utf::wstr_to_utf8(ws).c_str(), nullptr);
   }
   std::memset(dst, 0, sizeof(*dst));
   dst->vt = vt;

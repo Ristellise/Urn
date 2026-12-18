@@ -1,5 +1,4 @@
 #include "runtime/wow32_bridge.hpp"
-#include "ashes/audio/xaudio2_sdl.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
@@ -1076,31 +1075,7 @@ void init_wow32_bridge(Runtime& rt) {
   reg32_fwd("ole32.dll",    "CoInitialize",              1);
   reg32_fwd("ole32.dll",    "CoInitializeEx",            2);
   reg32_fwd("ole32.dll",    "CoUninitialize",            0);
-  register_wow32_ntdll();
-  register_wow32_k32_extra();
-  register_wow32_advapi32();
-  register_wow32_user32();
-  register_wow32_user32_extra();
-  register_wow32_gdi32();
-  register_wow32_gdiplus();
-  register_wow32_shell_comdlg();
-  register_wow32_ole();
-  register_wow32_dinput();
-  register_wow32_xinput();
-  register_wow32_dsound();
-  audio::register_wow32_x3daudio();
-  register_wow32_winmm_extra();
-  register_wow32_msacm();
-  register_wow32_ddraw7();
-  register_wow32_d2d1();
-  register_wow32_d3d9();
-  register_wow32_d3dx9();
-  register_wow32_dshow();
-  register_wow32_mf();
-  register_wow32_ws2();
-  register_wow32_version_dbghelp();
-  register_wow32_msvcrt();
-  register_wow32_seh();
+  register_all_wow32_apis();
   }
 
 build_exports:

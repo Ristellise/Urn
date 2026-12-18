@@ -12,7 +12,6 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <android/log.h>
 #include <jni.h>
 #include <sys/system_properties.h>
 
@@ -21,8 +20,6 @@
 #include <fstream>
 #include <mutex>
 #include <string>
-#include <thread>
-#include <unistd.h>
 
 namespace {
 std::string get_android_prop(const char* key) {
@@ -31,44 +28,6 @@ std::string get_android_prop(const char* key) {
   return (n > 0) ? std::string(val, static_cast<size_t>(n)) : std::string();
 }
 
-void start_stderr_logcat_forwarder() {
-  static std::once_flag s_once;
-  std::call_once(s_once, [] {
-    int fds[2]{-1, -1};
-    if (pipe(fds) != 0) return;
-    dup2(fds[1], STDERR_FILENO);
-    close(fds[1]);
-    std::thread([rfd = fds[0]] {
-      char buf[1024];
-      std::string line;
-      int presenter_lines = 0;
-      for (;;) {
-        ssize_t n = read(rfd, buf, sizeof(buf));
-        if (n <= 0) break;
-        for (ssize_t i = 0; i < n; ++i) {
-          if (buf[i] == '\n') {
-            if (!line.empty()) {
-              bool is_pres = (line.find("Presenter:") != std::string::npos ||
-                              line.find("  Format:") != std::string::npos ||
-                              line.find("  Color space:") != std::string::npos ||
-                              line.find("  Present mode:") != std::string::npos ||
-                              line.find("  Buffer size:") != std::string::npos ||
-                              line.find("  Image count:") != std::string::npos ||
-                              line.find("  Timing:") != std::string::npos);
-              if (line[0] != '[' && (!is_pres || ++presenter_lines <= 16)) {
-                __android_log_print(ANDROID_LOG_INFO, "UrnDxvk", "%s", line.c_str());
-              }
-              line.clear();
-            }
-          } else if (buf[i] != '\r') {
-            if (line.size() < 900) line.push_back(buf[i]);
-          }
-        }
-      }
-      close(rfd);
-    }).detach();
-  });
-}
 std::mutex g_launch_mtx;
 struct LaunchSettings {
   int target_fps = 60;
@@ -77,7 +36,6 @@ struct LaunchSettings {
   bool dxvk_hud = false;
   bool mute_audio = false;
   bool deep_profile = false;
-  bool spin_pace = true;
   std::string d3d9_backend = "auto";
 };
 LaunchSettings g_settings;
@@ -152,7 +110,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
                                                       jint targetFps, jint renderHeight,
                                                       jboolean traceLogs,
                                                       jboolean dxvkHud, jboolean muteAudio,
-                                                      jboolean deepProfile, jboolean spinPace,
+                                                      jboolean deepProfile,
                                                       jstring jD3d9Backend) {
   const char* c_dir  = jGameDir  ? env->GetStringUTFChars(jGameDir, nullptr)  : nullptr;
   const char* c_save = jSaveRoot ? env->GetStringUTFChars(jSaveRoot, nullptr) : nullptr;
@@ -167,7 +125,6 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
     g_settings.dxvk_hud      = (dxvkHud == JNI_TRUE);
     g_settings.mute_audio    = (muteAudio == JNI_TRUE);
     g_settings.deep_profile  = (deepProfile == JNI_TRUE);
-    g_settings.spin_pace     = (spinPace == JNI_TRUE);
     g_settings.d3d9_backend  = (c_d3d9 && *c_d3d9) ? c_d3d9 : "auto";
   }
   if (c_dir)  env->ReleaseStringUTFChars(jGameDir, c_dir);
@@ -178,7 +135,7 @@ Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetLaunchTarget(JNIEnv* env, jclass cls, jstring jGameDir, jstring jSaveRoot) {
   Java_moe_shinon71_urn_UrnNative_nativeSetLaunchConfig(
-      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_TRUE, nullptr);
+      env, cls, jGameDir, jSaveRoot, 60, 1080, JNI_FALSE, JNI_FALSE, JNI_FALSE, JNI_FALSE, nullptr);
 }
 
 JNIEXPORT void JNICALL
@@ -245,7 +202,7 @@ int SDL_main(int argc, char* argv[]) {
     game_dir = argv[1];
   }
   if (game_dir.empty()) {
-    __android_log_print(ANDROID_LOG_ERROR, "Urn", "SDL_main called without a game directory!");
+    URN_ERROR("jni", "SDL_main called without a game directory!");
     return 1;
   }
 
@@ -259,7 +216,6 @@ int SDL_main(int argc, char* argv[]) {
   SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
   std::string prop_prof      = get_android_prop("debug.urn.prof");
   std::string prop_fps       = get_android_prop("debug.urn.fps");
-  std::string prop_spin      = get_android_prop("debug.urn.spin_pace");
   std::string prop_dxvk_log  = get_android_prop("debug.urn.dxvk_log");
   std::string prop_dxvk_cfg  = get_android_prop("debug.urn.dxvk_cfg");
   std::string prop_dxvk_cfg2 = get_android_prop("debug.urn.dxvk_cfg2");
@@ -268,7 +224,6 @@ int SDL_main(int argc, char* argv[]) {
 
   std::string fps_str = !prop_fps.empty() ? prop_fps : std::to_string(cfg.target_fps);
   setenv("URN_FPS", fps_str.c_str(), 1);
-  setenv("URN_SPIN_PACE", !prop_spin.empty() ? prop_spin.c_str() : (cfg.spin_pace ? "1" : "0"), 1);
   setenv("URN_D3D9_BACKEND", cfg.d3d9_backend.empty() ? "auto" : cfg.d3d9_backend.c_str(), 1);
   if (prop_d3d_diag == "1") setenv("URN_D3D11_DIAG", "1", 1);
   if (prop_stall_tr == "1") setenv("URN_TRACE_STALL", "1", 1);
@@ -285,7 +240,7 @@ int SDL_main(int argc, char* argv[]) {
   std::string err;
   auto tgt_opt = urn::win32::resolve_launch_target(game_dir, &err);
   if (!tgt_opt) {
-    __android_log_print(ANDROID_LOG_ERROR, "Urn", "resolve_launch_target failed: %s", err.c_str());
+    URN_ERROR("jni", "resolve_launch_target failed: %s", err.c_str());
     return 1;
   }
   const auto& p = *tgt_opt;
@@ -302,7 +257,8 @@ int SDL_main(int argc, char* argv[]) {
   std::error_code ec;
   fs::remove_all(app_cache / "f2fs_assets", ec);
   fs::create_directories(dxvk_cache, ec);
-  start_stderr_logcat_forwarder();
+  urn::log::open_log_file(save_dir / "urn_latest.log");
+  urn::log::init_stderr_forwarder();
   setenv("DXVK_STATE_CACHE_PATH", dxvk_cache.c_str(), 1);
   setenv("DXVK_SHADER_CACHE_PATH", dxvk_cache.c_str(), 1);
   std::string dxvk_log = !prop_dxvk_log.empty() ? prop_dxvk_log : "warn";
@@ -317,17 +273,16 @@ int SDL_main(int argc, char* argv[]) {
   }
   setenv("DXVK_CONFIG", dxvk_cfg.c_str(), 1);
   bool deep_prof = cfg.deep_profile || (prop_prof == "1");
-  __android_log_print(ANDROID_LOG_INFO, "Urn",
-                      "Config: fps=%s spin=%s prof=%d d3d11_diag=%s dxvk_log=%s dxvk_cfg='%s'",
-                      fps_str.c_str(), getenv("URN_SPIN_PACE"), deep_prof ? 1 : 0,
-                      prop_d3d_diag.empty() ? "0" : prop_d3d_diag.c_str(),
-                      dxvk_log.c_str(), dxvk_cfg.c_str());
-  urn::log::open_log_file(save_dir / "urn_latest.log");
+  URN_INFO("run", "Config: fps=%s prof=%d d3d11_diag=%s stall_trace=%s dxvk_log=%s dxvk_cfg='%s'",
+           fps_str.c_str(), deep_prof ? 1 : 0,
+           prop_d3d_diag.empty() ? "0" : prop_d3d_diag.c_str(),
+           prop_stall_tr.empty() ? "0" : prop_stall_tr.c_str(),
+           dxvk_log.c_str(), dxvk_cfg.c_str());
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
   urn::perf::set_deep_profile(deep_prof);
   urn::perf::start_auto_hitch_watchdog();
-  __android_log_print(ANDROID_LOG_INFO, "Urn", "Launching %s (%s) backend=%s",
-                      p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());
+  URN_INFO("run", "Launching %s (%s) backend=%s",
+           p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());
 
   urn::crash::configure(
       save_dir / "crashes",
@@ -346,7 +301,7 @@ int SDL_main(int argc, char* argv[]) {
 
   auto* main_mod = rt.load_module(rt.vfs.to_win_path(p.main_exe), /*run_dll_main=*/true);
   if (!main_mod || main_mod->entry_rva == 0) {
-    __android_log_print(ANDROID_LOG_ERROR, "Urn", "Failed to load main PE executable");
+    URN_ERROR("run", "Failed to load main PE executable");
     return 1;
   }
 
@@ -369,14 +324,7 @@ JNIEXPORT jstring JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeGetPerfStats(JNIEnv* env, jclass /*clazz*/, jfloat battery_temp_c) {
   std::string hud = urn::perf::sample_hud_text(static_cast<float>(battery_temp_c));
   if (urn::perf::is_deep_profile_enabled()) {
-    size_t pos = 0;
-    while (pos < hud.size()) {
-      size_t nl = hud.find('\n', pos);
-      if (nl == std::string::npos) nl = hud.size();
-      std::string line = hud.substr(pos, nl - pos);
-      if (!line.empty()) __android_log_print(ANDROID_LOG_INFO, "UrnPerf", "%s", line.c_str());
-      pos = nl + 1;
-    }
+    urn::log::write_block(urn::log::Level::Info, "perf", hud, /*also_file=*/false);
   }
   return env->NewStringUTF(hud.c_str());
 }

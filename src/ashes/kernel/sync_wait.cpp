@@ -2,11 +2,11 @@
 #include "ashes/kernel/object_table.hpp"
 #include "ashes/kernel/thread_mgr.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <sys/prctl.h>
 #include <thread>
 
 namespace urn::win32 {
@@ -20,7 +20,7 @@ bool get_thread_pthread(HANDLE h, pthread_t* out_pt, bool* is_start_suspended) {
 namespace {
 
 std::string sync_name_w(LPCWSTR nm) {
-  return nm ? utf::utf16_to_utf8(std::u16string_view(nm, w16len(nm))) : std::string{};
+  return utf::wstr_to_utf8(nm);
 }
 std::string sync_name_a(LPCSTR nm) {
   return nm ? utf::ansi_to_utf8(nm) : std::string{};
@@ -194,7 +194,7 @@ URN_MS_ABI BOOL k32_DuplicateHandle(HANDLE, HANDLE src, HANDLE, HANDLE* dst, DWO
 
 URN_MS_ABI LONG k32_SetThreadDescription(HANDLE h, LPCWSTR desc) {
   if (!desc) return 0;
-  kernel::set_guest_thread_name(h, utf::utf16_to_utf8(std::u16string_view(desc, w16len(desc))));
+  kernel::set_guest_thread_name(h, utf::wstr_to_utf8(desc));
   return 0;
 }
 
@@ -208,11 +208,7 @@ URN_MS_ABI LONG k32_GetThreadDescription(HANDLE h, LPWSTR* out_desc) {
 }
 
 URN_MS_ABI void k32_Sleep(DWORD ms) {
-  static thread_local bool t_slack_set = false;
-  if (!t_slack_set) {
-    t_slack_set = true;
-    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-  }
+  urn::ensure_low_timerslack();
   if (ms == 0) std::this_thread::yield();
   else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }

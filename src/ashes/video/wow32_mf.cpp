@@ -426,7 +426,7 @@ uint32_t w32_PropVariantToDouble(const uint32_t* a, cpu::Guest32Regs*) {
       uint32_t p = 0; std::memcpy(&p, pv + 8, 4);
       if (p) {
         auto* ws = static_cast<LPCWSTR>(p32(p));
-        val = std::strtod(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))).c_str(), nullptr);
+        val = std::strtod(utf::wstr_to_utf8(ws).c_str(), nullptr);
       }
       break;
     }

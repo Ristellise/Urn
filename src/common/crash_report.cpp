@@ -1,4 +1,5 @@
 #include "common/crash_report.hpp"
+#include "common/log.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "cpu/win64_seh.hpp"
 #include "runtime/runtime.hpp"
@@ -256,8 +257,7 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
   out << "====================================================================\n";
 
   std::string report = out.str();
-  std::fwrite(report.data(), 1, report.size(), stderr);
-  std::fflush(stderr);
+  log::write_block(log::Level::Error, "crash", report);
 
   std::filesystem::path saved_path;
   if (!g_crash_dir.empty()) {
@@ -268,7 +268,7 @@ std::filesystem::path write_crash_report(const CrashContext& ctx) {
     if (f) {
       f << report;
       f.flush();
-      std::fprintf(stderr, "[URN] Full crash report written to: %s\n", saved_path.string().c_str());
+      URN_ERROR("crash", "Full crash report written to: %s", saved_path.string().c_str());
     }
   }
   return saved_path;

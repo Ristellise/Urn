@@ -44,8 +44,8 @@ std::unordered_map<void*, MappedViewObj> g_views;
 
 URN_MS_ABI BOOL k32_MoveFileExW(LPCWSTR lpExisting, LPCWSTR lpNew, DWORD /*flags*/) {
   if (!lpExisting || !lpNew) return 0;
-  std::string src_w = utf::utf16_to_utf8(std::u16string_view(lpExisting, w16len(lpExisting)));
-  std::string dst_w = utf::utf16_to_utf8(std::u16string_view(lpNew, w16len(lpNew)));
+  std::string src_w = utf::wstr_to_utf8(lpExisting);
+  std::string dst_w = utf::wstr_to_utf8(lpNew);
   fs::path src = Runtime::instance().vfs.to_host_path(src_w, false);
   fs::path dst = Runtime::instance().vfs.to_host_path(dst_w, true);
   std::error_code ec;
@@ -68,8 +68,8 @@ URN_MS_ABI BOOL k32_MoveFileExW(LPCWSTR lpExisting, LPCWSTR lpNew, DWORD /*flags
 
 URN_MS_ABI BOOL k32_CopyFileExW(LPCWSTR lpExisting, LPCWSTR lpNew, void*, void*, BOOL*, DWORD flags) {
   if (!lpExisting || !lpNew) return 0;
-  std::string src_w = utf::utf16_to_utf8(std::u16string_view(lpExisting, w16len(lpExisting)));
-  std::string dst_w = utf::utf16_to_utf8(std::u16string_view(lpNew, w16len(lpNew)));
+  std::string src_w = utf::wstr_to_utf8(lpExisting);
+  std::string dst_w = utf::wstr_to_utf8(lpNew);
   fs::path src = Runtime::instance().vfs.to_host_path(src_w, false);
   fs::path dst = Runtime::instance().vfs.to_host_path(dst_w, true);
   std::error_code ec;
@@ -93,7 +93,7 @@ URN_MS_ABI BOOL k32_ReplaceFileW(LPCWSTR lpReplaced, LPCWSTR lpReplacement, LPCW
 
 URN_MS_ABI BOOL k32_DeleteFileW(LPCWSTR lpFileName) {
   if (!lpFileName) return 0;
-  std::string w = utf::utf16_to_utf8(std::u16string_view(lpFileName, w16len(lpFileName)));
+  std::string w = utf::wstr_to_utf8(lpFileName);
   fs::path p = Runtime::instance().vfs.to_host_path(w, false);
   std::error_code ec;
   return fs::remove(p, ec) ? 1 : 0;
@@ -311,15 +311,15 @@ URN_MS_ABI BOOL k32_SetFileInformationByHandle(HANDLE h, DWORD info_class, void*
 
 URN_MS_ABI BOOL k32_CreateSymbolicLinkW(LPCWSTR link_path, LPCWSTR target_path, DWORD) {
   if (!link_path || !target_path) return 0;
-  std::string l8 = utf::utf16_to_utf8(std::u16string_view(link_path, w16len(link_path)));
-  std::string t8 = utf::utf16_to_utf8(std::u16string_view(target_path, w16len(target_path)));
+  std::string l8 = utf::wstr_to_utf8(link_path);
+  std::string t8 = utf::wstr_to_utf8(target_path);
   auto hl = Runtime::instance().vfs.to_host_path(l8, true);
   auto ht = Runtime::instance().vfs.to_host_path(t8, false);
   return (::symlink(ht.c_str(), hl.c_str()) == 0) ? 1 : 0;
 }
 
 URN_MS_ABI BOOL k32_GetDiskFreeSpaceExW(LPCWSTR dir, ULONGLONG* avail, ULONGLONG* total, ULONGLONG* free_b) {
-  std::string p8 = dir ? utf::utf16_to_utf8(std::u16string_view(dir, w16len(dir))) : "C:\\Game";
+  std::string p8 = dir ? utf::wstr_to_utf8(dir) : "C:\\Game";
   auto hp = Runtime::instance().vfs.to_host_path(p8);
   struct statvfs sv{};
   if (::statvfs(hp.c_str(), &sv) != 0) {

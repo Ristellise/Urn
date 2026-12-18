@@ -1,13 +1,73 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "ashes/audio/xaudio2_sdl.hpp"
-#include "cpu/win64_seh.hpp"
-#include "ashes/steam/steam_condenser.hpp"
-#include "ashes/wm/user32_win.hpp"
 #include "ashes/gpu/dxvk_bridge.hpp"
 #include "ashes/input/input_sdl.hpp"
+#include "ashes/steam/steam_condenser.hpp"
 #include "ashes/video/mf_internal.hpp"
+#include "ashes/wm/user32_win.hpp"
+#include "cpu/win64_seh.hpp"
 
 namespace urn::win32 {
+
+// 64-bit & dual-ABI subsystem registrars (implemented under src/ashes/<domain>/)
+void register_k32_mem(Runtime& rt);
+void register_k32_tls(Runtime& rt);
+void register_k32_sync(Runtime& rt);
+void register_k32_proc(Runtime& rt);
+void register_k32_str(Runtime& rt);
+void register_k32_file(Runtime& rt);
+void register_k32_fs_extra(Runtime& rt);
+void register_k32_gc_ctx(Runtime& rt);
+void register_k32_timer_toolhelp(Runtime& rt);
+void register_k32_atom_ini_io(Runtime& rt);
+void register_k32_threadpool(Runtime& rt);
+void register_k32_sys(Runtime& rt);
+
+void register_ntdll_fs_apis(Runtime& rt);
+void register_advapi_ntdll_apis(Runtime& rt);
+void register_crypt32_apis(Runtime& rt);
+void register_user32_extra(Runtime& rt);
+void register_gdi32_apis(Runtime& rt);
+void register_gdiplus_apis(Runtime& rt);
+void register_wic64_apis(Runtime& rt);
+void register_wgl_opengl(Runtime& rt);
+void register_shell_ole_apis(Runtime& rt);
+void register_oleaut_com(Runtime& rt);
+void register_winmm_sdl(Runtime& rt);
+void register_dxvk_d3d9_apis(Runtime& rt);
+void register_ws2_apis(Runtime& rt);
+void register_iphlpapi_apis(Runtime& rt);
+void register_net_extra(Runtime& rt);
+void register_version_dbghelp_apis(Runtime& rt);
+void register_vcomp_apis(Runtime& rt);
+void register_d3dcompiler_apis(Runtime& rt);
+
+// 32-bit custom struct/COM subsystem registrars (implemented under src/ashes/<domain>/ & src/cpu/)
+void register_wow32_ntdll();
+void register_wow32_k32_extra();
+void register_wow32_advapi32();
+void register_wow32_user32();
+void register_wow32_user32_extra();
+void register_wow32_gdi32();
+void register_wow32_gdiplus();
+void register_wow32_shell_comdlg();
+void register_wow32_ole();
+void register_wow32_dinput();
+void register_wow32_xinput();
+void register_wow32_dsound();
+void register_wow32_winmm_extra();
+void register_wow32_msacm();
+void register_wow32_ddraw7();
+void register_wow32_d2d1();
+void register_wow32_d3d9();
+void register_wow32_d3dx9();
+void register_wow32_dshow();
+void register_wow32_mf();
+void register_wow32_ws2();
+void register_wow32_version_dbghelp();
+void register_wow32_msvcrt();
+void register_wow32_seh();
 
 void register_kernel32_apis(Runtime& rt) {
   register_k32_mem(rt);
@@ -53,6 +113,34 @@ void register_misc_apis(Runtime& rt) {
   register_vcomp_apis(rt);
   register_d3dcompiler_apis(rt);
   register_steam_condenser(rt);
+}
+
+void register_all_wow32_apis() {
+  register_wow32_ntdll();
+  register_wow32_k32_extra();
+  register_wow32_advapi32();
+  register_wow32_user32();
+  register_wow32_user32_extra();
+  register_wow32_gdi32();
+  register_wow32_gdiplus();
+  register_wow32_shell_comdlg();
+  register_wow32_ole();
+  register_wow32_dinput();
+  register_wow32_xinput();
+  register_wow32_dsound();
+  audio::register_wow32_x3daudio();
+  register_wow32_winmm_extra();
+  register_wow32_msacm();
+  register_wow32_ddraw7();
+  register_wow32_d2d1();
+  register_wow32_d3d9();
+  register_wow32_d3dx9();
+  register_wow32_dshow();
+  register_wow32_mf();
+  register_wow32_ws2();
+  register_wow32_version_dbghelp();
+  register_wow32_msvcrt();
+  register_wow32_seh();
 }
 
 } // namespace urn::win32

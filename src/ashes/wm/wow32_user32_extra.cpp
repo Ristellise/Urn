@@ -73,7 +73,7 @@ uint32_t u32_SetClipboardData(const uint32_t* a, cpu::Guest32Regs*) {
   if (!hmem) return 0;
   if (fmt == 13) {
     auto* ws = static_cast<LPCWSTR>(p32(hmem));
-    SDL_SetClipboardText(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))).c_str());
+    SDL_SetClipboardText(utf::wstr_to_utf8(ws).c_str());
     return hmem;
   }
   if (fmt == 1) {
@@ -101,7 +101,7 @@ uint32_t u32_GetPriorityClipboardFormat(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_RegisterClipboardFormatW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string nm = utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws)));
+  std::string nm = utf::wstr_to_utf8(ws);
   std::lock_guard<std::mutex> lock(g_w32u_mtx);
   auto [it, ins] = g_clip_fmts.emplace(nm, g_next_clip_fmt);
   if (ins) ++g_next_clip_fmt;

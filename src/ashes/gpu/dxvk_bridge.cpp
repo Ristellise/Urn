@@ -1,5 +1,6 @@
 #include "ashes/gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
+#include "common/win_clock.hpp"
 #include "ashes/wm/user32_win.hpp"
 #include "ashes/wm/wm_core.hpp"
 
@@ -306,11 +307,7 @@ void* get_frame_latency_waitable_event() {
 }
 
 void wait_for_vblank_tick() {
-  static thread_local bool t_slack_set = false;
-  if (!t_slack_set) {
-    t_slack_set = true;
-    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-  }
+  urn::ensure_low_timerslack();
   auto dm = wm::query_display_metrics();
   int hz = (dm.hz > 0) ? dm.hz : 60;
   using Clock = std::chrono::steady_clock;

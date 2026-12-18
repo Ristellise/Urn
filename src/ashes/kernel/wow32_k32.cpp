@@ -290,7 +290,7 @@ uint32_t w32_GetModuleHandleExW(const uint32_t* a, cpu::Guest32Regs*) {
   else if (!a[1]) mod = Runtime::instance().main_module();
   else {
     auto* ws = static_cast<LPCWSTR>(p32(a[1]));
-    mod = Runtime::instance().find_loaded_module(utf::utf16_to_utf8(std::u16string_view(ws, w16len(ws))));
+    mod = Runtime::instance().find_loaded_module(utf::wstr_to_utf8(ws));
   }
   if (!mod) { cpu::set_last_error(kErrorModNotFound); return 0; }
   if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(mod->base);

@@ -127,7 +127,7 @@ URN_MS_ABI int32_t k32_lstrcmpiW(LPCWSTR s1, LPCWSTR s2) {
 URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR def,
                                               LPWSTR out, DWORD nsize, LPCWSTR file) {
   if (!out || nsize == 0) return 0;
-  std::string result = def ? utf::utf16_to_utf8(std::u16string_view(def, w16len(def))) : "";
+  std::string result = utf::wstr_to_utf8(def);
   auto trim = [](std::string s) {
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
     size_t p = 0;
@@ -141,7 +141,7 @@ URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR 
     return s;
   };
   if (file) {
-    std::string fpath = utf::utf16_to_utf8(std::u16string_view(file, w16len(file)));
+    std::string fpath = utf::wstr_to_utf8(file);
     fs::path hp = Runtime::instance().vfs.to_host_path(fpath, false);
     std::ifstream ifs(hp, std::ios::binary);
     if (ifs.is_open()) {
@@ -156,7 +156,7 @@ URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR 
         raw.erase(0, 3);
       }
       if (!app || !key) {
-        std::string sec_want = app ? utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app)))) : "";
+        std::string sec_want = utf::wstr_to_lower_utf8(app);
         std::vector<std::u16string> items;
         std::string cur_sec;
         size_t pos = 0;
@@ -190,8 +190,8 @@ URN_MS_ABI DWORD k32_GetPrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR 
         if (written == 0 && nsize >= 2) out[1] = 0;
         return written > 0 ? (written - 1) : 0;
       }
-      std::string sec_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app))));
-      std::string key_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(key, w16len(key))));
+      std::string sec_want = utf::wstr_to_lower_utf8(app);
+      std::string key_want = utf::wstr_to_lower_utf8(key);
       std::string cur_sec;
       size_t pos = 0;
       while (pos <= raw.size()) {
@@ -309,7 +309,7 @@ URN_MS_ABI DWORD k32_GetPrivateProfileIntW(LPCWSTR app, LPCWSTR key, int32_t def
   char16_t sentinel[] = u"\x01\x02";
   k32_GetPrivateProfileStringW(app, key, sentinel, buf, 64, file);
   if (buf[0] == u'\x01' && buf[1] == u'\x02') return static_cast<DWORD>(def);
-  std::string s = utf::utf16_to_utf8(std::u16string_view(buf, w16len(buf)));
+  std::string s = utf::wstr_to_utf8(buf);
   if (s.empty()) return 0;
   char* endp = nullptr;
   long v = std::strtol(s.c_str(), &endp, 0);
@@ -327,12 +327,12 @@ URN_MS_ABI DWORD k32_GetPrivateProfileIntA(LPCSTR app, LPCSTR key, int32_t def, 
 
 URN_MS_ABI BOOL k32_WritePrivateProfileStringW(LPCWSTR app, LPCWSTR key, LPCWSTR val, LPCWSTR file) {
   if (!app || !file) return 1;
-  std::string sec_name = utf::utf16_to_utf8(std::u16string_view(app, w16len(app)));
+  std::string sec_name = utf::wstr_to_utf8(app);
   std::string sec_want = utf::ascii_lower(sec_name);
-  std::string key_name = key ? utf::utf16_to_utf8(std::u16string_view(key, w16len(key))) : "";
+  std::string key_name = utf::wstr_to_utf8(key);
   std::string key_want = utf::ascii_lower(key_name);
-  std::string val_str  = val ? utf::utf16_to_utf8(std::u16string_view(val, w16len(val))) : "";
-  std::string fpath    = utf::utf16_to_utf8(std::u16string_view(file, w16len(file)));
+  std::string val_str  = utf::wstr_to_utf8(val);
+  std::string fpath    = utf::wstr_to_utf8(file);
 
   fs::path rd_path = Runtime::instance().vfs.to_host_path(fpath, false);
   fs::path wr_path = Runtime::instance().vfs.to_host_path(fpath, true);
@@ -411,7 +411,7 @@ uint16_t atom_from_ptr_w(LPCWSTR s) {
   auto v = reinterpret_cast<uintptr_t>(s);
   if (v == 0) return 0;
   if (v < 0x10000ULL) return static_cast<uint16_t>(v);
-  return kernel::add_atom(utf::utf16_to_utf8(std::u16string_view(s, w16len(s))));
+  return kernel::add_atom(utf::wstr_to_utf8(s));
 }
 
 URN_MS_ABI WORD k32_AddAtomA(LPCSTR s)  { return atom_from_ptr_a(s); }
@@ -428,7 +428,7 @@ URN_MS_ABI WORD k32_FindAtomW(LPCWSTR s) {
   auto v = reinterpret_cast<uintptr_t>(s);
   if (v == 0) return 0;
   if (v < 0x10000ULL) return static_cast<uint16_t>(v);
-  uint16_t a = kernel::find_atom(utf::utf16_to_utf8(std::u16string_view(s, w16len(s))));
+  uint16_t a = kernel::find_atom(utf::wstr_to_utf8(s));
   if (!a) cpu::set_last_error(kErrorFileNotFound);
   return a;
 }
@@ -467,10 +467,10 @@ URN_MS_ABI DWORD k32_GetPrivateProfileSectionNamesA(LPSTR out, DWORD nsize, LPCS
 URN_MS_ABI DWORD k32_GetPrivateProfileSectionW(LPCWSTR app, LPWSTR out, DWORD nsize, LPCWSTR file) {
   if (!app || !out || nsize == 0) return 0;
   if (nsize <= 2) { out[0] = 0; if (nsize == 2) out[1] = 0; return 0; }
-  std::string sec_want = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(app, w16len(app))));
+  std::string sec_want = utf::wstr_to_lower_utf8(app);
   std::vector<std::u16string> items;
   if (file) {
-    std::string fpath = utf::utf16_to_utf8(std::u16string_view(file, w16len(file)));
+    std::string fpath = utf::wstr_to_utf8(file);
     fs::path hp = Runtime::instance().vfs.to_host_path(fpath, false);
     std::ifstream ifs(hp, std::ios::binary);
     if (ifs.is_open()) {

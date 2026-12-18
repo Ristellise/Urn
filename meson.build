@@ -16,6 +16,10 @@ add_project_arguments(
   '-Wno-unused-parameter',
   language : ['c', 'cpp']
 )
+add_project_arguments(
+  '-Wno-extern-c-compat',
+  language : ['cpp']
+)
 
 if host_cpu == 'x86_64'
   add_project_arguments('-DURN_HOST_X86_64=1', language : ['c', 'cpp'])

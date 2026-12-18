@@ -205,19 +205,19 @@ URN_MS_ABI BOOL dbg_MiniDumpWriteDump(HANDLE, DWORD, HANDLE hFile, int, void*, v
 
 URN_MS_ABI DWORD ver_GetFileVersionInfoSizeW(LPCWSTR filename, DWORD* handle) {
   if (!filename) { if (handle) *handle = 0; return 0; }
-  std::string f8 = utf::utf16_to_utf8(std::u16string_view(filename, w16len(filename)));
+  std::string f8 = utf::wstr_to_utf8(filename);
   return ver_GetFileVersionInfoSizeA(f8.c_str(), handle);
 }
 
 URN_MS_ABI BOOL ver_GetFileVersionInfoW(LPCWSTR filename, DWORD h, DWORD len, LPVOID data) {
   if (!filename) return 0;
-  std::string f8 = utf::utf16_to_utf8(std::u16string_view(filename, w16len(filename)));
+  std::string f8 = utf::wstr_to_utf8(filename);
   return ver_GetFileVersionInfoA(f8.c_str(), h, len, data);
 }
 
 URN_MS_ABI BOOL ver_VerQueryValueW(LPCVOID block, LPCWSTR sub, LPVOID* out_buf, uint32_t* out_len) {
   if (!block || !sub || !out_buf || !out_len) return 0;
-  std::string s8 = utf::utf16_to_utf8(std::u16string_view(sub, w16len(sub)));
+  std::string s8 = utf::wstr_to_utf8(sub);
   if (s8 == "\\" || s8 == "\\VarFileInfo\\Translation") {
     return ver_VerQueryValueA(block, s8.c_str(), out_buf, out_len);
   }
