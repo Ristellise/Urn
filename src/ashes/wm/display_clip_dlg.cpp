@@ -65,6 +65,16 @@ DisplayMetrics query_display_metrics(SDL_Window* win) {
       dm.work_h = dm.mon_h;
     }
   }
+  // Cap reported VSync/refresh capability to URN_FPS (default 60 Hz; 0 = native panel Hz)
+  // so games query a clean 60 Hz display and manage VSync natively without Urn software sleeps!
+  static int s_max_hz = -1;
+  if (s_max_hz < 0) {
+    const char* env = std::getenv("URN_FPS");
+    s_max_hz = (env && *env) ? std::atoi(env) : 60;
+  }
+  if (s_max_hz > 0 && dm.hz > s_max_hz) {
+    dm.hz = s_max_hz;
+  }
   // Apply optional virtual resolution cap (e.g. URN_VIRTUAL_HEIGHT=1080 or 720 on HiDPI phones)
   int32_t vw = dm.mon_w, vh = dm.mon_h;
   clamp_virtual_display_size(dm.mon_w, dm.mon_h, &vw, &vh);

@@ -851,10 +851,26 @@ uint32_t draw_bitmap_common(D2DContext32* ctx, D2DBitmap32* bmp, const RectF32* 
                 for (int32_t x = 0; x < cw; ++x) drow[x] = blend_premul_pixel(drow[x], sp[x], op);
               }
             } else {
-              for (int32_t x = 0; x < cw; ++x) {
-                int32_t sx = std::clamp(sx0 + static_cast<int32_t>((x * sr.w) / dr.w), 0, t->width - 1);
-                drow[x] = is_add ? blend_add_pixel(drow[x], srow[sx], op)
-                                 : blend_premul_pixel(drow[x], srow[sx], op);
+              // 16.16 fixed-point horizontal stepping (avoids per-pixel float division during zoom animations!)
+              const uint32_t du = static_cast<uint32_t>((sr.w / std::max(1.0f, dr.w)) * 65536.0f);
+              const int32_t max_sx = t->width - 1;
+              uint32_t u = static_cast<uint32_t>(sx0) << 16;
+              if (is_add) {
+                for (int32_t x = 0; x < cw; ++x, u += du) {
+                  int32_t sx = std::min(static_cast<int32_t>(u >> 16), max_sx);
+                  drow[x] = blend_add_pixel(drow[x], srow[sx], op);
+                }
+              } else {
+                for (int32_t x = 0; x < cw; ++x, u += du) {
+                  int32_t sx = std::min(static_cast<int32_t>(u >> 16), max_sx);
+                  uint32_t spx = srow[sx];
+                  if (op >= 255u) {
+                    uint32_t a = spx >> 24;
+                    if (a == 255u) { drow[x] = spx; continue; }
+                    if (a == 0u) continue;
+                  }
+                  drow[x] = blend_premul_pixel(drow[x], spx, op);
+                }
               }
             }
           }
@@ -1093,7 +1109,6 @@ uint32_t d2dctx_EndDraw(const uint32_t* a, cpu::Guest32Regs*) {
         tas::on_frame_presented_sdl(ctx->frame_count, cb, ren);
       }
       SDL_RenderPresent(ren);
-      if (!tas::is_active()) gpu::pace_present_frame(1);
       if (ctx->frame_count <= 5 || (ctx->frame_count % 60) == 0) {
         URN_INFO("d2d1", "HwndRenderTarget::EndDraw frame #%llu (%dx%d)",
                  static_cast<unsigned long long>(ctx->frame_count), ctx->width, ctx->height);

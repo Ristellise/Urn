@@ -152,6 +152,24 @@ class UrnGameActivity : SDLActivity() {
             preferredDisplayModeId = chosen.modeId
             preferredRefreshRate = chosen.refreshRate
         }
+        // Also hint SurfaceFlinger's per-surface frame rate (API 31+) so LTPO 120 Hz panels
+        // genuinely lock Vulkan/GLES/SDL hardware VSync to 60 Hz (or targetFps) with zero software pacer!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val targetHz = if (targetFps in 1..60) targetFps.toFloat() else 0f
+            val compat = if (targetHz > 0f) {
+                android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+            } else {
+                android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+            }
+            mSurface?.post {
+                val sf = mSurface?.holder?.surface
+                if (sf != null && sf.isValid) {
+                    try {
+                        sf.setFrameRate(targetHz, compat, android.view.Surface.CHANGE_FRAME_RATE_ALWAYS)
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
     }
 
     private fun applyImmersiveFullscreen() {

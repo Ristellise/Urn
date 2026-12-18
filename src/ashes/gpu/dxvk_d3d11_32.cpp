@@ -251,9 +251,7 @@ uint32_t dxgi11_ScPresent(const uint32_t* a, cpu::Guest32Regs*) {
   uint64_t t0 = perf::on_present_begin();
   HRESULT hr = sc->Present(a[1], a[2]);
   uint64_t t1 = perf::on_present_begin();
-  if (!tas::is_active()) gpu::pace_present_frame(a[1]);
-  uint64_t t2 = perf::on_present_begin();
-  perf::on_present_end(t0, t1, t2, s_frames, 0);
+  perf::on_present_end(t0, t1, t1, s_frames, 0);
   if (s_frames <= 5 || (s_frames % 60) == 0) {
     URN_INFO("dxvk32", "IDXGISwapChain::Present frame #%llu (hr=0x%x)", static_cast<unsigned long long>(s_frames), static_cast<unsigned>(hr));
   }
@@ -635,7 +633,7 @@ uint32_t vtbl_dxgi_adp32() {
   return v;
 }
 uint32_t dxgi11_OutWaitForVBlank(const uint32_t*, cpu::Guest32Regs*) {
-  if (!tas::is_active()) gpu::pace_present_frame(1);
+  if (!tas::is_active()) gpu::wait_for_vblank_tick();
   return 0;
 }
 uint32_t vtbl_dxgi_out32() {

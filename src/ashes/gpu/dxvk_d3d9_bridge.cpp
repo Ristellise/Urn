@@ -237,9 +237,7 @@ uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
         nullptr, static_cast<const RGNDATA*>(p32(a[4])));
   }
   uint64_t t_p1 = perf::on_present_begin();
-  if (!tas::is_active()) gpu::pace_present_frame(1);
-  uint64_t t_p2 = perf::on_present_begin();
-  perf::on_present_end(t_p0, t_p1, t_p2, s_d3d9_frames, 0);
+  perf::on_present_end(t_p0, t_p1, t_p1, s_d3d9_frames, 0);
   if (s_d3d9_frames <= 5 || (s_d3d9_frames % 60) == 0) {
     URN_INFO("d3d9", "IDirect3DDevice9::Present frame #%llu (hr=0x%x)",
              static_cast<unsigned long long>(s_d3d9_frames), static_cast<unsigned>(hr));

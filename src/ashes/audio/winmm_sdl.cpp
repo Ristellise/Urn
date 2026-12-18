@@ -8,6 +8,7 @@
 #include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -269,7 +270,12 @@ void mmt_worker_loop() {
         if (it->second.next_fire <= now) {
           due.push_back(it->second);
           if (it->second.periodic) {
-            it->second.next_fire = now + std::chrono::milliseconds(it->second.delay_ms);
+            // Phase-locked periodic advance (prevents cumulative drift from wakeup/callback latency!)
+            auto step = std::chrono::milliseconds(it->second.delay_ms);
+            it->second.next_fire += step;
+            if (it->second.next_fire + step <= now) {
+              it->second.next_fire = now + step;
+            }
             if (it->second.next_fire < earliest) earliest = it->second.next_fire;
             ++it;
           } else {
@@ -528,9 +534,7 @@ uint32_t w32_joyGetPosEx(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 URN_MS_ABI DWORD mm_timeGetTime() {
-  struct timespec ts{};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<DWORD>(ts.tv_sec * 1000ULL + ts.tv_nsec / 1000000ULL);
+  return urn::win_tick_ms32();
 }
 URN_MS_ABI DWORD mm_timeBeginPeriod(DWORD) { return 0; }
 URN_MS_ABI DWORD mm_timeEndPeriod(DWORD)   { return 0; }
@@ -566,16 +570,23 @@ URN_MS_ABI uint32_t mm_timeSetEvent(uint32_t delay_ms, uint32_t /*res*/, void* c
   bool periodic = (flags & 0x0001u) != 0;
   uint32_t cb_type = flags & 0x0030u;
   std::thread([id, period, periodic, cb_type, cb, user, cancel]() {
+    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
     if (cb_type == 0) (void)cpu::backend().init_thread_teb64();
+    auto step = std::chrono::milliseconds(period);
+    auto next_fire = std::chrono::steady_clock::now() + step;
     do {
-      std::this_thread::sleep_for(std::chrono::milliseconds(period));
+      std::this_thread::sleep_until(next_fire);
       if (cancel->load(std::memory_order_acquire)) break;
       if (cb_type == 0) {
         cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb), id, 0, user, 0, 0);
       } else {
         kernel::set_event(cb);
       }
-    } while (periodic && !cancel->load(std::memory_order_acquire));
+      if (!periodic) break;
+      auto now = std::chrono::steady_clock::now();
+      next_fire += step;
+      if (next_fire + step <= now) next_fire = now + step;
+    } while (!cancel->load(std::memory_order_acquire));
   }).detach();
   return id;
 }

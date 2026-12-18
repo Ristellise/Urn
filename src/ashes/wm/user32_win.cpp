@@ -5,6 +5,7 @@
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -464,7 +465,7 @@ URN_MS_ABI DWORD u32_GetMessagePos() {
   return static_cast<DWORD>((static_cast<uint32_t>(x) & 0xFFFFu) |
                             ((static_cast<uint32_t>(y) & 0xFFFFu) << 16));
 }
-URN_MS_ABI LONG u32_GetMessageTime()        { return static_cast<LONG>(SDL_GetTicks()); }
+URN_MS_ABI LONG u32_GetMessageTime()        { return static_cast<LONG>(urn::win_tick_ms32()); }
 URN_MS_ABI int64_t u32_GetMessageExtraInfo(){ return 0; }
 URN_MS_ABI DWORD u32_GetDpiForWindow(HANDLE){ return 96; }
 URN_MS_ABI int32_t u32_GetSystemMetricsForDpi(int32_t i, DWORD) { return wm::get_system_metric(i); }

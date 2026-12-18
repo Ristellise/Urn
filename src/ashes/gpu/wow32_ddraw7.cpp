@@ -492,7 +492,7 @@ uint32_t dd7_RestoreDisplayMode(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 uint32_t dd7_WaitForVerticalBlank(const uint32_t*, cpu::Guest32Regs*) {
-  if (!tas::is_active()) gpu::pace_present_frame(1);
+  if (!tas::is_active()) gpu::wait_for_vblank_tick();
   return 0;
 }
 uint32_t dd7_GetAvailableVidMem(const uint32_t* a, cpu::Guest32Regs*) {

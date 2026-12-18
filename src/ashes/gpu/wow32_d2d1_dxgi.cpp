@@ -5,6 +5,7 @@
 #include "ashes/gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
+#include "common/stall_trace.hpp"
 
 #include <cairo/cairo.h>
 #include <algorithm>
@@ -237,12 +238,32 @@ uint32_t dxgi_sc_Present(const uint32_t* a, cpu::Guest32Regs*) {
       };
       tas::on_frame_presented_sdl(sc->frame_count, cb, ren);
     }
+    uint32_t sync_interval = a[1];
+    static int s_last_vsync = -1;
+    // Windowed DXGI/D2D1 swapchains are always VSync'd by Windows DWM (even on Present(0,0)).
+    // Handing hardware VSync to SDL3/SurfaceFlinger gives tear-free, judder-free 60 Hz pacing
+    // with zero Urn software sleeps!
+    int want_vsync = tas::is_active() ? 0 : 1;
+    if (want_vsync != s_last_vsync) {
+      s_last_vsync = want_vsync;
+      SDL_SetRenderVSync(ren, want_vsync);
+    }
     uint64_t t_p0 = perf::on_present_begin();
     SDL_RenderPresent(ren);
     uint64_t t_p1 = perf::on_present_begin();
-    if (!tas::is_active()) gpu::pace_present_frame(a[1]);
-    uint64_t t_p2 = perf::on_present_begin();
-    perf::on_present_end(t_p0, t_p1, t_p2, sc->frame_count, 0);
+    perf::on_present_end(t_p0, t_p1, t_p1, sc->frame_count, 0);
+    if (stall_trace::is_enabled()) {
+      static uint64_t s_prev_p1 = 0;
+      uint64_t work_us = (s_prev_p1 && t_p0 > s_prev_p1) ? ((t_p0 - s_prev_p1) / 1000ULL) : 0;
+      uint64_t gpu_us  = (t_p1 > t_p0) ? ((t_p1 - t_p0) / 1000ULL) : 0;
+      double total_ms = (s_prev_p1 && t_p1 > s_prev_p1) ? (static_cast<double>(t_p1 - s_prev_p1) * 1e-6) : 0.0;
+      s_prev_p1 = t_p1;
+      stall_trace::record(stall_trace::Kind::Present, sync_interval,
+                          static_cast<uint32_t>(work_us), static_cast<uint32_t>(gpu_us), 0);
+      if (total_ms >= 28.0 && total_ms < 500.0) {
+        stall_trace::dump_on_slow_frame(total_ms);
+      }
+    }
     if (sc->frame_count <= 5 || (sc->frame_count % 60) == 0) {
       URN_INFO("d2d1", "SwapChain::Present frame #%llu (%dx%d)",
                static_cast<unsigned long long>(sc->frame_count), sc->width, sc->height);

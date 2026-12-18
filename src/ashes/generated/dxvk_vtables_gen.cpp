@@ -3033,9 +3033,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain_Present_8(GuestComProxy* self, UINT sync
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present(sync_interval, flags);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3208,9 +3206,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain1_Present_8(GuestComProxy* self, UINT syn
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present(sync_interval, flags);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3313,9 +3309,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain1_Present1_22(GuestComProxy* self, UINT S
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3484,9 +3478,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain2_Present_8(GuestComProxy* self, UINT syn
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present(sync_interval, flags);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3589,9 +3581,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain2_Present1_22(GuestComProxy* self, UINT S
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3815,9 +3805,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain3_Present_8(GuestComProxy* self, UINT syn
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present(sync_interval, flags);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -3920,9 +3908,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain3_Present1_22(GuestComProxy* self, UINT S
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -4181,9 +4167,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain4_Present_8(GuestComProxy* self, UINT syn
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present(sync_interval, flags);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(sync_interval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 
@@ -4286,9 +4270,7 @@ URN_MS_ABI HRESULT thunk_IDXGISwapChain4_Present1_22(GuestComProxy* self, UINT S
   if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);
   HRESULT res = real->Present1(SyncInterval, PresentFlags, pPresentParameters);
   uint64_t t_p1 = ::urn::perf::on_present_begin();
-  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame(SyncInterval);
-  uint64_t t_p2 = ::urn::perf::on_present_begin();
-  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
+  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, g_stat_draws.load(std::memory_order_relaxed), g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));
   return res;
 }
 

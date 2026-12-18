@@ -31,12 +31,16 @@ struct SyncObject {
   bool tid_ready = false;
   int32_t sem_count = 0;
   int32_t sem_max = 0;
+  bool    timer_armed = false;
+  int32_t timer_period_ms = 0;
   std::chrono::steady_clock::time_point timer_due{};
   std::mutex mtx;
   std::condition_variable cv;
   std::atomic<uint32_t> waiters{0};
   pthread_t pthread_id = 0;
   uint32_t win_tid = 0;
+  int32_t  linux_tid = 0;
+  int32_t  thread_prio = 0;
   uint32_t exit_code = 0;
 };
 
@@ -86,7 +90,8 @@ void*    create_semaphore(int32_t initial_count, int32_t max_count,
 void*    open_semaphore(std::string_view name);
 bool     release_semaphore(const void* handle, int32_t release_count, int32_t* out_prev);
 void*    create_waitable_timer(bool manual_reset);
-bool     set_waitable_timer(const void* handle, const int64_t* due_100ns);
+bool     set_waitable_timer(const void* handle, const int64_t* due_100ns, int32_t period_ms = 0);
+bool     cancel_waitable_timer(const void* handle);
 
 uint32_t wait_single(const void* handle, uint32_t timeout_ms);
 uint32_t wait_multiple(uint32_t count, void* const* handles, bool wait_all, uint32_t timeout_ms);

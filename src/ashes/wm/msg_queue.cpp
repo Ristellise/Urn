@@ -3,7 +3,10 @@
 
 #include "cpu/exec_backend.hpp"
 #include "ashes/input/input_sdl.hpp"
+#include "common/log.hpp"
+#include "common/stall_trace.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -95,7 +98,7 @@ void drain_incoming_sent(uint32_t tid) {
 }
 
 void fire_due_timers_for_thread(uint32_t tid) {
-  uint64_t now_ms = SDL_GetTicks();
+  uint64_t now_ms = urn::win_tick_ms64();
   auto& inp = win32::live_input();
   std::lock_guard<std::mutex> lk(g_mq_mtx);
   for (auto& tm : g_timers) {
@@ -113,15 +116,17 @@ void fire_due_timers_for_thread(uint32_t tid) {
       }
     }
     if (!dup) {
+      uint32_t late = (now_ms > tm.next_fire_ms - step) ? static_cast<uint32_t>(now_ms - (tm.next_fire_ms - step)) : 0u;
       tq->posted.push_back(UnifiedMsg{
           tm.hwnd, 0x0113u /*WM_TIMER*/, tm.id, static_cast<int64_t>(tm.callback_va),
           static_cast<uint32_t>(now_ms), inp.mouse_x, inp.mouse_y});
+      stall_trace::record(stall_trace::Kind::Timer, tm.hwnd, static_cast<uint32_t>(tm.id), step, late);
     }
   }
 }
 
 uint32_t clamp_to_next_timer_ms(uint32_t tid, uint32_t max_ms) {
-  uint64_t now_ms = SDL_GetTicks();
+  uint64_t now_ms = urn::win_tick_ms64();
   uint32_t best = max_ms;
   std::lock_guard<std::mutex> lk(g_mq_mtx);
   for (const auto& tm : g_timers) {
@@ -162,7 +167,7 @@ void sleep_until_activity(uint32_t tid, uint64_t seq, uint32_t max_slice_ms, boo
       ready = !tq->posted.empty() || !tq->incoming_sent.empty();
     }
     if (!ready) {
-      SDL_WaitEventTimeout(nullptr, static_cast<int>(std::min<uint32_t>(wait_ms, 16u)));
+      SDL_WaitEventTimeout(nullptr, static_cast<int>(wait_ms));
     }
     set_sdl_wait_active(false, want_kernel_wakes);
   } else {
@@ -201,11 +206,15 @@ bool post_message(uint32_t hwnd, uint32_t msg, uint64_t wp, int64_t lp) {
   uint32_t tid = hwnd ? get_window_owner_tid(hwnd) : cur_tid();
   int32_t sx = 0, sy = 0;
   get_cursor_screen_pos(&sx, &sy);
+  uint32_t q_len = 0;
   {
     std::lock_guard<std::mutex> lk(g_mq_mtx);
-    get_tq_locked(tid)->posted.push_back(
-        UnifiedMsg{hwnd, msg, wp, lp, static_cast<uint32_t>(SDL_GetTicks()), sx, sy});
+    auto* tq = get_tq_locked(tid);
+    tq->posted.push_back(
+        UnifiedMsg{hwnd, msg, wp, lp, urn::win_tick_ms32(), sx, sy});
+    q_len = static_cast<uint32_t>(tq->posted.size());
   }
+  stall_trace::record(stall_trace::Kind::Post, hwnd, msg, tid, q_len);
   kernel::notify_wait_bus();
   wake_sdl_event_loop();
   return true;
@@ -217,7 +226,7 @@ bool post_thread_message(uint32_t tid, uint32_t msg, uint64_t wp, int64_t lp) {
   {
     std::lock_guard<std::mutex> lk(g_mq_mtx);
     get_tq_locked(tid)->posted.push_back(
-        UnifiedMsg{0, msg, wp, lp, static_cast<uint32_t>(SDL_GetTicks()), inp.mouse_x, inp.mouse_y});
+        UnifiedMsg{0, msg, wp, lp, urn::win_tick_ms32(), inp.mouse_x, inp.mouse_y});
   }
   kernel::notify_wait_bus();
   wake_sdl_event_loop();
@@ -253,7 +262,7 @@ bool peek_message(UnifiedMsg* out_msg, uint32_t filter_hwnd,
     if (peek_paint_needed(tid, filter_hwnd, consume, &paint_hwnd)) {
       auto& inp = win32::live_input();
       UnifiedMsg pm{paint_hwnd, 0x000Fu /*WM_PAINT*/, 0, 0,
-                    static_cast<uint32_t>(SDL_GetTicks()), inp.mouse_x, inp.mouse_y};
+                    urn::win_tick_ms32(), inp.mouse_x, inp.mouse_y};
       if (out_msg) *out_msg = pm;
       return true;
     }
@@ -268,7 +277,7 @@ bool get_message(UnifiedMsg* out_msg, uint32_t filter_hwnd, uint32_t filter_min,
     if (peek_message(out_msg, filter_hwnd, filter_min, filter_max, 1u /*PM_REMOVE*/)) {
       return !out_msg || out_msg->message != 0x0012u /*WM_QUIT*/;
     }
-    sleep_until_activity(tid, seq, 16u);
+    sleep_until_activity(tid, seq, 50u);
   }
 }
 
@@ -287,14 +296,44 @@ int64_t dispatch_message(const UnifiedMsg& msg, bool is_32bit_caller) {
 
 void wait_message() {
   uint32_t tid = cur_tid();
-  uint64_t seq = kernel::current_wait_seq();
-  pump_for_thread(tid);
-  {
-    std::lock_guard<std::mutex> lk(g_mq_mtx);
-    if (!get_tq_locked(tid)->posted.empty()) return;
+  const bool trace = stall_trace::is_enabled();
+  const uint64_t t0 = trace ? stall_trace::now_ns() : 0;
+  uint32_t iters = 0;
+  // Faithful Win32 WaitMessage(): block until a posted message, WM_TIMER, WM_PAINT,
+  // or cross-thread SendMessage arrives (never return early on an empty queue!).
+  for (;;) {
+    ++iters;
+    uint64_t seq = kernel::current_wait_seq();
+    pump_for_thread(tid);
+    uint32_t woke_msg = 0, q_len = 0;
+    {
+      std::lock_guard<std::mutex> lk(g_mq_mtx);
+      auto* tq = get_tq_locked(tid);
+      if (!tq->posted.empty()) {
+        woke_msg = tq->posted.front().message;
+        q_len = static_cast<uint32_t>(tq->posted.size());
+      }
+    }
+    if (q_len > 0) {
+      if (trace) {
+        uint64_t dt_us = (stall_trace::now_ns() - t0) / 1000ULL;
+        if (dt_us >= 500ULL) {
+          stall_trace::record(stall_trace::Kind::WmWait, static_cast<uint32_t>(dt_us), woke_msg, q_len, iters);
+        }
+      }
+      return;
+    }
+    if (peek_paint_needed(tid, 0, false, nullptr)) {
+      if (trace) {
+        uint64_t dt_us = (stall_trace::now_ns() - t0) / 1000ULL;
+        if (dt_us >= 500ULL) {
+          stall_trace::record(stall_trace::Kind::WmWait, static_cast<uint32_t>(dt_us), 0x000Fu, 0, iters);
+        }
+      }
+      return;
+    }
+    sleep_until_activity(tid, seq, 50u);
   }
-  if (peek_paint_needed(tid, 0, false, nullptr)) return;
-  sleep_until_activity(tid, seq, 16u);
 }
 
 bool has_queued_messages() {
@@ -310,7 +349,7 @@ bool has_queued_messages() {
 uint64_t set_timer(uint32_t hwnd, uint64_t id, uint32_t elapse_ms, uint64_t cb_va, bool is_32bit) {
   uint64_t real_id = id ? id : 1u;
   uint32_t step = std::max<uint32_t>(1u, elapse_ms);
-  uint64_t now = SDL_GetTicks();
+  uint64_t now = urn::win_tick_ms64();
   uint32_t owner = hwnd ? get_window_owner_tid(hwnd) : cur_tid();
   {
     std::lock_guard<std::mutex> lk(g_mq_mtx);
@@ -372,7 +411,7 @@ uint32_t msg_wait_multiple(uint32_t count, void* const* kernel_handles,
     auto now = std::chrono::steady_clock::now();
     if (timeout_ms != 0xFFFFFFFFu && now >= deadline) return 0x00000102u;
 
-    uint32_t slice = 16u;
+    uint32_t slice = 50u;
     if (timeout_ms != 0xFFFFFFFFu) {
       auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
       slice = static_cast<uint32_t>(std::clamp<int64_t>(rem, 1, slice));

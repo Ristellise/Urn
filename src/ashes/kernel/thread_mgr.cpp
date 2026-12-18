@@ -9,6 +9,8 @@
 #include <condition_variable>
 #include <cstring>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <vector>
 
 namespace urn::win32 {
@@ -56,6 +58,10 @@ void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* ou
   t_self_sync = sync;
   t_exit_done = false;
   t_is_32bit_thread = true;
+  {
+    std::lock_guard<std::mutex> lk(sync->mtx);
+    sync->linux_tid = static_cast<int32_t>(::syscall(SYS_gettid));
+  }
 
   win32::Runtime::instance().notify_thread_attach();
 
@@ -174,6 +180,7 @@ void* guest_pthread_entry(void* raw) {
     std::lock_guard<std::mutex> lk(sync->mtx);
     sync->pthread_id = pthread_self();
     sync->win_tid = static_cast<uint32_t>(teb64->ClientIdUniqueThread);
+    sync->linux_tid = static_cast<int32_t>(::syscall(SYS_gettid));
     sync->tid_ready = true;
   }
   ctx->boot_cv.notify_all();

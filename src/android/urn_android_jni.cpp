@@ -264,12 +264,14 @@ int SDL_main(int argc, char* argv[]) {
   std::string prop_dxvk_cfg  = get_android_prop("debug.urn.dxvk_cfg");
   std::string prop_dxvk_cfg2 = get_android_prop("debug.urn.dxvk_cfg2");
   std::string prop_d3d_diag  = get_android_prop("debug.urn.d3d11_diag");
+  std::string prop_stall_tr  = get_android_prop("debug.urn.trace_stall");
 
   std::string fps_str = !prop_fps.empty() ? prop_fps : std::to_string(cfg.target_fps);
   setenv("URN_FPS", fps_str.c_str(), 1);
   setenv("URN_SPIN_PACE", !prop_spin.empty() ? prop_spin.c_str() : (cfg.spin_pace ? "1" : "0"), 1);
   setenv("URN_D3D9_BACKEND", cfg.d3d9_backend.empty() ? "auto" : cfg.d3d9_backend.c_str(), 1);
   if (prop_d3d_diag == "1") setenv("URN_D3D11_DIAG", "1", 1);
+  if (prop_stall_tr == "1") setenv("URN_TRACE_STALL", "1", 1);
   if (cfg.render_height > 0) {
     std::string vh_str = std::to_string(cfg.render_height);
     setenv("URN_VIRTUAL_HEIGHT", vh_str.c_str(), 1);

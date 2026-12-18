@@ -25,6 +25,7 @@
 #include <mutex>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <thread>
@@ -73,23 +74,27 @@ URN_MS_ABI BOOL k32_CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE /*queue*/, 
   t->period_ms = period_ms;
   bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
   t->th = std::thread([t, cb, param, execute_once]() {
+    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
     cpu::backend().init_thread_teb64();
     struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
     std::unique_lock<std::mutex> lock(t->mtx);
-    DWORD wait_ms = t->due_ms;
+    auto next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(t->due_ms);
     while (!t->cancelled.load()) {
-      if (t->cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] { return t->cancelled.load(); })) {
+      if (t->cv.wait_until(lock, next_fire, [&] { return t->cancelled.load(); })) {
         break;
       }
+      uint32_t period = t->period_ms;
       lock.unlock();
       cpu::backend().call_guest64(
           reinterpret_cast<uint64_t>(cb),
           reinterpret_cast<uint64_t>(param),
           1ULL);
-      if (execute_once) break;
+      if (execute_once || period == 0) break;
       lock.lock();
-      wait_ms = t->period_ms;
-      if (wait_ms == 0) break;
+      auto step = std::chrono::milliseconds(t->period_ms ? t->period_ms : period);
+      auto now = std::chrono::steady_clock::now();
+      next_fire += step;
+      if (next_fire + step <= now) next_fire = now + step;
     }
   });
   *phNewTimer = t;

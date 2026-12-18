@@ -9,6 +9,8 @@
 #include <cstring>
 #include <ctime>
 #include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <thread>
 #include <unistd.h>
@@ -169,12 +171,46 @@ URN_MS_ABI BOOL k32_GetProcessAffinityMask(HANDLE, ULONG_PTR* proc_mask, ULONG_P
 URN_MS_ABI ULONG_PTR k32_SetThreadAffinityMask(HANDLE, ULONG_PTR mask) { return mask ? mask : 1; }
 thread_local int32_t t_thread_priority = 0;
 
-URN_MS_ABI BOOL k32_SetThreadPriority(HANDLE, int32_t prio) {
-  t_thread_priority = prio;
+URN_MS_ABI BOOL k32_SetThreadPriority(HANDLE h, int32_t prio) {
+  auto prio_to_nice = [](int32_t p) -> int {
+    if (p >= 15)     return -10;
+    if (p >= 2)      return -8;
+    if (p <= -15)    return 15;
+    if (p <= -2)     return 8;
+    return 0; // Keep -1..+1 at nice 0 so high-frequency 0<->1 engine toggles avoid setpriority syscall storms
+  };
+  int32_t target_tid = 0;
+  int prev_nice = 0;
+  int new_nice = prio_to_nice(prio);
+  if (!h || h == kCurrentThreadPseudo) {
+    prev_nice = prio_to_nice(t_thread_priority);
+    t_thread_priority = prio;
+    target_tid = static_cast<int32_t>(::syscall(SYS_gettid));
+  } else if (auto* obj = kernel::get_sync_object(h)) {
+    if (obj->kind == kernel::SyncKind::Thread) {
+      std::lock_guard<std::mutex> lk(obj->mtx);
+      prev_nice = prio_to_nice(obj->thread_prio);
+      obj->thread_prio = prio;
+      target_tid = obj->linux_tid;
+    }
+    kernel::put_sync_object(obj);
+  }
+  if (new_nice != prev_nice && target_tid > 0) {
+    (void)::setpriority(PRIO_PROCESS, static_cast<id_t>(target_tid), new_nice);
+  }
   return 1;
 }
-URN_MS_ABI int32_t k32_GetThreadPriority(HANDLE) {
-  return t_thread_priority;
+URN_MS_ABI int32_t k32_GetThreadPriority(HANDLE h) {
+  if (!h || h == kCurrentThreadPseudo) return t_thread_priority;
+  int32_t p = 0;
+  if (auto* obj = kernel::get_sync_object(h)) {
+    if (obj->kind == kernel::SyncKind::Thread) {
+      std::lock_guard<std::mutex> lk(obj->mtx);
+      p = obj->thread_prio;
+    }
+    kernel::put_sync_object(obj);
+  }
+  return p;
 }
 URN_MS_ABI BOOL k32_GetThreadGroupAffinity(HANDLE, GROUP_AFFINITY* aff);
 URN_MS_ABI BOOL k32_SetThreadGroupAffinity(HANDLE h, const GROUP_AFFINITY*, GROUP_AFFINITY* prev) {

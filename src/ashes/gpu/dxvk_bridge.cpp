@@ -1,6 +1,7 @@
 #include "ashes/gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
 #include "ashes/wm/user32_win.hpp"
+#include "ashes/wm/wm_core.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -304,64 +305,23 @@ void* get_frame_latency_waitable_event() {
   return s_event;
 }
 
-void pace_present_frame(uint32_t sync_interval) {
-  static int s_fps_cap = -1;
-  static int s_spin_pace = -1;
+void wait_for_vblank_tick() {
   static thread_local bool t_slack_set = false;
   if (!t_slack_set) {
     t_slack_set = true;
     ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
   }
-  if (s_fps_cap < 0) {
-    const char* env = std::getenv("URN_FPS");
-    s_fps_cap = (env && *env) ? std::atoi(env) : 60; // default 60 FPS cap (set URN_FPS=0 for uncapped)
-  }
-  if (s_spin_pace < 0) {
-    const char* env = std::getenv("URN_SPIN_PACE");
-    s_spin_pace = (!env || !env[0] || env[0] != '0') ? 1 : 0; // ON by default
-  }
-  static uint32_t s_last_logged_si = 0xFFFFFFFFu;
-  if (sync_interval != s_last_logged_si) {
-    s_last_logged_si = sync_interval;
-    URN_INFO("dxvk", "pace_present_frame: sync_interval=%u fps_cap=%d spin_pace=%d",
-             sync_interval, s_fps_cap, s_spin_pace);
-  }
-  if (s_fps_cap <= 0) return;
-
-  int div = (sync_interval > 1) ? static_cast<int>(sync_interval) : 1;
-  int target_fps = std::max(15, s_fps_cap / div);
-
+  auto dm = wm::query_display_metrics();
+  int hz = (dm.hz > 0) ? dm.hz : 60;
   using Clock = std::chrono::steady_clock;
-  static auto s_next_frame = Clock::now();
-  auto frame_dur = std::chrono::nanoseconds(1000000000LL / target_fps);
-  // Leave a 0.35 ms phase margin when hardware VSync (`sync_interval >= 1`) is active so
-  // software pacing never wakes slightly past SurfaceFlinger's VSync latch and drops 60 -> 30 FPS!
-  auto guard = (sync_interval >= 1) ? std::chrono::microseconds(350) : std::chrono::microseconds(0);
+  static auto s_next_vblank = Clock::now();
+  auto dur = std::chrono::nanoseconds(1000000000LL / hz);
   auto now = Clock::now();
-  if (now + guard < s_next_frame) {
-    auto target = s_next_frame - guard;
-    if (s_spin_pace) {
-      // Sleep cleanly until 250us before target (avoids 1ms sched_yield kernel syscall storm),
-      // then finish with a brief user-space spin tail for ~0.02ms frametime precision.
-      auto sleep_until_t = target - std::chrono::microseconds(250);
-      if (now < sleep_until_t) {
-        std::this_thread::sleep_until(sleep_until_t);
-      }
-      while (Clock::now() < target) {
-#if defined(__aarch64__)
-        __asm__ volatile("yield" ::: "memory");
-#elif defined(__x86_64__)
-        __asm__ volatile("pause" ::: "memory");
-#endif
-      }
-    } else {
-      std::this_thread::sleep_until(target);
-    }
-    s_next_frame += frame_dur;
+  if (now < s_next_vblank) {
+    std::this_thread::sleep_until(s_next_vblank);
+    s_next_vblank += dur;
   } else {
-    // Frame already arrived on or past target (e.g. guest has its own 60 Hz timer):
-    // re-anchor cleanly to `now + frame_dur` so we never trigger catch-up bursts that beat against the guest timer!
-    s_next_frame = now + frame_dur;
+    s_next_vblank = now + dur;
   }
 }
 

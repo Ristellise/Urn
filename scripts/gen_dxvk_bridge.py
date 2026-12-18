@@ -343,9 +343,7 @@ def emit():
                     out.append(f"  if (res < 0) URN_WARN(\"dxvk\", \"{iface}::{mname} FAILED hr=0x%x\", static_cast<unsigned>(res));")
                 if is_present:
                     out.append("  uint64_t t_p1 = ::urn::perf::on_present_begin();")
-                    out.append(f"  if (!::urn::tas::is_active() || ::urn::gpu::is_recording()) pace_present_frame({params[1][1]});")
-                    out.append("  uint64_t t_p2 = ::urn::perf::on_present_begin();")
-                    out.append("  ::urn::perf::on_present_end(t_p0, t_p1, t_p2, "
+                    out.append("  ::urn::perf::on_present_end(t_p0, t_p1, t_p1, "
                                "g_stat_draws.load(std::memory_order_relaxed), "
                                "g_stat_vs.load(std::memory_order_relaxed) + g_stat_ps.load(std::memory_order_relaxed));")
                 for l in post_lines:

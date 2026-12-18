@@ -1,10 +1,13 @@
 #include "ashes/kernel/object_table.hpp"
+#include "common/stall_trace.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <sys/prctl.h>
 #include <unordered_map>
 
 namespace urn::kernel {
@@ -49,8 +52,26 @@ bool try_consume_object_locked(SyncObject* obj, std::chrono::steady_clock::time_
       }
       return false;
     case SyncKind::WaitableTimer: {
+      if (obj->signaled) {
+        if (!obj->manual_reset) obj->signaled = false;
+        return true;
+      }
+      if (!obj->timer_armed) return false;
       auto now = std::chrono::steady_clock::now();
       if (now >= obj->timer_due) {
+        if (obj->timer_period_ms > 0) {
+          // Phase-locked periodic advance (zero cumulative drift!)
+          auto step = std::chrono::milliseconds(obj->timer_period_ms);
+          obj->timer_due += step;
+          if (obj->timer_due <= now) {
+            auto behind = (now - obj->timer_due) / step + 1;
+            obj->timer_due += step * behind;
+          }
+          if (obj->manual_reset) obj->signaled = true;
+        } else {
+          obj->timer_armed = false;
+          if (obj->manual_reset) obj->signaled = true;
+        }
         return true;
       }
       if (earliest_timer && obj->timer_due < *earliest_timer) {
@@ -316,12 +337,13 @@ void* create_waitable_timer(bool manual_reset) {
   uint32_t id = 0;
   auto* tm = create_sync_object(SyncKind::WaitableTimer, &id);
   tm->manual_reset = manual_reset;
-  tm->signaled = true;
-  tm->timer_due = std::chrono::steady_clock::now();
+  tm->signaled = false;
+  tm->timer_armed = false;
+  tm->timer_period_ms = 0;
   return id_to_handle(id);
 }
 
-bool set_waitable_timer(const void* handle, const int64_t* due_100ns) {
+bool set_waitable_timer(const void* handle, const int64_t* due_100ns, int32_t period_ms) {
   SyncObject* tm = get_sync_object(handle);
   if (!tm || tm->kind != SyncKind::WaitableTimer) {
     put_sync_object(tm);
@@ -329,10 +351,27 @@ bool set_waitable_timer(const void* handle, const int64_t* due_100ns) {
   }
   {
     std::lock_guard<std::mutex> lk(tm->mtx);
+    auto now_mono = std::chrono::steady_clock::now();
     int64_t dt = due_100ns ? *due_100ns : 0;
-    tm->timer_due = (dt < 0)
-        ? (std::chrono::steady_clock::now() + std::chrono::nanoseconds((-dt) * 100LL))
-        : std::chrono::steady_clock::now();
+    if (dt < 0) {
+      // Negative: relative delay in 100-nanosecond intervals
+      tm->timer_due = now_mono + std::chrono::nanoseconds((-dt) * 100LL);
+    } else if (dt > 0) {
+      // Positive: absolute UTC Windows FILETIME (100ns ticks since 1601-01-01)
+      constexpr int64_t kWinEpochDiff100ns = 116444736000000000LL;
+      struct timespec rts{};
+      clock_gettime(CLOCK_REALTIME, &rts);
+      int64_t now_ft = static_cast<int64_t>(rts.tv_sec) * 10000000LL +
+                       static_cast<int64_t>(rts.tv_nsec) / 100LL + kWinEpochDiff100ns;
+      int64_t diff_100ns = dt - now_ft;
+      tm->timer_due = (diff_100ns > 0)
+          ? (now_mono + std::chrono::nanoseconds(diff_100ns * 100LL))
+          : now_mono;
+    } else {
+      tm->timer_due = now_mono;
+    }
+    tm->timer_period_ms = std::max<int32_t>(0, period_ms);
+    tm->timer_armed = true;
     tm->signaled = false;
   }
   if (tm->waiters.load(std::memory_order_acquire) > 0) {
@@ -343,7 +382,27 @@ bool set_waitable_timer(const void* handle, const int64_t* due_100ns) {
   return true;
 }
 
+bool cancel_waitable_timer(const void* handle) {
+  SyncObject* tm = get_sync_object(handle);
+  if (!tm || tm->kind != SyncKind::WaitableTimer) {
+    put_sync_object(tm);
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lk(tm->mtx);
+    tm->timer_armed = false;
+    tm->timer_period_ms = 0;
+  }
+  put_sync_object(tm);
+  return true;
+}
+
 uint32_t wait_single(const void* handle, uint32_t timeout_ms) {
+  static thread_local bool t_slack_set = false;
+  if (!t_slack_set) {
+    t_slack_set = true;
+    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+  }
   SyncObject* obj = get_sync_object(handle);
   if (!obj) return kWaitFailed;
 
@@ -353,6 +412,8 @@ uint32_t wait_single(const void* handle, uint32_t timeout_ms) {
       : (std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
 
   obj->waiters.fetch_add(1, std::memory_order_acq_rel);
+  const bool trace = stall_trace::is_enabled();
+  const uint64_t t0 = trace ? stall_trace::now_ns() : 0;
   uint32_t res = kWaitTimeout;
   {
     std::unique_lock<std::mutex> lk(obj->mtx);
@@ -374,11 +435,23 @@ uint32_t wait_single(const void* handle, uint32_t timeout_ms) {
     }
   }
   obj->waiters.fetch_sub(1, std::memory_order_release);
+  if (trace && timeout_ms != 0) {
+    uint64_t dt_us = (stall_trace::now_ns() - t0) / 1000ULL;
+    if (dt_us >= 500ULL) {
+      stall_trace::record(stall_trace::Kind::Wfso, obj->handle_id, timeout_ms,
+                          static_cast<uint32_t>(std::min<uint64_t>(dt_us, 0xFFFFFFFFULL)), res);
+    }
+  }
   put_sync_object(obj);
   return res;
 }
 
 uint32_t wait_multiple(uint32_t count, void* const* handles, bool wait_all, uint32_t timeout_ms) {
+  static thread_local bool t_slack_set = false;
+  if (!t_slack_set) {
+    t_slack_set = true;
+    ::prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+  }
   if (count == 0 || count > 64 || !handles) return kWaitFailed;
   if (wait_all) {
     for (uint32_t i = 0; i < count; ++i) {

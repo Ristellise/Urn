@@ -102,8 +102,9 @@ void adpf_report_frame(int tid, uint64_t frame_ns, uint64_t actual_work_ns) {
                           tid, static_cast<double>(a.target_ns) * 1e-6);
     }
   }
-  // Only report active frames (skip idle VN pauses >100ms so PowerHAL doesn't misread idle sleeps)
-  if (a.sess && frame_ns > 0 && frame_ns < 100000000ULL && actual_work_ns > 0) {
+  // Report active work on frames up to 250ms (so 10 FPS idle animations don't drop ADPF
+  // and demote SDLThread onto slow efficiency cores right before the player moves!)
+  if (a.sess && frame_ns > 0 && frame_ns < 250000000ULL && actual_work_ns > 0) {
     int64_t reported = std::clamp<int64_t>(static_cast<int64_t>(actual_work_ns), 100000LL, 100000000LL);
     a.report_work(a.sess, reported);
   }

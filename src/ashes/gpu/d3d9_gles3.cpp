@@ -374,7 +374,13 @@ public:
       return false;
     }
     SDL_GL_MakeCurrent(sdl_win, gl_ctx);
-    SDL_GL_SetSwapInterval(0); // Urn's pace_present_frame handles precision pacing
+    // Honor the game's D3DPRESENT_PARAMETERS::PresentationInterval natively via hardware VSync!
+    int swap_interval = 1;
+    if (pp.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE) swap_interval = 0;
+    else if (pp.PresentationInterval == D3DPRESENT_INTERVAL_TWO)  swap_interval = 2;
+    else if (pp.PresentationInterval == D3DPRESENT_INTERVAL_THREE) swap_interval = 3;
+    else if (pp.PresentationInterval == D3DPRESENT_INTERVAL_FOUR)  swap_interval = 4;
+    SDL_GL_SetSwapInterval(swap_interval);
     if (!gl::load_procs()) {
       URN_WARN("d3d9_gl", "Failed to resolve OpenGL 3.3 / GLES 3.0 entry points");
       return false;

@@ -403,7 +403,7 @@ URN_MS_ABI LONG dwm_DwmGetCompositionTimingInfo(HANDLE, void* pTimingInfo) {
   info->cbSize = cb;
   info->rateRefresh_num = hz * 1000u;
   info->rateRefresh_den = 1000u;
-  info->qpcRefreshPeriod = 10000000ULL / hz;
+  info->qpcRefreshPeriod = 1000000000ULL / hz;
   info->rateCompose_num = hz * 1000u;
   info->rateCompose_den = 1000u;
   return 0;

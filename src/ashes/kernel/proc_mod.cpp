@@ -2,6 +2,7 @@
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -83,9 +84,7 @@ URN_MS_ABI BOOL k32_QueryPerformanceCounter(int64_t* counter) {
 }
 
 URN_MS_ABI ULONGLONG k32_GetTickCount64() {
-  struct timespec ts{};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<ULONGLONG>(ts.tv_sec) * 1000ULL + static_cast<ULONGLONG>(ts.tv_nsec) / 1000000ULL;
+  return urn::win_tick_ms64();
 }
 
 URN_MS_ABI DWORD k32_GetTickCount() {

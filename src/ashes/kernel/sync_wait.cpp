@@ -125,10 +125,12 @@ URN_MS_ABI HANDLE k32_CreateWaitableTimerExW(void*, LPCWSTR, DWORD flags, DWORD)
 URN_MS_ABI HANDLE k32_CreateWaitableTimerW(void* sa, BOOL mr, LPCWSTR nm) {
   return k32_CreateWaitableTimerExW(sa, nm, mr ? 1u : 0u, 0);
 }
-URN_MS_ABI BOOL k32_SetWaitableTimer(HANDLE h, const int64_t* due, LONG, void*, void*, BOOL) {
-  return kernel::set_waitable_timer(h, due) ? 1 : 0;
+URN_MS_ABI BOOL k32_SetWaitableTimer(HANDLE h, const int64_t* due, LONG period_ms, void*, void*, BOOL) {
+  return kernel::set_waitable_timer(h, due, static_cast<int32_t>(period_ms)) ? 1 : 0;
 }
-URN_MS_ABI BOOL k32_CancelWaitableTimer(HANDLE) { return 1; }
+URN_MS_ABI BOOL k32_CancelWaitableTimer(HANDLE h) {
+  return kernel::cancel_waitable_timer(h) ? 1 : 0;
+}
 
 URN_MS_ABI DWORD k32_WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL) {
   return kernel::wait_single(h, ms);
@@ -253,7 +255,7 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32(rt, "CreateWaitableTimerW",     k32_CreateWaitableTimerW);
   URN_REG_K32(rt, "CreateWaitableTimerExW",   k32_CreateWaitableTimerExW);
   URN_REG_K32(rt, "SetWaitableTimer",         k32_SetWaitableTimer);
-  URN_REG_K32(rt, "CancelWaitableTimer",      k32_CancelWaitableTimer);
+  URN_REG_K32_BOTH(rt, "CancelWaitableTimer", k32_CancelWaitableTimer);
   URN_REG_K32(rt, "SetEvent",                 k32_SetEvent);
   URN_REG_K32(rt, "ResetEvent",               k32_ResetEvent);
   URN_REG_K32(rt, "WaitForSingleObject",      k32_WaitForSingleObject);

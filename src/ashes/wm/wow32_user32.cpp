@@ -6,6 +6,7 @@
 #include "ashes/wm/sdl_icon_cursor.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "common/win_clock.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -402,7 +403,7 @@ uint32_t u32_32_GetWindowThreadProcessId(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = static_cast<uint32_t>(getpid());
   return wm::get_window_owner_tid(a[0]);
 }
-uint32_t u32_32_GetMessageTime(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(SDL_GetTicks()); }
+uint32_t u32_32_GetMessageTime(const uint32_t*, cpu::Guest32Regs*) { return urn::win_tick_ms32(); }
 uint32_t u32_32_GetMessagePos(const uint32_t*, cpu::Guest32Regs*) {
   int32_t x = 0, y = 0;
   wm::get_cursor_screen_pos(&x, &y);

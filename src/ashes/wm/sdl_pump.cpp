@@ -287,7 +287,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
           post_message(hwnd, 0x0102u /*WM_CHAR*/, ch, lp);
         }
         post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_key_event(vk, sc, e0, iv.pressed));
-        if (!s_vq.empty()) kernel::notify_wait_bus();
+        if (!s_vq.empty()) { kernel::notify_wait_bus(); wake_sdl_event_loop(); }
         return;
       } else if (iv.kind == win32::VirtualInputEvent::MouseBtn) {
         uint8_t vk = (iv.a == 1) ? 0x01 : (iv.a == 2) ? 0x02 : 0x04;
@@ -303,7 +303,7 @@ void pump_sdl_and_virtual_inputs_for_primary() {
         uint32_t target = hit_test_mouse_target(inp.mouse_x, inp.mouse_y, &cx, &cy);
         if (target) post_message(target, wm, mouse_wparam(inp), pack_xy(cx, cy));
         post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, bf, 0));
-        if (!s_vq.empty()) kernel::notify_wait_bus();
+        if (!s_vq.empty()) { kernel::notify_wait_bus(); wake_sdl_event_loop(); }
         return;
       } else if (iv.kind == win32::VirtualInputEvent::MouseDelta) {
         inp.mouse_x = std::clamp(inp.mouse_x + iv.a, 0, std::max(1, tw - 1));
