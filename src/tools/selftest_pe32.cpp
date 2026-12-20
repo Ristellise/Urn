@@ -6,6 +6,7 @@
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/wow32_bridge.hpp"
+#include "ashes/gpu/d3d9_gles3_shader.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -400,6 +401,65 @@ bool run_selftest_pe32_child(int report_fd) {
       return false;
     }
     report("[PASS] PE32 [12] Unified Kernel + Per-thread HWND queues + MsgWait(INFINITE)\n");
+  }
+
+  // [12b] D3D9 SM2.0 bytecode -> GLSL ES 3.00 translator
+  {
+    namespace g3 = win32::d3d9_gles3;
+    const uint32_t vs_tokens[] = {
+        g3::d3d9_vs_version(2, 0),
+        g3::d3d9_instr_token(g3::kOpMov),
+        g3::d3d9_dest_token(g3::kDstRegOutput, 0),
+        g3::d3d9_src_token(g3::kSrcRegInput, 0),
+        g3::d3d9_instr_token(g3::kOpAdd),
+        g3::d3d9_dest_token(g3::kDstRegTemp, 0),
+        g3::d3d9_src_token(g3::kSrcRegInput, 1),
+        g3::d3d9_src_token(g3::kSrcRegConst, 0),
+        g3::d3d9_instr_token(g3::kOpEnd),
+    };
+    const uint32_t ps_tokens[] = {
+        g3::d3d9_ps_version(2, 0),
+        g3::d3d9_instr_token(g3::kOpDp4),
+        g3::d3d9_dest_token(g3::kDstRegTemp, 0),
+        g3::d3d9_src_token(g3::kSrcRegConst, 0),
+        g3::d3d9_src_token(g3::kSrcRegInput, 0),
+        g3::d3d9_instr_token(g3::kOpTexLd),
+        g3::d3d9_dest_token(g3::kDstRegTemp, 0),
+        g3::d3d9_src_token(g3::kSrcRegInput, 1),
+        g3::d3d9_src_token(g3::kSrcRegSampler, 0),
+        g3::d3d9_instr_token(g3::kOpMov),
+        g3::d3d9_dest_token(g3::kDstRegColorOut, 0),
+        g3::d3d9_src_token(g3::kSrcRegTemp, 0),
+        g3::d3d9_instr_token(g3::kOpEnd),
+    };
+    const uint32_t rep_vs[] = {
+        g3::d3d9_vs_version(2, 0),
+        g3::d3d9_instr_token(g3::kOpRep), g3::d3d9_dest_token(g3::kDstRegTemp, 0),
+        g3::d3d9_instr_token(g3::kOpMov), g3::d3d9_dest_token(g3::kDstRegOutput, 0),
+        g3::d3d9_src_token(g3::kSrcRegInput, 0),
+        g3::d3d9_instr_token(g3::kOpEndRep),
+        g3::d3d9_instr_token(g3::kOpEnd),
+    };
+    const uint32_t garbage[] = {
+        g3::d3d9_vs_version(2, 0),
+        0x7FFF0001u,
+        g3::d3d9_instr_token(g3::kOpEnd),
+    };
+    auto vs = g3::translate_d3d9_bytecode_to_gles3(vs_tokens, sizeof(vs_tokens) / sizeof(vs_tokens[0]));
+    auto ps = g3::translate_d3d9_bytecode_to_gles3(ps_tokens, sizeof(ps_tokens) / sizeof(ps_tokens[0]));
+    auto loop = g3::translate_d3d9_bytecode_to_gles3(rep_vs, sizeof(rep_vs) / sizeof(rep_vs[0]));
+    auto bad_trunc = g3::translate_d3d9_bytecode_to_gles3(vs_tokens, 2);
+    auto bad_op = g3::translate_d3d9_bytecode_to_gles3(garbage, sizeof(garbage) / sizeof(garbage[0]));
+    if (!vs.ok || !vs.glsl_source.starts_with("#version 300 es") ||
+        vs.glsl_source.find("gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;") == std::string::npos ||
+        !ps.ok || ps.glsl_source.find("fragColor") == std::string::npos ||
+        ps.glsl_source.find("u_tex0") == std::string::npos || !(ps.used_samplers_mask & 1u) ||
+        !loop.ok || loop.glsl_source.find("for (") == std::string::npos ||
+        bad_trunc.ok || bad_op.ok) {
+      report("[FAIL] PE32 [12b] D3D9 SM2 bytecode -> GLSL ES 3.00 translator\n");
+      return false;
+    }
+    report("[PASS] PE32 [12b] D3D9 SM2 bytecode -> GLSL ES 3.00 translator\n");
   }
 
   munmap(page, 65536);

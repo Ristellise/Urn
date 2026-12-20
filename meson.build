@@ -238,6 +238,7 @@ urn_core_sources = files(
   'src/ashes/gpu/d3dcompiler_reflect.cpp',
   'src/ashes/gpu/d3d9_gles3.cpp',
   'src/ashes/gpu/d3d9_gles3_res.cpp',
+  'src/ashes/gpu/d3d9_gles3_shader.cpp',
   'src/ashes/gpu/d3dx9_math.cpp',
   'src/ashes/gpu/gdi_core.cpp',
   'src/ashes/gpu/gdi_font.cpp',
