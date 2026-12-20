@@ -27,6 +27,9 @@ URN_MS_ABI HANDLE  g64_CreateSolidBrush(DWORD color) { return to_h(gdi_create_so
 URN_MS_ABI HANDLE  g64_CreatePen(int32_t st, int32_t w, DWORD c) { return to_h(gdi_create_pen_core(st, w, c)); }
 URN_MS_ABI HANDLE  g64_CreateRectRgn(int32_t l, int32_t t, int32_t r, int32_t b) { return to_h(gdi_create_rect_rgn_core(l, t, r, b)); }
 URN_MS_ABI HANDLE  g64_CreateCompatibleBitmap(HANDLE, int32_t w, int32_t h) { return to_h(gdi_create_compatible_bitmap_core(w, h)); }
+URN_MS_ABI HANDLE  g64_CreateBitmap(int32_t w, int32_t h, uint32_t planes, uint32_t bpp, const void* bits) {
+  return to_h(gdi_create_bitmap_core(w, h, planes, bpp, static_cast<const uint8_t*>(bits)));
+}
 URN_MS_ABI HANDLE  g64_CreateDIBSection(HANDLE, const uint32_t* bmi, DWORD, void** ppvBits, HANDLE, DWORD) {
   uint8_t* bits = nullptr;
   uint32_t h = gdi_create_dib_section_core(bmi, &bits);
@@ -104,6 +107,7 @@ void register_gdi32_apis(Runtime& rt) {
   reg("CreatePen",              &g64_CreatePen);
   reg("CreateRectRgn",          &g64_CreateRectRgn);
   reg("CreateCompatibleBitmap", &g64_CreateCompatibleBitmap);
+  reg("CreateBitmap",           &g64_CreateBitmap);
   reg("CreateDIBSection",       &g64_CreateDIBSection);
   reg("SetBkMode",              &g64_SetBkMode);
   reg("GetBkMode",              &g64_GetBkMode);

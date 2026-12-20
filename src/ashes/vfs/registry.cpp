@@ -223,6 +223,18 @@ URN_MS_ABI BOOL k32_VerifyVersionInfoW(const OSVERSIONINFOEXW* info, DWORD /*typ
   return (info->dwMajorVersion <= 10) ? 1 : 0;
 }
 
+URN_MS_ABI BOOL k32_VerifyVersionInfoA(const void* info_a, DWORD type_mask, ULONGLONG cond) {
+  if (!info_a) return 0;
+  OSVERSIONINFOEXW tmp{};
+  const auto* src = static_cast<const DWORD*>(info_a);
+  tmp.dwOSVersionInfoSize = src[0];
+  tmp.dwMajorVersion = src[1];
+  tmp.dwMinorVersion = src[2];
+  tmp.dwBuildNumber = src[3];
+  tmp.dwPlatformId = src[4];
+  return k32_VerifyVersionInfoW(&tmp, type_mask, cond);
+}
+
 URN_MS_ABI LONG ntdll_RtlVerifyVersionInfo(const OSVERSIONINFOEXW* info, DWORD type_mask, ULONGLONG cond) {
   return k32_VerifyVersionInfoW(info, type_mask, cond) ? 0 : static_cast<LONG>(0xC0000059u);
 }
@@ -600,6 +612,7 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("ntdll.dll",    "VerSetConditionMask", &k32_VerSetConditionMask);
   URN_REG_K32(rt, "VerSetConditionMask", k32_VerSetConditionMask);
   URN_REG_K32(rt, "VerifyVersionInfoW",  k32_VerifyVersionInfoW);
+  URN_REG_K32(rt, "VerifyVersionInfoA",  k32_VerifyVersionInfoA);
   rt.register_api("advapi32.dll", "OpenProcessToken",    &adv_OpenProcessToken);
   rt.register_api("advapi32.dll", "GetTokenInformation", &adv_GetTokenInformation);
   rt.register_api("advapi32.dll", "RegOpenKeyExW",       &adv_RegOpenKeyExW);

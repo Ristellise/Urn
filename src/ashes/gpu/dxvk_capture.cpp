@@ -13,6 +13,14 @@
 
 namespace urn::gpu {
 
+void unpack_r10g10b10a2_pixel(uint32_t px, uint8_t* rgba) {
+  auto to8 = [](uint32_t v10) { return static_cast<uint8_t>((v10 * 255u + 511u) / 1023u); };
+  rgba[0] = to8((px >> 20) & 0x3FFu); // R
+  rgba[1] = to8((px >> 10) & 0x3FFu); // G
+  rgba[2] = to8(px & 0x3FFu);         // B
+  rgba[3] = 255;                      // opaque
+}
+
 bool save_swapchain_png(void* real_swapchain_raw, const std::string& png_path) {
   if (!real_swapchain_raw) return false;
   auto* sc = static_cast<IDXGISwapChain*>(real_swapchain_raw);
@@ -72,13 +80,18 @@ bool save_swapchain_png(void* real_swapchain_raw, const std::string& png_path) {
     bool is_bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
                     desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
                     desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM);
+    const bool is_r10 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
     std::vector<uint8_t> rgba(static_cast<size_t>(desc.Width) * desc.Height * 4);
     const auto* src_base = static_cast<const uint8_t*>(mapped.pData);
     for (UINT y = 0; y < desc.Height; ++y) {
       const uint8_t* srow = src_base + static_cast<size_t>(y) * mapped.RowPitch;
       uint8_t* drow = rgba.data() + static_cast<size_t>(y) * desc.Width * 4;
       for (UINT x = 0; x < desc.Width; ++x) {
-        if (is_bgra) {
+        if (is_r10) {
+          uint32_t px = 0;
+          std::memcpy(&px, srow + x * 4, 4);
+          unpack_r10g10b10a2_pixel(px, drow + x * 4);
+        } else if (is_bgra) {
           drow[x * 4 + 0] = srow[x * 4 + 2];
           drow[x * 4 + 1] = srow[x * 4 + 1];
           drow[x * 4 + 2] = srow[x * 4 + 0];

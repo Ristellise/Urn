@@ -436,6 +436,26 @@ URN_MS_ABI HANDLE crypt32_CertOpenStore(LPCSTR /*prov*/, DWORD /*enc*/, uintptr_
   return obj;
 }
 
+URN_MS_ABI HANDLE crypt32_CertOpenSystemStoreA(uintptr_t /*hProv*/, LPCSTR /*szSystemStore*/) {
+  return crypt32_CertOpenStore(nullptr, 0, 0, 0, nullptr);
+}
+
+URN_MS_ABI HANDLE crypt32_CertOpenSystemStoreW(uintptr_t /*hProv*/, LPCWSTR /*szSystemStore*/) {
+  return crypt32_CertOpenStore(nullptr, 0, 0, 0, nullptr);
+}
+
+URN_MS_ABI void* crypt32_CertEnumCertificatesInStore(HANDLE /*hStore*/, void* /*pPrevCertContext*/) {
+  cpu::set_last_error(0x80092004u); // CRYPT_E_NOT_FOUND
+  return nullptr;
+}
+
+URN_MS_ABI void* crypt32_CertFindCertificateInStore(HANDLE /*hStore*/, DWORD /*encType*/, DWORD /*flags*/,
+                                                    DWORD /*findType*/, const void* /*findPara*/,
+                                                    void* /*pPrevCertContext*/) {
+  cpu::set_last_error(0x80092004u); // CRYPT_E_NOT_FOUND
+  return nullptr;
+}
+
 URN_MS_ABI BOOL crypt32_CertCloseStore(HANDLE hStore, DWORD /*flags*/) {
   std::lock_guard<std::mutex> lock(g_store_mtx);
   auto it = g_stores.find(hStore);
@@ -804,6 +824,10 @@ void register_crypt32_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "CryptDestroyKey",                  &adv_CryptDestroyKey);
   rt.register_api("advapi32.dll", "IsTextUnicode",                    &adv_IsTextUnicode);
   rt.register_api("crypt32.dll",  "CertOpenStore",                    &crypt32_CertOpenStore);
+  rt.register_api("crypt32.dll",  "CertOpenSystemStoreA",             &crypt32_CertOpenSystemStoreA);
+  rt.register_api("crypt32.dll",  "CertOpenSystemStoreW",             &crypt32_CertOpenSystemStoreW);
+  rt.register_api("crypt32.dll",  "CertEnumCertificatesInStore",      &crypt32_CertEnumCertificatesInStore);
+  rt.register_api("crypt32.dll",  "CertFindCertificateInStore",       &crypt32_CertFindCertificateInStore);
   rt.register_api("crypt32.dll",  "CertCloseStore",                   &crypt32_CertCloseStore);
   rt.register_api("crypt32.dll",  "CertAddEncodedCertificateToStore", &crypt32_CertAddEncodedCertificateToStore);
   rt.register_api("crypt32.dll",  "CertFreeCertificateContext",       &crypt32_CertFreeCertificateContext);

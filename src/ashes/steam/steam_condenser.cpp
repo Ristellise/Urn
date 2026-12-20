@@ -26,11 +26,13 @@ uint32_t g_appid = 0;
 std::string g_language;
 std::atomic<uintptr_t> g_context_counter{1};
 
-// MSVC x64 CCallbackBase layout from Steamworks SDK (steam_api_common.h)
+// MSVC x64 CCallbackBase layout from Steamworks SDK (steam_api_common.h):
+// vptr, then m_iCallback, m_nCallbackFlags and the cookie bytes.
 struct CCallbackBase {
   void** vtable;
-  uint8_t m_nCallbackFlags;
   int32_t m_iCallback;
+  uint8_t m_nCallbackFlags;
+  uint8_t m_unCookie[4];
 };
 
 struct QueuedCallback {
@@ -214,11 +216,14 @@ URN_MS_ABI void sc_SteamAPI_RunCallbacks() {
 
   for (auto& ev : batch) {
     for (auto* cb : targets) {
-      if (!cb || cb->m_iCallback != ev.callback_id || !cb->vtable || !cb->vtable[0]) continue;
+      if (!cb || cb->m_iCallback != ev.callback_id || !cb->vtable || !cb->vtable[2]) continue;
       cpu::backend().call_guest64(
-          reinterpret_cast<uint64_t>(cb->vtable[0]),
+          reinterpret_cast<uint64_t>(cb->vtable[2]),
           reinterpret_cast<uint64_t>(cb),
-          reinterpret_cast<uint64_t>(ev.payload.data()));
+          reinterpret_cast<uint64_t>(cb),
+          reinterpret_cast<uint64_t>(ev.payload.data()),
+          1 /*bSuccess*/,
+          0 /*iCallback*/);
     }
   }
 }

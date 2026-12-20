@@ -42,6 +42,7 @@ void register_misc_apis(Runtime& rt) {
   register_xinput_apis(rt);
   register_hid_setupapi(rt);
   register_winmm_sdl(rt);
+  register_msacm64_apis(rt);
   audio::register_xaudio2_apis(rt);
   video::register_mf_apis(rt);
   gpu::register_dxvk_apis(rt);
@@ -51,6 +52,8 @@ void register_misc_apis(Runtime& rt) {
   register_net_extra(rt);
   register_version_dbghelp_apis(rt);
   register_vcomp_apis(rt);
+  register_msvcrt64_apis(rt);
+  register_dwrite64_apis(rt);
   register_d3dcompiler_apis(rt);
   register_steam_condenser(rt);
 }

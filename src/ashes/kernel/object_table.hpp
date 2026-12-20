@@ -71,6 +71,8 @@ void* duplicate_object_handle_new(const void* handle);
 bool  duplicate_object_handle(const void* handle);
 bool  close_object_handle(const void* handle);
 void* find_thread_handle_by_tid(uint32_t win_tid);
+void  register_live_thread(SyncObject* obj);
+void  unregister_live_thread(SyncObject* obj);
 
 // Unified zero-CPU wait bus shared across SyncObjects AND ThreadMessageQueues:
 using SdlWakeHookFn = void (*)();

@@ -183,6 +183,7 @@ void* guest_pthread_entry(void* raw) {
     sync->linux_tid = static_cast<int32_t>(::syscall(SYS_gettid));
     sync->tid_ready = true;
   }
+  register_live_thread(sync);
   ctx->boot_cv.notify_all();
   // Note: `ctx` is stack-owned by `create_guest_thread` until `tid_ready == true`; do not touch `ctx` after!
 
@@ -306,6 +307,7 @@ void* duplicate_current_thread_handle() {
   obj->tid_ready = true;
   obj->refs.fetch_add(1, std::memory_order_relaxed);
   t_self_sync = obj;
+  register_live_thread(obj);
   return id_to_handle(id);
 }
 
@@ -330,6 +332,7 @@ void on_current_guest_thread_exit(uint32_t exit_code) {
     }
     s->cv.notify_all();
     notify_wait_bus();
+    unregister_live_thread(s);
     put_sync_object(s);
   }
 }

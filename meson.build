@@ -230,6 +230,7 @@ urn_core_sources = files(
   'src/ashes/gpu/wow32_d2d1.cpp',
   'src/ashes/gpu/wow32_wic.cpp',
   'src/ashes/gpu/wow32_dwrite.cpp',
+  'src/ashes/gpu/dwrite64.cpp',
   'src/ashes/gpu/wow32_d2d1_dxgi.cpp',
   'src/ashes/gpu/dxvk_d3d11_32.cpp',
   'src/ashes/gpu/wow32_ddraw7.cpp',
@@ -276,6 +277,7 @@ urn_core_sources = files(
   'src/ashes/sys/version_dbghelp.cpp',
   'src/ashes/sys/vcomp140.cpp',
   'src/ashes/sys/wow32_msvcrt.cpp',
+  'src/ashes/sys/msvcrt64.cpp',
   'src/ashes/steam/steam_condenser.cpp',
   'src/ashes/steam/steam_interfaces.cpp',
 
@@ -284,6 +286,7 @@ urn_core_sources = files(
   'src/tools/self_test.cpp',
   'src/tools/selftest_pe64.cpp',
   'src/tools/selftest_pe32.cpp',
+  'src/tools/selftest_regressions.cpp',
   'src/tools/tas_driver.cpp',
 )
 

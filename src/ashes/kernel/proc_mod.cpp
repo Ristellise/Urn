@@ -272,6 +272,25 @@ URN_MS_ABI BOOL k32_GetModuleHandleExW(DWORD dwFlags, LPCWSTR lpModuleName, HMOD
   return 1;
 }
 
+URN_MS_ABI BOOL k32_GetModuleHandleExA(DWORD dwFlags, LPCSTR lpModuleName, HMODULE* phModule) {
+  if (!phModule) return 0;
+  *phModule = nullptr;
+  if (dwFlags & 0x00000004u) { // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+    uint64_t addr = reinterpret_cast<uint64_t>(lpModuleName);
+    auto* m = Runtime::instance().find_module_containing_address(addr);
+    if (!m) {
+      cpu::set_last_error(kErrorModNotFound);
+      return 0;
+    }
+    *phModule = m->base;
+    return 1;
+  }
+  HMODULE h = k32_GetModuleHandleA(lpModuleName);
+  if (!h) return 0;
+  *phModule = h;
+  return 1;
+}
+
 URN_MS_ABI HMODULE k32_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE /*hFile*/, DWORD dwFlags) {
   if (!lpLibFileName) return nullptr;
   std::string name = utf::utf16_to_utf8(std::u16string_view(lpLibFileName, w16len(lpLibFileName)));
@@ -299,6 +318,20 @@ URN_MS_ABI HMODULE k32_LoadLibraryA(LPCSTR lpLibFileName) {
   return m ? m->base : nullptr;
 }
 
+namespace {
+std::mutex g_dll_dir_mtx;
+std::unordered_set<void*> g_dll_cookies;
+uintptr_t g_next_dll_cookie = 0x10000;
+
+std::mutex g_power_mtx;
+std::unordered_set<HANDLE> g_power_requests;
+uintptr_t g_next_power_handle = 0x50000;
+} // namespace
+
+URN_MS_ABI DWORD k32_SetHandleCount(DWORD /*count*/) {
+  return 32;
+}
+
 URN_MS_ABI BOOL k32_SetDllDirectoryW(LPCWSTR path) {
   if (path && path[0] != 0) {
     std::string p = utf::utf16_to_utf8(std::u16string_view(path, w16len(path)));
@@ -306,6 +339,10 @@ URN_MS_ABI BOOL k32_SetDllDirectoryW(LPCWSTR path) {
     Runtime::instance().set_dll_directory(Runtime::instance().vfs.to_host_path(p));
   } else {
     Runtime::instance().set_dll_directory({});
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_dll_dir_mtx);
+    g_dll_cookies.clear();
   }
   return 1;
 }
@@ -316,7 +353,44 @@ URN_MS_ABI void* k32_AddDllDirectory(LPCWSTR path) {
     URN_INFO("loader", "AddDllDirectory('%s')", p.c_str());
     Runtime::instance().add_dll_directory(Runtime::instance().vfs.to_host_path(p));
   }
-  return reinterpret_cast<void*>(0x1);
+  std::lock_guard<std::mutex> lk(g_dll_dir_mtx);
+  g_next_dll_cookie += 0x10;
+  void* cookie = reinterpret_cast<void*>(g_next_dll_cookie);
+  g_dll_cookies.insert(cookie);
+  return cookie;
+}
+
+URN_MS_ABI BOOL k32_RemoveDllDirectory(void* cookie) {
+  std::lock_guard<std::mutex> lk(g_dll_dir_mtx);
+  if (g_dll_cookies.erase(cookie) > 0) return 1;
+  cpu::set_last_error(87); // ERROR_INVALID_PARAMETER
+  return 0;
+}
+
+URN_MS_ABI HANDLE k32_PowerCreateRequest(const void* reason_context) {
+  if (!reason_context) {
+    cpu::set_last_error(87); // ERROR_INVALID_PARAMETER
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lk(g_power_mtx);
+  g_next_power_handle += 0x10;
+  HANDLE h = reinterpret_cast<HANDLE>(g_next_power_handle);
+  g_power_requests.insert(h);
+  return h;
+}
+
+URN_MS_ABI BOOL k32_PowerSetRequest(HANDLE handle, int /*request_type*/) {
+  std::lock_guard<std::mutex> lk(g_power_mtx);
+  if (g_power_requests.contains(handle)) return 1;
+  cpu::set_last_error(6); // ERROR_INVALID_HANDLE
+  return 0;
+}
+
+URN_MS_ABI BOOL k32_PowerClearRequest(HANDLE handle, int /*request_type*/) {
+  std::lock_guard<std::mutex> lk(g_power_mtx);
+  if (g_power_requests.contains(handle)) return 1;
+  cpu::set_last_error(6); // ERROR_INVALID_HANDLE
+  return 0;
 }
 
 URN_MS_ABI BOOL k32_FreeLibrary(HMODULE /*hLibModule*/) {
@@ -454,16 +528,26 @@ std::unordered_map<std::string, std::string> g_env_vars = {
 
 URN_MS_ABI DWORD k32_GetEnvironmentVariableW(LPCWSTR name, LPWSTR buf, DWORD size) {
   if (!name) return 0;
-  std::string key = utf::ascii_lower(utf::utf16_to_utf8(std::u16string_view(name, w16len(name))));
+  std::string raw_name = utf::utf16_to_utf8(std::u16string_view(name, w16len(name)));
+  std::string key = utf::ascii_lower(raw_name);
   std::string val;
+  bool found = false;
   {
     std::lock_guard<std::mutex> lock(g_env_mtx);
-    auto it = g_env_vars.find(key);
-    if (it == g_env_vars.end()) {
-      cpu::set_last_error(203); // ERROR_ENVVAR_NOT_FOUND
-      return 0;
+    if (auto it = g_env_vars.find(key); it != g_env_vars.end()) {
+      val = it->second;
+      found = true;
     }
-    val = it->second;
+  }
+  if (!found) {
+    if (const char* env_v = std::getenv(raw_name.c_str())) {
+      val = env_v;
+      found = true;
+    }
+  }
+  if (!found) {
+    cpu::set_last_error(203); // ERROR_ENVVAR_NOT_FOUND
+    return 0;
   }
   std::u16string w = utf::utf8_to_utf16(val);
   if (!buf || size <= w.size()) return static_cast<DWORD>(w.size() + 1);
@@ -702,6 +786,25 @@ URN_MS_ABI BOOL k32_EnumProcesses(DWORD* pids, DWORD cb, DWORD* lpcbNeeded) {
   return 1;
 }
 
+URN_MS_ABI DWORD k32_GetModuleBaseNameW(HANDLE, HMODULE hMod, LPWSTR buf, DWORD size) {
+  auto* m = Runtime::instance().find_module_by_handle(hMod);
+  if (!m || !buf || size == 0) return 0;
+  std::u16string w = utf::utf8_to_utf16(m->name);
+  size_t copy = std::min<size_t>(w.size(), size - 1);
+  std::memcpy(buf, w.data(), copy * sizeof(char16_t));
+  buf[copy] = 0;
+  return static_cast<DWORD>(copy);
+}
+
+URN_MS_ABI DWORD k32_GetModuleBaseNameA(HANDLE, HMODULE hMod, LPSTR buf, DWORD size) {
+  auto* m = Runtime::instance().find_module_by_handle(hMod);
+  if (!m || !buf || size == 0) return 0;
+  size_t len = std::min<size_t>(m->name.size(), size - 1);
+  std::memcpy(buf, m->name.c_str(), len);
+  buf[len] = 0;
+  return static_cast<DWORD>(len);
+}
+
 URN_MS_ABI DWORD k32_GetModuleFileNameExW(HANDLE, HMODULE hMod, LPWSTR buf, DWORD size) {
   return k32_GetModuleFileNameW(hMod, buf, size);
 }
@@ -732,8 +835,12 @@ URN_MS_ABI BOOL k32_SetThreadStackGuarantee(DWORD* stack_bytes) {
   return 1;
 }
 
-URN_MS_ABI DWORD k32_GetPriorityClass(HANDLE) { return 0x20u; /* NORMAL_PRIORITY_CLASS */ }
-URN_MS_ABI BOOL  k32_SetPriorityClass(HANDLE, DWORD) { return 1; }
+std::atomic<DWORD> g_priority_class{0x20u}; // NORMAL_PRIORITY_CLASS
+URN_MS_ABI DWORD k32_GetPriorityClass(HANDLE) { return g_priority_class.load(); }
+URN_MS_ABI BOOL  k32_SetPriorityClass(HANDLE, DWORD cls) {
+  if (cls) g_priority_class.store(cls);
+  return 1;
+}
 URN_MS_ABI BOOL  k32_GetProcessWorkingSetSize(HANDLE, SIZE_T* min_ws, SIZE_T* max_ws) {
   if (min_ws) *min_ws = 4u * 1024u * 1024u;
   if (max_ws) *max_ws = 512u * 1024u * 1024u;
@@ -779,11 +886,17 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "GetModuleHandleW",           k32_GetModuleHandleW);
   URN_REG_K32(rt, "GetModuleHandleA",           k32_GetModuleHandleA);
   URN_REG_K32(rt, "GetModuleHandleExW",         k32_GetModuleHandleExW);
+  URN_REG_K32(rt, "GetModuleHandleExA",         k32_GetModuleHandleExA);
   URN_REG_K32(rt, "LoadLibraryExW",             k32_LoadLibraryExW);
   URN_REG_K32(rt, "LoadLibraryW",               k32_LoadLibraryW);
   URN_REG_K32(rt, "LoadLibraryA",               k32_LoadLibraryA);
+  URN_REG_K32(rt, "SetHandleCount",             k32_SetHandleCount);
   URN_REG_K32(rt, "SetDllDirectoryW",           k32_SetDllDirectoryW);
   URN_REG_K32(rt, "AddDllDirectory",            k32_AddDllDirectory);
+  URN_REG_K32(rt, "RemoveDllDirectory",         k32_RemoveDllDirectory);
+  URN_REG_K32(rt, "PowerCreateRequest",         k32_PowerCreateRequest);
+  URN_REG_K32(rt, "PowerSetRequest",            k32_PowerSetRequest);
+  URN_REG_K32(rt, "PowerClearRequest",          k32_PowerClearRequest);
   URN_REG_K32(rt, "FreeLibrary",                k32_FreeLibrary);
   URN_REG_K32(rt, "DisableThreadLibraryCalls",  k32_DisableThreadLibraryCalls);
   URN_REG_K32(rt, "ExitThread",                 k32_ExitThread);
@@ -822,6 +935,8 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "K32EnumProcessModules",             k32_EnumProcessModules);
   URN_REG_K32(rt, "K32EnumProcessModulesEx",           k32_EnumProcessModulesEx);
   URN_REG_K32(rt, "K32EnumProcesses",                  k32_EnumProcesses);
+  URN_REG_K32(rt, "K32GetModuleBaseNameW",             k32_GetModuleBaseNameW);
+  URN_REG_K32(rt, "K32GetModuleBaseNameA",             k32_GetModuleBaseNameA);
   URN_REG_K32(rt, "K32GetModuleFileNameExW",           k32_GetModuleFileNameExW);
   URN_REG_K32(rt, "K32GetModuleFileNameExA",           k32_GetModuleFileNameExA);
   URN_REG_K32(rt, "K32GetModuleInformation",           k32_GetModuleInformation);
@@ -834,6 +949,8 @@ void register_k32_proc(Runtime& rt) {
   rt.register_api("psapi.dll", "EnumProcessModules",     &k32_EnumProcessModules);
   rt.register_api("psapi.dll", "EnumProcessModulesEx",   &k32_EnumProcessModulesEx);
   rt.register_api("psapi.dll", "EnumProcesses",          &k32_EnumProcesses);
+  rt.register_api("psapi.dll", "GetModuleBaseNameW",     &k32_GetModuleBaseNameW);
+  rt.register_api("psapi.dll", "GetModuleBaseNameA",     &k32_GetModuleBaseNameA);
   rt.register_api("psapi.dll", "GetModuleFileNameExW",   &k32_GetModuleFileNameExW);
   rt.register_api("psapi.dll", "GetModuleFileNameExA",   &k32_GetModuleFileNameExA);
   rt.register_api("psapi.dll", "GetModuleInformation",   &k32_GetModuleInformation);

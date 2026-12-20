@@ -273,17 +273,23 @@ bool ensure_bootstrapped(bool is_32bit, std::string* err_out) {
   fs::create_directories(sys32 / "x86", ec);
 
   // 1. Copy ucrtbase.dll / d3dcompiler_47.dll from system Wine PE dirs if installed locally
-  const fs::path wine_dirs[2] = {"/usr/lib/wine/x86_64-windows", "/usr/lib/wine/i386-windows"};
+  const fs::path wine_dirs[2][3] = {
+      {"/usr/lib/wine/x86_64-windows", "/usr/lib/x86_64-linux-gnu/wine/x86_64-windows", "/usr/lib/wine64/x86_64-windows"},
+      {"/usr/lib/wine/i386-windows", "/usr/lib/i386-linux-gnu/wine/i386-windows", "/usr/lib/wine/i386-windows"},
+  };
   const char* arch_dirs[2] = {"x64", "x86"};
   for (int a = 0; a < 2; ++a) {
     for (const char* dll : kSystemFallbackDlls) {
       fs::path dst = sys32 / arch_dirs[a] / dll;
       if (fs::is_regular_file(dst, ec)) continue;
-      fs::path src = wine_dirs[a] / dll;
-      if (fs::is_regular_file(src, ec)) {
-        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-        if (!ec) {
-          URN_INFO("redist", "Seeded %s/%s from %s", arch_dirs[a], dll, src.string().c_str());
+      for (const fs::path& dir : wine_dirs[a]) {
+        fs::path src = dir / dll;
+        if (fs::is_regular_file(src, ec)) {
+          fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+          if (!ec) {
+            URN_INFO("redist", "Seeded %s/%s from %s", arch_dirs[a], dll, src.string().c_str());
+          }
+          break;
         }
       }
     }
