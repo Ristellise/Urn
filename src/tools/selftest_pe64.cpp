@@ -1,6 +1,7 @@
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "runtime/runtime.hpp"
+#include "tools/selftest_regressions.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -392,6 +393,13 @@ bool run_selftest_pe64_child(int report_fd) {
         report("[SKIP] PE64 [7] DXVK D3D11 headless device unavailable in current env\n");
       }
     }
+  }
+
+  // Regression suite covering PE64 Win32/CRT/GPU shims in the same child process.
+  if (!run_win32_regression_suites(report_fd)) {
+    munmap(page, 65536);
+    std::filesystem::remove_all(tmp_dir, ec);
+    return false;
   }
 
   munmap(page, 65536);

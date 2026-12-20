@@ -23,6 +23,7 @@ std::mutex g_table_mtx;
 uint32_t g_next_id = 0x05000004u;
 std::unordered_map<uint32_t, SyncObject*> g_objects;
 std::unordered_map<std::string, SyncObject*> g_named_objects;
+std::unordered_map<uint32_t, SyncObject*> g_live_threads;
 
 uint32_t alloc_handle_id_locked(SyncObject* obj, bool add_ref) {
   uint32_t id = g_next_id;
@@ -175,7 +176,42 @@ void* find_thread_handle_by_tid(uint32_t win_tid) {
       return id_to_handle(alloc_handle_id_locked(obj, /*add_ref=*/true));
     }
   }
+  if (auto it = g_live_threads.find(win_tid); it != g_live_threads.end() && it->second) {
+    return id_to_handle(alloc_handle_id_locked(it->second, /*add_ref=*/true));
+  }
   return nullptr;
+}
+
+void register_live_thread(SyncObject* obj) {
+  if (!obj || obj->kind != SyncKind::Thread || obj->win_tid == 0) return;
+  SyncObject* replaced = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_table_mtx);
+    auto it = g_live_threads.find(obj->win_tid);
+    if (it != g_live_threads.end()) {
+      if (it->second == obj) return;
+      replaced = it->second;
+      it->second = obj;
+    } else {
+      g_live_threads.emplace(obj->win_tid, obj);
+    }
+    obj->refs.fetch_add(1, std::memory_order_relaxed);
+  }
+  if (replaced) put_sync_object(replaced);
+}
+
+void unregister_live_thread(SyncObject* obj) {
+  if (!obj || obj->kind != SyncKind::Thread || obj->win_tid == 0) return;
+  SyncObject* removed = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_table_mtx);
+    auto it = g_live_threads.find(obj->win_tid);
+    if (it != g_live_threads.end() && it->second == obj) {
+      removed = it->second;
+      g_live_threads.erase(it);
+    }
+  }
+  if (removed) put_sync_object(removed);
 }
 
 void set_sdl_wake_hook(SdlWakeHookFn fn) {

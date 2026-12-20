@@ -153,6 +153,14 @@ public:
                           std::string_view func_name,
                           StubBehavior behavior);
 
+  // Registers a DATA export (variable) instead of a function: PE IAT slots
+  // for data imports are filled with `storage` itself, so guest __imp_
+  // pointer chains dereference the real variable (e.g. msvcrt!_acmdln).
+  // Not visible to host-internal function forwarding (host_api_table_).
+  void register_data_api(std::string_view dll_name,
+                         std::string_view func_name,
+                         void* storage);
+
   // Forces a DLL name (e.g. `steam_api64.dll`) to always resolve to Urn's built-in
   // synthetic module even when a copy of the DLL exists on disk in the game folder.
   void register_forced_builtin_dll(std::string_view dll_name);
@@ -230,6 +238,8 @@ private:
   std::unordered_map<std::string, std::unordered_map<std::string, void*>> api_table_;
   // Raw native host C++ pointers: dll_lower -> (func_name -> host fn_ptr)
   std::unordered_map<std::string, std::unordered_map<std::string, void*>> host_api_table_;
+  // Data exports (variables): dll_lower -> (func_name -> host storage address)
+  std::unordered_map<std::string, std::unordered_map<std::string, void*>> data_api_table_;
   std::unordered_map<std::string, std::unordered_map<std::string, StubBehavior>> soft_stubs_;
   std::unordered_set<std::string> forced_builtin_dlls_;
 

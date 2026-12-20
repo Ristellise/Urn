@@ -202,15 +202,35 @@ public:
     // for 32-bit Linux syscalls and starves 64-bit Unity VirtualAlloc().
     FEXCore::Config::Initialize();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_IS64BIT_MODE, is_32bit ? "0" : "1");
+
+    // URN_FEX_PROFILE: "strict" / "balanced" (default) / "fast"; unset, empty or
+    // unknown values fall back to "balanced" (matching the previous defaults).
+    const char* profile_env = std::getenv("URN_FEX_PROFILE");
+    const char* fex_profile = "balanced";
+    if (profile_env && profile_env[0]) {
+      if (std::strcmp(profile_env, "strict") == 0 || std::strcmp(profile_env, "balanced") == 0 ||
+          std::strcmp(profile_env, "fast") == 0) {
+        fex_profile = profile_env;
+      } else {
+        URN_WARN("fex", "Unknown URN_FEX_PROFILE='%s', falling back to 'balanced'", profile_env);
+      }
+    }
+    const bool profile_strict = std::strcmp(fex_profile, "strict") == 0;
+    const bool profile_fast   = std::strcmp(fex_profile, "fast") == 0;
+    const char* tso_enabled   = profile_fast ? "0" : (profile_strict ? "1" : (is_32bit ? "0" : "1"));
+    const char* x87_reduced   = profile_strict ? "0" : "1";
+
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MULTIBLOCK, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MAXINST, "5000");
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_X87REDUCEDPRECISION, "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_X87REDUCEDPRECISION, x87_reduced);
     // Full scalar TSO (LDAPR/STLR on every mov) is essential for 64-bit Unity lock-free SPSC queues,
     // while 32-bit VNs spend 95% of CPU in software pixel-blending loops (LOCK atomics still use LSE!).
-    FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, is_32bit ? "0" : "1");
+    FEXCore::Config::Set(FEXCore::Config::CONFIG_TSOENABLED, tso_enabled);
     FEXCore::Config::Set(FEXCore::Config::CONFIG_HALFBARRIERTSOENABLED, "1");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_VECTORTSOENABLED, "0");
     FEXCore::Config::Set(FEXCore::Config::CONFIG_MEMCPYSETTSOENABLED, "0");
+    URN_INFO("fex", "URN_FEX_PROFILE=%s (TSOEnabled=%s Multiblock=1 MaxInst=5000 X87ReducedPrecision=%s)",
+             fex_profile, tso_enabled, x87_reduced);
 
     FEXCore::HostFeatures features{};
     features.DCacheLineLog2 = 4;

@@ -114,6 +114,7 @@ uint32_t gdi_create_solid_brush_core(uint32_t color);
 uint32_t gdi_create_pen_core(int32_t style, int32_t width, uint32_t color);
 uint32_t gdi_create_rect_rgn_core(int32_t l, int32_t t, int32_t r, int32_t b);
 uint32_t gdi_create_compatible_bitmap_core(int32_t w, int32_t h);
+uint32_t gdi_create_bitmap_core(int32_t w, int32_t h, uint32_t planes, uint32_t bits_per_pixel, const uint8_t* bits_src);
 uint32_t gdi_create_dib_section_core(const uint32_t* bmi, uint8_t** out_bits);
 int32_t  gdi_set_bk_mode_core(uint32_t hdc, int32_t mode);
 int32_t  gdi_get_bk_mode_core(uint32_t hdc);

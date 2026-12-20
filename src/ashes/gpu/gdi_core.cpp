@@ -169,6 +169,20 @@ uint32_t gdi_create_compatible_bitmap_core(int32_t w, int32_t h) {
   return alloc_gdi_obj(obj);
 }
 
+uint32_t gdi_create_bitmap_core(int32_t w, int32_t h, uint32_t planes, uint32_t bits_per_pixel, const uint8_t* bits_src) {
+  w = std::max(1, w);
+  h = std::max(1, h);
+  uint16_t bpp = static_cast<uint16_t>(std::max<uint32_t>(1, planes * bits_per_pixel));
+  int32_t stride = ((w * bpp + 31) / 32) * 4;
+  auto* bits = static_cast<uint8_t*>(low32_calloc(1, static_cast<size_t>(stride) * static_cast<size_t>(h)));
+  if (bits && bits_src) std::memcpy(bits, bits_src, static_cast<size_t>(stride) * static_cast<size_t>(h));
+  auto* obj = new GdiObj{};
+  obj->kind = GdiObjKind::Bitmap;
+  obj->bmp = GdiBitmap{w, h, stride, bpp, bits};
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  return alloc_gdi_obj(obj);
+}
+
 uint32_t gdi_create_dib_section_core(const uint32_t* bmi, uint8_t** out_bits) {
   if (!bmi) return 0;
   int32_t w = std::max(1, static_cast<int32_t>(bmi[1]));

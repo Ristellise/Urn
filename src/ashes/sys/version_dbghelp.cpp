@@ -242,6 +242,7 @@ URN_MS_ABI HANDLE avrt_SetMmThreadCharacteristicsW(LPCWSTR, DWORD* task_idx) {
   return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0xA70001u));
 }
 URN_MS_ABI BOOL avrt_RevertMmThreadCharacteristics(HANDLE) { return 1; }
+URN_MS_ABI BOOL avrt_SetMmThreadPriority(HANDLE, int32_t) { return 1; }
 
 uint32_t w32_MiniDumpWriteDump(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(dbg_MiniDumpWriteDump(
@@ -263,6 +264,7 @@ void register_version_dbghelp_apis(Runtime& rt) {
   rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsA",   &avrt_SetMmThreadCharacteristicsA);
   rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsW",   &avrt_SetMmThreadCharacteristicsW);
   rt.register_api("avrt.dll",     "AvRevertMmThreadCharacteristics", &avrt_RevertMmThreadCharacteristics);
+  rt.register_api("avrt.dll",     "AvSetMmThreadPriority",           &avrt_SetMmThreadPriority);
   rt.register_api("dbghelp.dll",  "SymInitialize",               &dbg_SymInitialize);
   rt.register_api("dbghelp.dll",  "SymFromAddr",                 &dbg_SymFromAddr);
   rt.register_api("dbghelp.dll",  "MiniDumpWriteDump",           &dbg_MiniDumpWriteDump);

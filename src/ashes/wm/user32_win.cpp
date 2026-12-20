@@ -477,6 +477,11 @@ URN_MS_ABI BOOL u32_SystemParametersInfoForDpi(DWORD action, DWORD, void* pvPara
     *static_cast<RECT*>(pvParam) = RECT{dm.work_x, dm.work_y, dm.work_x + dm.work_w, dm.work_y + dm.work_h};
     return 1;
   }
+  if (action == 0x0046u /*SPI_SETMESSAGETIME*/) return 1;
+  if (action == 0x0047u /*SPI_GETMESSAGETIME*/ && pvParam) {
+    *static_cast<uint32_t*>(pvParam) = urn::win_tick_ms32();
+    return 1;
+  }
   return 0;
 }
 URN_MS_ABI BOOL u32_WaitMessage() { wm::wait_message(); return 1; }
@@ -599,6 +604,95 @@ URN_MS_ABI int32_t u32_GetClassNameA(HANDLE hwnd, LPSTR buf, int32_t max_count) 
   return n;
 }
 
+URN_MS_ABI BOOL u32_SystemParametersInfoA(DWORD a, DWORD u, void* p, DWORD f) {
+  return u32_SystemParametersInfoForDpi(a, u, p, f, 96);
+}
+
+URN_MS_ABI BOOL u32_SetWindowRgn(HANDLE hwnd, HANDLE /*hrgn*/, BOOL /*redraw*/) {
+  int32_t w = 0, h = 0;
+  wm::get_client_rect(hw32(hwnd), &w, &h);
+  return 1;
+}
+
+URN_MS_ABI int32_t u32_GetWindowRgn(HANDLE hwnd, HANDLE /*hrgn*/) {
+  int32_t w = 0, h = 0;
+  wm::get_client_rect(hw32(hwnd), &w, &h);
+  return 1; // COMPLEXREGION
+}
+
+URN_MS_ABI HANDLE u32_WindowFromDC(HANDLE hdc) {
+  uint32_t hdc32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hdc));
+  if (hdc32 == 0x00DC0001u) return hw64(wm::primary_hwnd());
+  if ((hdc32 & 0xFFF00000u) == 0x00E00000u) {
+    return hw64(0x00100000u | (hdc32 & 0x000FFFFFu));
+  }
+  return nullptr;
+}
+
+URN_MS_ABI HANDLE u32_WindowFromPoint(uint64_t packed_point) {
+  int32_t x = static_cast<int32_t>(static_cast<int16_t>(packed_point & 0xFFFFu));
+  int32_t y = static_cast<int32_t>(static_cast<int16_t>((packed_point >> 16) & 0xFFFFu));
+  uint32_t prim = wm::primary_hwnd();
+  int32_t l = 0, t = 0, r = 0, b = 0;
+  if (prim && wm::get_window_rect(prim, &l, &t, &r, &b) && x >= l && x < r && y >= t && y < b) {
+    return hw64(prim);
+  }
+  return nullptr;
+}
+
+URN_MS_ABI HANDLE u32_CreateIconFromResourceEx(const void* /*pbIcon*/, DWORD /*icon_size*/, BOOL /*fIcon*/,
+                                               DWORD /*desired_size*/, DWORD /*cx*/, DWORD /*cy*/, uint32_t /*flags*/) {
+  static std::atomic<uintptr_t> next{0x5100};
+  return reinterpret_cast<HANDLE>(next.fetch_add(0x10));
+}
+
+URN_MS_ABI HANDLE u32_CreateIconFromResource(const void* pbIcon, DWORD icon_size, BOOL fIcon, DWORD desired_size) {
+  return u32_CreateIconFromResourceEx(pbIcon, icon_size, fIcon, desired_size, 0, 0, 0);
+}
+
+URN_MS_ABI BOOL u32_DestroyIcon(HANDLE /*hIcon*/) { return 1; }
+
+URN_MS_ABI HANDLE u32_CreateIconIndirect(const void* iconinfo) {
+  if (!iconinfo) return nullptr;
+  static std::atomic<uintptr_t> next{0x5300};
+  return reinterpret_cast<HANDLE>(next.fetch_add(0x10));
+}
+
+URN_MS_ABI uint32_t u32_RegisterClipboardFormatA(const char* name) {
+  if (!name || !name[0]) return 0;
+  static std::mutex mtx;
+  static std::unordered_map<std::string, uint32_t> formats;
+  static uint32_t next_id = 0xC000;
+  std::lock_guard<std::mutex> lk(mtx);
+  std::string key(name);
+  for (char& c : key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  auto it = formats.find(key);
+  if (it != formats.end()) return it->second;
+  uint32_t id = next_id++;
+  formats.emplace(std::move(key), id);
+  return id;
+}
+
+URN_MS_ABI uint32_t u32_RegisterClipboardFormatW(LPCWSTR name) {
+  if (!name) return 0;
+  std::string narrow = utf::utf16_to_utf8(std::u16string_view(name, w16len(name)));
+  return u32_RegisterClipboardFormatA(narrow.c_str());
+}
+
+URN_MS_ABI HANDLE u32_SetWindowsHookExA(int /*type*/, void* /*proc*/, HANDLE /*module*/, DWORD /*thread_id*/) {
+  static std::atomic<uintptr_t> next{0x7100};
+  return reinterpret_cast<HANDLE>(next.fetch_add(0x10));
+}
+
+URN_MS_ABI HANDLE u32_SetWindowsHookExW(int /*type*/, void* /*proc*/, HANDLE /*module*/, DWORD /*thread_id*/) {
+  static std::atomic<uintptr_t> next{0x7200};
+  return reinterpret_cast<HANDLE>(next.fetch_add(0x10));
+}
+
+URN_MS_ABI BOOL u32_UnhookWindowsHookEx(HANDLE /*hook*/) { return 1; }
+
+URN_MS_ABI intptr_t u32_CallNextHookEx(HANDLE /*hook*/, int /*code*/, uintptr_t /*wparam*/, intptr_t /*lparam*/) { return 0; }
+
 } // namespace
 
 SDL_Window* get_sdl_window_for_hwnd(HANDLE hwnd) { return wm::sdl_window_for_hwnd(hw32(hwnd)); }
@@ -720,6 +814,21 @@ void register_user32_apis(Runtime& rt) {
   reg("ScreenToClient",            &u32_ScreenToClient);
   reg("ClientToScreen",            &u32_ClientToScreen);
   reg("SystemParametersInfoW",     &u32_SystemParametersInfoW);
+  reg("SystemParametersInfoA",     &u32_SystemParametersInfoA);
+  reg("SetWindowRgn",              &u32_SetWindowRgn);
+  reg("GetWindowRgn",              &u32_GetWindowRgn);
+  reg("WindowFromDC",              &u32_WindowFromDC);
+  reg("WindowFromPoint",           &u32_WindowFromPoint);
+  reg("CreateIconFromResourceEx",  &u32_CreateIconFromResourceEx);
+  reg("CreateIconFromResource",    &u32_CreateIconFromResource);
+  reg("DestroyIcon",               &u32_DestroyIcon);
+  reg("CreateIconIndirect",        &u32_CreateIconIndirect);
+  reg("RegisterClipboardFormatA",  &u32_RegisterClipboardFormatA);
+  reg("RegisterClipboardFormatW",  &u32_RegisterClipboardFormatW);
+  reg("SetWindowsHookExA",         &u32_SetWindowsHookExA);
+  reg("SetWindowsHookExW",         &u32_SetWindowsHookExW);
+  reg("UnhookWindowsHookEx",       &u32_UnhookWindowsHookEx);
+  reg("CallNextHookEx",            &u32_CallNextHookEx);
   reg("MessageBoxW",               &u32_MessageBoxW);
   reg("MessageBoxIndirectW",       &u32_MessageBoxIndirectW);
   reg("AdjustWindowRect",          &u32_AdjustWindowRect);

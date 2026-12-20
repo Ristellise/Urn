@@ -284,6 +284,28 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
     lpBuffer->Type = 0x1000000; // MEM_IMAGE
     return sizeof(MEMORY_BASIC_INFORMATION);
   }
+  // Fall back to /proc/self/maps for regions allocated outside our registries
+  // (e.g. JIT code buffers, mmap views, host heap, thread stacks).
+  {
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+      uintptr_t lo = 0, hi = 0;
+      char perms[8] = {};
+      if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) != 3) continue;
+      if (addr < lo || addr >= hi) continue;
+      bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
+      DWORD prot = x && w ? 0x40 : x && r ? 0x20 : x ? 0x10 : w ? 0x04 : r ? 0x02 : 0x01;
+      lpBuffer->BaseAddress = reinterpret_cast<void*>(page);
+      lpBuffer->AllocationBase = reinterpret_cast<void*>(lo);
+      lpBuffer->AllocationProtect = prot;
+      lpBuffer->RegionSize = hi - page;
+      lpBuffer->State = kMemCommit;
+      lpBuffer->Protect = prot;
+      lpBuffer->Type = (line.size() > 40) ? 0x40000u /*MEM_MAPPED*/ : 0x20000u /*MEM_PRIVATE*/;
+      return sizeof(MEMORY_BASIC_INFORMATION);
+    }
+  }
   // Compute real MEM_FREE gap size up to the next allocated region (or max user VA)
   // so 64-bit address-space walkers (addr += mbi.RegionSize) finish in O(regions) instead of O(4KB pages)!
   constexpr uintptr_t kMaxUserVa = 0x00007FFFFFFE0000ULL;
@@ -312,6 +334,11 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
   return sizeof(MEMORY_BASIC_INFORMATION);
 }
 
+URN_MS_ABI SIZE_T k32_VirtualQueryEx(HANDLE /*hProcess*/, LPCVOID lpAddress,
+                                     MEMORY_BASIC_INFORMATION* lpBuffer, SIZE_T dwLength) {
+  return k32_VirtualQuery(lpAddress, lpBuffer, dwLength);
+}
+
 URN_MS_ABI BOOL k32_FlushInstructionCache(HANDLE /*hProcess*/, LPCVOID lpBaseAddress, SIZE_T dwSize) {
   if (lpBaseAddress) {
     cpu::backend().flush_code_range(reinterpret_cast<uintptr_t>(lpBaseAddress), dwSize ? dwSize : 4096u);
@@ -334,17 +361,37 @@ URN_MS_ABI HANDLE k32_GlobalFree(HANDLE hMem) {
 }
 
 URN_MS_ABI LPVOID k32_LocalAlloc(DWORD uFlags, SIZE_T dwBytes) {
-  return (uFlags & 0x0040) ? std::calloc(1, dwBytes ? dwBytes : 1) : std::malloc(dwBytes ? dwBytes : 1);
+  // Headered like GlobalAlloc so LocalFree can safely reject non-heap pointers.
+  return k32_HeapAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, dwBytes);
 }
 
 URN_MS_ABI LPVOID k32_LocalReAlloc(HANDLE hMem, SIZE_T dwBytes, DWORD uFlags) {
   if (!hMem) return k32_LocalAlloc(uFlags, dwBytes);
-  return std::realloc(hMem, dwBytes ? dwBytes : 1);
+  return k32_HeapReAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, hMem, dwBytes);
 }
 
 URN_MS_ABI HANDLE k32_LocalFree(HANDLE hMem) {
-  std::free(hMem);
-  return nullptr;
+  if (!hMem) return nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_vm_mtx);
+    uintptr_t addr = reinterpret_cast<uintptr_t>(hMem);
+    for (const auto& [base, reg] : g_vm_regions) {
+      if (addr >= base && addr < base + reg.size) {
+        return hMem;
+      }
+    }
+  }
+  if (Runtime::instance().find_module_containing_address(reinterpret_cast<uint64_t>(hMem))) {
+    return hMem;
+  }
+  auto* hdr = static_cast<HeapAllocHeader*>(hMem) - 1;
+  if (hdr->magic == kHeapMagic) {
+    hdr->magic = 0;
+    std::free(hdr);
+    return nullptr;
+  }
+  URN_WARN("heap", "LocalFree(%p) not a tracked Urn allocation; leaking instead of invalid free", hMem);
+  return hMem;
 }
 
 URN_MS_ABI LPVOID k32_VirtualAllocExNuma(HANDLE, LPVOID addr, SIZE_T size, DWORD alloc_type,
@@ -371,6 +418,7 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "VirtualUnlock",      k32_VirtualUnlock);
   URN_REG_K32(rt, "VirtualProtect",     k32_VirtualProtect);
   URN_REG_K32(rt, "VirtualQuery",       k32_VirtualQuery);
+  URN_REG_K32(rt, "VirtualQueryEx",     k32_VirtualQueryEx);
   URN_REG_K32(rt, "FlushInstructionCache", k32_FlushInstructionCache);
   URN_REG_K32(rt, "GlobalAlloc",        k32_GlobalAlloc);
   URN_REG_K32(rt, "GlobalReAlloc",      k32_GlobalReAlloc);

@@ -195,7 +195,8 @@ static LPVOID map_view_impl(HANDLE hMap, DWORD access, DWORD off_hi, DWORD off_l
       ptr = slot;
     }
   } else {
-    ptr = ::mmap(base_hint, len, prot, flags, obj->fd, static_cast<off_t>(off));
+    int req_flags = base_hint ? (flags | MAP_FIXED) : flags;
+    ptr = ::mmap(base_hint, len, prot, req_flags, obj->fd, static_cast<off_t>(off));
     if (ptr == MAP_FAILED && base_hint) {
       ptr = ::mmap(nullptr, len, prot, flags, obj->fd, static_cast<off_t>(off));
     }
@@ -266,6 +267,26 @@ URN_MS_ABI BOOL k32_GetFileInformationByHandleEx(HANDLE h, DWORD info_class, voi
   if (fd < 0 || !buf) return 0;
   struct stat st{};
   if (::fstat(fd, &st) != 0) return 0;
+  if (info_class == 0 && sz >= 36) { // FileBasicInfo
+    struct FileBasicInfo {
+      int64_t CreationTime;
+      int64_t LastAccessTime;
+      int64_t LastWriteTime;
+      int64_t ChangeTime;
+      DWORD   FileAttributes;
+    };
+    auto* out = static_cast<FileBasicInfo*>(buf);
+    std::memset(out, 0, sizeof(FileBasicInfo));
+    auto to_filetime = [](time_t t) -> int64_t {
+      return static_cast<int64_t>(t) * 10000000LL + 116444736000000000LL;
+    };
+    out->CreationTime = to_filetime(st.st_ctime);
+    out->LastAccessTime = to_filetime(st.st_atime);
+    out->LastWriteTime = to_filetime(st.st_mtime);
+    out->ChangeTime = to_filetime(st.st_ctime);
+    out->FileAttributes = S_ISDIR(st.st_mode) ? 0x10u : 0x80u;
+    return 1;
+  }
   if (info_class == 1 && sz >= 24) { // FileStandardInfo
     struct FileStandardInfo {
       int64_t AllocationSize;

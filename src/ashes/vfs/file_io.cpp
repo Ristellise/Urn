@@ -153,7 +153,47 @@ URN_MS_ABI DWORD k32_GetFileType(HANDLE h) {
   return 1; // FILE_TYPE_DISK
 }
 
-URN_MS_ABI DWORD k32_GetConsoleOutputCP() { return 65001; }
+DWORD& console_output_cp_storage() {
+  static DWORD cp = 65001;
+  return cp;
+}
+
+URN_MS_ABI DWORD k32_GetConsoleOutputCP() { return console_output_cp_storage(); }
+URN_MS_ABI BOOL  k32_SetConsoleOutputCP(DWORD cp) { console_output_cp_storage() = cp; return 1; }
+URN_MS_ABI BOOL  k32_SetConsoleCP(DWORD cp)       { console_output_cp_storage() = cp; return 1; }
+
+URN_MS_ABI BOOL k32_GetConsoleScreenBufferInfo(HANDLE /*h*/, void* info_out) {
+  if (!info_out) {
+    cpu::set_last_error(87); // ERROR_INVALID_PARAMETER
+    return 0;
+  }
+  auto* info = static_cast<uint16_t*>(info_out);
+  info[0] = 80;   // dwSize.X
+  info[1] = 25;   // dwSize.Y
+  info[2] = 0;    // dwCursorPosition.X
+  info[3] = 0;    // dwCursorPosition.Y
+  info[4] = 0x07; // wAttributes
+  auto* rc = reinterpret_cast<int16_t*>(info + 5);
+  rc[0] = 0; rc[1] = 0; rc[2] = 79; rc[3] = 24;
+  info[9] = 80;   // dwMaximumWindowSize.X
+  info[10] = 25;  // dwMaximumWindowSize.Y
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_SetConsoleTextAttribute(HANDLE /*h*/, uint16_t /*attrs*/) { return 1; }
+URN_MS_ABI BOOL k32_SetConsoleCursorPosition(HANDLE /*h*/, uint32_t /*packed_coord*/) { return 1; }
+URN_MS_ABI BOOL k32_SetConsoleTitleW(LPCWSTR /*title*/) { return 1; }
+URN_MS_ABI BOOL k32_SetConsoleTitleA(LPCSTR /*title*/)  { return 1; }
+URN_MS_ABI BOOL k32_FillConsoleOutputCharacterW(HANDLE /*h*/, uint16_t /*ch*/, DWORD /*len*/,
+                                                void* /*packed_coord*/, DWORD* written) {
+  if (written) *written = 0;
+  return 1;
+}
+URN_MS_ABI BOOL k32_FillConsoleOutputAttribute(HANDLE /*h*/, uint16_t /*attr*/, DWORD /*len*/,
+                                               void* /*packed_coord*/, DWORD* written) {
+  if (written) *written = 0;
+  return 1;
+}
 URN_MS_ABI BOOL  k32_GetConsoleMode(HANDLE, DWORD* mode) { if (mode) *mode = 0; return 0; }
 URN_MS_ABI BOOL  k32_AttachConsole(DWORD) { cpu::set_last_error(5); return 0; }
 URN_MS_ABI BOOL  k32_AllocConsole()       { return 1; }
@@ -838,6 +878,15 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "SetStdHandle",          k32_SetStdHandle);
   URN_REG_K32(rt, "GetFileType",           k32_GetFileType);
   URN_REG_K32(rt, "GetConsoleOutputCP",    k32_GetConsoleOutputCP);
+  URN_REG_K32(rt, "SetConsoleOutputCP",    k32_SetConsoleOutputCP);
+  URN_REG_K32(rt, "SetConsoleCP",          k32_SetConsoleCP);
+  URN_REG_K32(rt, "GetConsoleScreenBufferInfo", k32_GetConsoleScreenBufferInfo);
+  URN_REG_K32(rt, "SetConsoleTextAttribute",    k32_SetConsoleTextAttribute);
+  URN_REG_K32(rt, "SetConsoleCursorPosition",   k32_SetConsoleCursorPosition);
+  URN_REG_K32(rt, "SetConsoleTitleW",           k32_SetConsoleTitleW);
+  URN_REG_K32(rt, "SetConsoleTitleA",           k32_SetConsoleTitleA);
+  URN_REG_K32(rt, "FillConsoleOutputCharacterW", k32_FillConsoleOutputCharacterW);
+  URN_REG_K32(rt, "FillConsoleOutputAttribute",  k32_FillConsoleOutputAttribute);
   URN_REG_K32(rt, "GetConsoleMode",        k32_GetConsoleMode);
   URN_REG_K32(rt, "AttachConsole",         k32_AttachConsole);
   URN_REG_K32(rt, "AllocConsole",          k32_AllocConsole);
