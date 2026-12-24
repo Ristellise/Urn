@@ -41,18 +41,134 @@ namespace {
 namespace fs = std::filesystem;
 
 // ---------------------------------------------------------------------------
-// Timer Queue (real background timer threads invoking MS_ABI WAITORTIMERCALLBACK)
+// Timer Queue (shared phase-locked dispatcher threads — zero per-timer thread/stack churn)
 // ---------------------------------------------------------------------------
 using WaitOrTimerCb = void (URN_MS_ABI*)(void* param, uint8_t timer_or_wait_fired);
 
 struct TimerQueueTimerObj {
-  std::atomic<bool> cancelled{false};
+  bool is32 = false;
+  uint64_t cb = 0;
+  uint64_t param = 0;
+  bool execute_once = false;
+  DWORD period_ms = 0;
+  std::chrono::steady_clock::time_point next_fire{};
+  bool active = true;
+  bool cancelled = false;
+  bool in_callback = false;
+};
+
+struct TimerQueueScheduler {
+  explicit TimerQueueScheduler(bool b32) : is32(b32) {}
+  bool is32 = false;
   std::mutex mtx;
   std::condition_variable cv;
-  DWORD due_ms = 0;
-  DWORD period_ms = 0;
-  std::thread th;
+  std::condition_variable done_cv;
+  std::vector<std::shared_ptr<TimerQueueTimerObj>> timers;
+  bool started = false;
+  std::thread::id worker_tid{};
+
+  void ensure_started_locked() {
+    if (started) return;
+    started = true;
+    std::thread([this]() {
+      urn::ensure_low_timerslack();
+      cpu::backend().init_thread_teb64();
+      if (is32) (void)cpu::backend().init_thread_teb32();
+      {
+        std::lock_guard<std::mutex> lk(mtx);
+        worker_tid = std::this_thread::get_id();
+      }
+      for (;;) {
+        std::shared_ptr<TimerQueueTimerObj> ready;
+        {
+          std::unique_lock<std::mutex> lk(mtx);
+          for (;;) {
+            if (timers.empty()) {
+              cv.wait(lk);
+              continue;
+            }
+            auto now = std::chrono::steady_clock::now();
+            size_t best_idx = timers.size();
+            auto earliest = std::chrono::steady_clock::time_point::max();
+            for (size_t i = 0; i < timers.size(); ++i) {
+              auto& e = timers[i];
+              if (!e->active || e->cancelled) continue;
+              if (e->next_fire < earliest) {
+                earliest = e->next_fire;
+                best_idx = i;
+              }
+            }
+            if (best_idx == timers.size()) {
+              cv.wait(lk);
+              continue;
+            }
+            if (earliest <= now) {
+              ready = timers[best_idx];
+              ready->in_callback = true;
+              if (ready->execute_once || ready->period_ms == 0) {
+                ready->active = false;
+                timers.erase(timers.begin() + static_cast<ptrdiff_t>(best_idx));
+              } else {
+                auto step = std::chrono::milliseconds(ready->period_ms);
+                ready->next_fire += step;
+                if (ready->next_fire + step <= now) ready->next_fire = now + step;
+              }
+              break;
+            }
+            cv.wait_until(lk, earliest);
+          }
+        }
+        if (ready && !ready->cancelled) {
+          if (is32) {
+            uint32_t args[2] = {static_cast<uint32_t>(ready->param), 1u};
+            cpu::backend().call_guest32(static_cast<uint32_t>(ready->cb), args, 2);
+          } else {
+            cpu::backend().call_guest64(ready->cb, ready->param, 1ULL);
+          }
+        }
+        if (ready) {
+          std::lock_guard<std::mutex> lk(mtx);
+          ready->in_callback = false;
+          done_cv.notify_all();
+        }
+      }
+    }).detach();
+  }
 };
+
+TimerQueueScheduler& timer_sched(bool is32) {
+  static TimerQueueScheduler s64(false);
+  static TimerQueueScheduler s32(true);
+  return is32 ? s32 : s64;
+}
+
+std::mutex g_timer_map_mtx;
+std::unordered_map<HANDLE, std::shared_ptr<TimerQueueTimerObj>> g_timer_map;
+
+HANDLE create_timer_entry(bool is32, uint64_t cb, uint64_t param, DWORD due_ms, DWORD period_ms, ULONG flags) {
+  auto e = std::make_shared<TimerQueueTimerObj>();
+  e->is32 = is32;
+  e->cb = cb;
+  e->param = param;
+  // Per Windows RtlCreateTimer semantics, a non-zero Period always fires periodically
+  // even when callers pass WT_EXECUTEONLYONCE (0x08) alongside WT_EXECUTEINTIMERTHREAD (0x20).
+  e->execute_once = (period_ms == 0);
+  e->period_ms = period_ms;
+  e->next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(due_ms);
+  HANDLE key = static_cast<HANDLE>(e.get());
+  {
+    std::lock_guard<std::mutex> lk(g_timer_map_mtx);
+    g_timer_map[key] = e;
+  }
+  auto& sch = timer_sched(is32);
+  {
+    std::lock_guard<std::mutex> lk(sch.mtx);
+    sch.ensure_started_locked();
+    sch.timers.push_back(std::move(e));
+  }
+  sch.cv.notify_one();
+  return key;
+}
 
 struct TimerQueueObj {
   uint32_t magic = 0x54515545u;
@@ -70,66 +186,63 @@ URN_MS_ABI HANDLE k32_CreateTimerQueue() {
 URN_MS_ABI BOOL k32_CreateTimerQueueTimer(HANDLE* phNewTimer, HANDLE /*queue*/, WaitOrTimerCb cb,
                                           void* param, DWORD due_ms, DWORD period_ms, ULONG flags) {
   if (!phNewTimer || !cb) return 0;
-  auto* t = new TimerQueueTimerObj{};
-  t->due_ms = due_ms;
-  t->period_ms = period_ms;
-  bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
-  t->th = std::thread([t, cb, param, execute_once]() {
-    urn::ensure_low_timerslack();
-    cpu::backend().init_thread_teb64();
-    struct ExitGuard { ~ExitGuard() { on_current_thread_exit(0); } } guard;
-    std::unique_lock<std::mutex> lock(t->mtx);
-    auto next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(t->due_ms);
-    while (!t->cancelled.load()) {
-      if (t->cv.wait_until(lock, next_fire, [&] { return t->cancelled.load(); })) {
-        break;
-      }
-      uint32_t period = t->period_ms;
-      lock.unlock();
-      cpu::backend().call_guest64(
-          reinterpret_cast<uint64_t>(cb),
-          reinterpret_cast<uint64_t>(param),
-          1ULL);
-      if (execute_once || period == 0) break;
-      lock.lock();
-      auto step = std::chrono::milliseconds(t->period_ms ? t->period_ms : period);
-      auto now = std::chrono::steady_clock::now();
-      next_fire += step;
-      if (next_fire + step <= now) next_fire = now + step;
-    }
-  });
-  *phNewTimer = t;
+  *phNewTimer = create_timer_entry(false, reinterpret_cast<uint64_t>(cb),
+                                   reinterpret_cast<uint64_t>(param), due_ms, period_ms, flags);
   return 1;
 }
 
 URN_MS_ABI BOOL k32_ChangeTimerQueueTimer(HANDLE /*queue*/, HANDLE hTimer, ULONG due_ms, ULONG period_ms) {
   if (!hTimer) return 0;
-  auto* t = static_cast<TimerQueueTimerObj*>(hTimer);
+  std::shared_ptr<TimerQueueTimerObj> e;
   {
-    std::lock_guard<std::mutex> lock(t->mtx);
-    t->due_ms = due_ms;
-    t->period_ms = period_ms;
+    std::lock_guard<std::mutex> lk(g_timer_map_mtx);
+    auto it = g_timer_map.find(hTimer);
+    if (it == g_timer_map.end()) return 0;
+    e = it->second;
   }
-  t->cv.notify_all();
+  auto& sch = timer_sched(e->is32);
+  {
+    std::lock_guard<std::mutex> lk(sch.mtx);
+    if (e->cancelled) return 0;
+    e->period_ms = period_ms;
+    e->execute_once = (period_ms == 0);
+    e->next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(due_ms);
+    if (!e->active) {
+      e->active = true;
+      sch.timers.push_back(e);
+    }
+  }
+  sch.cv.notify_one();
   return 1;
 }
 
 URN_MS_ABI BOOL k32_DeleteTimerQueueTimer(HANDLE /*queue*/, HANDLE hTimer, HANDLE completion_event) {
   if (!hTimer) return 0;
-  auto* t = static_cast<TimerQueueTimerObj*>(hTimer);
-  t->cancelled.store(true);
-  t->cv.notify_all();
-  if (t->th.joinable()) {
-    if (completion_event == kInvalidHandle) t->th.join();
-    else t->th.detach();
+  std::shared_ptr<TimerQueueTimerObj> e;
+  {
+    std::lock_guard<std::mutex> lk(g_timer_map_mtx);
+    auto it = g_timer_map.find(hTimer);
+    if (it == g_timer_map.end()) return 1;
+    e = std::move(it->second);
+    g_timer_map.erase(it);
   }
+  auto& sch = timer_sched(e->is32);
+  {
+    std::unique_lock<std::mutex> lk(sch.mtx);
+    e->cancelled = true;
+    e->active = false;
+    sch.timers.erase(std::remove(sch.timers.begin(), sch.timers.end(), e), sch.timers.end());
+    if (completion_event == kInvalidHandle && std::this_thread::get_id() != sch.worker_tid) {
+      sch.done_cv.wait(lk, [&] { return !e->in_callback; });
+    }
+  }
+  sch.cv.notify_one();
   if (completion_event && completion_event != kInvalidHandle) {
     using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
     if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
       fn(completion_event);
     }
   }
-  delete t;
   return 1;
 }
 
@@ -584,26 +697,8 @@ URN_MS_ABI BOOL   k32_GlobalUnlock(HANDLE /*h*/) { return 1; }
 
 uint32_t create_timer_queue_timer_32(uint32_t cb32, uint32_t param32, uint32_t due_ms, uint32_t period_ms, uint32_t flags) {
   if (!cb32) return 0;
-  auto* t = new TimerQueueTimerObj{};
-  t->due_ms = due_ms;
-  t->period_ms = period_ms;
-  bool execute_once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0 || period_ms == 0;
-  t->th = std::thread([t, cb32, param32, execute_once]() {
-    cpu::init_current_thread_teb32();
-    std::unique_lock<std::mutex> lock(t->mtx);
-    DWORD wait_ms = t->due_ms;
-    while (!t->cancelled.load()) {
-      if (t->cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] { return t->cancelled.load(); })) break;
-      lock.unlock();
-      uint32_t args[2] = {param32, 1u};
-      cpu::call_guest32(cb32, args, 2);
-      if (execute_once) break;
-      lock.lock();
-      wait_ms = t->period_ms;
-      if (wait_ms == 0) break;
-    }
-  });
-  return wrap_h32(t);
+  HANDLE h = create_timer_entry(true, cb32, param32, due_ms, period_ms, flags);
+  return wrap_h32(h);
 }
 
 bool change_timer_queue_timer_32(uint32_t htimer32, uint32_t due_ms, uint32_t period_ms) {
@@ -621,13 +716,20 @@ uint32_t register_wait_32(uint32_t hobj32, uint32_t cb32, uint32_t ctx32, uint32
   bool once = (flags & 0x00000008u /*WT_EXECUTEONLYONCE*/) != 0;
   HANDLE hObj = unwrap_h32(hobj32);
   w->th = std::thread([w, hObj, cb32, ctx32, timeout_ms, once]() {
-    cpu::init_current_thread_teb32();
+    cpu::backend().init_thread_teb64();
+    (void)cpu::backend().init_thread_teb32();
+    struct ExitGuard {
+      ~ExitGuard() {
+        cpu::backend().cleanup_thread_teb32();
+        cpu::backend().cleanup_thread();
+      }
+    } guard;
     while (!w->cancelled.load()) {
       DWORD r = urn::kernel::wait_single(hObj, std::min<DWORD>(timeout_ms, 50u));
       if (w->cancelled.load()) break;
       if (r == 0u || (r == 0x102u && timeout_ms != 0xFFFFFFFFu)) {
         uint32_t args[2] = {ctx32, (r == 0x102u) ? 1u : 0u};
-        cpu::call_guest32(cb32, args, 2);
+        cpu::backend().call_guest32(cb32, args, 2);
         if (once) break;
       }
     }
@@ -643,9 +745,16 @@ bool unregister_wait_32(uint32_t hwait32, uint32_t comp_ev32) {
 bool queue_user_work_item_32(uint32_t fn32, uint32_t ctx32) {
   if (!fn32) return false;
   std::thread([fn32, ctx32]() {
-    cpu::init_current_thread_teb32();
+    cpu::backend().init_thread_teb64();
+    (void)cpu::backend().init_thread_teb32();
+    struct ExitGuard {
+      ~ExitGuard() {
+        cpu::backend().cleanup_thread_teb32();
+        cpu::backend().cleanup_thread();
+      }
+    } guard;
     uint32_t args[1] = {ctx32};
-    cpu::call_guest32(fn32, args, 1);
+    cpu::backend().call_guest32(fn32, args, 1);
   }).detach();
   return true;
 }

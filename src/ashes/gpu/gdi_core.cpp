@@ -1027,6 +1027,7 @@ void register_wow32_gdi32() {
   reg32_custom("msvfw32.dll", "DrawDibOpen",           0, vfw_DrawDibOpen);
   reg32_custom("msvfw32.dll", "DrawDibClose",          1, vfw_DrawDibClose);
   reg32_custom("msvfw32.dll", "DrawDibDraw",          13, vfw_DrawDibDraw);
+  reg32_custom("msvfw32.dll", "MCIWndCreateA",         0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; }); // WINAPIV (__cdecl)
 }
 
 } // namespace urn::win32

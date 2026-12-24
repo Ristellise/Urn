@@ -165,12 +165,27 @@ uint32_t d3d9_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
 void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path, const RECT* src_rc = nullptr) {
   if (!dev || !path) return;
   IDirect3DSurface9* bb = nullptr;
-  if (dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb) < 0 || !bb) return;
+  HRESULT hr = dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb);
+  if (hr < 0 || !bb) {
+    URN_WARN("d3d9", "save_d3d9_backbuffer_png: GetBackBuffer hr=0x%x", static_cast<unsigned>(hr));
+    return;
+  }
   D3DSURFACE_DESC desc{};
   bb->GetDesc(&desc);
+  IDirect3DSurface9* src_surf = bb;
+  IDirect3DSurface9* resolved = nullptr;
+  if (desc.MultiSampleType != D3DMULTISAMPLE_NONE) {
+    if (dev->CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &resolved, nullptr) >= 0 && resolved) {
+      if (dev->StretchRect(bb, nullptr, resolved, nullptr, D3DTEXF_NONE) >= 0) {
+        src_surf = resolved;
+      }
+    }
+  }
   IDirect3DSurface9* sys = nullptr;
-  if (dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr) >= 0 && sys) {
-    if (dev->GetRenderTargetData(bb, sys) >= 0) {
+  hr = dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr);
+  if (hr >= 0 && sys) {
+    hr = dev->GetRenderTargetData(src_surf, sys);
+    if (hr >= 0) {
       D3DLOCKED_RECT lr{};
       if (sys->LockRect(&lr, nullptr, D3DLOCK_READONLY) >= 0 && lr.pBits) {
         int x0 = 0, y0 = 0, w = static_cast<int>(desc.Width), h = static_cast<int>(desc.Height);
@@ -187,9 +202,17 @@ void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path, const REC
         }
         sys->UnlockRect();
       }
+    } else {
+      URN_WARN("d3d9", "save_d3d9_backbuffer_png: GetRenderTargetData hr=0x%x fmt=%u ms=%u %ux%u",
+               static_cast<unsigned>(hr), static_cast<unsigned>(desc.Format),
+               static_cast<unsigned>(desc.MultiSampleType), desc.Width, desc.Height);
     }
     sys->Release();
+  } else {
+    URN_WARN("d3d9", "save_d3d9_backbuffer_png: CreateOffscreenPlainSurface hr=0x%x fmt=%u %ux%u",
+             static_cast<unsigned>(hr), static_cast<unsigned>(desc.Format), desc.Width, desc.Height);
   }
+  if (resolved) resolved->Release();
   bb->Release();
 }
 
@@ -909,6 +932,28 @@ uint32_t d3d9_dev_GetRasterStatus(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[2]) { auto* r = static_cast<uint32_t*>(p32(a[2])); r[0] = 1u; r[1] = 0u; }
   return 0;
 }
+uint32_t d3d9_dev_SetClipStatus(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->SetClipStatus(static_cast<const D3DCLIPSTATUS9*>(p32(a[1]))));
+}
+uint32_t d3d9_dev_GetClipStatus(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->GetClipStatus(static_cast<D3DCLIPSTATUS9*>(p32(a[1]))));
+}
+uint32_t d3d9_dev_SetSoftwareVertexProcessing(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->SetSoftwareVertexProcessing(static_cast<BOOL>(a[1])));
+}
+uint32_t d3d9_dev_GetSoftwareVertexProcessing(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->GetSoftwareVertexProcessing());
+}
+uint32_t d3d9_dev_SetNPatchMode(const uint32_t* a, cpu::Guest32Regs*) {
+  float segs = 0.0f;
+  std::memcpy(&segs, &a[1], 4);
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
+      ->SetNPatchMode(segs));
+}
 uint32_t d3d9_dev_SetDialogBoxMode(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t d3d9_dev_SetGammaRamp(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[3]) static_cast<IDirect3DDevice9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
@@ -1002,6 +1047,8 @@ uint32_t get_vtbl_d3d9_dev32() {
       {59,  {3, d3d9_dev_CreateStateBlock}},
       {60,  {1, d3d9_dev_BeginStateBlock}},
       {61,  {2, d3d9_dev_EndStateBlock}},
+      {62,  {2, d3d9_dev_SetClipStatus}},
+      {63,  {2, d3d9_dev_GetClipStatus}},
       {64,  {3, d3d9_dev_GetTexture}},
       {65,  {3, d3d9_dev_SetTexture}},
       {66,  {4, d3d9_dev_GetTextureStageState}},
@@ -1011,6 +1058,9 @@ uint32_t get_vtbl_d3d9_dev32() {
       {70,  {2, d3d9_dev_ValidateDevice}},
       {75,  {2, d3d9_dev_SetScissorRect}},
       {76,  {2, d3d9_dev_GetScissorRect}},
+      {77,  {2, d3d9_dev_SetSoftwareVertexProcessing}},
+      {78,  {1, d3d9_dev_GetSoftwareVertexProcessing}},
+      {79,  {2, d3d9_dev_SetNPatchMode}},
       {81,  {4, d3d9_dev_DrawPrimitive}},
       {82,  {7, d3d9_dev_DrawIndexedPrimitive}},
       {83,  {5, d3d9_dev_DrawPrimitiveUP}},
@@ -1153,8 +1203,10 @@ uint32_t d3d9_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
     std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
     g_active_d3d9_dev = dev;
   }
-  URN_INFO("d3d9", "IDirect3D9::CreateDevice(%ux%u) -> hr=0x%x dev=%p",
-           pp.BackBufferWidth, pp.BackBufferHeight, static_cast<unsigned>(hr), static_cast<void*>(dev));
+  URN_INFO("d3d9", "IDirect3D9::CreateDevice(%ux%u fmt=%u ms=%u swap=%u win=%d) -> hr=0x%x dev=%p",
+           pp.BackBufferWidth, pp.BackBufferHeight, static_cast<unsigned>(pp.BackBufferFormat),
+           static_cast<unsigned>(pp.MultiSampleType), static_cast<unsigned>(pp.SwapEffect),
+           static_cast<int>(pp.Windowed), static_cast<unsigned>(hr), static_cast<void*>(dev));
   return static_cast<uint32_t>(hr);
 }
 
@@ -1450,6 +1502,7 @@ void register_dxvk_d3d9_apis(Runtime& rt) {
 void register_wow32_d3d9() {
   reg32_custom("d3d9.dll", "Direct3DCreate9",   1, w32_Direct3DCreate9);
   reg32_custom("d3d9.dll", "Direct3DCreate9Ex", 2, w32_Direct3DCreate9Ex);
+  reg32_custom("d3d9.dll", "DebugSetMute",      0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; });
 }
 
 } // namespace urn::win32

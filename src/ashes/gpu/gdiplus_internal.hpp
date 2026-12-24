@@ -39,13 +39,31 @@ struct GpImageObj {
   uint8_t* scan0 = nullptr;
   bool owns_scan0 = false;
   uint32_t pixel_format = 0x0026200Au; // PixelFormat32bppARGB
+  // Active LockBits conversion state (for 24bppRGB / straight ARGB / sub-rect locks)
+  uint8_t* lock_buf = nullptr;
+  bool lock_owns_buf = false;
+  int32_t lock_x = 0, lock_y = 0, lock_w = 0, lock_h = 0;
+  int32_t lock_stride = 0;
+  uint32_t lock_flags = 0;
+  uint32_t lock_fmt = 0;
 };
 
 struct GpGraphicsObj {
   cairo_t* cr = nullptr;
   GpImageObj* target = nullptr;
   int32_t text_hint = 0;
+  int32_t interp_mode = 0;
 };
+
+inline cairo_filter_t cairo_filter_for_interp(int32_t mode) {
+  switch (mode) {
+    case 5: return CAIRO_FILTER_NEAREST;   // InterpolationModeNearestNeighbor
+    case 6:
+    case 7: return CAIRO_FILTER_BEST;      // HighQualityBilinear / HighQualityBicubic
+    case 1: return CAIRO_FILTER_FAST;      // Low
+    default: return CAIRO_FILTER_BILINEAR;
+  }
+}
 
 enum class BrushKind : uint8_t { Solid, LinearGrad, RadialGrad, Texture, Hatch };
 

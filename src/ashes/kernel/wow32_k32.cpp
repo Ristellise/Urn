@@ -110,6 +110,16 @@ uint32_t w32_FindResourceA(const uint32_t* a, cpu::Guest32Regs* r) {
   if (tw >= 0x10000u) low32_free(p32(tw));
   return res;
 }
+uint32_t w32_FindResourceExW(const uint32_t* a, cpu::Guest32Regs* r) {
+  // FindResourceExW(hModule, lpType, lpName, wLanguage) -> note Type/Name swapped vs FindResourceW
+  uint32_t fa[3] = {a[0], a[2], a[1]};
+  return w32_FindResourceW(fa, r);
+}
+uint32_t w32_FindResourceExA(const uint32_t* a, cpu::Guest32Regs* r) {
+  // FindResourceExA(hModule, lpType, lpName, wLanguage) -> note Type/Name swapped vs FindResourceA
+  uint32_t fa[3] = {a[0], a[2], a[1]};
+  return w32_FindResourceA(fa, r);
+}
 uint32_t w32_SizeofResource(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t h = a[1];
   if (h < 0x20000u) return 0;
@@ -347,6 +357,8 @@ void register_wow32_k32_extra() {
 
   reg32_custom("kernel32.dll", "FindResourceW",            3, w32_FindResourceW);
   reg32_custom("kernel32.dll", "FindResourceA",            3, w32_FindResourceA);
+  reg32_custom("kernel32.dll", "FindResourceExW",          4, w32_FindResourceExW);
+  reg32_custom("kernel32.dll", "FindResourceExA",          4, w32_FindResourceExA);
   reg32_custom("kernel32.dll", "SizeofResource",           2, w32_SizeofResource);
   reg32_custom("kernel32.dll", "LoadResource",             2, w32_LoadResource);
   reg32_custom("kernel32.dll", "LockResource",             1, w32_LockResource);
@@ -423,6 +435,18 @@ void register_wow32_k32_extra() {
   });
   reg32_custom("kernel32.dll", "DeleteTimerQueueTimer",       3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     return delete_timer_queue_timer_32(a[1], a[2]) ? 1u : 0u;
+  });
+  reg32_custom("kernel32.dll", "DeleteTimerQueue",            1, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t {
+    return 1u;
+  });
+  reg32_custom("kernel32.dll", "DeleteTimerQueueEx",          2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1] && a[1] != 0xFFFFFFFFu) {
+      using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
+      if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
+        fn(unwrap_h32(a[1]));
+      }
+    }
+    return 1u;
   });
   reg32_custom("kernel32.dll", "RegisterWaitForSingleObject", 6, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     uint32_t id = register_wait_32(a[1], a[2], a[3], a[4], a[5]);

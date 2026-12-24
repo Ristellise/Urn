@@ -842,8 +842,8 @@ def strip_comments(text: str) -> str:
     return text
 
 
-# Win32 exports that use `__cdecl` variadic calling convention (caller cleans stack -> nargs=0)
-CDECL_VARIADIC_EXPORTS = {"wsprintfA", "wsprintfW"}
+# Win32 exports that use `__cdecl` (WINAPIV) variadic calling convention (caller cleans stack -> nargs=0)
+CDECL_VARIADIC_EXPORTS = {"wsprintfA", "wsprintfW", "MCIWndCreateA", "MCIWndCreateW"}
 
 
 def verify_exports(md: WinMD, src_dir: Path) -> Tuple[int, int, List[str]]:

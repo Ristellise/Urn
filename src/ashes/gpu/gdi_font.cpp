@@ -918,6 +918,35 @@ uint32_t gdi32_get_text_face_w_impl(uint32_t hdc, int32_t cch, char16_t* out) {
   return static_cast<uint32_t>(copy + 1);
 }
 
+FT_Face resolve_ft_face_for_family(const std::string& family) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  ensure_ft_init();
+  if (!g_ft_lib) return nullptr;
+  static std::unordered_map<std::string, FT_Face> s_cache;
+  std::string key = utf::ascii_lower(family);
+  if (auto it = s_cache.find(key); it != s_cache.end()) return it->second;
+
+  FT_Face face = nullptr;
+  for (const auto& mf : g_mem_fonts) {
+    bool match = (!key.empty() && (mf.family_lower == key ||
+                  std::find(mf.aliases_lower.begin(), mf.aliases_lower.end(), key) != mf.aliases_lower.end()));
+    if (match && !mf.bytes.empty()) {
+      if (FT_New_Memory_Face(g_ft_lib, mf.bytes.data(), static_cast<FT_Long>(mf.bytes.size()), 0, &face) == 0) {
+        break;
+      }
+      face = nullptr;
+    }
+  }
+  if (!face) {
+    std::string path = find_host_font_file(key);
+    if (!path.empty()) {
+      if (FT_New_Face(g_ft_lib, path.c_str(), 0, &face) != 0) face = nullptr;
+    }
+  }
+  s_cache[key] = face;
+  return face;
+}
+
 uint32_t gdi32_add_font_file_w_impl(const char16_t* path) {
   if (!path || !*path) return 0;
   std::string wp = utf::wstr_to_utf8(path);

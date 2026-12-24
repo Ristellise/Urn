@@ -135,5 +135,6 @@ uint32_t gdi32_get_text_metrics_w_impl(uint32_t hdc, TEXTMETRICW32* tm);
 uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t count, int32_t* out_wh);
 uint32_t gdi32_get_text_face_w_impl(uint32_t hdc, int32_t cch, char16_t* out);
 uint32_t gdi32_add_font_file_w_impl(const char16_t* path);
+FT_Face  resolve_ft_face_for_family(const std::string& family);
 
 } // namespace urn::win32::gdi32_impl

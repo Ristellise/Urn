@@ -1,7 +1,10 @@
 #include "ashes/gpu/gdiplus_internal.hpp"
+#include "ashes/gpu/gdi_internal.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win32_thunk.hpp"
+#include "common/log.hpp"
 
+#include <cairo/cairo-ft.h>
 #include <algorithm>
 #include <atomic>
 
@@ -200,6 +203,71 @@ uint32_t gp_StringFormatGetGenericDefault(const uint32_t* a, cpu::Guest32Regs*) 
   return kGdipOk;
 }
 
+uint32_t gp_SetStringFormatAlign(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  auto it = st.sfs.find(a[0]);
+  if (it == st.sfs.end()) return 2;
+  it->second->align = static_cast<int32_t>(a[1]);
+  return kGdipOk;
+}
+
+uint32_t gp_SetStringFormatFlags(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  auto it = st.sfs.find(a[0]);
+  if (it == st.sfs.end()) return 2;
+  it->second->flags = a[1];
+  return kGdipOk;
+}
+
+uint32_t gp_CreateFontFromDC(const uint32_t* a, cpu::Guest32Regs*) {
+  // GdipCreateFontFromDC(HDC hdc, GpFont** font)
+  if (!a[1]) return 2;
+  std::string family = "sans-serif";
+  float size = 16.0f;
+  int32_t style = 0;
+  {
+    std::lock_guard<std::mutex> glock(gdi32_impl::gdi_mutex());
+    if (auto* dc = gdi32_impl::find_gdi_dc_locked(a[0]); dc && dc->selected_font) {
+      if (auto* obj = gdi32_impl::find_gdi_obj_locked(dc->selected_font);
+          obj && obj->kind == gdi32_impl::GdiObjKind::Font) {
+        if (!obj->font.face_name.empty()) family = obj->font.face_name;
+        if (obj->font.height > 0) size = static_cast<float>(obj->font.height);
+        if (obj->font.weight >= 700) style |= 1;
+        if (obj->font.italic) style |= 2;
+      }
+    }
+  }
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  uint32_t id = st.next_id++;
+  st.fonts[id] = new GpFontObj{std::move(family), size, style};
+  *static_cast<uint32_t*>(p32(a[1])) = id;
+  return kGdipOk;
+}
+
+uint32_t gp_CreateFontFromLogfontA(const uint32_t* a, cpu::Guest32Regs*) {
+  // GdipCreateFontFromLogfontA(HDC hdc, const LOGFONTA* logfont, GpFont** font)
+  if (!a[1] || !a[2]) return 2;
+  const auto* raw = static_cast<const uint8_t*>(p32(a[1]));
+  int32_t lf_height = 0, lf_weight = 400;
+  std::memcpy(&lf_height, raw + 0, 4);
+  std::memcpy(&lf_weight, raw + 16, 4);
+  uint8_t lf_italic = raw[20], lf_underline = raw[21], lf_strike = raw[22];
+  char face_buf[33]{};
+  std::memcpy(face_buf, raw + 28, 32);
+  std::string family = face_buf[0] ? utf::ansi_to_utf8(face_buf) : "sans-serif";
+  float size = lf_height ? static_cast<float>(std::abs(lf_height)) : 16.0f;
+  int32_t style = 0;
+  if (lf_weight >= 700) style |= 1;
+  if (lf_italic) style |= 2;
+  if (lf_underline) style |= 4;
+  if (lf_strike) style |= 8;
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  uint32_t id = st.next_id++;
+  st.fonts[id] = new GpFontObj{std::move(family), size, style};
+  *static_cast<uint32_t*>(p32(a[2])) = id;
+  return kGdipOk;
+}
+
 uint32_t gp_SetMeasurableCharRanges(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
   auto it = st.sfs.find(a[0]);
@@ -227,6 +295,27 @@ std::string gp_read_u16(uint32_t str32, int32_t len) {
   return utf::utf16_to_utf8(std::u16string_view(ws, n));
 }
 
+void gp_apply_font(cairo_t* cr, const GpFontObj& font) {
+  if (FT_Face ft = gdi32_impl::resolve_ft_face_for_family(font.family)) {
+    static std::unordered_map<FT_Face, cairo_font_face_t*> s_ft_cairo;
+    auto it = s_ft_cairo.find(ft);
+    cairo_font_face_t* cff = (it != s_ft_cairo.end()) ? it->second : nullptr;
+    if (!cff) {
+      cff = cairo_ft_font_face_create_for_ft_face(ft, 0);
+      s_ft_cairo[ft] = cff;
+    }
+    if (cff) {
+      cairo_set_font_face(cr, cff);
+      cairo_set_font_size(cr, font.size);
+      return;
+    }
+  }
+  cairo_select_font_face(cr, font.family.c_str(),
+                         (font.style & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
+                         (font.style & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+  cairo_set_font_size(cr, font.size);
+}
+
 uint32_t gp_DrawString(const uint32_t* a, cpu::Guest32Regs*) {
   // GdipDrawString(graphics, str, len, font, layoutRect*, sf, brush)
   auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
@@ -236,13 +325,26 @@ uint32_t gp_DrawString(const uint32_t* a, cpu::Guest32Regs*) {
   if (git == st.graphics.end() || fit == st.fonts.end() || bit == st.brushes.end()) return 2;
   std::string text = gp_read_u16(a[1], static_cast<int32_t>(a[2]));
   cairo_t* cr = git->second->cr;
-  cairo_select_font_face(cr, fit->second->family.c_str(),
-                         (fit->second->style & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
-                         (fit->second->style & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr, fit->second->size);
+  gp_apply_font(cr, *fit->second);
   apply_brush(cr, *bit->second);
-  float x = 0, y = fit->second->size;
-  if (a[4]) { auto* r = static_cast<const RectF*>(p32(a[4])); x = r->x; y = r->y + fit->second->size; }
+  cairo_font_extents_t fext{};
+  cairo_font_extents(cr, &fext);
+  float ascent = (fext.ascent > 0.0) ? static_cast<float>(fext.ascent) : fit->second->size;
+  float x = 0, y = ascent;
+  if (a[4]) {
+    auto* r = static_cast<const RectF*>(p32(a[4]));
+    x = r->x;
+    y = r->y + ascent;
+    if (a[5] && r->w > 0.0f) {
+      if (auto sfit = st.sfs.find(a[5]); sfit != st.sfs.end() && sfit->second->align != 0) {
+        cairo_text_extents_t ext{};
+        cairo_text_extents(cr, text.c_str(), &ext);
+        float tw = static_cast<float>(std::max(ext.x_advance, ext.width));
+        if (sfit->second->align == 1) x = r->x + (r->w - tw) * 0.5f;
+        else if (sfit->second->align == 2) x = r->x + (r->w - tw);
+      }
+    }
+  }
   cairo_move_to(cr, x, y);
   cairo_show_text(cr, text.c_str());
   return kGdipOk;
@@ -256,17 +358,17 @@ uint32_t gp_MeasureString(const uint32_t* a, cpu::Guest32Regs*) {
   if (git == st.graphics.end() || fit == st.fonts.end() || !a[6]) return 2;
   std::string text = gp_read_u16(a[1], static_cast<int32_t>(a[2]));
   cairo_t* cr = git->second->cr;
-  cairo_select_font_face(cr, fit->second->family.c_str(),
-                         (fit->second->style & 2) ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
-                         (fit->second->style & 1) ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
-  cairo_set_font_size(cr, fit->second->size);
+  gp_apply_font(cr, *fit->second);
+  cairo_font_extents_t fext{};
+  cairo_font_extents(cr, &fext);
   cairo_text_extents_t ext{};
   cairo_text_extents(cr, text.c_str(), &ext);
   auto* bb = static_cast<RectF*>(p32(a[6]));
   bb->x = a[4] ? static_cast<const RectF*>(p32(a[4]))->x : 0.0f;
   bb->y = a[4] ? static_cast<const RectF*>(p32(a[4]))->y : 0.0f;
   bb->w = static_cast<float>(std::max(ext.x_advance, ext.width));
-  bb->h = fit->second->size * 1.25f;
+  bb->h = (fext.ascent + fext.descent > 0.0) ? static_cast<float>(fext.ascent + fext.descent)
+                                              : (fit->second->size * 1.25f);
   if (a[7]) *static_cast<int32_t*>(p32(a[7])) = static_cast<int32_t>(text.size());
   if (a[8]) *static_cast<int32_t*>(p32(a[8])) = 1;
   return kGdipOk;
@@ -386,6 +488,64 @@ uint32_t gp_ImageRotateFlip(const uint32_t* a, cpu::Guest32Regs*) {
   return kGdipOk;
 }
 
+uint32_t gp_CloneBitmapAreaI(const uint32_t* a, cpu::Guest32Regs*) {
+  // GdipCloneBitmapAreaI(x, y, width, height, format, srcBitmap, dstBitmap**)
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  auto it = st.images.find(a[5]);
+  if (it == st.images.end() || !a[6]) return 2;
+  const auto* src = it->second;
+  int32_t sx = static_cast<int32_t>(a[0]);
+  int32_t sy = static_cast<int32_t>(a[1]);
+  int32_t w  = std::max(1, static_cast<int32_t>(a[2]));
+  int32_t h  = std::max(1, static_cast<int32_t>(a[3]));
+  if (src->surf) cairo_surface_flush(src->surf);
+  int32_t stride = w * 4;
+  auto* scan0 = static_cast<uint8_t*>(low32_calloc(1, static_cast<size_t>(stride) * static_cast<size_t>(h)));
+  if (!scan0) return 3;
+  if (src->scan0) {
+    for (int32_t row = 0; row < h; ++row) {
+      int32_t src_y = sy + row;
+      if (src_y < 0 || src_y >= src->height) continue;
+      int32_t copy_x0 = std::max(0, -sx);
+      int32_t copy_x1 = std::min(w, src->width - sx);
+      if (copy_x1 > copy_x0) {
+        std::memcpy(scan0 + row * stride + copy_x0 * 4,
+                    src->scan0 + src_y * src->stride + (sx + copy_x0) * 4,
+                    static_cast<size_t>(copy_x1 - copy_x0) * 4);
+      }
+    }
+  }
+  auto* dst = new GpImageObj{
+      cairo_image_surface_create_for_data(scan0, CAIRO_FORMAT_ARGB32, w, h, stride),
+      w, h, stride, scan0, true, a[4] ? a[4] : src->pixel_format};
+  uint32_t id = st.next_id++;
+  st.images[id] = dst;
+  *static_cast<uint32_t*>(p32(a[6])) = id;
+  return kGdipOk;
+}
+
+uint32_t gp_DrawImageRectRect(const uint32_t* a, cpu::Guest32Regs*) {
+  // GdipDrawImageRectRect(g, img, dstx, dsty, dstw, dsth, srcx, srcy, srcw, srch, srcUnit, imgAttrs, cb, cbData)
+  auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
+  auto git = st.graphics.find(a[0]);
+  auto iit = st.images.find(a[1]);
+  if (git == st.graphics.end() || iit == st.images.end() || !iit->second->surf) return 2;
+  float dx = f32(a[2]), dy = f32(a[3]), dw = f32(a[4]), dh = f32(a[5]);
+  float sx = f32(a[6]), sy = f32(a[7]), sw = f32(a[8]), sh = f32(a[9]);
+  if (dw == 0.0f || dh == 0.0f || sw == 0.0f || sh == 0.0f) return kGdipOk;
+  cairo_t* cr = git->second->cr;
+  cairo_save(cr);
+  cairo_rectangle(cr, dx, dy, dw, dh);
+  cairo_clip(cr);
+  cairo_translate(cr, dx, dy);
+  cairo_scale(cr, static_cast<double>(dw) / sw, static_cast<double>(dh) / sh);
+  cairo_set_source_surface(cr, iit->second->surf, -sx, -sy);
+  cairo_pattern_set_filter(cairo_get_source(cr), cairo_filter_for_interp(git->second->interp_mode));
+  cairo_paint(cr);
+  cairo_restore(cr);
+  return kGdipOk;
+}
+
 uint32_t gp_DrawImageRect(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
   auto git = st.graphics.find(a[0]);
@@ -472,7 +632,10 @@ uint32_t gp_LoadImageFromStream(const uint32_t* a, cpu::Guest32Regs*) {
   }
   low32_free(got32);
   low32_free(chunk);
-  if (raw.empty()) return 1;
+  if (raw.empty()) {
+    URN_WARN("gdiplus", "GdipLoadImageFromStream: empty stream (stm=0x%x)", stm);
+    return 1;
+  }
 
   // Decode PNG/JPEG/BMP/GIF/WebP via FFmpeg into premultiplied ARGB32 (BGRA byte order)
   MemAvioCtx mctx{raw.data(), raw.size(), 0};
@@ -480,7 +643,14 @@ uint32_t gp_LoadImageFromStream(const uint32_t* a, cpu::Guest32Regs*) {
   AVIOContext* avio = avio_alloc_context(avio_buf, 16384, 0, &mctx, &mem_avio_read, nullptr, &mem_avio_seek);
   AVFormatContext* fmt = avformat_alloc_context();
   fmt->pb = avio;
-  if (avformat_open_input(&fmt, nullptr, nullptr, nullptr) < 0) {
+  int open_rc = avformat_open_input(&fmt, nullptr, nullptr, nullptr);
+  if (open_rc < 0) {
+    URN_WARN("gdiplus", "GdipLoadImageFromStream: avformat_open_input rc=%d sz=%zu head=%02x%02x%02x%02x%02x%02x%02x%02x",
+             open_rc, raw.size(),
+             raw.size() > 0 ? raw[0] : 0, raw.size() > 1 ? raw[1] : 0,
+             raw.size() > 2 ? raw[2] : 0, raw.size() > 3 ? raw[3] : 0,
+             raw.size() > 4 ? raw[4] : 0, raw.size() > 5 ? raw[5] : 0,
+             raw.size() > 6 ? raw[6] : 0, raw.size() > 7 ? raw[7] : 0);
     avio_context_free(&avio);
     return 1;
   }
@@ -735,6 +905,10 @@ void register_gdiplus_text_img() {
   reg32_custom("gdiplus.dll", "GdipGetFamilyName",                            3, gp_GetFamilyName);
   reg32_custom("gdiplus.dll", "GdipCloneStringFormat",                        2, gp_CloneStringFormat);
   reg32_custom("gdiplus.dll", "GdipStringFormatGetGenericDefault",            1, gp_StringFormatGetGenericDefault);
+  reg32_custom("gdiplus.dll", "GdipCreateFontFromDC",                         2, gp_CreateFontFromDC);
+  reg32_custom("gdiplus.dll", "GdipCreateFontFromLogfontA",                   3, gp_CreateFontFromLogfontA);
+  reg32_custom("gdiplus.dll", "GdipSetStringFormatAlign",                     2, gp_SetStringFormatAlign);
+  reg32_custom("gdiplus.dll", "GdipSetStringFormatFlags",                     2, gp_SetStringFormatFlags);
   reg32_custom("gdiplus.dll", "GdipSetStringFormatMeasurableCharacterRanges", 3, gp_SetMeasurableCharRanges);
   reg32_custom("gdiplus.dll", "GdipSetTextRenderingHint",                     2, gp_SetTextRenderingHint);
   reg32_custom("gdiplus.dll", "GdipDrawString",                               7, gp_DrawString);
@@ -743,6 +917,7 @@ void register_gdiplus_text_img() {
 
   // Images & Codecs (17)
   reg32_custom("gdiplus.dll", "GdipCloneImage",                               2, gp_CloneImage);
+  reg32_custom("gdiplus.dll", "GdipCloneBitmapAreaI",                         7, gp_CloneBitmapAreaI);
   reg32_custom("gdiplus.dll", "GdipBitmapGetPixel",                           4, gp_BitmapGetPixel);
   reg32_custom("gdiplus.dll", "GdipGetImageBounds",                           3, gp_GetImageBounds);
   reg32_custom("gdiplus.dll", "GdipGetImageType",                             2, gp_GetImageType);
@@ -752,6 +927,7 @@ void register_gdiplus_text_img() {
   reg32_custom("gdiplus.dll", "GdipGetImageVerticalResolution",               2, gp_GetImageRes);
   reg32_custom("gdiplus.dll", "GdipImageRotateFlip",                          2, gp_ImageRotateFlip);
   reg32_custom("gdiplus.dll", "GdipDrawImageRect",                            6, gp_DrawImageRect);
+  reg32_custom("gdiplus.dll", "GdipDrawImageRectRect",                       14, gp_DrawImageRectRect);
   reg32_custom("gdiplus.dll", "GdipDrawImagePointsRect",                     12, gp_DrawImagePointsRect);
   reg32_custom("gdiplus.dll", "GdipLoadImageFromStream",                      2, gp_LoadImageFromStream);
   reg32_custom("gdiplus.dll", "GdipLoadImageFromStreamICM",                   2, gp_LoadImageFromStream);

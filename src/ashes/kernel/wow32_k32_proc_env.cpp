@@ -144,7 +144,7 @@ void find_data_w_to_a(const FindDataW& w, uint8_t* dst32) {
 
 uint32_t w32_FindFirstFileExA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[2]) return 0xFFFFFFFFu;
-  std::u16string wp = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
+  std::u16string wp = utf::ansi_to_utf16(static_cast<const char*>(p32(a[0])));
   FindDataW fd{};
   using Fn = HANDLE (URN_MS_ABI*)(LPCWSTR, FindDataW*);
   auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "FindFirstFileW"));

@@ -1,4 +1,5 @@
 #include "ashes/gpu/gdiplus_internal.hpp"
+#include "ashes/gpu/gdi_internal.hpp"
 #include <algorithm>
 #include "common/log.hpp"
 
@@ -148,19 +149,39 @@ uint32_t gp_GdipFree(const uint32_t* a, cpu::Guest32Regs*) { low32_free(p32(a[0]
 
 uint32_t gp_CreateBitmapFromScan0(const uint32_t* a, cpu::Guest32Regs*) {
   int32_t w = static_cast<int32_t>(a[0]), h = static_cast<int32_t>(a[1]);
-  int32_t stride = static_cast<int32_t>(a[2]);
+  int32_t in_stride = static_cast<int32_t>(a[2]);
+  uint32_t fmt = a[3] ? a[3] : 0x0026200Au;
   uint32_t scan0_32 = a[4], out32 = a[5];
   if (w <= 0 || h <= 0 || !out32) return 2;
-  if (stride == 0) stride = w * 4;
   auto* img = new GpImageObj{};
-  img->width = w; img->height = h; img->stride = std::abs(stride);
-  img->pixel_format = a[3] ? a[3] : 0x0026200Au;
-  if (scan0_32) {
+  img->width = w; img->height = h;
+  img->pixel_format = fmt;
+  if (scan0_32 && fmt != 0x00021808u && fmt != 0x00030803u && in_stride >= w * 4) {
+    img->stride = in_stride;
     img->scan0 = static_cast<uint8_t*>(p32(scan0_32));
     img->owns_scan0 = false;
   } else {
+    img->stride = w * 4;
     img->scan0 = static_cast<uint8_t*>(low32_calloc(1, static_cast<size_t>(img->stride) * static_cast<size_t>(h)));
     img->owns_scan0 = true;
+    if (scan0_32) {
+      const auto* src = static_cast<const uint8_t*>(p32(scan0_32));
+      int32_t src_st = in_stride ? in_stride : ((fmt == 0x00021808u) ? ((w * 3 + 3) & ~3) : (w * 4));
+      for (int32_t y = 0; y < h; ++y) {
+        const uint8_t* sr = src + (src_st < 0 ? (h - 1 - y) * (-src_st) : y * src_st);
+        uint8_t* dr = img->scan0 + y * img->stride;
+        if (fmt == 0x00021808u) {
+          for (int32_t x = 0; x < w; ++x) {
+            dr[x * 4 + 0] = sr[x * 3 + 0];
+            dr[x * 4 + 1] = sr[x * 3 + 1];
+            dr[x * 4 + 2] = sr[x * 3 + 2];
+            dr[x * 4 + 3] = 0xFF;
+          }
+        } else {
+          std::memcpy(dr, sr, static_cast<size_t>(w) * 4);
+        }
+      }
+    }
   }
   img->surf = cairo_image_surface_create_for_data(img->scan0, CAIRO_FORMAT_ARGB32, w, h, img->stride);
   auto& st = state();
@@ -175,6 +196,7 @@ uint32_t gp_DisposeImage(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
   if (auto it = st.images.find(a[0]); it != st.images.end()) {
+    if (it->second->lock_owns_buf && it->second->lock_buf) low32_free(it->second->lock_buf);
     if (it->second->surf) cairo_surface_destroy(it->second->surf);
     if (it->second->owns_scan0 && it->second->scan0) low32_free(it->second->scan0);
     delete it->second;
@@ -537,38 +559,183 @@ uint32_t gp_BitmapLockBits(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
   auto it = st.images.find(a[0]);
-  if (it == st.images.end() || !a[4]) return 2;
+  if (it == st.images.end() || !a[4] || !it->second->scan0) return 2;
+  auto* img = it->second;
+  if (img->surf) cairo_surface_flush(img->surf);
   auto* bd = static_cast<uint32_t*>(p32(a[4]));
-  int32_t rx = 0, ry = 0, rw = it->second->width, rh = it->second->height;
+  int32_t rx = 0, ry = 0, rw = img->width, rh = img->height;
   if (a[1]) {
     const auto* r = static_cast<const int32_t*>(p32(a[1]));
-    rx = std::clamp(r[0], 0, it->second->width);
-    ry = std::clamp(r[1], 0, it->second->height);
-    rw = std::clamp(r[2], 0, it->second->width - rx);
-    rh = std::clamp(r[3], 0, it->second->height - ry);
+    rx = std::clamp(r[0], 0, img->width);
+    ry = std::clamp(r[1], 0, img->height);
+    rw = std::clamp(r[2], 0, img->width - rx);
+    rh = std::clamp(r[3], 0, img->height - ry);
   }
+  uint32_t flags = a[2];
+  uint32_t req_fmt = a[3] ? a[3] : img->pixel_format;
+  const bool user_buf = (flags & 4u) != 0 && bd[4] != 0;
+
+  int32_t lstride = 0;
+  if (req_fmt == 0x00021808u)      lstride = ((rw * 3 + 3) & ~3); // PixelFormat24bppRGB
+  else if (req_fmt == 0x00030803u) lstride = ((rw + 3) & ~3);     // PixelFormat8bppIndexed
+  else                             lstride = rw * 4;              // 32bpp RGB / ARGB / PARGB
+
+  if (img->lock_owns_buf && img->lock_buf) {
+    low32_free(img->lock_buf);
+    img->lock_buf = nullptr;
+    img->lock_owns_buf = false;
+  }
+
+  // Fast zero-copy path only for 32bppPARGB without user buffer
+  if (!user_buf && req_fmt == 0x000E200Bu) {
+    bd[0] = static_cast<uint32_t>(rw);
+    bd[1] = static_cast<uint32_t>(rh);
+    bd[2] = static_cast<uint32_t>(img->stride);
+    bd[3] = req_fmt;
+    bd[4] = to32(img->scan0 + ry * img->stride + rx * 4);
+    bd[5] = 0;
+    img->lock_flags = 0;
+    return kGdipOk;
+  }
+
+  uint8_t* lbuf = nullptr;
+  if (user_buf) {
+    lbuf = static_cast<uint8_t*>(p32(bd[4]));
+    if (bd[2] != 0) lstride = static_cast<int32_t>(bd[2]);
+    img->lock_owns_buf = false;
+  } else {
+    size_t bytes = static_cast<size_t>(std::max(1, lstride)) * static_cast<size_t>(std::max(1, rh));
+    lbuf = static_cast<uint8_t*>(low32_calloc(1, bytes));
+    if (!lbuf) return 3;
+    img->lock_owns_buf = true;
+  }
+
+  // Convert internal premultiplied Cairo ARGB32 -> requested guest pixel format
+  if ((flags & 1u) || !(flags & 2u)) {
+    const int32_t abs_st = std::abs(lstride);
+    for (int32_t y = 0; y < rh; ++y) {
+      const uint8_t* sr = img->scan0 + (ry + y) * img->stride + rx * 4;
+      uint8_t* dr = lbuf + (lstride < 0 ? (rh - 1 - y) * abs_st : y * abs_st);
+      if (req_fmt == 0x00021808u) { // 24bpp BGR
+        for (int32_t x = 0; x < rw; ++x) {
+          uint32_t al = sr[x * 4 + 3];
+          if (al == 255) {
+            dr[x * 3 + 0] = sr[x * 4 + 0];
+            dr[x * 3 + 1] = sr[x * 4 + 1];
+            dr[x * 3 + 2] = sr[x * 4 + 2];
+          } else if (al > 0) {
+            dr[x * 3 + 0] = static_cast<uint8_t>(std::min<uint32_t>(255, (sr[x * 4 + 0] * 255 + al / 2) / al));
+            dr[x * 3 + 1] = static_cast<uint8_t>(std::min<uint32_t>(255, (sr[x * 4 + 1] * 255 + al / 2) / al));
+            dr[x * 3 + 2] = static_cast<uint8_t>(std::min<uint32_t>(255, (sr[x * 4 + 2] * 255 + al / 2) / al));
+          } else {
+            dr[x * 3 + 0] = dr[x * 3 + 1] = dr[x * 3 + 2] = 0;
+          }
+        }
+      } else if (req_fmt == 0x00030803u) { // 8bpp
+        for (int32_t x = 0; x < rw; ++x) dr[x] = sr[x * 4 + 0];
+      } else if (req_fmt == 0x000E200Bu) { // 32bpp PARGB
+        std::memcpy(dr, sr, static_cast<size_t>(rw) * 4);
+      } else { // 32bpp ARGB / 32bpp RGB (un-premultiply)
+        for (int32_t x = 0; x < rw; ++x) {
+          uint32_t al = sr[x * 4 + 3];
+          if (al == 255) {
+            std::memcpy(dr + x * 4, sr + x * 4, 4);
+          } else if (al > 0) {
+            dr[x * 4 + 0] = static_cast<uint8_t>(std::min<uint32_t>(255, (sr[x * 4 + 0] * 255 + al / 2) / al));
+            dr[x * 4 + 1] = static_cast<uint8_t>(std::min<uint32_t>(255, (sr[x * 4 + 1] * 255 + al / 2) / al));
+            dr[x * 4 + 2] = static_cast<uint8_t>(std::min<uint32_t>(255, (sr[x * 4 + 2] * 255 + al / 2) / al));
+            dr[x * 4 + 3] = (req_fmt == 0x00022009u) ? 0xFF : static_cast<uint8_t>(al);
+          } else {
+            dr[x * 4 + 0] = dr[x * 4 + 1] = dr[x * 4 + 2] = 0;
+            dr[x * 4 + 3] = (req_fmt == 0x00022009u) ? 0xFF : 0;
+          }
+        }
+      }
+    }
+  }
+
+  img->lock_buf = lbuf;
+  img->lock_x = rx; img->lock_y = ry; img->lock_w = rw; img->lock_h = rh;
+  img->lock_stride = lstride;
+  img->lock_flags = flags;
+  img->lock_fmt = req_fmt;
+
   bd[0] = static_cast<uint32_t>(rw);
   bd[1] = static_cast<uint32_t>(rh);
-  bd[2] = static_cast<uint32_t>(it->second->stride);
-  bd[3] = it->second->pixel_format;
-  bd[4] = to32(it->second->scan0 ? (it->second->scan0 + ry * it->second->stride + rx * 4) : nullptr);
+  bd[2] = static_cast<uint32_t>(lstride);
+  bd[3] = req_fmt;
+  bd[4] = to32(lbuf);
   bd[5] = 0;
   return kGdipOk;
 }
 uint32_t gp_BitmapUnlockBits(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
-  if (auto it = st.images.find(a[0]); it != st.images.end() && it->second->surf) {
-    cairo_surface_mark_dirty(it->second->surf);
+  if (auto it = st.images.find(a[0]); it != st.images.end()) {
+    auto* img = it->second;
+    if (img->lock_buf && img->scan0 && (img->lock_flags & 2u)) {
+      const int32_t abs_st = std::abs(img->lock_stride);
+      for (int32_t y = 0; y < img->lock_h; ++y) {
+        const uint8_t* sr = img->lock_buf + (img->lock_stride < 0 ? (img->lock_h - 1 - y) * abs_st : y * abs_st);
+        uint8_t* dr = img->scan0 + (img->lock_y + y) * img->stride + img->lock_x * 4;
+        if (img->lock_fmt == 0x00021808u) { // 24bpp BGR -> premul BGRA (opaque)
+          for (int32_t x = 0; x < img->lock_w; ++x) {
+            dr[x * 4 + 0] = sr[x * 3 + 0];
+            dr[x * 4 + 1] = sr[x * 3 + 1];
+            dr[x * 4 + 2] = sr[x * 3 + 2];
+            dr[x * 4 + 3] = 0xFF;
+          }
+        } else if (img->lock_fmt == 0x00030803u) {
+          for (int32_t x = 0; x < img->lock_w; ++x) {
+            dr[x * 4 + 0] = dr[x * 4 + 1] = dr[x * 4 + 2] = sr[x];
+            dr[x * 4 + 3] = 0xFF;
+          }
+        } else if (img->lock_fmt == 0x000E200Bu) {
+          std::memcpy(dr, sr, static_cast<size_t>(img->lock_w) * 4);
+        } else if (img->lock_fmt == 0x00022009u) { // 32bpp RGB (opaque)
+          for (int32_t x = 0; x < img->lock_w; ++x) {
+            dr[x * 4 + 0] = sr[x * 4 + 0];
+            dr[x * 4 + 1] = sr[x * 4 + 1];
+            dr[x * 4 + 2] = sr[x * 4 + 2];
+            dr[x * 4 + 3] = 0xFF;
+          }
+        } else { // 32bpp straight ARGB -> premul BGRA
+          for (int32_t x = 0; x < img->lock_w; ++x) {
+            uint32_t al = sr[x * 4 + 3];
+            dr[x * 4 + 0] = static_cast<uint8_t>((sr[x * 4 + 0] * al + 127) / 255);
+            dr[x * 4 + 1] = static_cast<uint8_t>((sr[x * 4 + 1] * al + 127) / 255);
+            dr[x * 4 + 2] = static_cast<uint8_t>((sr[x * 4 + 2] * al + 127) / 255);
+            dr[x * 4 + 3] = static_cast<uint8_t>(al);
+          }
+        }
+      }
+    }
+    if (img->lock_owns_buf && img->lock_buf) low32_free(img->lock_buf);
+    img->lock_buf = nullptr;
+    img->lock_owns_buf = false;
+    img->lock_flags = 0;
+    if (img->surf) cairo_surface_mark_dirty(img->surf);
   }
   return kGdipOk;
 }
 uint32_t gp_CreateFromHDC(const uint32_t* a, cpu::Guest32Regs*) {
-  // GdipCreateFromHDC(hdc, **graphics) — create a scratch 1x1 or 640x480 Cairo graphics target
+  // GdipCreateFromHDC(hdc, **graphics) — wrap the GDI DC's selected 32bpp DIB if present
   if (!a[1]) return 2;
+  cairo_surface_t* surf = nullptr;
+  {
+    std::lock_guard<std::mutex> glock(gdi32_impl::gdi_mutex());
+    if (auto* dc = gdi32_impl::find_gdi_dc_locked(a[0]); dc && dc->selected_bmp) {
+      if (auto* obj = gdi32_impl::find_gdi_obj_locked(dc->selected_bmp);
+          obj && obj->kind == gdi32_impl::GdiObjKind::Bitmap &&
+          obj->bmp.bits && obj->bmp.width > 0 && obj->bmp.height > 0 && obj->bmp.bpp == 32) {
+        surf = cairo_image_surface_create_for_data(
+            obj->bmp.bits, CAIRO_FORMAT_ARGB32, obj->bmp.width, obj->bmp.height, obj->bmp.stride);
+      }
+    }
+  }
+  if (!surf) surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
-  auto* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
   auto* g = new GpGraphicsObj{};
   g->cr = cairo_create(surf);
   cairo_surface_destroy(surf);
@@ -622,6 +789,15 @@ uint32_t gp_SetCompositingMode(const uint32_t* a, cpu::Guest32Regs*) {
   auto git = st.graphics.find(a[0]);
   if (git != st.graphics.end() && git->second->cr) {
     cairo_set_operator(git->second->cr, (a[1] == 1) ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
+  }
+  return kGdipOk;
+}
+
+uint32_t gp_SetInterpolationMode(const uint32_t* a, cpu::Guest32Regs*) {
+  auto& st = state();
+  std::lock_guard<std::mutex> lock(st.mtx);
+  if (auto git = st.graphics.find(a[0]); git != st.graphics.end()) {
+    git->second->interp_mode = static_cast<int32_t>(a[1]);
   }
   return kGdipOk;
 }
@@ -686,6 +862,7 @@ void register_wow32_gdiplus() {
   reg32_custom("gdiplus.dll", "GdipDrawImageRectI",           6, gp_DrawImageRectI);
   reg32_custom("gdiplus.dll", "GdipSetSmoothingMode",         2, gp_SetSmoothingMode);
   reg32_custom("gdiplus.dll", "GdipSetCompositingMode",       2, gp_SetCompositingMode);
+  reg32_custom("gdiplus.dll", "GdipSetInterpolationMode",     2, gp_SetInterpolationMode);
   reg32_custom("gdiplus.dll", "GdipSetWorldTransform",        2, gp_SetWorldTransform);
 
   gp::register_gdiplus_paths();

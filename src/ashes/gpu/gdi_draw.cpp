@@ -395,6 +395,9 @@ void register_wow32_gdi32_draw() {
   reg32_custom("gdi32.dll", "CreateBrushIndirect",          1, g_CreateBrushIndirect);
   reg32_custom("gdi32.dll", "CreateHatchBrush",             2, g_CreateHatchBrush);
   reg32_custom("gdi32.dll", "CreatePatternBrush",           1, g_CreatePatternBrush);
+  reg32_custom("gdi32.dll", "CreateDIBPatternBrushPt",      2, g_CreatePatternBrush);
+  reg32_custom("gdi32.dll", "SetTextCharacterExtra",        2, g_Ret0);
+  reg32_custom("gdi32.dll", "GetTextCharacterExtra",        1, g_Ret0);
   reg32_custom("gdi32.dll", "CreatePenIndirect",            1, g_CreatePenIndirect);
   reg32_custom("gdi32.dll", "CreatePalette",                1, g_CreatePalette);
   reg32_custom("gdi32.dll", "CreateHalftonePalette",        1, g_CreatePalette);

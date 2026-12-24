@@ -20,14 +20,44 @@ struct CPINFO {
   BYTE  LeadByte[12];
 };
 
-URN_MS_ABI DWORD k32_GetACP() { return 65001; }   // UTF-8
-URN_MS_ABI DWORD k32_GetOEMCP() { return 65001; }
+DWORD active_code_page() {
+  static DWORD s_cp = []() -> DWORD {
+    if (const char* env = std::getenv("URN_ACP"); env && env[0]) {
+      unsigned long v = std::strtoul(env, nullptr, 10);
+      if (v > 0) return static_cast<DWORD>(v);
+    }
+    // Shift-JIS (CP932) is an ASCII superset and matches Japanese Win32/PE32 titles
+    // whose CRT (mbstowcs/_mbclen) cannot handle GetACP()==65001.
+    return 932u;
+  }();
+  return s_cp;
+}
+
+void fill_cp_lead_bytes(DWORD real_cp, DWORD& max_char_size, uint8_t lead[12]) {
+  std::memset(lead, 0, 12);
+  if (real_cp == 65001u) {
+    max_char_size = 4;
+  } else if (real_cp == 932u) {
+    max_char_size = 2;
+    lead[0] = 0x81; lead[1] = 0x9F;
+    lead[2] = 0xE0; lead[3] = 0xFC;
+  } else if (real_cp == 936u || real_cp == 949u || real_cp == 950u) {
+    max_char_size = 2;
+    lead[0] = 0x81; lead[1] = 0xFE;
+  } else {
+    max_char_size = 1;
+  }
+}
+
+URN_MS_ABI DWORD k32_GetACP() { return active_code_page(); }
+URN_MS_ABI DWORD k32_GetOEMCP() { return active_code_page(); }
 URN_MS_ABI BOOL  k32_IsValidCodePage(DWORD /*cp*/) { return 1; }
 
 URN_MS_ABI BOOL k32_GetCPInfo(DWORD cp, CPINFO* info) {
   if (!info) return 0;
   std::memset(info, 0, sizeof(CPINFO));
-  info->MaxCharSize = (cp == 65001) ? 4 : 1;
+  DWORD real_cp = (cp == 0 || cp == 1 || cp == 3) ? active_code_page() : cp;
+  fill_cp_lead_bytes(real_cp, info->MaxCharSize, info->LeadByte);
   info->DefaultChar[0] = '?';
   return 1;
 }
@@ -155,29 +185,34 @@ URN_MS_ABI int32_t k32_CompareStringW(DWORD /*lcid*/, DWORD flags,
 struct LocaleEntry {
   DWORD lcid;
   int32_t geo_id;
+  DWORD acp;
   const char* bcp47;
   const char* iso639;
   const char* iso3166;
   const char* display;
+  const char* eng_lang;
+  const char* eng_ctry;
+  const char* abbrev_lang;
+  const char* abbrev_ctry;
 };
 
 constexpr LocaleEntry kLocaleTable[] = {
-    {0x0409, 244, "en-US", "en", "US", "English (United States)"},
-    {0x0809, 242, "en-GB", "en", "GB", "English (United Kingdom)"},
-    {0x0411, 122, "ja-JP", "ja", "JP", "Japanese (Japan)"},
-    {0x0804,  45, "zh-CN", "zh", "CN", "Chinese (Simplified, China)"},
-    {0x0404, 237, "zh-TW", "zh", "TW", "Chinese (Traditional, Taiwan)"},
-    {0x0412, 134, "ko-KR", "ko", "KR", "Korean (Korea)"},
-    {0x040C,  84, "fr-FR", "fr", "FR", "French (France)"},
-    {0x0407,  94, "de-DE", "de", "DE", "German (Germany)"},
-    {0x0C0A, 217, "es-ES", "es", "ES", "Spanish (Spain)"},
-    {0x0410, 118, "it-IT", "it", "IT", "Italian (Italy)"},
-    {0x0416,  32, "pt-BR", "pt", "BR", "Portuguese (Brazil)"},
-    {0x0419, 203, "ru-RU", "ru", "RU", "Russian (Russia)"},
-    {0x0415, 191, "pl-PL", "pl", "PL", "Polish (Poland)"},
-    {0x041F, 235, "tr-TR", "tr", "TR", "Turkish (Turkey)"},
-    {0x041E, 227, "th-TH", "th", "TH", "Thai (Thailand)"},
-    {0x042A, 251, "vi-VN", "vi", "VN", "Vietnamese (Vietnam)"},
+    {0x0409, 244, 1252, "en-US", "en", "US", "English (United States)",        "English",    "United States",  "ENU", "USA"},
+    {0x0809, 242, 1252, "en-GB", "en", "GB", "English (United Kingdom)",       "English",    "United Kingdom", "ENG", "GBR"},
+    {0x0411, 122,  932, "ja-JP", "ja", "JP", "Japanese (Japan)",               "Japanese",   "Japan",          "JPN", "JPN"},
+    {0x0804,  45,  936, "zh-CN", "zh", "CN", "Chinese (Simplified, China)",    "Chinese",    "China",          "CHS", "CHN"},
+    {0x0404, 237,  950, "zh-TW", "zh", "TW", "Chinese (Traditional, Taiwan)",  "Chinese",    "Taiwan",         "CHT", "TWN"},
+    {0x0412, 134,  949, "ko-KR", "ko", "KR", "Korean (Korea)",                 "Korean",     "Korea",          "KOR", "KOR"},
+    {0x040C,  84, 1252, "fr-FR", "fr", "FR", "French (France)",                "French",     "France",         "FRA", "FRA"},
+    {0x0407,  94, 1252, "de-DE", "de", "DE", "German (Germany)",               "German",     "Germany",        "DEU", "DEU"},
+    {0x0C0A, 217, 1252, "es-ES", "es", "ES", "Spanish (Spain)",                "Spanish",    "Spain",          "ESN", "ESP"},
+    {0x0410, 118, 1252, "it-IT", "it", "IT", "Italian (Italy)",                "Italian",    "Italy",          "ITA", "ITA"},
+    {0x0416,  32, 1252, "pt-BR", "pt", "BR", "Portuguese (Brazil)",            "Portuguese", "Brazil",         "PTB", "BRA"},
+    {0x0419, 203, 1251, "ru-RU", "ru", "RU", "Russian (Russia)",               "Russian",    "Russia",         "RUS", "RUS"},
+    {0x0415, 191, 1250, "pl-PL", "pl", "PL", "Polish (Poland)",                "Polish",     "Poland",         "PLK", "POL"},
+    {0x041F, 235, 1254, "tr-TR", "tr", "TR", "Turkish (Turkey)",               "Turkish",    "Turkey",         "TRK", "TUR"},
+    {0x041E, 227,  874, "th-TH", "th", "TH", "Thai (Thailand)",                "Thai",       "Thailand",       "THA", "THA"},
+    {0x042A, 251, 1258, "vi-VN", "vi", "VN", "Vietnamese (Vietnam)",           "Vietnamese", "Vietnam",        "VIT", "VNM"},
 };
 
 const LocaleEntry& detect_host_locale() {
@@ -254,12 +289,26 @@ URN_MS_ABI int32_t k32_GetGeoInfoW(int32_t geo, DWORD, LPWSTR buf, int32_t len, 
   buf[copy] = 0;
   return copy + 1;
 }
-URN_MS_ABI int32_t k32_GetLocaleInfoA(DWORD lcid, DWORD, LPSTR buf, int32_t len) {
-  const char* name = find_locale_by_lcid(lcid).bcp47;
-  int32_t n = static_cast<int32_t>(std::strlen(name));
-  if (!buf || len == 0) return n + 1;
-  int32_t copy = std::min<int32_t>(len - 1, n);
-  std::memcpy(buf, name, static_cast<size_t>(copy));
+URN_MS_ABI int32_t k32_GetLocaleInfoEx(LPCWSTR loc, DWORD lctype, LPWSTR buf, int32_t len);
+URN_MS_ABI int32_t k32_GetLocaleInfoW(DWORD lcid, DWORD lctype, LPWSTR buf, int32_t len);
+
+URN_MS_ABI int32_t k32_GetLocaleInfoA(DWORD lcid, DWORD lctype, LPSTR buf, int32_t len) {
+  constexpr DWORD kReturnNumber = 0x20000000u;
+  if (lctype & kReturnNumber) {
+    DWORD val = 0;
+    k32_GetLocaleInfoW(lcid, lctype, reinterpret_cast<LPWSTR>(&val), 2);
+    if (!buf || len == 0) return 4;
+    if (len >= 4) std::memcpy(buf, &val, 4);
+    return 4;
+  }
+  char16_t wtmp[256]{};
+  int32_t wn = k32_GetLocaleInfoW(lcid, lctype, wtmp, 256);
+  if (wn <= 0) return 0;
+  std::string s = utf::utf16_to_utf8(std::u16string_view(wtmp, static_cast<size_t>(wn - 1)));
+  int32_t need = static_cast<int32_t>(s.size() + 1);
+  if (!buf || len == 0) return need;
+  int32_t copy = std::min<int32_t>(len - 1, static_cast<int32_t>(s.size()));
+  if (copy > 0) std::memcpy(buf, s.data(), static_cast<size_t>(copy));
   buf[copy] = '\0';
   return copy + 1;
 }
@@ -283,14 +332,18 @@ URN_MS_ABI int32_t k32_GetLocaleInfoEx(LPCWSTR loc, DWORD lctype, LPWSTR buf, in
     DWORD val = 0;
     switch (base) {
       case 0x0001: val = ent.lcid; break; // LOCALE_ILANGUAGE
+      case 0x000B: val = ent.acp; break;  // LOCALE_IDEFAULTCODEPAGE (OEM)
       case 0x0011: val = 2; break;        // LOCALE_IDIGITS
       case 0x0012: val = 1; break;        // LOCALE_ILZERO
+      case 0x0013: val = 0; break;        // LOCALE_IMEASURE
       case 0x0019: val = 2; break;        // LOCALE_ICURRDIGITS
       case 0x001B: val = 0; break;        // LOCALE_ICURRENCY
       case 0x001C: val = 0; break;        // LOCALE_INEGCURR
       case 0x001F: val = 0; break;        // LOCALE_IDATE
       case 0x0023: val = 0; break;        // LOCALE_ITIME
+      case 0x1004: val = ent.acp; break;  // LOCALE_IDEFAULTANSICODEPAGE
       case 0x1010: val = 1; break;        // LOCALE_INEGNUMBER
+      case 0x1011: val = (ent.lcid == 0x0411) ? 10001u : 10000u; break; // LOCALE_IDEFAULTMACCODEPAGE
       default:     val = 0; break;
     }
     if (len >= 2) std::memcpy(buf, &val, 4);
@@ -299,9 +352,16 @@ URN_MS_ABI int32_t k32_GetLocaleInfoEx(LPCWSTR loc, DWORD lctype, LPWSTR buf, in
 
   std::u16string tmp;
   switch (base) {
-    case 0x0002: case 0x0003: tmp = utf::utf8_to_utf16(ent.display); break;
-    case 0x0004: case 0x1001: tmp = utf::utf8_to_utf16(ent.display); break;
-    case 0x0006: case 0x0008: case 0x1002: tmp = utf::utf8_to_utf16(ent.iso3166); break;
+    case 0x0001: { char h[16]; std::snprintf(h, sizeof(h), "%04X", ent.lcid); tmp = utf::utf8_to_utf16(h); break; }
+    case 0x0002: tmp = utf::utf8_to_utf16(ent.display); break;
+    case 0x0003: tmp = utf::utf8_to_utf16(ent.abbrev_lang); break;
+    case 0x0004: tmp = utf::utf8_to_utf16(ent.eng_lang); break;
+    case 0x0006: case 0x0008: tmp = utf::utf8_to_utf16(ent.eng_ctry); break;
+    case 0x0007: tmp = utf::utf8_to_utf16(ent.abbrev_ctry); break;
+    case 0x000B: case 0x1004: tmp = utf::utf8_to_utf16(std::to_string(ent.acp)); break;
+    case 0x1001: tmp = utf::utf8_to_utf16(ent.eng_lang); break;
+    case 0x1002: tmp = utf::utf8_to_utf16(ent.eng_ctry); break;
+    case 0x1011: tmp = utf::utf8_to_utf16((ent.lcid == 0x0411) ? "10001" : "10000"); break;
     case 0x000E: tmp = u"."; break;
     case 0x000F: tmp = u","; break;
     case 0x0010: tmp = u"3;0"; break;
@@ -526,12 +586,14 @@ struct WinCpInfoExW {
 URN_MS_ABI BOOL k32_GetCPInfoExW(DWORD cp, DWORD, WinCpInfoExW* info) {
   if (!info) return 0;
   std::memset(info, 0, sizeof(*info));
-  DWORD real_cp = (cp == 0 || cp == 3) ? 65001u : cp;
+  DWORD real_cp = (cp == 0 || cp == 1 || cp == 3) ? active_code_page() : cp;
   info->CodePage = real_cp;
-  info->MaxCharSize = (real_cp == 65001u) ? 4u : ((real_cp == 932u || real_cp == 936u || real_cp == 949u || real_cp == 950u) ? 2u : 1u);
+  fill_cp_lead_bytes(real_cp, info->MaxCharSize, info->LeadByte);
   info->DefaultChar[0] = '?';
   info->UnicodeDefaultChar = u'?';
-  std::u16string nm = (real_cp == 65001u) ? u"65001 (UTF-8)" : u"1252 (ANSI - Latin I)";
+  std::u16string nm = (real_cp == 65001u) ? u"65001 (UTF-8)"
+                    : (real_cp == 932u)   ? u"932 (ANSI/OEM - Japanese Shift-JIS)"
+                                          : u"1252 (ANSI - Latin I)";
   std::memcpy(info->CodePageName, nm.data(), (nm.size() + 1) * sizeof(char16_t));
   return 1;
 }

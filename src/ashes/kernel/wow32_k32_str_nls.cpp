@@ -105,6 +105,13 @@ uint32_t ms_IsDBCSLeadByte(const uint32_t* a, cpu::Guest32Regs*) {
   uint8_t c = static_cast<uint8_t>(a[0] & 0xFFu);
   return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) ? 1u : 0u;
 }
+uint32_t ms_IsDBCSLeadByteEx(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t cp = a[0];
+  uint8_t c = static_cast<uint8_t>(a[1] & 0xFFu);
+  if (cp == 0 || cp == 932) return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) ? 1u : 0u;
+  if (cp == 936 || cp == 949 || cp == 950) return (c >= 0x81 && c <= 0xFE) ? 1u : 0u;
+  return 0u;
+}
 uint32_t ms_MulDiv(const uint32_t* a, cpu::Guest32Regs*) {
   int32_t num = static_cast<int32_t>(a[0]), mul = static_cast<int32_t>(a[1]), den = static_cast<int32_t>(a[2]);
   if (den == 0) return 0xFFFFFFFFu;
@@ -265,6 +272,7 @@ void register_wow32_k32_str_nls() {
   reg32_custom("kernel32.dll", "GetStringTypeA",          5, ms_GetStringTypeA);
   reg32_custom("kernel32.dll", "LCMapStringA",            6, ms_LCMapStringA);
   reg32_custom("kernel32.dll", "IsDBCSLeadByte",          1, ms_IsDBCSLeadByte);
+  reg32_custom("kernel32.dll", "IsDBCSLeadByteEx",        2, ms_IsDBCSLeadByteEx);
   reg32_custom("kernel32.dll", "MulDiv",                  3, ms_MulDiv);
   reg32_custom("kernel32.dll", "GetEnvironmentStrings",   0, ms_GetEnvironmentStringsA);
   reg32_custom("kernel32.dll", "GetEnvironmentStringsA",  0, ms_GetEnvironmentStringsA);
