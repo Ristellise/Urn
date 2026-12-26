@@ -60,6 +60,7 @@ void register_wow32_winmm_extra();
 void register_wow32_msacm();
 void register_wow32_ddraw7();
 void register_wow32_d2d1();
+void register_wow32_d3d8();
 void register_wow32_d3d9();
 void register_wow32_d3dx9();
 void register_wow32_dshow();
@@ -133,6 +134,7 @@ void register_all_wow32_apis() {
   register_wow32_msacm();
   register_wow32_ddraw7();
   register_wow32_d2d1();
+  register_wow32_d3d8();
   register_wow32_d3d9();
   register_wow32_d3dx9();
   register_wow32_dshow();

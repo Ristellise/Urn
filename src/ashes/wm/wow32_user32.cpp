@@ -88,6 +88,26 @@ uint32_t u32_32_GetClassInfoExW(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t u32_32_GetClassInfoExA(const uint32_t* a, cpu::Guest32Regs*) {
+  std::string cls;
+  if (a[1] != 0) {
+    cls = (a[1] < 0x10000u)
+        ? wm::resolve_atom_class_name(static_cast<uint16_t>(a[1]))
+        : utf::ascii_lower(utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))));
+  }
+  uint64_t proc = 0;
+  if (!wm::get_window_class_info(cls, &proc)) {
+    cpu::set_last_error(1411);
+    return 0;
+  }
+  if (a[2]) {
+    auto* wc = static_cast<WNDCLASSEXW32*>(p32(a[2]));
+    wc->lpfnWndProc = static_cast<uint32_t>(proc);
+    wc->hInstance = a[0];
+  }
+  return 1;
+}
+
 uint32_t u32_32_GetClassNameW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1] || static_cast<int32_t>(a[2]) <= 0) return 0;
   std::string cname = wm::get_window_class_name(a[0]);
@@ -456,6 +476,11 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "UnregisterClassW",           2, u32_32_UnregisterClassW);
   reg32_custom("user32.dll", "GetClassInfoExW",            3, u32_32_GetClassInfoExW);
   reg32_custom("user32.dll", "GetClassInfoW",              3, u32_32_GetClassInfoExW);
+  reg32_custom("user32.dll", "GetClassInfoExA",            3, u32_32_GetClassInfoExA);
+  reg32_custom("user32.dll", "GetClassInfoA",              3, u32_32_GetClassInfoExA);
+  reg32_fwd("user32.dll",    "EnumDisplayDevicesA",        4);
+  reg32_fwd("user32.dll",    "EnumDisplayDevicesW",        4);
+  reg32_custom("user32.dll", "GetGuiResources",            2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 16u; });
   reg32_custom("user32.dll", "GetClassNameW",              3, u32_32_GetClassNameW);
   reg32_custom("user32.dll", "GetClassLongW",              2, u32_32_Ret0);
   reg32_custom("user32.dll", "SetClassLongW",              3, u32_32_Ret0);

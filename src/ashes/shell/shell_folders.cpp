@@ -555,7 +555,14 @@ URN_MS_ABI BOOL shlw_PathIsDirectoryW(LPCWSTR path) {
   std::string p8 = utf::wstr_to_utf8(path);
   auto hp = Runtime::instance().vfs.to_host_path(p8, false);
   std::error_code ec;
-  return std::filesystem::is_directory(hp, ec) ? 1 : 0;
+  return std::filesystem::is_directory(hp, ec) ? 16 : 0;
+}
+
+URN_MS_ABI BOOL shlw_PathIsDirectoryA(LPCSTR path) {
+  if (!path || !*path) return 0;
+  auto hp = Runtime::instance().vfs.to_host_path(utf::ansi_to_utf8(path), false);
+  std::error_code ec;
+  return std::filesystem::is_directory(hp, ec) ? 16 : 0;
 }
 
 URN_MS_ABI LPCWSTR shlw_PathFindFileNameW(LPCWSTR path) {
@@ -646,6 +653,7 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shlwapi.dll", "PathFileExistsW",      &shlw_PathFileExistsW);
   rt.register_api("shlwapi.dll", "PathFileExistsA",      &shlw_PathFileExistsA);
   rt.register_api("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
+  rt.register_api("shlwapi.dll", "PathIsDirectoryA",     &shlw_PathIsDirectoryA);
   rt.register_api("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
   rt.register_api("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
   rt.register_api_both("shcore.dll",  "GetDpiForMonitor",         &shcore_GetDpiForMonitor);

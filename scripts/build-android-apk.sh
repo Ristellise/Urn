@@ -38,6 +38,9 @@ cp -f "${DEPS_DIR}/libSDL3.so"                  "${JNI_DIR}/"
 cp -f "${DEPS_DIR}/libdxvk_dxgi.so"             "${JNI_DIR}/"
 cp -f "${DEPS_DIR}/libdxvk_d3d11.so"            "${JNI_DIR}/"
 cp -f "${DEPS_DIR}/libdxvk_d3d9.so"             "${JNI_DIR}/"
+if [[ -f "${DEPS_DIR}/libdxvk_d3d8.so" ]]; then
+  cp -f "${DEPS_DIR}/libdxvk_d3d8.so"           "${JNI_DIR}/"
+fi
 cp -f "${SDL_JAVA_SRC}"/*.java                  "${SDL_JAVA_DST}/"
 
 # Strip debug info from staged .so files to keep APK lean and fast to push!

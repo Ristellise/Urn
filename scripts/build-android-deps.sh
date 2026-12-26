@@ -229,7 +229,7 @@ build_ffmpeg() {
 }
 
 build_dxvk() {
-  if [[ -f "${PREFIX}/lib/libdxvk_d3d11.so" && -f "${PREFIX}/lib/libdxvk_dxgi.so" && -f "${PREFIX}/lib/libdxvk_d3d9.so" ]]; then
+  if [[ -f "${PREFIX}/lib/libdxvk_d3d11.so" && -f "${PREFIX}/lib/libdxvk_dxgi.so" && -f "${PREFIX}/lib/libdxvk_d3d9.so" && -f "${PREFIX}/lib/libdxvk_d3d8.so" ]]; then
     echo "==> [skip] DXVK-Native Android already built"
     return
   fi
@@ -243,7 +243,7 @@ build_dxvk() {
   meson setup "${bdir}" "${sdir}" \
     --cross-file "${CROSS_FILE}" \
     --prefix="${PREFIX}" --libdir=lib --bindir=bin --buildtype=release \
-    -Denable_d3d8=false -Denable_d3d9=true -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true \
+    -Denable_d3d8=true -Denable_d3d9=true -Denable_d3d10=false -Denable_d3d11=true -Denable_dxgi=true \
     -Dnative_sdl3=enabled -Dnative_sdl2=disabled -Dnative_glfw=disabled \
     --force-fallback-for=libdisplay-info
   meson compile -C "${bdir}" -j "${JOBS}"

@@ -521,7 +521,15 @@ void register_wow32_dinput() {
   reg32_fwd("setupapi.dll", "SetupDiDestroyDeviceInfoList",     1);
   reg32_fwd("setupapi.dll", "SetupDiEnumDeviceInfo",            3);
   reg32_fwd("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", 6);
+  reg32_fwd("setupapi.dll", "SetupDiGetDeviceInterfaceDetailA", 6);
   reg32_fwd("setupapi.dll", "SetupDiGetDeviceInstanceIdW",      5);
+
+  reg32_fwd("hid.dll",      "HidD_GetHidGuid",                  1);
+  reg32_custom("hid.dll",   "HidD_GetAttributes",               2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    using Fn = BOOL (URN_MS_ABI*)(HANDLE, void*);
+    auto fn = reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("hid.dll", "HidD_GetAttributes"));
+    return (fn && a[1]) ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), p32(a[1]))) : 0u;
+  });
 }
 
 } // namespace urn::win32

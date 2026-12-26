@@ -71,7 +71,7 @@ uint32_t g_GetTextExtentPoint32A(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[3]) return 0;
   const char* s = a[1] ? static_cast<const char*>(p32(a[1])) : "";
   int32_t cnt = static_cast<int32_t>(a[2]);
-  std::u16string w = (cnt > 0) ? utf::utf8_to_utf16(std::string_view(s, static_cast<size_t>(cnt))) : std::u16string{};
+  std::u16string w = (cnt > 0) ? utf::ansi_to_utf16(std::string_view(s, static_cast<size_t>(cnt))) : std::u16string{};
   return gdi32_get_text_extent_w_impl(a[0], w.c_str(), static_cast<int32_t>(w.size()), static_cast<int32_t*>(p32(a[3])));
 }
 
@@ -237,7 +237,7 @@ uint32_t g_PatBlt(const uint32_t* a, cpu::Guest32Regs*) {
   auto* dc = find_gdi_dc_locked(a[0]);
   if (!dc || !dc->selected_bmp) return 1;
   auto* o = find_gdi_obj_locked(dc->selected_bmp);
-  if (!o || o->kind != GdiObjKind::Bitmap || !o->bmp.bits || o->bmp.bpp != 32) return 1;
+  if (!o || o->kind != GdiObjKind::Bitmap || !o->bmp.bits) return 1;
   uint32_t col = 0;
   if (a[5] == 0x00FF0062u /*WHITENESS*/) col = 0x00FFFFFFu;
   else if (a[5] != 0x00000042u /*BLACKNESS*/ && dc->selected_brush) {
@@ -251,8 +251,22 @@ uint32_t g_PatBlt(const uint32_t* a, cpu::Guest32Regs*) {
   uint8_t cg = static_cast<uint8_t>((col >> 8) & 0xFF);
   uint8_t cr = static_cast<uint8_t>(col & 0xFF);
   for (int32_t y = y0; y < y1; ++y) {
-    uint8_t* row = o->bmp.bits + y * o->bmp.stride + x0 * 4;
-    for (int32_t x = x0; x < x1; ++x, row += 4) { row[0] = cb; row[1] = cg; row[2] = cr; row[3] = 0xFF; }
+    int32_t row_idx = o->bmp.bottom_up ? (o->bmp.height - 1 - y) : y;
+    uint8_t* base = o->bmp.bits + row_idx * o->bmp.stride;
+    if (o->bmp.bpp == 32) {
+      uint8_t* row = base + x0 * 4;
+      for (int32_t x = x0; x < x1; ++x, row += 4) { row[0] = cb; row[1] = cg; row[2] = cr; row[3] = 0xFF; }
+    } else if (o->bmp.bpp == 24) {
+      uint8_t* row = base + x0 * 3;
+      for (int32_t x = x0; x < x1; ++x, row += 3) { row[0] = cb; row[1] = cg; row[2] = cr; }
+    } else if (o->bmp.bpp == 16) {
+      uint16_t px = static_cast<uint16_t>(((cr >> 3) << 11) | ((cg >> 2) << 5) | (cb >> 3));
+      uint8_t* row = base + x0 * 2;
+      for (int32_t x = x0; x < x1; ++x, row += 2) std::memcpy(row, &px, 2);
+    } else if (o->bmp.bpp == 8) {
+      uint8_t lum = static_cast<uint8_t>((cr * 77u + cg * 150u + cb * 29u) >> 8);
+      if (x1 > x0) std::memset(base + x0, lum, static_cast<size_t>(x1 - x0));
+    }
   }
   return 1;
 }

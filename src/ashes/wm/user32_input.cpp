@@ -197,6 +197,8 @@ URN_MS_ABI uint32_t u32_SendInput(uint32_t cInputs, void*, int32_t) {
   return cInputs;
 }
 
+URN_MS_ABI DWORD u32_GetGuiResources(HANDLE, DWORD) { return 16u; }
+
 URN_MS_ABI DWORD u32_GetRawInputBuffer(void* pData, DWORD* pcbSize, DWORD /*cbHdr*/) {
   if (!pcbSize) return 0xFFFFFFFFu;
   if (!pData) {
@@ -418,6 +420,7 @@ void register_user32_input_apis(Runtime& rt) {
   reg("SendInput",                  &u32_SendInput);
   reg("EnumDisplayDevicesA",        &u32_EnumDisplayDevicesA);
   reg("EnumDisplayDevicesW",        &u32_EnumDisplayDevicesW);
+  reg("GetGuiResources",            &u32_GetGuiResources);
   reg("RegisterRawInputDevices",    &u32_RegisterRawInputDevices);
   reg("GetRawInputDeviceList",      &u32_GetRawInputDeviceList);
   reg("GetRawInputDeviceInfoW",     &u32_GetRawInputDeviceInfoW);

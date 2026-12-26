@@ -14,7 +14,12 @@ namespace urn::win32 {
 namespace {
 
 URN_MS_ABI void hid_GetHidGuid(void* guid_out) {
-  if (guid_out) std::memset(guid_out, 0, 16);
+  if (!guid_out) return;
+  // Standard Windows GUID_DEVINTERFACE_HID {4D1E55B2-F16F-11CF-88CB-001111000030}
+  static constexpr uint8_t kHidGuid[16] = {
+      0xB2, 0x55, 0x1E, 0x4D, 0x6F, 0xF1, 0xCF, 0x11,
+      0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30};
+  std::memcpy(guid_out, kHidGuid, 16);
 }
 URN_MS_ABI HANDLE sp_SetupDiGetClassDevsW(const void*, LPCWSTR, HANDLE, DWORD) {
   return kInvalidHandle;
@@ -134,6 +139,7 @@ void register_hid_setupapi(Runtime& rt) {
   rt.register_api("setupapi.dll", "SetupDiDestroyDeviceInfoList",     &sp_SetupDiDestroyDeviceInfoList);
   rt.register_api("setupapi.dll", "SetupDiEnumDeviceInfo",            &sp_SetupDiEnumDeviceInfo);
   rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", &sp_SetupDiGetDeviceInterfaceDetailW);
+  rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailA", &sp_SetupDiGetDeviceInterfaceDetailW);
   rt.register_api("setupapi.dll", "SetupDiGetDeviceInstanceIdW",      &sp_SetupDiGetDeviceInstanceIdW);
   rt.register_api("hid.dll",      "HidD_GetHidGuid",                  &hid_GetHidGuid);
   rt.register_api("hid.dll",      "HidD_GetAttributes",               &hid_GetAttributes);

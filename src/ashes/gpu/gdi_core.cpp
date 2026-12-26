@@ -36,9 +36,19 @@ GdiObj* find_gdi_obj_locked(uint32_t handle) {
   auto it = g_objs.find(handle);
   return (it != g_objs.end()) ? it->second : nullptr;
 }
+static bool is_screen_or_window_dc_handle(uint32_t hdc) {
+  return hdc == 0x00DC0001u || (hdc & 0xFFF00000u) == 0x00E00000u;
+}
+
 GdiDC* find_gdi_dc_locked(uint32_t hdc) {
   auto it = g_dcs.find(hdc);
-  return (it != g_dcs.end()) ? it->second : nullptr;
+  if (it != g_dcs.end()) return it->second;
+  if (is_screen_or_window_dc_handle(hdc)) {
+    auto* dc = new GdiDC();
+    g_dcs[hdc] = dc;
+    return dc;
+  }
+  return nullptr;
 }
 
 uint32_t gdi_create_compatible_dc_core() {
@@ -50,6 +60,7 @@ uint32_t gdi_create_compatible_dc_core() {
 
 bool gdi_delete_dc_core(uint32_t hdc) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  if (is_screen_or_window_dc_handle(hdc)) return true;
   if (auto it = g_dcs.find(hdc); it != g_dcs.end()) {
     delete it->second;
     g_dcs.erase(it);
@@ -80,10 +91,18 @@ uint32_t gdi_select_object_core(uint32_t hdc, uint32_t hobj) {
   auto* dc = find_gdi_dc_locked(hdc);
   if (!dc) return 0;
   auto* obj = find_gdi_obj_locked(hobj);
-  if (!obj) return 0x006D0001u;
+  if (!obj) {
+    // Stock font restoration (e.g. SelectObject(hdc, old_font) where old_font was default stock handle)
+    if (hobj == 0x006D000Eu || (hobj >= 0x006D000Bu && hobj <= 0x006D0012u)) {
+      uint32_t prev = dc->selected_font;
+      dc->selected_font = 0;
+      return prev ? prev : 0x006D000Eu;
+    }
+    return 0x006D0001u;
+  }
   uint32_t prev = 0;
   if (obj->kind == GdiObjKind::Bitmap)      { prev = dc->selected_bmp;   dc->selected_bmp   = hobj; }
-  else if (obj->kind == GdiObjKind::Font)   { prev = dc->selected_font;  dc->selected_font  = hobj; }
+  else if (obj->kind == GdiObjKind::Font)   { prev = dc->selected_font;  dc->selected_font  = hobj; return prev ? prev : 0x006D000Eu; }
   else if (obj->kind == GdiObjKind::Brush)  { prev = dc->selected_brush; dc->selected_brush = hobj; }
   else if (obj->kind == GdiObjKind::Pen)    { prev = dc->selected_pen;   dc->selected_pen   = hobj; }
   else if (obj->kind == GdiObjKind::Region) { dc->clip_rgn = hobj; return 2u; /*SIMPLEREGION*/ }
@@ -118,8 +137,8 @@ uint32_t gdi_get_current_object_core(uint32_t hdc, uint32_t obj_type) {
 
 uint32_t gdi_get_object_type_core(uint32_t h) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
-  if (find_gdi_dc_locked(h)) return 10u; // OBJ_MEMDC
-  if (h == 0x00DC0001u || (h & 0xFFF00000u) == 0x00E00000u) return 3u; // OBJ_DC
+  if (is_screen_or_window_dc_handle(h)) return 3u; // OBJ_DC
+  if (g_dcs.find(h) != g_dcs.end()) return 10u; // OBJ_MEMDC
   if (auto* o = find_gdi_obj_locked(h)) {
     switch (o->kind) {
       case GdiObjKind::Pen:     return 1u;  // OBJ_PEN

@@ -19,7 +19,7 @@ if [ ! -d "${BUILD_DIR}" ]; then
     -Denable_d3d11=true \
     -Denable_d3d9=true \
     -Denable_d3d10=false \
-    -Denable_d3d8=false \
+    -Denable_d3d8=true \
     -Dnative_sdl3=enabled \
     -Dnative_sdl2=disabled \
     -Dnative_glfw=disabled \

@@ -224,12 +224,24 @@ uint32_t fs_PathFileExistsW(const uint32_t* a, cpu::Guest32Regs*) {
   return std::filesystem::exists(Runtime::instance().vfs.to_host_path(
       utf::wstr_to_utf8(ws)), ec) ? 1u : 0u;
 }
+uint32_t fs_PathFileExistsA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::error_code ec;
+  return std::filesystem::exists(Runtime::instance().vfs.to_host_path(
+      utf::ansi_to_utf8(static_cast<const char*>(p32(a[0])))), ec) ? 1u : 0u;
+}
 uint32_t fs_PathIsDirectoryW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
   std::error_code ec;
   return std::filesystem::is_directory(Runtime::instance().vfs.to_host_path(
       utf::wstr_to_utf8(ws)), ec) ? 16u : 0u;
+}
+uint32_t fs_PathIsDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  std::error_code ec;
+  return std::filesystem::is_directory(Runtime::instance().vfs.to_host_path(
+      utf::ansi_to_utf8(static_cast<const char*>(p32(a[0])))), ec) ? 16u : 0u;
 }
 uint32_t fs_PathFindFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
@@ -535,7 +547,9 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "UnlockFile",                 5, fs_Ret1);
 
   reg32_custom("shlwapi.dll", "PathFileExistsW",             1, fs_PathFileExistsW);
+  reg32_custom("shlwapi.dll", "PathFileExistsA",             1, fs_PathFileExistsA);
   reg32_custom("shlwapi.dll", "PathIsDirectoryW",            1, fs_PathIsDirectoryW);
+  reg32_custom("shlwapi.dll", "PathIsDirectoryA",            1, fs_PathIsDirectoryA);
   reg32_custom("shlwapi.dll", "PathFindFileNameW",           1, fs_PathFindFileNameW);
   reg32_custom("shlwapi.dll", "PathFindFileNameA",           1, fs_PathFindFileNameA);
   reg32_custom("shlwapi.dll", "PathMatchSpecW",              2, fs_PathMatchSpecW);
