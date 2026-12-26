@@ -36,6 +36,7 @@ struct GdiFont {
   int32_t height = 16;
   int32_t weight = 400;
   bool italic = false;
+  bool synth_bold = false;
   FT_Face ft_face = nullptr;
   std::vector<uint8_t> font_bytes;
 };

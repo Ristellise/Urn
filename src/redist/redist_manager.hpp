@@ -32,4 +32,21 @@ bool needs_bootstrap(bool is_32bit);
 // Returns true on success (or if already up to date).
 bool ensure_bootstrapped(bool is_32bit, std::string* err_out = nullptr);
 
+// Returns the directory where preloaded metric-compatible Windows replacement
+// fonts (DejaVu, Arimo/Arial, Tinos/Times, Cousine/Courier, Carlito/Calibri)
+// are cached.
+// Resolution order:
+//   1. $URN_FONTS_DIR (if set and non-empty)
+//   2. $XDG_DATA_HOME/urn/fonts (if set and non-empty)
+//   3. $HOME/.local/share/urn/fonts
+//   4. <temp_dir>/urn_fonts
+std::filesystem::path default_fonts_dir();
+
+// Returns true if any core preloaded font is missing from `default_fonts_dir()`.
+bool needs_fonts();
+
+// Downloads missing metric-compatible open-source Windows replacement fonts
+// into `default_fonts_dir()` (non-fatal if offline).
+bool ensure_fonts(std::string* err_out = nullptr);
+
 } // namespace urn::redist

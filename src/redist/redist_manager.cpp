@@ -64,6 +64,33 @@ constexpr const char* kSystemFallbackDlls[] = {
     "d3dcompiler_47.dll",
 };
 
+constexpr const char* kDejaVuZipUrl =
+    "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip";
+
+constexpr const char* kDejaVuWantFiles[] = {
+    "DejaVuSans.ttf",
+    "DejaVuSans-Bold.ttf",
+    "DejaVuSerif.ttf",
+    "DejaVuSerif-Bold.ttf",
+    "DejaVuSansMono.ttf",
+    "DejaVuSansMono-Bold.ttf",
+};
+
+struct DirectFontSpec {
+  const char* filename;
+  const char* url;
+};
+
+constexpr DirectFontSpec kDirectFonts[] = {
+    {"Arimo-VF.ttf",        "https://github.com/google/fonts/raw/main/ofl/arimo/Arimo%5Bwght%5D.ttf"},
+    {"Tinos-Regular.ttf",   "https://github.com/google/fonts/raw/main/ofl/tinos/Tinos-Regular.ttf"},
+    {"Tinos-Bold.ttf",      "https://github.com/google/fonts/raw/main/ofl/tinos/Tinos-Bold.ttf"},
+    {"Cousine-Regular.ttf", "https://github.com/google/fonts/raw/main/ofl/cousine/Cousine-Regular.ttf"},
+    {"Cousine-Bold.ttf",    "https://github.com/google/fonts/raw/main/ofl/cousine/Cousine-Bold.ttf"},
+    {"Carlito-Regular.ttf", "https://github.com/google/fonts/raw/main/ofl/carlito/Carlito-Regular.ttf"},
+    {"Carlito-Bold.ttf",    "https://github.com/google/fonts/raw/main/ofl/carlito/Carlito-Bold.ttf"},
+};
+
 size_t curl_write_to_vec(void* ptr, size_t size, size_t nmemb, void* userdata) {
   auto* buf = static_cast<std::vector<uint8_t>*>(userdata);
   size_t total = size * nmemb;
@@ -192,6 +219,65 @@ bool extract_nupkg_dlls(const std::vector<uint8_t>& zip_bytes,
   if (extracted_count) *extracted_count = count;
   return true;
 }
+
+bool extract_selected_zip_files(const std::vector<uint8_t>& zip_bytes,
+                                const fs::path& dst_dir,
+                                const char* const* want_names,
+                                size_t want_count,
+                                size_t* extracted_count,
+                                std::string* err_out) {
+  zip_error_t zerr;
+  zip_error_init(&zerr);
+  zip_source_t* src = zip_source_buffer_create(zip_bytes.data(), zip_bytes.size(), 0, &zerr);
+  if (!src) {
+    if (err_out) *err_out = zip_error_strerror(&zerr);
+    zip_error_fini(&zerr);
+    return false;
+  }
+  zip_t* za = zip_open_from_source(src, ZIP_RDONLY, &zerr);
+  if (!za) {
+    zip_source_free(src);
+    if (err_out) *err_out = zip_error_strerror(&zerr);
+    zip_error_fini(&zerr);
+    return false;
+  }
+  std::error_code ec;
+  fs::create_directories(dst_dir, ec);
+  size_t count = 0;
+  zip_int64_t nentries = zip_get_num_entries(za, 0);
+  for (zip_int64_t i = 0; i < nentries; ++i) {
+    const char* name = zip_get_name(za, i, 0);
+    if (!name) continue;
+    std::string_view sv(name);
+    size_t slash = sv.find_last_of('/');
+    std::string_view base = (slash != std::string_view::npos) ? sv.substr(slash + 1) : sv;
+    bool wanted = false;
+    for (size_t w = 0; w < want_count; ++w) {
+      if (base == want_names[w]) { wanted = true; break; }
+    }
+    if (!wanted) continue;
+    fs::path out_path = dst_dir / std::string(base);
+    if (fs::is_regular_file(out_path, ec)) continue;
+    zip_file_t* zf = zip_fopen_index(za, i, 0);
+    if (!zf) continue;
+    fs::path tmp_path = out_path;
+    tmp_path += ".tmp";
+    std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) { zip_fclose(zf); continue; }
+    char buf[65536];
+    zip_int64_t n = 0;
+    while ((n = zip_fread(zf, buf, sizeof(buf))) > 0) ofs.write(buf, n);
+    zip_fclose(zf);
+    ofs.close();
+    if (n < 0) { fs::remove(tmp_path, ec); continue; }
+    fs::rename(tmp_path, out_path, ec);
+    ++count;
+  }
+  zip_close(za);
+  zip_error_fini(&zerr);
+  if (extracted_count) *extracted_count = count;
+  return true;
+}
 #endif // URN_WITH_REDIST_DOWNLOAD
 
 } // namespace
@@ -314,6 +400,88 @@ bool ensure_bootstrapped(bool is_32bit, std::string* err_out) {
   }
 
   return !needs_bootstrap(is_32bit);
+#endif
+}
+
+fs::path default_fonts_dir() {
+  if (const char* env = std::getenv("URN_FONTS_DIR"); env && env[0]) {
+    return fs::path(env);
+  }
+  if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0]) {
+    return fs::path(xdg) / "urn" / "fonts";
+  }
+  if (const char* home = std::getenv("HOME"); home && home[0]) {
+    return fs::path(home) / ".local" / "share" / "urn" / "fonts";
+  }
+  return fs::temp_directory_path() / "urn_fonts";
+}
+
+bool needs_fonts() {
+  std::error_code ec;
+  fs::path dir = default_fonts_dir();
+  if (!fs::is_regular_file(dir / "DejaVuSans.ttf", ec)) return true;
+  if (!fs::is_regular_file(dir / "DejaVuSans-Bold.ttf", ec)) return true;
+  if (!fs::is_regular_file(dir / "Arimo-VF.ttf", ec)) return true;
+  if (!fs::is_regular_file(dir / "Tinos-Regular.ttf", ec)) return true;
+  if (!fs::is_regular_file(dir / "Cousine-Regular.ttf", ec)) return true;
+  if (!fs::is_regular_file(dir / "Carlito-Regular.ttf", ec)) return true;
+  return false;
+}
+
+bool ensure_fonts(std::string* err_out) {
+  if (!needs_fonts()) return true;
+#if !defined(URN_WITH_REDIST_DOWNLOAD)
+  if (err_out) *err_out = "Built without libcurl/libzip downloader";
+  return false;
+#else
+  fs::path dir = default_fonts_dir();
+  std::error_code ec;
+  fs::create_directories(dir, ec);
+
+  bool need_dejavu = false;
+  for (const char* fn : kDejaVuWantFiles) {
+    if (!fs::is_regular_file(dir / fn, ec)) { need_dejavu = true; break; }
+  }
+  if (need_dejavu) {
+    URN_INFO("redist", "Downloading metric-compatible core fonts (DejaVu) into %s ...",
+             dir.string().c_str());
+    std::vector<uint8_t> zip_bytes;
+    std::string dl_err;
+    if (download_to_memory(kDejaVuZipUrl, zip_bytes, &dl_err)) {
+      size_t count = 0;
+      std::string ex_err;
+      if (extract_selected_zip_files(zip_bytes, dir, kDejaVuWantFiles,
+                                     std::size(kDejaVuWantFiles), &count, &ex_err)) {
+        URN_INFO("redist", "Extracted %zu DejaVu font files", count);
+      } else if (err_out) {
+        *err_out = ex_err;
+      }
+    } else {
+      URN_WARN("redist", "Failed to download DejaVu fonts: %s", dl_err.c_str());
+      if (err_out) *err_out = dl_err;
+    }
+  }
+
+  for (const auto& f : kDirectFonts) {
+    fs::path dst = dir / f.filename;
+    if (fs::is_regular_file(dst, ec)) continue;
+    std::vector<uint8_t> bytes;
+    std::string dl_err;
+    if (!download_to_memory(f.url, bytes, &dl_err) || bytes.empty()) {
+      URN_WARN("redist", "Failed to download font %s: %s", f.filename, dl_err.c_str());
+      if (err_out && err_out->empty()) *err_out = dl_err;
+      continue;
+    }
+    fs::path tmp = dst;
+    tmp += ".tmp";
+    std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+    if (ofs) {
+      ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+      ofs.close();
+      fs::rename(tmp, dst, ec);
+    }
+  }
+  return !needs_fonts();
 #endif
 }
 

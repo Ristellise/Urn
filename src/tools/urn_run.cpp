@@ -152,7 +152,10 @@ int main(int argc, char** argv) {
       URN_ERROR("run", "Redist bootstrap failed: %s", berr.c_str());
       return 1;
     }
-    URN_INFO("run", "Redistributables ready in %s", urn::redist::default_sys32_dir().string().c_str());
+    urn::redist::ensure_fonts(&berr);
+    URN_INFO("run", "Redistributables ready in %s (fonts: %s)",
+             urn::redist::default_sys32_dir().string().c_str(),
+             urn::redist::default_fonts_dir().string().c_str());
     return 0;
   }
 
@@ -182,6 +185,12 @@ int main(int argc, char** argv) {
     std::string berr;
     if (!urn::redist::ensure_bootstrapped(is_32bit, &berr)) {
       URN_WARN("run", "Auto-bootstrap of Windows redistributables failed (%s); continuing anyway.", berr.c_str());
+    }
+  }
+  if (!no_bootstrap && (force_bootstrap || urn::redist::needs_fonts())) {
+    std::string ferr;
+    if (!urn::redist::ensure_fonts(&ferr)) {
+      URN_WARN("run", "Auto-bootstrap of core replacement fonts incomplete (%s); falling back to system fonts.", ferr.c_str());
     }
   }
 

@@ -1,10 +1,13 @@
 #include "ashes/gpu/gdi_internal.hpp"
+#include "redist/redist_manager.hpp"
 #include "runtime/runtime.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include FT_MULTIPLE_MASTERS_H
 #include FT_SFNT_NAMES_H
+#include FT_SYNTHESIS_H
 #include FT_TRUETYPE_IDS_H
 #include FT_TRUETYPE_TABLES_H
 
@@ -98,6 +101,7 @@ std::vector<std::pair<std::string, std::string>> g_disk_fonts;
 struct CachedFtFace {
   FT_Face face = nullptr;
   int32_t em_px = 16;
+  bool synth_bold = false;
 };
 std::unordered_map<std::string, CachedFtFace> g_ft_face_cache;
 
@@ -150,6 +154,19 @@ static std::string first_existing_file(std::initializer_list<const char*> paths)
   return {};
 }
 
+static std::string first_cached_font(std::initializer_list<const char*> names) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path dir = urn::redist::default_fonts_dir();
+  if (!fs::is_directory(dir, ec)) return {};
+  for (const char* n : names) {
+    if (!n) continue;
+    fs::path p = dir / n;
+    if (fs::is_regular_file(p, ec)) return p.string();
+  }
+  return {};
+}
+
 static bool contains_any(const std::string& s, std::initializer_list<const char*> needles) {
   for (const char* n : needles) {
     if (s.find(n) != std::string::npos) return true;
@@ -161,14 +178,21 @@ std::string find_host_font_file(const std::string& requested_lower, bool bold = 
   namespace fs = std::filesystem;
   std::error_code ec;
   fs::path win_fonts = Runtime::instance().vfs.to_host_path("C:\\Windows\\Fonts");
-  if (fs::is_directory(win_fonts, ec)) {
-    for (const auto& e : fs::directory_iterator(win_fonts, ec)) {
+  auto search_dir_for_name = [&](const fs::path& dir) -> std::string {
+    if (requested_lower.empty() || !fs::is_directory(dir, ec)) return {};
+    std::string fallback_match;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+      if (!e.is_regular_file(ec)) continue;
       std::string fn = utf::ascii_lower(e.path().filename().string());
-      if (!requested_lower.empty() && fn.find(requested_lower) != std::string::npos) {
-        return e.path().string();
-      }
+      if (fn.find(requested_lower) == std::string::npos) continue;
+      const bool fn_bold = fn.find("bold") != std::string::npos || fn.find("bd.") != std::string::npos;
+      if (fn_bold == bold) return e.path().string();
+      if (fallback_match.empty()) fallback_match = e.path().string();
     }
-  }
+    return fallback_match;
+  };
+  if (std::string m = search_dir_for_name(win_fonts); !m.empty()) return m;
+  if (std::string m = search_dir_for_name(urn::redist::default_fonts_dir()); !m.empty()) return m;
 
   const bool is_cjk = contains_any(requested_lower, {
       "gothic", "meiryo", "mincho", "yu ", "hiragino", "msgothic", "mspgothic",
@@ -191,10 +215,15 @@ std::string find_host_font_file(const std::string& requested_lower, bool bold = 
 
   if (is_mono) {
     std::string p = bold
+        ? first_cached_font({"Cousine-Bold.ttf", "DejaVuSansMono-Bold.ttf", "Cousine-Regular.ttf"})
+        : first_cached_font({"Cousine-Regular.ttf", "DejaVuSansMono.ttf"});
+    if (!p.empty()) return p;
+    p = bold
         ? first_existing_file({
               "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
               "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
               "/usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf",
+              "/system/fonts/DroidSansMono.ttf",
           })
         : first_existing_file({
               "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
@@ -207,12 +236,17 @@ std::string find_host_font_file(const std::string& requested_lower, bool bold = 
 
   if (is_serif && !is_cjk) {
     std::string p = bold
+        ? first_cached_font({"Tinos-Bold.ttf", "DejaVuSerif-Bold.ttf", "Tinos-Regular.ttf"})
+        : first_cached_font({"Tinos-Regular.ttf", "DejaVuSerif.ttf"});
+    if (!p.empty()) return p;
+    p = bold
         ? first_existing_file({
               "/usr/share/fonts/liberation/LiberationSerif-Bold.ttf",
               "/usr/share/fonts/noto/NotoSerif-Bold.ttf",
               "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
               "/usr/share/fonts/noto-cjk/NotoSerifCJK-Bold.ttc",
               "/system/fonts/NotoSerif-Bold.ttf",
+              "/system/fonts/NotoSerif-Regular.ttf",
           })
         : first_existing_file({
               "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf",
@@ -242,20 +276,39 @@ std::string find_host_font_file(const std::string& requested_lower, bool bold = 
   }
 
   if (is_latin_sans) {
-    std::string p = bold
+    const bool is_wide_sans = contains_any(requested_lower, {"verdana", "tahoma", "lucida"});
+    const bool is_calibri   = requested_lower.find("calibri") != std::string::npos;
+    std::string p;
+    if (is_calibri) {
+      p = bold ? first_cached_font({"Carlito-Bold.ttf", "Carlito-Regular.ttf", "DejaVuSans-Bold.ttf"})
+               : first_cached_font({"Carlito-Regular.ttf", "DejaVuSans.ttf"});
+    } else if (is_wide_sans) {
+      p = bold ? first_cached_font({"DejaVuSans-Bold.ttf", "DejaVuSans.ttf", "Arimo-VF.ttf"})
+               : first_cached_font({"DejaVuSans.ttf", "Arimo-VF.ttf"});
+    } else {
+      p = bold ? first_cached_font({"Arimo-VF.ttf", "DejaVuSans-Bold.ttf"})
+               : first_cached_font({"Arimo-VF.ttf", "DejaVuSans.ttf"});
+    }
+    if (!p.empty()) return p;
+    p = bold
         ? first_existing_file({
               "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
               "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
               "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
               "/usr/share/fonts/noto/NotoSans-Bold.ttf",
               "/system/fonts/Roboto-Bold.ttf",
+              is_wide_sans ? "/system/fonts/RobotoFlex-Regular.ttf" : "/system/fonts/Roboto-Regular.ttf",
+              "/system/fonts/Roboto-Regular.ttf",
+              "/system/fonts/RobotoStatic-Regular.ttf",
           })
         : first_existing_file({
               "/usr/share/fonts/TTF/DejaVuSans.ttf",
               "/usr/share/fonts/dejavu/DejaVuSans.ttf",
               "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
               "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+              is_wide_sans ? "/system/fonts/RobotoFlex-Regular.ttf" : "/system/fonts/Roboto-Regular.ttf",
               "/system/fonts/Roboto-Regular.ttf",
+              "/system/fonts/RobotoStatic-Regular.ttf",
           });
     if (!p.empty()) return p;
   }
@@ -284,15 +337,67 @@ std::string find_host_font_file(const std::string& requested_lower, bool bold = 
   });
 }
 
-static FT_Face get_cjk_fallback_face_locked(int32_t em_px, bool bold) {
+// Configure Variable Font axes (wght / wdth) when available (e.g. Android Roboto-Regular / RobotoFlex).
+// Returns true if synthetic bold (FT_GlyphSlot_Embolden) is still needed (static Regular face with lfWeight >= 600).
+static bool configure_ft_face_weight(FT_Face face, int32_t weight, const std::string& req_low) {
+  if (!face) return false;
+  const int32_t req_wt = (weight > 0) ? weight : 400;
+  bool applied_var_wght = false;
+
+  if (g_ft_lib && FT_HAS_MULTIPLE_MASTERS(face)) {
+    FT_MM_Var* mm = nullptr;
+    if (FT_Get_MM_Var(face, &mm) == 0 && mm) {
+      std::vector<FT_Fixed> coords(mm->num_axis);
+      bool changed = false;
+      const bool is_verdana = req_low.find("verdana") != std::string::npos;
+      const bool is_tahoma  = !is_verdana && contains_any(req_low, {"tahoma", "lucida"});
+      for (FT_UInt i = 0; i < mm->num_axis; ++i) {
+        coords[i] = mm->axis[i].def;
+        const FT_ULong tag = mm->axis[i].tag;
+        if (tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+          FT_Fixed want = static_cast<FT_Fixed>(std::clamp(req_wt, 100, 900)) << 16;
+          coords[i] = std::clamp(want, mm->axis[i].minimum, mm->axis[i].maximum);
+          applied_var_wght = true;
+          changed = true;
+        } else if (tag == FT_MAKE_TAG('w', 'd', 't', 'h') && (is_verdana || is_tahoma)) {
+          FT_Fixed want = static_cast<FT_Fixed>(is_verdana ? 140 : 115) << 16;
+          coords[i] = std::clamp(want, mm->axis[i].minimum, mm->axis[i].maximum);
+          changed = true;
+        } else if (tag == FT_MAKE_TAG('Y', 'T', 'L', 'C') && (is_verdana || is_tahoma)) {
+          FT_Fixed want = static_cast<FT_Fixed>(is_verdana ? 548 : 535) << 16;
+          coords[i] = std::clamp(want, mm->axis[i].minimum, mm->axis[i].maximum);
+          changed = true;
+        } else if (tag == FT_MAKE_TAG('Y', 'T', 'U', 'C') && is_verdana) {
+          FT_Fixed want = static_cast<FT_Fixed>(730) << 16;
+          coords[i] = std::clamp(want, mm->axis[i].minimum, mm->axis[i].maximum);
+          changed = true;
+        }
+      }
+      if (changed) {
+        FT_Set_Var_Design_Coordinates(face, mm->num_axis, coords.data());
+      }
+      FT_Done_MM_Var(g_ft_lib, mm);
+    }
+  }
+
+  if (req_wt >= 600 && !applied_var_wght && !(face->style_flags & FT_STYLE_FLAG_BOLD)) {
+    return true;
+  }
+  return false;
+}
+
+static FT_Face get_cjk_fallback_face_locked(int32_t em_px, bool bold, bool* out_synth_bold = nullptr) {
   ensure_ft_init();
   if (!g_ft_lib) return nullptr;
   static FT_Face s_cjk_reg = nullptr;
   static FT_Face s_cjk_bold = nullptr;
+  static bool s_cjk_bold_synth = false;
   FT_Face& slot = bold ? s_cjk_bold : s_cjk_reg;
   if (!slot) {
     std::string p = find_host_font_file("ms gothic", bold);
-    if (!p.empty()) FT_New_Face(g_ft_lib, p.c_str(), 0, &slot);
+    if (!p.empty() && FT_New_Face(g_ft_lib, p.c_str(), 0, &slot) == 0 && bold) {
+      s_cjk_bold_synth = configure_ft_face_weight(slot, 700, "ms gothic");
+    }
   }
   if (slot) {
     FT_UInt sz = static_cast<FT_UInt>(std::max(1, em_px));
@@ -300,6 +405,7 @@ static FT_Face get_cjk_fallback_face_locked(int32_t em_px, bool bold) {
       FT_Set_Pixel_Sizes(slot, 0, sz);
     }
   }
+  if (out_synth_bold) *out_synth_bold = bold && s_cjk_bold_synth;
   return slot;
 }
 
@@ -348,13 +454,14 @@ WinFontMetrics compute_win_font_metrics(FT_Face face, int32_t raw_lf_height) {
       ? static_cast<double>(os2->usWinAscent) : static_cast<double>(face->ascender);
   double win_dsc = (os2 && (os2->usWinAscent || os2->usWinDescent))
       ? static_cast<double>(os2->usWinDescent) : static_cast<double>(-face->descender);
-  // Pan-Unicode fallback fonts (e.g. NotoSansCJK) inflate usWinAscent+usWinDescent to ~1.45*UPEM
-  // for stacked diacritics, shrinking positive lfHeight (cell-height) GDI fonts by ~31% compared to
-  // Windows Verdana / Meiryo UI / MS UI Gothic (~1.20..1.25*UPEM). Normalize to ~1.22*UPEM so both
-  // glyph size and vertical line breathing room match Windows GDI.
-  if (win_asc + win_dsc > upem * 1.28 && (typo_asc - typo_dsc) > 0.0) {
-    win_asc = std::max(typo_asc, upem * 0.94);
-    win_dsc = std::max(-typo_dsc, upem * 0.28);
+  // Pan-Unicode / variable fallback fonts (e.g. NotoSansCJK, Android Roboto-Regular, RobotoFlex)
+  // inflate usWinAscent+usWinDescent (and sometimes sTypoAscender) to ~1.32..1.50*UPEM, shrinking
+  // positive lfHeight (cell-height) GDI fonts compared to Windows Arial/Verdana/DejaVuSans (~1.15..1.21*UPEM).
+  // Proportionally scale the cell height back to 1.17*UPEM so offline system fonts match Linux/Windows.
+  if (win_asc + win_dsc > upem * 1.28) {
+    const double ratio = (upem * 1.17) / (win_asc + win_dsc);
+    win_asc *= ratio;
+    win_dsc *= ratio;
   }
   if (win_asc + win_dsc <= 0.0) { win_asc = upem * 0.85; win_dsc = upem * 0.15; }
 
@@ -424,8 +531,9 @@ uint32_t gdi32_CreateFontIndirectW(const uint32_t* a, cpu::Guest32Regs*) {
     std::string cache_key = req_low + "|" + std::to_string(obj->font.weight) + "|" + std::to_string(obj->font.raw_lf_height);
     if (auto it = g_ft_face_cache.find(cache_key); it != g_ft_face_cache.end() && it->second.face) {
       FT_Reference_Face(it->second.face);
-      obj->font.ft_face = it->second.face;
-      obj->font.height  = it->second.em_px;
+      obj->font.ft_face    = it->second.face;
+      obj->font.height     = it->second.em_px;
+      obj->font.synth_bold = it->second.synth_bold;
       return alloc_gdi_obj(obj);
     }
 
@@ -461,19 +569,21 @@ uint32_t gdi32_CreateFontIndirectW(const uint32_t* a, cpu::Guest32Regs*) {
       if (!path.empty()) FT_New_Face(g_ft_lib, path.c_str(), 0, &obj->font.ft_face);
     }
     if (obj->font.ft_face) {
+      obj->font.synth_bold = configure_ft_face_weight(obj->font.ft_face, obj->font.weight, req_low);
       auto wm = compute_win_font_metrics(obj->font.ft_face, obj->font.raw_lf_height);
       obj->font.height = wm.em_px;
       FT_Set_Pixel_Sizes(obj->font.ft_face, 0, static_cast<FT_UInt>(wm.em_px));
       if (font_trace_enabled()) {
-        URN_INFO("font", "CreateFont face='%s' -> '%s' raw_h=%d w=%d wt=%d it=%d cs=%u | em=%d tmH=%d asc=%d dsc=%d",
+        URN_INFO("font", "CreateFont face='%s' -> '%s' raw_h=%d w=%d wt=%d it=%d cs=%u sb=%d | em=%d tmH=%d asc=%d dsc=%d",
                  obj->font.face_name.c_str(),
                  obj->font.ft_face->family_name ? obj->font.ft_face->family_name : "?",
                  obj->font.raw_lf_height, lf->lfWidth, obj->font.weight, obj->font.italic ? 1 : 0,
-                 static_cast<unsigned>(lf->lfCharSet), wm.em_px, wm.tm_height, wm.tm_ascent, wm.tm_descent);
+                 static_cast<unsigned>(lf->lfCharSet), obj->font.synth_bold ? 1 : 0,
+                 wm.em_px, wm.tm_height, wm.tm_ascent, wm.tm_descent);
       }
       if (g_ft_face_cache.size() < 256) {
         FT_Reference_Face(obj->font.ft_face);
-        g_ft_face_cache.emplace(std::move(cache_key), CachedFtFace{obj->font.ft_face, wm.em_px});
+        g_ft_face_cache.emplace(std::move(cache_key), CachedFtFace{obj->font.ft_face, wm.em_px, obj->font.synth_bold});
       }
     }
   }
@@ -521,16 +631,19 @@ uint32_t gdi32_GetTextExtentPoint32W(const uint32_t* a, cpu::Guest32Regs*) {
   int32_t line_h = std::max<int32_t>(8, wm.tm_height);
   if (face && str && count > 0) {
     const bool bold = gf && gf->weight >= 600;
+    const bool primary_synth = gf && gf->synth_bold;
     const bool has_kern = FT_HAS_KERNING(face) != 0;
     FT_UInt prev_gid = 0;
     for (int32_t i = 0; i < count; ++i) {
       uint32_t cp = str[i];
       FT_Face use_face = face;
+      bool use_synth = primary_synth;
       FT_UInt gid = FT_Get_Char_Index(face, cp);
       if (gid == 0 && cp >= 0x80u) {
-        if (FT_Face fb = get_cjk_fallback_face_locked(wm.em_px, bold)) {
+        bool fb_synth = false;
+        if (FT_Face fb = get_cjk_fallback_face_locked(wm.em_px, bold, &fb_synth)) {
           FT_UInt fb_gid = FT_Get_Char_Index(fb, cp);
-          if (fb_gid != 0) { use_face = fb; gid = fb_gid; }
+          if (fb_gid != 0) { use_face = fb; gid = fb_gid; use_synth = fb_synth; }
         }
       }
       if (use_face == face && has_kern && prev_gid && gid) {
@@ -540,9 +653,11 @@ uint32_t gdi32_GetTextExtentPoint32W(const uint32_t* a, cpu::Guest32Regs*) {
         }
       }
       int32_t adv = line_h / 2;
-      if (gid && FT_Load_Glyph(use_face, gid, FT_LOAD_ADVANCE_ONLY) == 0) {
-        adv = static_cast<int32_t>((use_face->glyph->advance.x + 32) >> 6);
-      } else if (FT_Load_Char(use_face, cp, FT_LOAD_ADVANCE_ONLY) == 0) {
+      const FT_Int32 load_fl = use_synth ? FT_LOAD_DEFAULT : FT_LOAD_ADVANCE_ONLY;
+      bool loaded = gid ? (FT_Load_Glyph(use_face, gid, load_fl) == 0)
+                        : (FT_Load_Char(use_face, cp, load_fl) == 0);
+      if (loaded) {
+        if (use_synth) FT_GlyphSlot_Embolden(use_face->glyph);
         adv = static_cast<int32_t>((use_face->glyph->advance.x + 32) >> 6);
       }
       total_w += adv;
@@ -557,8 +672,16 @@ uint32_t gdi32_GetTextExtentPoint32W(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t gdi32_GetGlyphOutlineW(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t hdc = a[0], uChar = a[1], uFormat = a[2], gm32 = a[3], cbBuf = a[4], lpBuf = a[5];
   std::lock_guard<std::mutex> lock(gdi_mutex());
+  GdiFont* gf = get_dc_font_locked(hdc);
   FT_Face face = get_dc_ft_face_locked(hdc);
-  if (!face || FT_Load_Char(face, uChar, FT_LOAD_RENDER) != 0) return 0xFFFFFFFFu;
+  if (!face) return 0xFFFFFFFFu;
+  if (gf && gf->synth_bold) {
+    if (FT_Load_Char(face, uChar, FT_LOAD_DEFAULT) != 0) return 0xFFFFFFFFu;
+    FT_GlyphSlot_Embolden(face->glyph);
+    if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) return 0xFFFFFFFFu;
+  } else {
+    if (FT_Load_Char(face, uChar, FT_LOAD_RENDER) != 0) return 0xFFFFFFFFu;
+  }
 
   FT_GlyphSlot g = face->glyph;
   const FT_Bitmap& bm = g->bitmap;
@@ -973,17 +1096,20 @@ void draw_w16_on_dc_locked(uint32_t hdc, int32_t x, int32_t y, const char16_t* s
     }
   }
   const bool bold = gf && gf->weight >= 600;
+  const bool primary_synth = gf && gf->synth_bold;
   const bool has_kern = FT_HAS_KERNING(face) != 0;
   FT_UInt prev_gid = 0;
 
   for (int32_t i = 0; i < count; ++i) {
     uint32_t cp = str[i];
     FT_Face use_face = face;
+    bool use_synth = primary_synth;
     FT_UInt gid = FT_Get_Char_Index(face, cp);
     if (gid == 0 && cp >= 0x80u) {
-      if (FT_Face fb = get_cjk_fallback_face_locked(wm.em_px, bold)) {
+      bool fb_synth = false;
+      if (FT_Face fb = get_cjk_fallback_face_locked(wm.em_px, bold, &fb_synth)) {
         FT_UInt fb_gid = FT_Get_Char_Index(fb, cp);
-        if (fb_gid != 0) { use_face = fb; gid = fb_gid; }
+        if (fb_gid != 0) { use_face = fb; gid = fb_gid; use_synth = fb_synth; }
       }
     }
     if (use_face == face && has_kern && prev_gid && gid) {
@@ -992,10 +1118,18 @@ void draw_w16_on_dc_locked(uint32_t hdc, int32_t x, int32_t y, const char16_t* s
         pen_x += static_cast<int32_t>((delta.x + 32) >> 6);
       }
     }
-    if (gid ? (FT_Load_Glyph(use_face, gid, FT_LOAD_RENDER) != 0)
-            : (FT_Load_Char(use_face, cp, FT_LOAD_RENDER) != 0)) {
+    const FT_Int32 load_fl = use_synth ? FT_LOAD_DEFAULT : FT_LOAD_RENDER;
+    if (gid ? (FT_Load_Glyph(use_face, gid, load_fl) != 0)
+            : (FT_Load_Char(use_face, cp, load_fl) != 0)) {
       prev_gid = 0;
       continue;
+    }
+    if (use_synth) {
+      FT_GlyphSlot_Embolden(use_face->glyph);
+      if (FT_Render_Glyph(use_face->glyph, FT_RENDER_MODE_NORMAL) != 0) {
+        prev_gid = 0;
+        continue;
+      }
     }
     FT_GlyphSlot g = use_face->glyph;
     int32_t adv = static_cast<int32_t>((g->advance.x + 32) >> 6);

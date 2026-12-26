@@ -86,6 +86,9 @@ class UrnGameActivity : SDLActivity() {
         touchProfile = TouchDefaults.loadProfile(touchProfileFile, TouchPreset.DIRECT_VN, landW, landH)
 
         UrnNative.ensureLoaded()
+        val fontsDir = UrnFontPreloader.fontsDir(this)
+        UrnNative.nativeSetFontsDir(fontsDir.absolutePath)
+        UrnFontPreloader.prefetchAsync(this)
         if (gameDir.isNotBlank()) {
             UrnNative.nativeSetLaunchConfig(
                 gameDir, saveRoot,

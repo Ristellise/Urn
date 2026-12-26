@@ -69,6 +69,7 @@ class UrnLibraryActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
         UrnNative.ensureLoaded()
+        UrnFontPreloader.prefetchAsync(this)
         setContent {
             UrnTheme {
                 UrnAppShell()
@@ -235,6 +236,29 @@ private fun UrnAppShell() {
         }
     }
 
+    var fontStats by remember { mutableStateOf(UrnFontPreloader.stats(context)) }
+    var fontBusy by remember { mutableStateOf(false) }
+    var fontStatusNote by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == UrnTab.SETTINGS) {
+            fontStats = withContext(Dispatchers.IO) { UrnFontPreloader.stats(context) }
+        }
+    }
+
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { UrnFontPreloader.importFont(context, uri) }
+                fontStats = withContext(Dispatchers.IO) { UrnFontPreloader.stats(context) }
+                fontStatusNote = res.fold(
+                    onSuccess = { name -> "Imported $name" },
+                    onFailure = { err -> "Import failed: ${err.message}" }
+                )
+            }
+        }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         hasAllFiles = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
     }
@@ -352,7 +376,33 @@ private fun UrnAppShell() {
                     settings = settings,
                     hasAllFiles = hasAllFiles,
                     gamesRootPath = GameLibraryStore.gamesRoot().absolutePath,
+                    fontStats = fontStats,
+                    fontBusy = fontBusy,
+                    fontStatusNote = fontStatusNote,
                     onSettingsChanged = { updateSettings(it) },
+                    onDownloadFonts = {
+                        if (!fontBusy) {
+                            fontBusy = true
+                            fontStatusNote = "Downloading metric-compatible core fonts..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) { UrnFontPreloader.downloadNow(context) }
+                                fontStats = withContext(Dispatchers.IO) { UrnFontPreloader.stats(context) }
+                                fontBusy = false
+                                fontStatusNote = res.fold(
+                                    onSuccess = { st -> "Ready: ${st.corePresent}/${st.coreTotal} core fonts cached" },
+                                    onFailure = { err -> "Download failed: ${err.message}" }
+                                )
+                            }
+                        }
+                    },
+                    onImportFont = { fontPicker.launch(arrayOf("*/*")) },
+                    onClearFonts = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { UrnFontPreloader.clearAll(context) }
+                            fontStats = withContext(Dispatchers.IO) { UrnFontPreloader.stats(context) }
+                            fontStatusNote = "Cleared cached fonts (will fall back to Android system fonts)"
+                        }
+                    },
                     onRefreshLibrary = {
                         refreshUrnGamesFolder(showStatus = true)
                         activeTab = UrnTab.LIBRARY
@@ -556,7 +606,13 @@ private fun SettingsPage(
     settings: UrnSettings,
     hasAllFiles: Boolean,
     gamesRootPath: String,
+    fontStats: FontCacheStats,
+    fontBusy: Boolean,
+    fontStatusNote: String?,
     onSettingsChanged: (UrnSettings) -> Unit,
+    onDownloadFonts: () -> Unit,
+    onImportFont: () -> Unit,
+    onClearFonts: () -> Unit,
     onRefreshLibrary: () -> Unit,
     onAddByPath: () -> Unit,
     onGrantStorage: () -> Unit,
@@ -613,6 +669,72 @@ private fun SettingsPage(
                     checked = settings.muteAudio,
                     onCheckedChange = { onSettingsChanged(settings.copy(muteAudio = it)) }
                 )
+            }
+        }
+
+        // 2.5 Fonts
+        item(key = "fonts") {
+            val mbStr = String.format("%.1f MB", fontStats.totalBytes / (1024.0 * 1024.0))
+            val customStr = if (fontStats.customCount > 0) " · +${fontStats.customCount} custom" else ""
+            val summary = if (fontBusy || fontStats.downloading) {
+                "Downloading core fonts..."
+            } else {
+                "${fontStats.corePresent}/${fontStats.coreTotal} core fonts cached ($mbStr$customStr)"
+            }
+            SettingsSectionCard(title = "Fonts") {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Windows Core Replacement Fonts", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        summary,
+                        fontSize = 12.sp,
+                        color = if (fontStats.corePresent >= fontStats.coreTotal) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Matches Linux/Windows metrics (DejaVu, Arimo/Arial, Tinos/Times, Cousine/Courier, Carlito/Calibri) or import custom .ttf/.ttc fonts.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!fontStatusNote.isNullOrBlank()) {
+                        Text(
+                            fontStatusNote,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onDownloadFonts,
+                        enabled = !fontBusy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 10.dp)
+                    ) {
+                        Text(
+                            if (fontStats.corePresent >= fontStats.coreTotal) "Verify" else "Download",
+                            fontSize = 13.sp
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onImportFont,
+                        enabled = !fontBusy,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 10.dp)
+                    ) {
+                        Text("Import .ttf", fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onClearFonts,
+                        enabled = !fontBusy && (fontStats.corePresent > 0 || fontStats.customCount > 0),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text("Clear", fontSize = 13.sp)
+                    }
+                }
             }
         }
 

@@ -145,6 +145,15 @@ Java_moe_shinon71_urn_UrnNative_nativeSetDeepProfile(JNIEnv*, jclass, jboolean e
 }
 
 JNIEXPORT void JNICALL
+Java_moe_shinon71_urn_UrnNative_nativeSetFontsDir(JNIEnv* env, jclass, jstring jFontsDir) {
+  const char* c_dir = jFontsDir ? env->GetStringUTFChars(jFontsDir, nullptr) : nullptr;
+  if (c_dir && *c_dir) {
+    setenv("URN_FONTS_DIR", c_dir, 1);
+  }
+  if (c_dir) env->ReleaseStringUTFChars(jFontsDir, c_dir);
+}
+
+JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeInjectKey(JNIEnv*, jclass, jint vk, jboolean pressed) {
   urn::win32::inject_virtual_key(static_cast<uint8_t>(vk & 0xFF), pressed == JNI_TRUE);
 }
