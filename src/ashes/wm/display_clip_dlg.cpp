@@ -1,9 +1,12 @@
 #include "ashes/wm/wm_core.hpp"
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
+#include "tools/tas_driver.hpp"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <mutex>
 #include <unordered_map>
@@ -320,6 +323,110 @@ int64_t dlg_send_item_message(uint32_t hdlg, int32_t ctrl_id, uint32_t msg, uint
     case 0x0405u /*TBM_SETPOS*/: c.slider_pos = static_cast<int32_t>(lp); return 0;
     default: return 0;
   }
+}
+
+int32_t show_message_box(uint32_t owner_hwnd, const std::string& text,
+                         const std::string& caption, uint32_t type) {
+  constexpr int32_t kIDOK       = 1;
+  constexpr int32_t kIDCANCEL   = 2;
+  constexpr int32_t kIDABORT    = 3;
+  constexpr int32_t kIDRETRY    = 4;
+  constexpr int32_t kIDIGNORE   = 5;
+  constexpr int32_t kIDYES      = 6;
+  constexpr int32_t kIDNO       = 7;
+  constexpr int32_t kIDTRYAGAIN = 10;
+  constexpr int32_t kIDCONTINUE = 11;
+
+  const std::string title = caption.empty() ? "Urn" : caption;
+  URN_INFO("msgbox", "[%s] (type=0x%x): %s", title.c_str(), type, text.c_str());
+
+  std::array<SDL_MessageBoxButtonData, 3> btns{};
+  int num_btns = 0;
+  int escape_idx = -1;
+
+  auto add_btn = [&](int32_t id, const char* label, bool is_escape = false) {
+    if (is_escape) escape_idx = num_btns;
+    btns[static_cast<size_t>(num_btns++)] = SDL_MessageBoxButtonData{0, id, label};
+  };
+
+  switch (type & 0x0Fu) {
+    case 0x00u: // MB_OK
+      add_btn(kIDOK, "OK", true);
+      break;
+    case 0x01u: // MB_OKCANCEL
+      add_btn(kIDOK, "OK");
+      add_btn(kIDCANCEL, "Cancel", true);
+      break;
+    case 0x02u: // MB_ABORTRETRYIGNORE
+      add_btn(kIDABORT, "Abort");
+      add_btn(kIDRETRY, "Retry");
+      add_btn(kIDIGNORE, "Ignore");
+      break;
+    case 0x03u: // MB_YESNOCANCEL
+      add_btn(kIDYES, "Yes");
+      add_btn(kIDNO, "No");
+      add_btn(kIDCANCEL, "Cancel", true);
+      break;
+    case 0x04u: // MB_YESNO
+      add_btn(kIDYES, "Yes");
+      add_btn(kIDNO, "No", true);
+      break;
+    case 0x05u: // MB_RETRYCANCEL
+      add_btn(kIDRETRY, "Retry");
+      add_btn(kIDCANCEL, "Cancel", true);
+      break;
+    case 0x06u: // MB_CANCELTRYCONTINUE
+      add_btn(kIDCANCEL, "Cancel", true);
+      add_btn(kIDTRYAGAIN, "Try Again");
+      add_btn(kIDCONTINUE, "Continue");
+      break;
+    default:
+      add_btn(kIDOK, "OK", true);
+      break;
+  }
+
+  int def_idx = static_cast<int>((type >> 8) & 0x0Fu);
+  if (def_idx < 0 || def_idx >= num_btns) def_idx = 0;
+  btns[static_cast<size_t>(def_idx)].flags |= SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
+  if (escape_idx >= 0 && escape_idx < num_btns) {
+    btns[static_cast<size_t>(escape_idx)].flags |= SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
+  }
+
+  const int32_t fallback_id = btns[static_cast<size_t>(def_idx)].buttonID;
+  if (tas::is_active()) return fallback_id;
+
+  SDL_MessageBoxFlags flags = SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT;
+  switch (type & 0xF0u) {
+    case 0x10u: flags |= SDL_MESSAGEBOX_ERROR;       break; // MB_ICONERROR / MB_ICONHAND
+    case 0x30u: flags |= SDL_MESSAGEBOX_WARNING;     break; // MB_ICONWARNING / MB_ICONEXCLAMATION
+    default:    flags |= SDL_MESSAGEBOX_INFORMATION; break; // MB_ICONINFORMATION / MB_ICONQUESTION / none
+  }
+
+  SDL_Window* parent = owner_hwnd ? sdl_window_for_hwnd(owner_hwnd) : nullptr;
+  if (!parent) parent = primary_sdl_window();
+
+  SDL_MessageBoxData data{};
+  data.flags       = flags;
+  data.window      = parent;
+  data.title       = title.c_str();
+  data.message     = text.c_str();
+  data.numbuttons  = num_btns;
+  data.buttons     = btns.data();
+  data.colorScheme = nullptr;
+
+  int clicked = 0;
+  if (!SDL_ShowMessageBox(&data, &clicked)) {
+    URN_WARN("msgbox", "SDL_ShowMessageBox failed (%s); returning default button %d",
+             SDL_GetError(), fallback_id);
+    return fallback_id;
+  }
+  if (clicked <= 0) {
+    // Window closed via X button: Win32 returns IDCANCEL if a Cancel button exists, else IDOK/default.
+    return (escape_idx >= 0 && btns[static_cast<size_t>(escape_idx)].buttonID == kIDCANCEL)
+               ? kIDCANCEL
+               : fallback_id;
+  }
+  return static_cast<int32_t>(clicked);
 }
 
 } // namespace urn::wm

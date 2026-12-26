@@ -178,7 +178,9 @@ uint32_t u32_32_PostMessageW(const uint32_t* a, cpu::Guest32Regs*) {
   return wm::post_message(a[0], a[1], a[2], static_cast<int32_t>(a[3])) ? 1u : 0u;
 }
 uint32_t u32_32_PostQuitMessage(const uint32_t* a, cpu::Guest32Regs*) {
-  wm::post_quit_message(static_cast<int32_t>(a[0]));
+  int32_t code = static_cast<int32_t>(a[0]);
+  wm::post_quit_message(code);
+  wm::arm_exit_watchdog(code);
   return 0;
 }
 
@@ -296,8 +298,7 @@ uint32_t u32_32_GetSysColorBrush(const uint32_t* a, cpu::Guest32Regs*) { return 
 uint32_t u32_32_MessageBoxW(const uint32_t* a, cpu::Guest32Regs*) {
   std::string text = wstr32_to_utf8(a[1]);
   std::string cap  = wstr32_to_utf8(a[2]);
-  URN_WARN("user32", "MessageBoxW(32) [%s]: %s", cap.c_str(), text.c_str());
-  return 1;
+  return static_cast<uint32_t>(wm::show_message_box(a[0], text, cap, a[3]));
 }
 
 uint32_t u32_32_GetKeyState(const uint32_t* a, cpu::Guest32Regs*) {
@@ -511,6 +512,7 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "GetSysColor",                1, u32_32_GetSysColor);
   reg32_custom("user32.dll", "GetSysColorBrush",           1, u32_32_GetSysColorBrush);
   reg32_custom("user32.dll", "MessageBoxW",                4, u32_32_MessageBoxW);
+  reg32_custom("user32.dll", "MessageBoxExW",              5, u32_32_MessageBoxW);
   reg32_custom("user32.dll", "GetKeyState",                1, u32_32_GetKeyState);
   reg32_custom("user32.dll", "GetAsyncKeyState",           1, u32_32_GetKeyState);
   reg32_custom("user32.dll", "GetKeyboardState",           1, u32_32_GetKeyboardState);

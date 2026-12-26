@@ -110,15 +110,23 @@ void pump_sdl_and_virtual_inputs_for_primary() {
   }
 
   SDL_Event ev{};
+  bool posted_close_this_pump = false;
   while (SDL_WasInit(SDL_INIT_EVENTS) && SDL_PollEvent(&ev)) {
     if (ev.type == SDL_EVENT_USER) continue;
     if (!hwnd) continue;
 
     switch (ev.type) {
-      case SDL_EVENT_QUIT:
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        post_message(hwnd, 0x0010u /*WM_CLOSE*/, 0, 0);
-        arm_exit_watchdog(0);
+        if (!posted_close_this_pump) {
+          post_message(hwnd, 0x0010u /*WM_CLOSE*/, 0, 0);
+          posted_close_this_pump = true;
+        }
+        break;
+      case SDL_EVENT_QUIT:
+        if (!posted_close_this_pump) {
+          post_message(hwnd, 0x0010u /*WM_CLOSE*/, 0, 0);
+          posted_close_this_pump = true;
+        }
         break;
       case SDL_EVENT_WINDOW_MOUSE_LEAVE:
       case SDL_EVENT_WINDOW_FOCUS_LOST:

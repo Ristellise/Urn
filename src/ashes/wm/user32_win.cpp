@@ -419,7 +419,7 @@ URN_MS_ABI int64_t u32_SendMessageW(HANDLE h, DWORD m, uint64_t wp, int64_t lp) 
 }
 URN_MS_ABI BOOL u32_PostMessageW(HANDLE h, DWORD m, uint64_t wp, int64_t lp) {
   wm::post_message(hw32(h), m, wp, lp);
-  if (m == 0x0010u || m == 0x0012u) wm::arm_exit_watchdog(0);
+  if (m == 0x0012u /*WM_QUIT*/) wm::arm_exit_watchdog(0);
   return 1;
 }
 URN_MS_ABI void u32_PostQuitMessage(int32_t code) {
@@ -506,11 +506,14 @@ URN_MS_ABI BOOL u32_ClientToScreen(HANDLE h, POINT* pt) {
 URN_MS_ABI BOOL u32_SystemParametersInfoW(DWORD a, DWORD u, void* p, DWORD f) {
   return u32_SystemParametersInfoForDpi(a, u, p, f, 96);
 }
-URN_MS_ABI int32_t u32_MessageBoxW(HANDLE, LPCWSTR text, LPCWSTR cap, DWORD) {
+URN_MS_ABI int32_t u32_MessageBoxW(HANDLE hwnd, LPCWSTR text, LPCWSTR cap, DWORD type) {
   std::string t = utf::wstr_to_utf8(text);
   std::string c = utf::wstr_to_utf8(cap);
-  URN_WARN("msgbox", "[%s] %s", c.c_str(), t.c_str());
-  return 1;
+  return wm::show_message_box(wm::handle_to_hwnd(hwnd), t, c, type);
+}
+
+URN_MS_ABI int32_t u32_MessageBoxExW(HANDLE hwnd, LPCWSTR text, LPCWSTR cap, DWORD type, uint16_t /*lang*/) {
+  return u32_MessageBoxW(hwnd, text, cap, type);
 }
 
 struct MSGBOXPARAMSW_U {
@@ -719,6 +722,7 @@ void register_user32_apis(Runtime& rt) {
   reg("ClientToScreen",            &u32_ClientToScreen);
   reg("SystemParametersInfoW",     &u32_SystemParametersInfoW);
   reg("MessageBoxW",               &u32_MessageBoxW);
+  reg("MessageBoxExW",             &u32_MessageBoxExW);
   reg("MessageBoxIndirectW",       &u32_MessageBoxIndirectW);
   reg("AdjustWindowRect",          &u32_AdjustWindowRect);
   reg("GetWindowInfo",             &u32_GetWindowInfo);

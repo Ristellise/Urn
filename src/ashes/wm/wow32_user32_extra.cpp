@@ -216,13 +216,8 @@ uint32_t u32_ChangeDisplaySettingsW(const uint32_t* a, cpu::Guest32Regs*) {
 }
 uint32_t u32_MessageBoxA(const uint32_t* a, cpu::Guest32Regs*) {
   std::string text = a[1] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))) : "";
-  std::string cap  = a[2] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[2]))) : "Urn";
-  URN_INFO("user32_32", "MessageBoxA('%s': '%s')", cap.c_str(), text.c_str());
-  if (!tas::is_active()) {
-    SDL_ShowSimpleMessageBox((a[3] & 0x10u) ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
-                             cap.c_str(), text.c_str(), nullptr);
-  }
-  return 1;
+  std::string cap  = a[2] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[2]))) : "";
+  return static_cast<uint32_t>(wm::show_message_box(a[0], text, cap, a[3]));
 }
 uint32_t u32_GetPropA(const uint32_t* a, cpu::Guest32Regs* r) {
   uint32_t nw = alloc_temp_w16_from_ansi(a[1]);
@@ -599,6 +594,7 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "PeekMessageA",               5, u32_PeekMessageA);
   reg32_custom("user32.dll", "GetMessageA",                4, u32_GetMessageA);
   reg32_custom("user32.dll", "MessageBoxA",                4, u32_MessageBoxA);
+  reg32_custom("user32.dll", "MessageBoxExA",              5, u32_MessageBoxA);
   reg32_custom("user32.dll", "LoadIconA",                  2, u32_LoadIconA);
   reg32_fwd("user32.dll",    "MapVirtualKeyA",             2);
   reg32_fwd("user32.dll",    "RegisterWindowMessageA",     1);

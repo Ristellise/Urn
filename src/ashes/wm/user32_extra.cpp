@@ -166,13 +166,14 @@ URN_MS_ABI BOOL u32_GetUserObjectInformationA(HANDLE, int32_t idx, void* info, D
   return 1;
 }
 
-URN_MS_ABI int32_t u32_MessageBoxA(HWND, LPCSTR text, LPCSTR caption, uint32_t type) {
-  std::string cap = caption ? utf::ansi_to_utf8(caption) : "Urn";
+URN_MS_ABI int32_t u32_MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, uint32_t type) {
+  std::string cap = caption ? utf::ansi_to_utf8(caption) : "";
   std::string txt = text ? utf::ansi_to_utf8(text) : "";
-  URN_INFO("user32", "MessageBoxA('%s': '%s')", cap.c_str(), txt.c_str());
-  SDL_ShowSimpleMessageBox((type & 0x10u) ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
-                           cap.c_str(), txt.c_str(), nullptr);
-  return 1; // IDOK
+  return wm::show_message_box(wm::handle_to_hwnd(hwnd), txt, cap, type);
+}
+
+URN_MS_ABI int32_t u32_MessageBoxExA(HWND hwnd, LPCSTR text, LPCSTR caption, uint32_t type, uint16_t /*lang*/) {
+  return u32_MessageBoxA(hwnd, text, caption, type);
 }
 
 URN_MS_ABI DWORD u32_MsgWaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wait_all,
@@ -325,6 +326,7 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "GetThreadDesktop",           &u32_GetThreadDesktop);
   rt.register_api("user32.dll",  "GetUserObjectInformationA",  &u32_GetUserObjectInformationA);
   rt.register_api("user32.dll",  "MessageBoxA",                &u32_MessageBoxA);
+  rt.register_api("user32.dll",  "MessageBoxExA",              &u32_MessageBoxExA);
   rt.register_api("user32.dll",  "MsgWaitForMultipleObjects",   &u32_MsgWaitForMultipleObjects);
   rt.register_api("user32.dll",  "MsgWaitForMultipleObjectsEx", &u32_MsgWaitForMultipleObjectsEx);
   rt.register_api("user32.dll",  "RegisterClassW",              &u32_RegisterClassW);

@@ -162,7 +162,9 @@ int32_t        get_system_metric(int32_t idx);
 bool           query_enum_display_mode(uint32_t mode_num, uint32_t* out_w, uint32_t* out_h, uint32_t* out_hz);
 uint32_t       get_sys_color(uint32_t idx);
 
-// Modal Dialog & Dialog Control Host Core (`display_clip_dlg.cpp`)
+// Modal Dialog, MessageBox & Dialog Control Host Core (`display_clip_dlg.cpp`)
+int32_t        show_message_box(uint32_t owner_hwnd, const std::string& text,
+                                const std::string& caption, uint32_t type);
 int64_t        run_modal_dialog(uint32_t parent_hwnd, uint64_t dlgproc_va, int64_t init_param, bool is_32bit);
 bool           end_modal_dialog(uint32_t hdlg, int64_t result);
 void           dlg_set_def_id(uint32_t hdlg, uint32_t id);
