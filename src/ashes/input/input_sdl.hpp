@@ -12,7 +12,8 @@ namespace urn::win32 {
 struct LiveInputState {
   int32_t mouse_x = 0;
   int32_t mouse_y = 0;
-  uint8_t keys[256]{}; // bit 0x80 = down, bit 0x01 = toggled
+  uint8_t keys[256]{};          // bit 0x80 = down, bit 0x01 = toggled
+  uint8_t async_pressed[256]{}; // latched 1 on key/mouse down, cleared by GetAsyncKeyState()
 };
 
 LiveInputState& live_input();

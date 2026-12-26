@@ -217,7 +217,13 @@ URN_MS_ABI int16_t u32_GetKeyState(int32_t vk) {
   if (vk < 0 || vk >= 256) return 0;
   return (live_input().keys[vk] & 0x80) ? static_cast<int16_t>(0x8000) : 0;
 }
-URN_MS_ABI int16_t u32_GetAsyncKeyState(int32_t vk) { return u32_GetKeyState(vk); }
+URN_MS_ABI int16_t u32_GetAsyncKeyState(int32_t vk) {
+  if (vk < 0 || vk >= 256) return 0;
+  auto& inp = live_input();
+  uint16_t res = (inp.keys[vk] & 0x80u) ? 0x8000u : 0u;
+  if (__atomic_exchange_n(&inp.async_pressed[vk], 0u, __ATOMIC_ACQ_REL)) res |= 0x0001u;
+  return static_cast<int16_t>(res);
+}
 URN_MS_ABI BOOL    u32_GetKeyboardState(BYTE* s) {
   if (s) std::memcpy(s, live_input().keys, 256);
   return 1;

@@ -160,6 +160,9 @@ uint32_t d3d9_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
     wm::notify_swapchain_size(static_cast<int32_t>(pp.BackBufferWidth),
                               static_cast<int32_t>(pp.BackBufferHeight));
   }
+  URN_INFO("d3d9", "IDirect3DDevice9::Reset(%ux%u fmt=%u win=%d) -> hr=0x%x",
+           pp.BackBufferWidth, pp.BackBufferHeight, static_cast<unsigned>(pp.BackBufferFormat),
+           static_cast<int>(pp.Windowed), static_cast<unsigned>(hr));
   return static_cast<uint32_t>(hr);
 }
 void save_d3d9_backbuffer_png(IDirect3DDevice9* dev, const char* path, const RECT* src_rc = nullptr) {
@@ -246,6 +249,9 @@ uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
     std::lock_guard<std::mutex> lk(g_d3d9_dev_mtx);
     g_active_d3d9_dev = dev;
     const auto* src_rc = static_cast<const RECT*>(p32(a[1]));
+    RECT scaled_dst{};
+    const RECT* dst_rc = d3d_common::scale_present_dst_rect(
+        wm::primary_hwnd(), static_cast<const RECT*>(p32(a[2])), &scaled_dst);
     if (tas::is_active()) {
       struct ShotCtx { IDirect3DDevice9* dev; const RECT* src; };
       ShotCtx sctx{dev, src_rc};
@@ -255,9 +261,7 @@ uint32_t d3d9_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
       };
       tas::on_frame_presented_sdl(s_d3d9_frames, cb, &sctx);
     }
-    hr = dev->Present(
-        src_rc, static_cast<const RECT*>(p32(a[2])),
-        nullptr, static_cast<const RGNDATA*>(p32(a[4])));
+    hr = dev->Present(src_rc, dst_rc, nullptr, static_cast<const RGNDATA*>(p32(a[4])));
   }
   uint64_t t_p1 = perf::on_present_begin();
   perf::on_present_end(t_p0, t_p1, t_p1, s_d3d9_frames, 0);
@@ -1178,17 +1182,7 @@ uint32_t d3d9_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
     if (!sdl_win) sdl_win = wm::primary_sdl_window();
   }
   pp.hDeviceWindow = reinterpret_cast<HWND>(sdl_win);
-#ifndef __ANDROID__
-  if (sdl_win && pp.Windowed && pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
-    int cw = 0, ch = 0;
-    SDL_GetWindowSize(sdl_win, &cw, &ch);
-    // Only apply initial window sizing from CreateDevice when the window is still tiny/uninitialized;
-    // avoid fighting tiling WMs / Wayland compositors in an infinite WM_SIZE <-> CreateDevice loop!
-    if (cw < 160 || ch < 120) {
-      SDL_SetWindowSize(sdl_win, static_cast<int>(pp.BackBufferWidth), static_cast<int>(pp.BackBufferHeight));
-    }
-  }
-#endif
+  d3d_common::ensure_desktop_initial_window_size(sdl_win, pp.Windowed != 0, pp.BackBufferWidth, pp.BackBufferHeight);
   IDirect3DDevice9* dev = nullptr;
   HRESULT hr = d3d->CreateDevice(a[1], static_cast<D3DDEVTYPE>(a[2]),
                                  reinterpret_cast<HWND>(sdl_win),

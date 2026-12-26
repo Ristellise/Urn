@@ -630,7 +630,7 @@ std::string sample_hud_text(float battery_temp_c) {
   } else if (io_mbs > 25.0 && max_ms > 28.0) {
     tag = "ASSET IO";
   } else if (fps < 56.0) {
-    if (cpu_pct < 65.0 && work_ms < 12.0 && gpu_ms < 12.0) {
+    if (wait_ms > avg_ms * 0.50 || (cpu_pct < 65.0 && work_ms < 12.0 && gpu_ms < 12.0)) {
       tag = "EVENT IDLE";
     } else if (work_ms >= gpu_ms) {
       tag = "CPU / FEX BOUND";

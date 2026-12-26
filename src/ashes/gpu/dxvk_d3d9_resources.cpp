@@ -24,10 +24,13 @@ void pp32_to_dxvk(const D3DPRESENT_PARAMETERS32* src, D3DPRESENT_PARAMETERS* dst
   dst->MultiSampleType            = static_cast<D3DMULTISAMPLE_TYPE>(src->MultiSampleType);
   dst->MultiSampleQuality         = src->MultiSampleQuality;
   dst->SwapEffect                 = static_cast<D3DSWAPEFFECT>(src->SwapEffect);
-  uint32_t dev_hw = src->hDeviceWindow;
+  uint32_t dev_hw = src->hDeviceWindow ? src->hDeviceWindow : wm::primary_hwnd();
   SDL_Window* sdl_win = dev_hw ? wm::sdl_window_for_hwnd(dev_hw) : wm::primary_sdl_window();
+  if (!sdl_win) sdl_win = wm::primary_sdl_window();
   dst->hDeviceWindow              = reinterpret_cast<HWND>(sdl_win);
   dst->Windowed                   = src->Windowed;
+  d3d_common::resolve_windowed_backbuffer_size(dev_hw, dst->Windowed != 0,
+                                               &dst->BackBufferWidth, &dst->BackBufferHeight);
   dst->EnableAutoDepthStencil     = src->EnableAutoDepthStencil;
   dst->AutoDepthStencilFormat     = static_cast<D3DFORMAT>(src->AutoDepthStencilFormat);
   dst->Flags                      = src->Flags;
@@ -43,29 +46,12 @@ void pp_dxvk_to_32(const D3DPRESENT_PARAMETERS* src, D3DPRESENT_PARAMETERS32* ds
 }
 
 size_t compute_d3d9_lock_rows(D3DFORMAT fmt, uint32_t full_h, const RECT* rect) {
-  uint32_t rows = full_h;
-  if (rect && rect->bottom > rect->top) rows = static_cast<uint32_t>(rect->bottom - rect->top);
-  rows = std::max<uint32_t>(1, rows);
-  uint32_t f = static_cast<uint32_t>(fmt);
-  if (f == 0x31545844u || f == 0x32545844u || f == 0x33545844u || f == 0x34545844u || f == 0x35545844u) {
-    rows = (rows + 3u) / 4u;
-  }
-  return rows;
+  return d3d_common::compute_d3d_lock_rows(static_cast<uint32_t>(fmt), full_h, rect);
 }
 
 uint32_t build_d3d9_vtbl(const char* iface, int num_slots,
                          const std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>>& methods) {
-  auto* v = static_cast<uint32_t*>(low32_calloc(static_cast<size_t>(num_slots), sizeof(uint32_t)));
-  for (int i = 0; i < num_slots; ++i) {
-    std::string nm = std::string("__d3d9_") + iface + "_slot" + std::to_string(i);
-    v[i] = to32(resolve_wow32_import("d3d9.dll", nm, 0, false, true));
-  }
-  for (const auto& [slot, spec] : methods) {
-    std::string nm = std::string("__d3d9_") + iface + "_m" + std::to_string(slot);
-    reg32_custom("d3d9.dll", nm, spec.first, spec.second);
-    v[slot] = to32(resolve_wow32_import("d3d9.dll", nm, 0, false, true));
-  }
-  return to32(v);
+  return d3d_common::build_d3d_vtbl32("d3d9.dll", "__d3d9_", iface, num_slots, methods);
 }
 
 uint32_t wrap_d3d9_obj(void* real, uint32_t vtbl32) {
@@ -83,7 +69,10 @@ uint32_t d3d9_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* p = static_cast<ComProxy32*>(p32(a[0]));
   flush_active_d3d9_batch();
   ULONG r = static_cast<IUnknown*>(p->real)->Release();
-  if (r == 0) low32_free(p);
+  if (r == 0) {
+    p->lock_bounce.release();
+    low32_free(p);
+  }
   return r;
 }
 uint32_t d3d9_QI(const uint32_t* a, cpu::Guest32Regs*) {
@@ -105,36 +94,17 @@ uint32_t d3d9_surf_LockRect(const uint32_t* a, cpu::Guest32Regs*) {
   if (hr >= 0 && a[1]) {
     auto* out = static_cast<uint32_t*>(p32(a[1]));
     out[0] = static_cast<uint32_t>(lr.Pitch);
-    if (is_low32_ptr(lr.pBits)) {
-      out[1] = to32(lr.pBits);
-      px->lock_low32_bits = nullptr;
-    } else {
-      D3DSURFACE_DESC desc{};
-      s->GetDesc(&desc);
-      size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
-      void* low = low32_malloc(sz);
-      if (low && !(a[3] & D3DLOCK_DISCARD)) std::memcpy(low, lr.pBits, sz);
-      px->lock_real_bits = lr.pBits;
-      px->lock_low32_bits = low;
-      px->lock_bytes = sz;
-      px->lock_readonly = (a[3] & D3DLOCK_READONLY) != 0;
-      out[1] = to32(low);
-    }
+    D3DSURFACE_DESC desc{};
+    s->GetDesc(&desc);
+    size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
+    out[1] = px->lock_bounce.map(lr.pBits, sz, a[3]);
   }
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_surf_UnlockRect(const uint32_t* a, cpu::Guest32Regs*) {
   auto* px = static_cast<ComProxy32*>(p32(a[0]));
-  auto* s = static_cast<IDirect3DSurface9*>(px->real);
-  if (px->lock_low32_bits) {
-    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes > 0) {
-      std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
-    }
-    low32_free(px->lock_low32_bits);
-    px->lock_low32_bits = px->lock_real_bits = nullptr;
-    px->lock_bytes = 0;
-  }
-  return static_cast<uint32_t>(s->UnlockRect());
+  px->lock_bounce.unmap_copyback();
+  return static_cast<uint32_t>(static_cast<IDirect3DSurface9*>(px->real)->UnlockRect());
 }
 uint32_t d3d9_surf_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[0]))->real)
@@ -233,36 +203,17 @@ uint32_t d3d9_tex_LockRect(const uint32_t* a, cpu::Guest32Regs*) {
   if (hr >= 0 && a[2]) {
     auto* out = static_cast<uint32_t*>(p32(a[2]));
     out[0] = static_cast<uint32_t>(lr.Pitch);
-    if (is_low32_ptr(lr.pBits)) {
-      out[1] = to32(lr.pBits);
-      px->lock_low32_bits = nullptr;
-    } else {
-      D3DSURFACE_DESC desc{};
-      t->GetLevelDesc(a[1], &desc);
-      size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
-      void* low = low32_malloc(sz);
-      if (low && !(a[4] & D3DLOCK_DISCARD)) std::memcpy(low, lr.pBits, sz);
-      px->lock_real_bits = lr.pBits;
-      px->lock_low32_bits = low;
-      px->lock_bytes = sz;
-      px->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
-      out[1] = to32(low);
-    }
+    D3DSURFACE_DESC desc{};
+    t->GetLevelDesc(a[1], &desc);
+    size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
+    out[1] = px->lock_bounce.map(lr.pBits, sz, a[4]);
   }
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_tex_UnlockRect(const uint32_t* a, cpu::Guest32Regs*) {
   auto* px = static_cast<ComProxy32*>(p32(a[0]));
-  auto* t = static_cast<IDirect3DTexture9*>(px->real);
-  if (px->lock_low32_bits) {
-    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes > 0) {
-      std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
-    }
-    low32_free(px->lock_low32_bits);
-    px->lock_low32_bits = px->lock_real_bits = nullptr;
-    px->lock_bytes = 0;
-  }
-  return static_cast<uint32_t>(t->UnlockRect(a[1]));
+  px->lock_bounce.unmap_copyback();
+  return static_cast<uint32_t>(static_cast<IDirect3DTexture9*>(px->real)->UnlockRect(a[1]));
 }
 
 uint32_t d3d9_sb_GetDevice(const uint32_t* a, cpu::Guest32Regs*) {
@@ -321,7 +272,10 @@ uint32_t d3d9_vb_Release(const uint32_t* a, cpu::Guest32Regs*) {
   }
   flush_active_d3d9_batch();
   ULONG r = static_cast<IUnknown*>(px->real)->Release();
-  if (r == 0) low32_free(px);
+  if (r == 0) {
+    px->lock_bounce.release();
+    low32_free(px);
+  }
   return r;
 }
 uint32_t d3d9_vb_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -351,19 +305,10 @@ uint32_t d3d9_vb_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   void* ptr64 = nullptr;
   HRESULT hr = vb->Lock(a[1], a[2], &ptr64, a[4]);
   if (hr >= 0 && a[3]) {
-    if (is_low32_ptr(ptr64)) {
-      *static_cast<uint32_t*>(p32(a[3])) = to32(ptr64);
-      px->lock_low32_bits = nullptr;
-    } else {
-      D3DVERTEXBUFFER_DESC desc{};
-      vb->GetDesc(&desc);
-      size_t sz = a[2] ? a[2] : ((desc.Size > a[1]) ? (desc.Size - a[1]) : desc.Size);
-      void* low = low32_malloc(std::max<size_t>(16, sz));
-      if (low && !(a[4] & D3DLOCK_DISCARD)) std::memcpy(low, ptr64, sz);
-      px->lock_real_bits = ptr64; px->lock_low32_bits = low; px->lock_bytes = sz;
-      px->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
-      *static_cast<uint32_t*>(p32(a[3])) = to32(low);
-    }
+    D3DVERTEXBUFFER_DESC desc{};
+    vb->GetDesc(&desc);
+    size_t sz = a[2] ? a[2] : ((desc.Size > a[1]) ? (desc.Size - a[1]) : desc.Size);
+    *static_cast<uint32_t*>(p32(a[3])) = px->lock_bounce.map(ptr64, std::max<size_t>(16, sz), a[4]);
   }
   return static_cast<uint32_t>(hr);
 }
@@ -380,13 +325,8 @@ uint32_t d3d9_vb_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
     }
     return 0;
   }
-  auto* vb = static_cast<IDirect3DVertexBuffer9*>(px->real);
-  if (px->lock_low32_bits) {
-    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes) std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
-    low32_free(px->lock_low32_bits);
-    px->lock_low32_bits = px->lock_real_bits = nullptr; px->lock_bytes = 0;
-  }
-  return static_cast<uint32_t>(vb->Unlock());
+  px->lock_bounce.unmap_copyback();
+  return static_cast<uint32_t>(static_cast<IDirect3DVertexBuffer9*>(px->real)->Unlock());
 }
 uint32_t d3d9_ib_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   auto* px = static_cast<ComProxy32*>(p32(a[0]));
@@ -394,31 +334,17 @@ uint32_t d3d9_ib_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   void* ptr64 = nullptr;
   HRESULT hr = ib->Lock(a[1], a[2], &ptr64, a[4]);
   if (hr >= 0 && a[3]) {
-    if (is_low32_ptr(ptr64)) {
-      *static_cast<uint32_t*>(p32(a[3])) = to32(ptr64);
-      px->lock_low32_bits = nullptr;
-    } else {
-      D3DINDEXBUFFER_DESC desc{};
-      ib->GetDesc(&desc);
-      size_t sz = a[2] ? a[2] : ((desc.Size > a[1]) ? (desc.Size - a[1]) : desc.Size);
-      void* low = low32_malloc(std::max<size_t>(16, sz));
-      if (low && !(a[4] & D3DLOCK_DISCARD)) std::memcpy(low, ptr64, sz);
-      px->lock_real_bits = ptr64; px->lock_low32_bits = low; px->lock_bytes = sz;
-      px->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
-      *static_cast<uint32_t*>(p32(a[3])) = to32(low);
-    }
+    D3DINDEXBUFFER_DESC desc{};
+    ib->GetDesc(&desc);
+    size_t sz = a[2] ? a[2] : ((desc.Size > a[1]) ? (desc.Size - a[1]) : desc.Size);
+    *static_cast<uint32_t*>(p32(a[3])) = px->lock_bounce.map(ptr64, std::max<size_t>(16, sz), a[4]);
   }
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d9_ib_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
   auto* px = static_cast<ComProxy32*>(p32(a[0]));
-  auto* ib = static_cast<IDirect3DIndexBuffer9*>(px->real);
-  if (px->lock_low32_bits) {
-    if (!px->lock_readonly && px->lock_real_bits && px->lock_bytes) std::memcpy(px->lock_real_bits, px->lock_low32_bits, px->lock_bytes);
-    low32_free(px->lock_low32_bits);
-    px->lock_low32_bits = px->lock_real_bits = nullptr; px->lock_bytes = 0;
-  }
-  return static_cast<uint32_t>(ib->Unlock());
+  px->lock_bounce.unmap_copyback();
+  return static_cast<uint32_t>(static_cast<IDirect3DIndexBuffer9*>(px->real)->Unlock());
 }
 
 } // namespace

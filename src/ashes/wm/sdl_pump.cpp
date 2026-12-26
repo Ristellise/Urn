@@ -37,8 +37,12 @@ uint64_t mouse_wparam(const win32::LiveInputState& inp) {
 
 void set_vk_with_lr(win32::LiveInputState& inp, uint8_t vk, bool down) {
   auto set_one = [&](uint8_t k) {
-    if (down) inp.keys[k] = static_cast<uint8_t>((inp.keys[k] ^ 0x01u) | 0x80u);
-    else      inp.keys[k] &= static_cast<uint8_t>(~0x80u);
+    if (down) {
+      if (!(inp.keys[k] & 0x80u)) __atomic_store_n(&inp.async_pressed[k], 1u, __ATOMIC_RELEASE);
+      inp.keys[k] = static_cast<uint8_t>((inp.keys[k] ^ 0x01u) | 0x80u);
+    } else {
+      inp.keys[k] &= static_cast<uint8_t>(~0x80u);
+    }
   };
   set_one(vk);
   if (vk == 0xA0 || vk == 0xA1) set_one(0x10);
@@ -189,8 +193,12 @@ void pump_sdl_and_virtual_inputs_for_primary() {
           post_message(target, 0x0200u /*WM_MOUSEMOVE*/, mouse_wparam(inp), pack_xy(cx, cy));
         }
         if (vk) {
-          if (down) inp.keys[vk] |= 0x80u;
-          else      inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
+          if (down) {
+            if (!(inp.keys[vk] & 0x80u)) __atomic_store_n(&inp.async_pressed[vk], 1u, __ATOMIC_RELEASE);
+            inp.keys[vk] |= 0x80u;
+          } else {
+            inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
+          }
         }
         if (wm && target) post_message(target, wm, mouse_wparam(inp), pack_xy(cx, cy));
         if (raw_bf) post_message(hwnd, 0x00FFu /*WM_INPUT*/, 0, win32::push_raw_mouse_event(0, 0, raw_bf, 0));
@@ -299,8 +307,12 @@ void pump_sdl_and_virtual_inputs_for_primary() {
         return;
       } else if (iv.kind == win32::VirtualInputEvent::MouseBtn) {
         uint8_t vk = (iv.a == 1) ? 0x01 : (iv.a == 2) ? 0x02 : 0x04;
-        if (iv.pressed) inp.keys[vk] |= 0x80u;
-        else            inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
+        if (iv.pressed) {
+          if (!(inp.keys[vk] & 0x80u)) __atomic_store_n(&inp.async_pressed[vk], 1u, __ATOMIC_RELEASE);
+          inp.keys[vk] |= 0x80u;
+        } else {
+          inp.keys[vk] &= static_cast<uint8_t>(~0x80u);
+        }
         uint32_t wm = (iv.a == 1) ? (iv.pressed ? 0x0201u : 0x0202u)
                     : (iv.a == 2) ? (iv.pressed ? 0x0204u : 0x0205u)
                                   : (iv.pressed ? 0x0207u : 0x0208u);

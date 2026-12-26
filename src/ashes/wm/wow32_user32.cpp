@@ -305,6 +305,14 @@ uint32_t u32_32_GetKeyState(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t vk = a[0];
   return (vk < 256u && (live_input().keys[vk] & 0x80)) ? 0x8000u : 0u;
 }
+uint32_t u32_32_GetAsyncKeyState(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t vk = a[0];
+  if (vk >= 256u) return 0u;
+  auto& inp = live_input();
+  uint32_t res = (inp.keys[vk] & 0x80u) ? 0x8000u : 0u;
+  if (__atomic_exchange_n(&inp.async_pressed[vk], 0u, __ATOMIC_ACQ_REL)) res |= 0x0001u;
+  return res;
+}
 uint32_t u32_32_GetKeyboardState(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) std::memcpy(p32(a[0]), live_input().keys, 256);
   return 1;
@@ -514,7 +522,7 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "MessageBoxW",                4, u32_32_MessageBoxW);
   reg32_custom("user32.dll", "MessageBoxExW",              5, u32_32_MessageBoxW);
   reg32_custom("user32.dll", "GetKeyState",                1, u32_32_GetKeyState);
-  reg32_custom("user32.dll", "GetAsyncKeyState",           1, u32_32_GetKeyState);
+  reg32_custom("user32.dll", "GetAsyncKeyState",           1, u32_32_GetAsyncKeyState);
   reg32_custom("user32.dll", "GetKeyboardState",           1, u32_32_GetKeyboardState);
   reg32_custom("user32.dll", "GetCursorPos",               1, u32_32_GetCursorPos);
   reg32_custom("user32.dll", "SetCursorPos",               2, u32_32_SetCursorPos);

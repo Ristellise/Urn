@@ -1,5 +1,6 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
+#include "ashes/gpu/dxvk_d3d_common.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "cpu/x86_fast_stubs.hpp"
 #include "common/log.hpp"
@@ -70,13 +71,7 @@ struct D3D8DevCache {
 struct ComProxy8 {
   uint32_t vtbl32 = 0;
   void*    real = nullptr;
-  void*    lock_real_bits = nullptr;
-  void*    lock_low32_bits = nullptr;
-  size_t   lock_bytes = 0;
-  bool     lock_readonly = false;
-  uint32_t lock_pitch = 0;
-  uint32_t lock_rows = 0;
-  uint32_t lock_row_bytes = 0;
+  d3d_common::LockBounce32 lock_bounce;
   uint32_t focus_hwnd = 0;
   D3D8DevCache* dev_cache = nullptr;
 };
@@ -134,17 +129,7 @@ bool ensure_dxvk_d3d8_loaded() {
 
 uint32_t build_d3d8_vtbl(const char* iface, int num_slots,
                          const std::vector<std::pair<int, std::pair<uint32_t, Custom32Fn>>>& methods) {
-  auto* v = static_cast<uint32_t*>(low32_calloc(static_cast<size_t>(num_slots), sizeof(uint32_t)));
-  for (int i = 0; i < num_slots; ++i) {
-    std::string nm = std::string("__d3d8_") + iface + "_slot" + std::to_string(i);
-    v[i] = to32(resolve_wow32_import("d3d8.dll", nm, 0, false, true));
-  }
-  for (const auto& [slot, spec] : methods) {
-    std::string nm = std::string("__d3d8_") + iface + "_m" + std::to_string(slot);
-    reg32_custom("d3d8.dll", nm, spec.first, spec.second);
-    v[slot] = to32(resolve_wow32_import("d3d8.dll", nm, 0, false, true));
-  }
-  return to32(v);
+  return d3d_common::build_d3d_vtbl32("d3d8.dll", "__d3d8_", iface, num_slots, methods);
 }
 
 uint32_t wrap_d3d8_obj(void* real, uint32_t vtbl32, uint32_t focus_hwnd = 0) {
@@ -170,13 +155,8 @@ void pp8_32_to_dxvk(const D3DPRESENT_PARAMETERS8_32* src, D3DPRESENT_PARAMETERS*
   if (!sdl_win) sdl_win = wm::primary_sdl_window();
   dst->hDeviceWindow                   = reinterpret_cast<HWND>(sdl_win);
   dst->Windowed                        = src->Windowed;
-  if (dst->Windowed && (dst->BackBufferWidth == 0 || dst->BackBufferHeight == 0)) {
-    int32_t cw = 0, ch = 0;
-    if (hw && wm::get_client_rect(hw, &cw, &ch) && cw >= 160 && ch >= 120) {
-      if (dst->BackBufferWidth == 0)  dst->BackBufferWidth  = static_cast<UINT>(cw);
-      if (dst->BackBufferHeight == 0) dst->BackBufferHeight = static_cast<UINT>(ch);
-    }
-  }
+  d3d_common::resolve_windowed_backbuffer_size(hw, dst->Windowed != 0,
+                                               &dst->BackBufferWidth, &dst->BackBufferHeight);
   dst->EnableAutoDepthStencil          = src->EnableAutoDepthStencil;
   dst->AutoDepthStencilFormat          = static_cast<D3DFORMAT>(src->AutoDepthStencilFormat);
   dst->Flags                           = src->Flags;
@@ -192,14 +172,7 @@ void pp8_dxvk_to_32(const D3DPRESENT_PARAMETERS* src, D3DPRESENT_PARAMETERS8_32*
 }
 
 size_t compute_d3d8_lock_rows(D3DFORMAT fmt, uint32_t full_h, const RECT* rect) {
-  uint32_t rows = full_h;
-  if (rect && rect->bottom > rect->top) rows = static_cast<uint32_t>(rect->bottom - rect->top);
-  rows = std::max<uint32_t>(1u, rows);
-  uint32_t f = static_cast<uint32_t>(fmt);
-  if (f == 0x31545844u || f == 0x32545844u || f == 0x33545844u || f == 0x34545844u || f == 0x35545844u) {
-    rows = (rows + 3u) / 4u;
-  }
-  return rows;
+  return d3d_common::compute_d3d_lock_rows(static_cast<uint32_t>(fmt), full_h, rect);
 }
 
 uint32_t get_vtbl_d3d8_32();
@@ -224,7 +197,7 @@ uint32_t d3d8_Release(const uint32_t* a, cpu::Guest32Regs*) {
   ULONG r = static_cast<IUnknown*>(p->real)->Release();
   if (r == 0) {
     if (p->dev_cache) delete p->dev_cache;
-    if (p->lock_low32_bits) low32_free(p->lock_low32_bits);
+    p->lock_bounce.release();
     low32_free(p);
   }
   return r;
@@ -270,40 +243,17 @@ uint32_t d3d8_lock_rect_common(ComProxy8* p, const D3DSURFACE_DESC& desc,
   size_t rows = compute_d3d8_lock_rows(desc.Format, desc.Height, rect);
   uint32_t pitch = static_cast<uint32_t>(std::max<int>(0, lr.Pitch));
   size_t bytes = std::max<size_t>(64, static_cast<size_t>(pitch) * rows);
-  bool readonly = (flags & D3DLOCK_READONLY) != 0;
-
-  if (p->lock_low32_bits && p->lock_bytes < bytes) {
-    low32_free(p->lock_low32_bits);
-    p->lock_low32_bits = nullptr;
-    p->lock_bytes = 0;
-  }
-  if (!p->lock_low32_bits) {
-    p->lock_low32_bits = low32_malloc(bytes);
-    p->lock_bytes = p->lock_low32_bits ? bytes : 0;
-  }
-  p->lock_real_bits = lr.pBits;
-  p->lock_readonly = readonly;
-  p->lock_pitch = pitch;
-  p->lock_rows = static_cast<uint32_t>(rows);
-  p->lock_row_bytes = pitch;
-
-  if (p->lock_low32_bits && lr.pBits && !(flags & D3DLOCK_DISCARD)) {
-    std::memcpy(p->lock_low32_bits, lr.pBits, bytes);
-  }
+  uint32_t mapped = p->lock_bounce.map(lr.pBits, bytes, flags);
   if (out_lr32) {
     auto* out = static_cast<uint32_t*>(p32(out_lr32));
     out[0] = pitch;
-    out[1] = to32(p->lock_low32_bits);
+    out[1] = mapped;
   }
   return 0;
 }
 
 void d3d8_unlock_rect_copyback(ComProxy8* p) {
-  if (!p->lock_readonly && p->lock_real_bits && p->lock_low32_bits && p->lock_rows > 0 && p->lock_pitch > 0) {
-    std::memcpy(p->lock_real_bits, p->lock_low32_bits,
-                static_cast<size_t>(p->lock_pitch) * static_cast<size_t>(p->lock_rows));
-  }
-  p->lock_real_bits = nullptr;
+  p->lock_bounce.unmap_copyback();
 }
 
 // ---------------------------------------------------------------------------
@@ -451,32 +401,13 @@ uint32_t d3d8_vb_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   BYTE* real_ptr = nullptr;
   HRESULT hr = vb->Lock(off, a[2], &real_ptr, a[4]);
   if (hr < 0) return static_cast<uint32_t>(hr);
-  size_t bytes = std::max<size_t>(16, sz);
-  if (p->lock_low32_bits && p->lock_bytes < bytes) {
-    low32_free(p->lock_low32_bits);
-    p->lock_low32_bits = nullptr;
-    p->lock_bytes = 0;
-  }
-  if (!p->lock_low32_bits) {
-    p->lock_low32_bits = low32_malloc(bytes);
-    p->lock_bytes = p->lock_low32_bits ? bytes : 0;
-  }
-  p->lock_real_bits = real_ptr;
-  p->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
-  p->lock_rows = 1;
-  p->lock_pitch = static_cast<uint32_t>(sz);
-  if (p->lock_low32_bits && real_ptr && sz > 0 && !(a[4] & D3DLOCK_DISCARD)) {
-    std::memcpy(p->lock_low32_bits, real_ptr, sz);
-  }
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = to32(p->lock_low32_bits);
+  uint32_t mapped = p->lock_bounce.map(real_ptr, std::max<size_t>(16, sz), a[4]);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = mapped;
   return 0;
 }
 uint32_t d3d8_vb_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
   auto* p = static_cast<ComProxy8*>(p32(a[0]));
-  if (!p->lock_readonly && p->lock_real_bits && p->lock_low32_bits && p->lock_pitch > 0) {
-    std::memcpy(p->lock_real_bits, p->lock_low32_bits, p->lock_pitch);
-  }
-  p->lock_real_bits = nullptr;
+  p->lock_bounce.unmap_copyback();
   return static_cast<uint32_t>(static_cast<IDirect3DVertexBuffer8*>(p->real)->Unlock());
 }
 uint32_t d3d8_vb_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -509,32 +440,13 @@ uint32_t d3d8_ib_Lock(const uint32_t* a, cpu::Guest32Regs*) {
   BYTE* real_ptr = nullptr;
   HRESULT hr = ib->Lock(off, a[2], &real_ptr, a[4]);
   if (hr < 0) return static_cast<uint32_t>(hr);
-  size_t bytes = std::max<size_t>(16, sz);
-  if (p->lock_low32_bits && p->lock_bytes < bytes) {
-    low32_free(p->lock_low32_bits);
-    p->lock_low32_bits = nullptr;
-    p->lock_bytes = 0;
-  }
-  if (!p->lock_low32_bits) {
-    p->lock_low32_bits = low32_malloc(bytes);
-    p->lock_bytes = p->lock_low32_bits ? bytes : 0;
-  }
-  p->lock_real_bits = real_ptr;
-  p->lock_readonly = (a[4] & D3DLOCK_READONLY) != 0;
-  p->lock_rows = 1;
-  p->lock_pitch = static_cast<uint32_t>(sz);
-  if (p->lock_low32_bits && real_ptr && sz > 0 && !(a[4] & D3DLOCK_DISCARD)) {
-    std::memcpy(p->lock_low32_bits, real_ptr, sz);
-  }
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = to32(p->lock_low32_bits);
+  uint32_t mapped = p->lock_bounce.map(real_ptr, std::max<size_t>(16, sz), a[4]);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = mapped;
   return 0;
 }
 uint32_t d3d8_ib_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
   auto* p = static_cast<ComProxy8*>(p32(a[0]));
-  if (!p->lock_readonly && p->lock_real_bits && p->lock_low32_bits && p->lock_pitch > 0) {
-    std::memcpy(p->lock_real_bits, p->lock_low32_bits, p->lock_pitch);
-  }
-  p->lock_real_bits = nullptr;
+  p->lock_bounce.unmap_copyback();
   return static_cast<uint32_t>(static_cast<IDirect3DIndexBuffer8*>(p->real)->Unlock());
 }
 uint32_t d3d8_ib_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -662,30 +574,9 @@ uint32_t d3d8_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
   ++s_d3d8_frames;
   uint64_t t_p0 = perf::on_present_begin();
   const auto* src_rc = static_cast<const RECT*>(p32(a[1]));
-  const auto* raw_dst_rc = static_cast<const RECT*>(p32(a[2]));
   RECT scaled_dst{};
-  const RECT* dst_rc = raw_dst_rc;
-  if (raw_dst_rc) {
-    uint32_t hw = px->focus_hwnd ? px->focus_hwnd : wm::primary_hwnd();
-    SDL_Window* swin = hw ? wm::sdl_window_for_hwnd(hw) : wm::primary_sdl_window();
-    int32_t cw = 0, ch = 0;
-    int sw = 0, sh = 0;
-    if (swin && hw && wm::get_client_rect(hw, &cw, &ch) && cw > 0 && ch > 0) {
-      SDL_GetWindowSizeInPixels(swin, &sw, &sh);
-      if (sw > 0 && sh > 0 && (sw != cw || sh != ch)) {
-        if (raw_dst_rc->left <= 0 && raw_dst_rc->top <= 0 &&
-            raw_dst_rc->right >= cw && raw_dst_rc->bottom >= ch) {
-          dst_rc = nullptr;
-        } else {
-          scaled_dst.left   = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->left)   * sw) / cw);
-          scaled_dst.top    = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->top)    * sh) / ch);
-          scaled_dst.right  = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->right)  * sw) / cw);
-          scaled_dst.bottom = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->bottom) * sh) / ch);
-          dst_rc = &scaled_dst;
-        }
-      }
-    }
-  }
+  const RECT* dst_rc = d3d_common::scale_present_dst_rect(
+      px->focus_hwnd, static_cast<const RECT*>(p32(a[2])), &scaled_dst);
   if (tas::is_active()) {
     struct ShotCtx { IDirect3DDevice8* dev; const RECT* src; };
     ShotCtx sctx{dev, src_rc};
@@ -1182,15 +1073,7 @@ uint32_t d3d8_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
   if (!sdl_win && focus_hw) sdl_win = wm::sdl_window_for_hwnd(focus_hw);
   if (!sdl_win) sdl_win = wm::primary_sdl_window();
   pp.hDeviceWindow = reinterpret_cast<HWND>(sdl_win);
-#ifndef __ANDROID__
-  if (sdl_win && pp.Windowed && pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
-    int cw = 0, ch = 0;
-    SDL_GetWindowSize(sdl_win, &cw, &ch);
-    if (cw < 160 || ch < 120) {
-      SDL_SetWindowSize(sdl_win, static_cast<int>(pp.BackBufferWidth), static_cast<int>(pp.BackBufferHeight));
-    }
-  }
-#endif
+  d3d_common::ensure_desktop_initial_window_size(sdl_win, pp.Windowed != 0, pp.BackBufferWidth, pp.BackBufferHeight);
   IDirect3DDevice8* dev = nullptr;
   HRESULT hr = D8IF(a)->CreateDevice(a[1], static_cast<D3DDEVTYPE>(a[2]),
                                      reinterpret_cast<HWND>(sdl_win), a[4], &pp, &dev);

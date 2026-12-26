@@ -263,7 +263,10 @@ int SDL_main(int argc, char* argv[]) {
   setenv("DXVK_SHADER_CACHE_PATH", dxvk_cache.c_str(), 1);
   std::string dxvk_log = !prop_dxvk_log.empty() ? prop_dxvk_log : "warn";
   setenv("DXVK_LOG_LEVEL", dxvk_log.c_str(), 1);
-  std::string dxvk_cfg = "dxvk.enablePresentTiming = False; d3d11.relaxedBarriers = True; d3d11.relaxedGraphicsBarriers = True";
+  // Android Vulkan WSI (Qualcomm/Mali BLASTBufferQueue) only exposes FIFO; games submitting
+  // D3DPRESENT_INTERVAL_IMMEDIATE bursts (150+ FPS transitions) can trigger multi-second
+  // SurfaceFlinger present stalls. Sync D3D8/D3D9/DXGI presents to hardware VSync by default.
+  std::string dxvk_cfg = "dxvk.enablePresentTiming = False; d3d9.presentInterval = 1; dxgi.syncInterval = 1; d3d11.relaxedBarriers = True; d3d11.relaxedGraphicsBarriers = True";
   if (!prop_dxvk_cfg.empty()) {
     dxvk_cfg = prop_dxvk_cfg;
     if (!prop_dxvk_cfg2.empty()) {

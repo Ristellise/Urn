@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ashes/gpu/dxvk_d3d_common.hpp"
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 
@@ -36,10 +37,7 @@ static_assert(sizeof(D3DPRESENT_PARAMETERS32) == 56);
 struct ComProxy32 {
   uint32_t vtbl32 = 0;
   void*    real = nullptr;
-  void*    lock_real_bits = nullptr;
-  void*    lock_low32_bits = nullptr;
-  size_t   lock_bytes = 0;
-  bool     lock_readonly = false;
+  d3d_common::LockBounce32 lock_bounce;
   uint32_t surf_hdc = 0;
   uint32_t surf_hbmp = 0;
   uint8_t* surf_dib_bits = nullptr;

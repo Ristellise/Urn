@@ -13,6 +13,8 @@ namespace {
 
 static_assert(offsetof(Win32TEB, ClientIdUniqueProcess) == 0x20);
 static_assert(offsetof(Win32TEB, ClientIdUniqueThread) == 0x24);
+static_assert(offsetof(Win32TEB, LastErrorValue) == 0x34);
+static_assert(offsetof(Win32TEB, TlsSlots) == 0x0E10);
 
 std::mutex g_stub32_mtx;
 uint8_t*   g_stub32_cur = nullptr;
@@ -167,6 +169,56 @@ uint32_t emit_x86_32_fast_api(std::string_view key, uint32_t slow_thunk_va) {
       0x89, 0xFF,                         // mov edi, edi
       0x64, 0xA1, 0x20, 0x00, 0x00, 0x00, // mov eax, fs:[0x20]
       0xC3,                               // ret
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!GetLastError" || key == "ntdll.dll!RtlGetLastWin32Error") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                         // mov edi, edi
+      0x64, 0xA1, 0x34, 0x00, 0x00, 0x00, // mov eax, fs:[0x34]
+      0xC3,                               // ret
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!SetLastError" || key == "ntdll.dll!RtlSetLastWin32Error") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                         // mov edi, edi
+      0x8B, 0x44, 0x24, 0x04,             // mov eax, [esp+4]
+      0x64, 0xA3, 0x34, 0x00, 0x00, 0x00, // mov fs:[0x34], eax
+      0xC2, 0x04, 0x00,                   // ret 4
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!TlsGetValue") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                                                 // mov edi, edi
+      0x64, 0xC7, 0x05, 0x34, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // mov dword fs:[0x34], 0
+      0x8B, 0x4C, 0x24, 0x04,                                     // mov ecx, [esp+4]
+      0x83, 0xF9, 0x40,                                           // cmp ecx, 64
+      0x73, 0x0B,                                                 // jae .oob
+      0x64, 0x8B, 0x04, 0x8D, 0x10, 0x0E, 0x00, 0x00,             // mov eax, fs:[ecx*4 + 0x0E10]
+      0xC2, 0x04, 0x00,                                           // ret 4
+      0x31, 0xC0,                                                 // .oob: xor eax, eax
+      0xC2, 0x04, 0x00,                                           // ret 4
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!TlsSetValue") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                                     // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04,                         // mov ecx, [esp+4]
+      0x83, 0xF9, 0x40,                               // cmp ecx, 64
+      0x73, 0x14,                                     // jae .oob
+      0x8B, 0x44, 0x24, 0x08,                         // mov eax, [esp+8]
+      0x64, 0x89, 0x04, 0x8D, 0x10, 0x0E, 0x00, 0x00, // mov fs:[ecx*4 + 0x0E10], eax
+      0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1
+      0xC2, 0x08, 0x00,                               // ret 8
+      0x31, 0xC0,                                     // .oob: xor eax, eax
+      0xC2, 0x08, 0x00,                               // ret 8
     };
     return emit_x86_32_stub(code, sizeof(code));
   }
