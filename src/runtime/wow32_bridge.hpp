@@ -50,7 +50,8 @@ void bind_wow32_ki_dispatcher_thunk();
 void init_wow32_for_audit();
 bool has_wow32_api(std::string_view dll, std::string_view fn);
 bool has_wow32_dll(std::string_view dll);
-std::recursive_mutex* get_wow32_cs_mutex(void* cs32_raw);
+void wow32_cs_enter(void* cs32_raw);
+void wow32_cs_leave(void* cs32_raw);
 
 // Cross-module 32-bit user32 / gdi32 helpers:
 void     post_wow32_message(uint32_t hwnd, uint32_t msg, uint32_t wp, int32_t lp);

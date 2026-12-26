@@ -5,6 +5,7 @@
 #include "runtime/win32_types.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
+#include "cpu/x86_fast_stubs.hpp"
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
@@ -14,8 +15,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <linux/futex.h>
 #include <mutex>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -73,52 +76,66 @@ std::atomic<uint32_t> g_fast_thunk_count{0};
 std::mutex g_h32_mtx;
 std::vector<HANDLE> g_h32_table; // handle32 = 0x10000 + idx * 4
 
-// 32-bit CRITICAL_SECTION (exact 24-byte x86 layout)
+// 32-bit CRITICAL_SECTION (exact 24-byte x86 layout, 3-state futex lock):
+//   LockCount: 0 = unlocked, 1 = locked (uncontended), 2 = locked (waiters present)
+//   RecursionCount: recursive acquire depth by OwningThread
+//   OwningThread:   TEB32->ClientIdUniqueThread (fs:[0x24], non-zero Linux TID)
 struct CRITICAL_SECTION32 {
   uint32_t DebugInfo;
-  int32_t  LockCount;
-  int32_t  RecursionCount;
+  uint32_t LockCount;
+  uint32_t RecursionCount;
   uint32_t OwningThread;
-  uint32_t LockSemaphore; // 1-based index into g_cs32_slots
+  uint32_t LockSemaphore;
   uint32_t SpinCount;
 };
 static_assert(sizeof(CRITICAL_SECTION32) == 24);
+static_assert(offsetof(CRITICAL_SECTION32, LockCount) == 4);
+static_assert(offsetof(CRITICAL_SECTION32, RecursionCount) == 8);
+static_assert(offsetof(CRITICAL_SECTION32, OwningThread) == 12);
 
-constexpr size_t kMaxFastCs32 = 32768;
-std::mutex g_cs32_mtx;
-std::atomic<std::recursive_mutex*> g_cs32_slots[kMaxFastCs32]{};
-std::vector<uint32_t> g_cs32_free_ids;
-uint32_t g_cs32_high_water = 0;
+inline uint32_t current_tid32() {
+  if (auto* t = cpu::current_teb32(); t && t->ClientIdUniqueThread) return t->ClientIdUniqueThread;
+  return static_cast<uint32_t>(syscall(SYS_gettid));
+}
 
-inline std::recursive_mutex* get_or_init_cs32(CRITICAL_SECTION32* cs) {
-  if (!cs) return nullptr;
-  // Lock-free hot path: 1 atomic acquire load + array lookup (zero g_cs32_mtx contention!)
-  uint32_t id = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_ACQUIRE);
-  if (id > 0 && id <= kMaxFastCs32) {
-    if (auto* m = g_cs32_slots[id - 1].load(std::memory_order_acquire)) [[likely]] {
-      return m;
+void cs32_enter_slow_impl(CRITICAL_SECTION32* cs) {
+  if (!cs) return;
+  const uint32_t tid = current_tid32();
+  if (__atomic_load_n(&cs->OwningThread, __ATOMIC_RELAXED) == tid) {
+    cs->RecursionCount += 1;
+    return;
+  }
+  // Brief user-space spin before marking contended & sleeping in futex
+  for (int spin = 0; spin < 64; ++spin) {
+    uint32_t expected = 0;
+    if (__atomic_compare_exchange_n(&cs->LockCount, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      cs->OwningThread = tid;
+      cs->RecursionCount = 1;
+      return;
+    }
+    if (expected == 2u) break;
+    std::this_thread::yield();
+  }
+  for (;;) {
+    uint32_t expected = 0;
+    if (__atomic_compare_exchange_n(&cs->LockCount, &expected, 2u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      cs->OwningThread = tid;
+      cs->RecursionCount = 1;
+      return;
+    }
+    if (expected == 1u) {
+      __atomic_compare_exchange_n(&cs->LockCount, &expected, 2u, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    }
+    if (__atomic_load_n(&cs->LockCount, __ATOMIC_ACQUIRE) == 2u) {
+      syscall(SYS_futex, &cs->LockCount, FUTEX_WAIT_PRIVATE, 2u, nullptr, nullptr, 0);
     }
   }
-  std::lock_guard<std::mutex> lock(g_cs32_mtx);
-  id = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_RELAXED);
-  if (id > 0 && id <= kMaxFastCs32) {
-    if (auto* m = g_cs32_slots[id - 1].load(std::memory_order_relaxed)) {
-      return m;
-    }
-  }
-  uint32_t slot_id = 0;
-  if (!g_cs32_free_ids.empty()) {
-    slot_id = g_cs32_free_ids.back();
-    g_cs32_free_ids.pop_back();
-  } else if (g_cs32_high_water < kMaxFastCs32) {
-    slot_id = ++g_cs32_high_water;
-  } else {
-    return nullptr;
-  }
-  auto* m = new std::recursive_mutex();
-  g_cs32_slots[slot_id - 1].store(m, std::memory_order_release);
-  __atomic_store_n(&cs->LockSemaphore, slot_id, __ATOMIC_RELEASE);
-  return m;
+}
+
+void cs32_leave_wake_impl(CRITICAL_SECTION32* cs) {
+  if (!cs) return;
+  __atomic_store_n(&cs->LockCount, 0u, __ATOMIC_RELEASE);
+  syscall(SYS_futex, &cs->LockCount, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
 }
 
 struct Reg32Spec {
@@ -506,37 +523,37 @@ uint32_t w32_TlsSetValue(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_InitCS(const uint32_t* a, cpu::Guest32Regs*) {
   auto* cs = static_cast<CRITICAL_SECTION32*>(p32(a[0]));
-  if (cs) {
-    std::memset(cs, 0, sizeof(*cs));
-    cs->LockCount = -1;
-    get_or_init_cs32(cs);
-  }
+  if (cs) std::memset(cs, 0, sizeof(*cs));
   return 1;
 }
 uint32_t w32_EnterCS(const uint32_t* a, cpu::Guest32Regs*) {
-  if (auto* m = get_or_init_cs32(static_cast<CRITICAL_SECTION32*>(p32(a[0])))) m->lock();
+  cs32_enter_slow_impl(static_cast<CRITICAL_SECTION32*>(p32(a[0])));
   return 0;
 }
 uint32_t w32_TryEnterCS(const uint32_t* a, cpu::Guest32Regs*) {
-  if (auto* m = get_or_init_cs32(static_cast<CRITICAL_SECTION32*>(p32(a[0])))) return m->try_lock() ? 1u : 0u;
+  auto* cs = static_cast<CRITICAL_SECTION32*>(p32(a[0]));
+  if (!cs) return 0;
+  const uint32_t tid = current_tid32();
+  if (__atomic_load_n(&cs->OwningThread, __ATOMIC_RELAXED) == tid) {
+    cs->RecursionCount += 1;
+    return 1;
+  }
+  uint32_t expected = 0;
+  if (__atomic_compare_exchange_n(&cs->LockCount, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    cs->OwningThread = tid;
+    cs->RecursionCount = 1;
+    return 1;
+  }
   return 0;
 }
 uint32_t w32_LeaveCS(const uint32_t* a, cpu::Guest32Regs*) {
-  if (auto* m = get_or_init_cs32(static_cast<CRITICAL_SECTION32*>(p32(a[0])))) m->unlock();
+  // Invoked only by fast_leave_cs slow path after RecursionCount/OwningThread are cleared and waiters exist.
+  cs32_leave_wake_impl(static_cast<CRITICAL_SECTION32*>(p32(a[0])));
   return 0;
 }
 uint32_t w32_DeleteCS(const uint32_t* a, cpu::Guest32Regs*) {
   auto* cs = static_cast<CRITICAL_SECTION32*>(p32(a[0]));
-  if (!cs) return 0;
-  std::lock_guard<std::mutex> lock(g_cs32_mtx);
-  uint32_t id = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_RELAXED);
-  if (id > 0 && id <= kMaxFastCs32) {
-    if (auto* m = g_cs32_slots[id - 1].exchange(nullptr, std::memory_order_acq_rel)) {
-      delete m;
-      g_cs32_free_ids.push_back(id);
-    }
-    __atomic_store_n(&cs->LockSemaphore, 0u, __ATOMIC_RELEASE);
-  }
+  if (cs) std::memset(cs, 0, sizeof(*cs));
   return 0;
 }
 
@@ -994,6 +1011,11 @@ void init_wow32_bridge(Runtime& rt) {
   reg32_custom("kernel32.dll", "TryEnterCriticalSection",1, w32_TryEnterCS);
   reg32_custom("kernel32.dll", "LeaveCriticalSection",   1, w32_LeaveCS);
   reg32_custom("kernel32.dll", "DeleteCriticalSection",  1, w32_DeleteCS);
+  reg32_custom("ntdll.dll",    "RtlInitializeCriticalSection", 1, w32_InitCS);
+  reg32_custom("ntdll.dll",    "RtlEnterCriticalSection",      1, w32_EnterCS);
+  reg32_custom("ntdll.dll",    "RtlTryEnterCriticalSection",   1, w32_TryEnterCS);
+  reg32_custom("ntdll.dll",    "RtlLeaveCriticalSection",      1, w32_LeaveCS);
+  reg32_custom("ntdll.dll",    "RtlDeleteCriticalSection",     1, w32_DeleteCS);
   reg32_custom("kernel32.dll", "CreateFileW",            7, w32_CreateFileW);
   reg32_custom("kernel32.dll", "CreateFileA",            7, w32_CreateFileA);
   reg32_custom("kernel32.dll", "ReadFile",               5, w32_ReadFile);
@@ -1125,6 +1147,9 @@ void* resolve_wow32_import(std::string_view dll_lower,
 
   uint32_t id = static_cast<uint32_t>(g_thunks.size());
   uint32_t stub32 = cpu::backend().alloc_host32_thunk(id);
+  if (uint32_t fast_va = cpu::emit_x86_32_fast_api(key, stub32); fast_va != 0) {
+    stub32 = fast_va;
+  }
 
   Thunk32Entry ent;
   ent.dll_name    = ndll;
@@ -1212,8 +1237,36 @@ bool has_wow32_dll(std::string_view dll) {
   return false;
 }
 
-std::recursive_mutex* get_wow32_cs_mutex(void* cs32_raw) {
-  return get_or_init_cs32(static_cast<CRITICAL_SECTION32*>(cs32_raw));
+void wow32_cs_enter(void* cs32_raw) {
+  auto* cs = static_cast<CRITICAL_SECTION32*>(cs32_raw);
+  if (!cs) return;
+  const uint32_t tid = current_tid32();
+  if (__atomic_load_n(&cs->OwningThread, __ATOMIC_RELAXED) == tid) {
+    cs->RecursionCount += 1;
+    return;
+  }
+  uint32_t expected = 0;
+  if (__atomic_compare_exchange_n(&cs->LockCount, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    cs->OwningThread = tid;
+    cs->RecursionCount = 1;
+    return;
+  }
+  cs32_enter_slow_impl(cs);
+}
+
+void wow32_cs_leave(void* cs32_raw) {
+  auto* cs = static_cast<CRITICAL_SECTION32*>(cs32_raw);
+  if (!cs || cs->RecursionCount == 0) return;
+  if (cs->RecursionCount > 1) {
+    cs->RecursionCount -= 1;
+    return;
+  }
+  cs->RecursionCount = 0;
+  cs->OwningThread = 0;
+  uint32_t expected = 1;
+  if (!__atomic_compare_exchange_n(&cs->LockCount, &expected, 0u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+    cs32_leave_wake_impl(cs);
+  }
 }
 
 } // namespace urn::win32

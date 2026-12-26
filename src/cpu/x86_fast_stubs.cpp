@@ -1,0 +1,224 @@
+#include "cpu/x86_fast_stubs.hpp"
+#include "cpu/exec_backend.hpp"
+#include "cpu/win32_ctx.hpp"
+#include "runtime/lowmem32.hpp"
+
+#include <cstring>
+#include <mutex>
+#include <sys/mman.h>
+
+namespace urn::cpu {
+
+namespace {
+
+static_assert(offsetof(Win32TEB, ClientIdUniqueProcess) == 0x20);
+static_assert(offsetof(Win32TEB, ClientIdUniqueThread) == 0x24);
+
+std::mutex g_stub32_mtx;
+uint8_t*   g_stub32_cur = nullptr;
+uint8_t*   g_stub32_end = nullptr;
+
+inline void patch_rel32_tail(uint32_t stub_va, size_t stub_len, uint32_t target_va) {
+  if (!stub_va || !target_va) return;
+  int32_t rel = static_cast<int32_t>(target_va - (stub_va + static_cast<uint32_t>(stub_len)));
+  auto* dst = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(stub_va)) + stub_len - 4;
+  std::memcpy(dst, &rel, 4);
+  backend().flush_code_range(stub_va, stub_len);
+}
+
+} // namespace
+
+uint32_t emit_x86_32_stub(const uint8_t* code, size_t len) {
+  if (!code || len == 0) return 0;
+  std::lock_guard<std::mutex> lock(g_stub32_mtx);
+  const size_t need = (8 + len + 15) & ~size_t{15};
+  if (!g_stub32_cur || static_cast<size_t>(g_stub32_end - g_stub32_cur) < need) {
+    auto* page = static_cast<uint8_t*>(
+        win32::alloc_low32_pages(65536, 0x71F00000ULL, PROT_READ | PROT_WRITE | PROT_EXEC));
+    if (!page) return 0;
+    g_stub32_cur = page;
+    g_stub32_end = page + 65536;
+  }
+  uint8_t* slot = g_stub32_cur;
+  g_stub32_cur += need;
+  std::memset(slot, 0x90, need); // 8-byte NOP hot-patch padding + tail alignment
+  std::memcpy(slot + 8, code, len);
+  backend().flush_code_range(reinterpret_cast<uintptr_t>(slot), need);
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slot + 8));
+}
+
+uint32_t emit_x86_32_stdcall_ret_const(uint32_t ret_val, uint16_t nargs) {
+  uint8_t code[16]{};
+  size_t n = 0;
+  code[n++] = 0x89; code[n++] = 0xFF; // mov edi, edi
+  if (ret_val == 0) {
+    code[n++] = 0x31; code[n++] = 0xC0; // xor eax, eax
+  } else {
+    code[n++] = 0xB8; // mov eax, imm32
+    std::memcpy(code + n, &ret_val, 4);
+    n += 4;
+  }
+  if (nargs == 0) {
+    code[n++] = 0xC3; // ret
+  } else {
+    uint16_t pop = static_cast<uint16_t>(nargs * 4u);
+    code[n++] = 0xC2; // ret imm16
+    std::memcpy(code + n, &pop, 2);
+    n += 2;
+  }
+  return emit_x86_32_stub(code, n);
+}
+
+uint32_t emit_x86_32_fast_api(std::string_view key, uint32_t slow_thunk_va) {
+  // CRITICAL_SECTION32 layout (24 bytes):
+  //   +0x00 DebugInfo
+  //   +0x04 LockCount      (3-state futex: 0 = free, 1 = locked, 2 = contended)
+  //   +0x08 RecursionCount (recursive acquire depth held by OwningThread)
+  //   +0x0C OwningThread   (TEB32->ClientIdUniqueThread = fs:[0x24])
+  if (key == "kernel32.dll!EnterCriticalSection" || key == "ntdll.dll!RtlEnterCriticalSection") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                               // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04,                   // mov ecx, [esp+4]
+      0x85, 0xC9,                               // test ecx, ecx
+      0x74, 0x2F,                               // jz .done
+      0x64, 0xA1, 0x24, 0x00, 0x00, 0x00,       // mov eax, fs:[0x24]
+      0x39, 0x41, 0x0C,                         // cmp [ecx+12], eax
+      0x74, 0x21,                               // je .rec
+      0x31, 0xC0,                               // xor eax, eax
+      0xBA, 0x01, 0x00, 0x00, 0x00,             // mov edx, 1
+      0xF0, 0x0F, 0xB1, 0x51, 0x04,             // lock cmpxchg [ecx+4], edx
+      0x75, 0x19,                               // jne .slow
+      0x64, 0xA1, 0x24, 0x00, 0x00, 0x00,       // mov eax, fs:[0x24]
+      0x89, 0x41, 0x0C,                         // mov [ecx+12], eax
+      0xC7, 0x41, 0x08, 0x01, 0x00, 0x00, 0x00, // mov dword [ecx+8], 1
+      0xC2, 0x04, 0x00,                         // ret 4
+      0xFF, 0x41, 0x08,                         // .rec:  inc dword [ecx+8]
+      0xC2, 0x04, 0x00,                         // .done: ret 4
+      0xE9, 0x00, 0x00, 0x00, 0x00,             // .slow: jmp rel32 slow_thunk_va
+    };
+    uint32_t va = emit_x86_32_stub(code, sizeof(code));
+    patch_rel32_tail(va, sizeof(code), slow_thunk_va);
+    return va;
+  }
+
+  if (key == "kernel32.dll!TryEnterCriticalSection" || key == "ntdll.dll!RtlTryEnterCriticalSection") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                               // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04,                   // mov ecx, [esp+4]
+      0x85, 0xC9,                               // test ecx, ecx
+      0x74, 0x3C,                               // jz .fail
+      0x64, 0xA1, 0x24, 0x00, 0x00, 0x00,       // mov eax, fs:[0x24]
+      0x39, 0x41, 0x0C,                         // cmp [ecx+12], eax
+      0x74, 0x26,                               // je .rec
+      0x31, 0xC0,                               // xor eax, eax
+      0xBA, 0x01, 0x00, 0x00, 0x00,             // mov edx, 1
+      0xF0, 0x0F, 0xB1, 0x51, 0x04,             // lock cmpxchg [ecx+4], edx
+      0x75, 0x23,                               // jne .fail
+      0x64, 0xA1, 0x24, 0x00, 0x00, 0x00,       // mov eax, fs:[0x24]
+      0x89, 0x41, 0x0C,                         // mov [ecx+12], eax
+      0xC7, 0x41, 0x08, 0x01, 0x00, 0x00, 0x00, // mov dword [ecx+8], 1
+      0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+      0xC2, 0x04, 0x00,                         // ret 4
+      0xFF, 0x41, 0x08,                         // .rec:  inc dword [ecx+8]
+      0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+      0xC2, 0x04, 0x00,                         // ret 4
+      0x31, 0xC0,                               // .fail: xor eax, eax
+      0xC2, 0x04, 0x00,                         // ret 4
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!LeaveCriticalSection" || key == "ntdll.dll!RtlLeaveCriticalSection") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                               // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04,                   // mov ecx, [esp+4]
+      0x85, 0xC9,                               // test ecx, ecx
+      0x74, 0x24,                               // jz .done
+      0x83, 0x79, 0x08, 0x01,                   // cmp dword [ecx+8], 1
+      0x77, 0x21,                               // ja .rec
+      0x72, 0x1C,                               // jb .done
+      0xC7, 0x41, 0x08, 0x00, 0x00, 0x00, 0x00, // mov dword [ecx+8], 0
+      0xC7, 0x41, 0x0C, 0x00, 0x00, 0x00, 0x00, // mov dword [ecx+12], 0
+      0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+      0x31, 0xD2,                               // xor edx, edx
+      0xF0, 0x0F, 0xB1, 0x51, 0x04,             // lock cmpxchg [ecx+4], edx
+      0x75, 0x09,                               // jne .slow
+      0xC2, 0x04, 0x00,                         // .done: ret 4
+      0xFF, 0x49, 0x08,                         // .rec:  dec dword [ecx+8]
+      0xC2, 0x04, 0x00,                         // ret 4
+      0xE9, 0x00, 0x00, 0x00, 0x00,             // .slow: jmp rel32 slow_thunk_va
+    };
+    uint32_t va = emit_x86_32_stub(code, sizeof(code));
+    patch_rel32_tail(va, sizeof(code), slow_thunk_va);
+    return va;
+  }
+
+  if (key == "kernel32.dll!GetCurrentThreadId") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                         // mov edi, edi
+      0x64, 0xA1, 0x24, 0x00, 0x00, 0x00, // mov eax, fs:[0x24]
+      0xC3,                               // ret
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!GetCurrentProcessId") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                         // mov edi, edi
+      0x64, 0xA1, 0x20, 0x00, 0x00, 0x00, // mov eax, fs:[0x20]
+      0xC3,                               // ret
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!InterlockedIncrement") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                   // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04,       // mov ecx, [esp+4]
+      0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+      0xF0, 0x0F, 0xC1, 0x01,       // lock xadd [ecx], eax
+      0x40,                         // inc eax
+      0xC2, 0x04, 0x00,             // ret 4
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!InterlockedDecrement") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,                   // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04,       // mov ecx, [esp+4]
+      0xB8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax, -1
+      0xF0, 0x0F, 0xC1, 0x01,       // lock xadd [ecx], eax
+      0x48,                         // dec eax
+      0xC2, 0x04, 0x00,             // ret 4
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!InterlockedExchange") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,             // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04, // mov ecx, [esp+4]
+      0x8B, 0x44, 0x24, 0x08, // mov eax, [esp+8]
+      0x87, 0x01,             // xchg [ecx], eax
+      0xC2, 0x08, 0x00,       // ret 8
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  if (key == "kernel32.dll!InterlockedCompareExchange") {
+    static const uint8_t code[] = {
+      0x89, 0xFF,             // mov edi, edi
+      0x8B, 0x4C, 0x24, 0x04, // mov ecx, [esp+4]
+      0x8B, 0x54, 0x24, 0x08, // mov edx, [esp+8]
+      0x8B, 0x44, 0x24, 0x0C, // mov eax, [esp+12]
+      0xF0, 0x0F, 0xB1, 0x11, // lock cmpxchg [ecx], edx
+      0xC2, 0x0C, 0x00,       // ret 12
+    };
+    return emit_x86_32_stub(code, sizeof(code));
+  }
+
+  return 0;
+}
+
+} // namespace urn::cpu

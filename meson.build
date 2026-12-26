@@ -178,6 +178,7 @@ urn_core_sources = files(
   'src/cpu/win32_seh.cpp',
   'src/cpu/win64_ctx.cpp',
   'src/cpu/win64_seh.cpp',
+  'src/cpu/x86_fast_stubs.cpp',
   'src/pe/pe_image.cpp',
   'src/pe/pe_loader.cpp',
   'src/runtime/runtime.cpp',

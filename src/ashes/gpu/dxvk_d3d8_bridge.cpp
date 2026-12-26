@@ -1,6 +1,7 @@
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "ashes/wm/wm_core.hpp"
+#include "cpu/x86_fast_stubs.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 #include "tools/tas_driver.hpp"
@@ -50,6 +51,22 @@ struct D3DCREATION_PARAMS8_32 {
 };
 static_assert(sizeof(D3DCREATION_PARAMS8_32) == 16);
 
+struct D3D8DevCache {
+  bool     recording_sb = false;
+  bool     rs_valid[256]{};
+  uint32_t rs_val[256]{};
+  bool     tss_valid[8][32]{};
+  uint32_t tss_val[8][32]{};
+  bool     tex_valid[8]{};
+  void*    tex_ptr[8]{};
+
+  void invalidate() {
+    std::memset(rs_valid, 0, sizeof(rs_valid));
+    std::memset(tss_valid, 0, sizeof(tss_valid));
+    std::memset(tex_valid, 0, sizeof(tex_valid));
+  }
+};
+
 struct ComProxy8 {
   uint32_t vtbl32 = 0;
   void*    real = nullptr;
@@ -61,6 +78,7 @@ struct ComProxy8 {
   uint32_t lock_rows = 0;
   uint32_t lock_row_bytes = 0;
   uint32_t focus_hwnd = 0;
+  D3D8DevCache* dev_cache = nullptr;
 };
 
 using FnDirect3DCreate8 = IDirect3D8* (*)(UINT);
@@ -147,10 +165,18 @@ void pp8_32_to_dxvk(const D3DPRESENT_PARAMETERS8_32* src, D3DPRESENT_PARAMETERS*
   dst->MultiSampleType                 = static_cast<D3DMULTISAMPLE_TYPE>(src->MultiSampleType);
   dst->SwapEffect                      = static_cast<D3DSWAPEFFECT>(src->SwapEffect);
   uint32_t hw = src->hDeviceWindow ? src->hDeviceWindow : focus_hw;
+  if (!hw) hw = wm::primary_hwnd();
   SDL_Window* sdl_win = hw ? wm::sdl_window_for_hwnd(hw) : wm::primary_sdl_window();
   if (!sdl_win) sdl_win = wm::primary_sdl_window();
   dst->hDeviceWindow                   = reinterpret_cast<HWND>(sdl_win);
   dst->Windowed                        = src->Windowed;
+  if (dst->Windowed && (dst->BackBufferWidth == 0 || dst->BackBufferHeight == 0)) {
+    int32_t cw = 0, ch = 0;
+    if (hw && wm::get_client_rect(hw, &cw, &ch) && cw >= 160 && ch >= 120) {
+      if (dst->BackBufferWidth == 0)  dst->BackBufferWidth  = static_cast<UINT>(cw);
+      if (dst->BackBufferHeight == 0) dst->BackBufferHeight = static_cast<UINT>(ch);
+    }
+  }
   dst->EnableAutoDepthStencil          = src->EnableAutoDepthStencil;
   dst->AutoDepthStencilFormat          = static_cast<D3DFORMAT>(src->AutoDepthStencilFormat);
   dst->Flags                           = src->Flags;
@@ -197,6 +223,7 @@ uint32_t d3d8_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* p = static_cast<ComProxy8*>(p32(a[0]));
   ULONG r = static_cast<IUnknown*>(p->real)->Release();
   if (r == 0) {
+    if (p->dev_cache) delete p->dev_cache;
     if (p->lock_low32_bits) low32_free(p->lock_low32_bits);
     low32_free(p);
   }
@@ -615,6 +642,7 @@ uint32_t d3d8_dev_CreateAdditionalSwapChain(const uint32_t* a, cpu::Guest32Regs*
 }
 uint32_t d3d8_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
   auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  if (px->dev_cache) px->dev_cache->invalidate();
   D3DPRESENT_PARAMETERS pp{};
   if (a[1]) pp8_32_to_dxvk(static_cast<const D3DPRESENT_PARAMETERS8_32*>(p32(a[1])), &pp, px->focus_hwnd);
   HRESULT hr = static_cast<IDirect3DDevice8*>(px->real)->Reset(&pp);
@@ -622,14 +650,42 @@ uint32_t d3d8_dev_Reset(const uint32_t* a, cpu::Guest32Regs*) {
   if (hr >= 0 && pp.BackBufferWidth >= 160 && pp.BackBufferHeight >= 120) {
     wm::notify_swapchain_size(static_cast<int32_t>(pp.BackBufferWidth), static_cast<int32_t>(pp.BackBufferHeight));
   }
+  URN_INFO("d3d8", "IDirect3DDevice8::Reset(%ux%u fmt=%u win=%d) -> hr=0x%x",
+           pp.BackBufferWidth, pp.BackBufferHeight, static_cast<unsigned>(pp.BackBufferFormat),
+           static_cast<int>(pp.Windowed), static_cast<unsigned>(hr));
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d8_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dev = D8DEV(a);
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  auto* dev = static_cast<IDirect3DDevice8*>(px->real);
   static uint64_t s_d3d8_frames = 0;
   ++s_d3d8_frames;
   uint64_t t_p0 = perf::on_present_begin();
   const auto* src_rc = static_cast<const RECT*>(p32(a[1]));
+  const auto* raw_dst_rc = static_cast<const RECT*>(p32(a[2]));
+  RECT scaled_dst{};
+  const RECT* dst_rc = raw_dst_rc;
+  if (raw_dst_rc) {
+    uint32_t hw = px->focus_hwnd ? px->focus_hwnd : wm::primary_hwnd();
+    SDL_Window* swin = hw ? wm::sdl_window_for_hwnd(hw) : wm::primary_sdl_window();
+    int32_t cw = 0, ch = 0;
+    int sw = 0, sh = 0;
+    if (swin && hw && wm::get_client_rect(hw, &cw, &ch) && cw > 0 && ch > 0) {
+      SDL_GetWindowSizeInPixels(swin, &sw, &sh);
+      if (sw > 0 && sh > 0 && (sw != cw || sh != ch)) {
+        if (raw_dst_rc->left <= 0 && raw_dst_rc->top <= 0 &&
+            raw_dst_rc->right >= cw && raw_dst_rc->bottom >= ch) {
+          dst_rc = nullptr;
+        } else {
+          scaled_dst.left   = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->left)   * sw) / cw);
+          scaled_dst.top    = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->top)    * sh) / ch);
+          scaled_dst.right  = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->right)  * sw) / cw);
+          scaled_dst.bottom = static_cast<LONG>((static_cast<int64_t>(raw_dst_rc->bottom) * sh) / ch);
+          dst_rc = &scaled_dst;
+        }
+      }
+    }
+  }
   if (tas::is_active()) {
     struct ShotCtx { IDirect3DDevice8* dev; const RECT* src; };
     ShotCtx sctx{dev, src_rc};
@@ -639,8 +695,7 @@ uint32_t d3d8_dev_Present(const uint32_t* a, cpu::Guest32Regs*) {
     };
     tas::on_frame_presented_sdl(s_d3d8_frames, cb, &sctx);
   }
-  HRESULT hr = dev->Present(src_rc, static_cast<const RECT*>(p32(a[2])),
-                            nullptr, static_cast<const RGNDATA*>(p32(a[4])));
+  HRESULT hr = dev->Present(src_rc, dst_rc, nullptr, static_cast<const RGNDATA*>(p32(a[4])));
   uint64_t t_p1 = perf::on_present_begin();
   perf::on_present_end(t_p0, t_p1, t_p1, s_d3d8_frames, 0);
   if (s_d3d8_frames <= 5 || (s_d3d8_frames % 60) == 0) {
@@ -783,15 +838,42 @@ uint32_t d3d8_dev_SetClipPlane(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t d3d8_dev_GetClipPlane(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(D8DEV(a)->GetClipPlane(a[1], static_cast<float*>(p32(a[2]))));
 }
+inline D3D8DevCache* d3d8_cache_for(ComProxy8* px) {
+  if (!px->dev_cache) px->dev_cache = new D3D8DevCache{};
+  return px->dev_cache;
+}
+
 uint32_t d3d8_dev_SetRenderState(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(D8DEV(a)->SetRenderState(static_cast<D3DRENDERSTATETYPE>(a[1]), a[2]));
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  auto* c = d3d8_cache_for(px);
+  if (!c->recording_sb && a[1] < 256u) {
+    if (c->rs_valid[a[1]] && c->rs_val[a[1]] == a[2]) return 0;
+    c->rs_valid[a[1]] = true;
+    c->rs_val[a[1]] = a[2];
+  }
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice8*>(px->real)->SetRenderState(
+      static_cast<D3DRENDERSTATETYPE>(a[1]), a[2]));
 }
 uint32_t d3d8_dev_GetRenderState(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(D8DEV(a)->GetRenderState(static_cast<D3DRENDERSTATETYPE>(a[1]), static_cast<DWORD*>(p32(a[2]))));
 }
-uint32_t d3d8_dev_BeginStateBlock(const uint32_t* a, cpu::Guest32Regs*) { return static_cast<uint32_t>(D8DEV(a)->BeginStateBlock()); }
-uint32_t d3d8_dev_EndStateBlock(const uint32_t* a, cpu::Guest32Regs*)   { return static_cast<uint32_t>(D8DEV(a)->EndStateBlock(static_cast<DWORD*>(p32(a[1])))); }
-uint32_t d3d8_dev_ApplyStateBlock(const uint32_t* a, cpu::Guest32Regs*) { return static_cast<uint32_t>(D8DEV(a)->ApplyStateBlock(a[1])); }
+uint32_t d3d8_dev_BeginStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  d3d8_cache_for(px)->recording_sb = true;
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice8*>(px->real)->BeginStateBlock());
+}
+uint32_t d3d8_dev_EndStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  auto* c = d3d8_cache_for(px);
+  c->recording_sb = false;
+  c->invalidate();
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice8*>(px->real)->EndStateBlock(static_cast<DWORD*>(p32(a[1]))));
+}
+uint32_t d3d8_dev_ApplyStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  if (px->dev_cache) px->dev_cache->invalidate();
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice8*>(px->real)->ApplyStateBlock(a[1]));
+}
 uint32_t d3d8_dev_CaptureStateBlock(const uint32_t* a, cpu::Guest32Regs*) { return static_cast<uint32_t>(D8DEV(a)->CaptureStateBlock(a[1])); }
 uint32_t d3d8_dev_DeleteStateBlock(const uint32_t* a, cpu::Guest32Regs*) { return static_cast<uint32_t>(D8DEV(a)->DeleteStateBlock(a[1])); }
 uint32_t d3d8_dev_CreateStateBlock(const uint32_t* a, cpu::Guest32Regs*) {
@@ -810,15 +892,29 @@ uint32_t d3d8_dev_GetTexture(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(hr);
 }
 uint32_t d3d8_dev_SetTexture(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
   auto* t = a[2] ? static_cast<IDirect3DBaseTexture8*>(static_cast<ComProxy8*>(p32(a[2]))->real) : nullptr;
-  return static_cast<uint32_t>(D8DEV(a)->SetTexture(a[1], t));
+  auto* c = d3d8_cache_for(px);
+  if (!c->recording_sb && a[1] < 8u) {
+    if (c->tex_valid[a[1]] && c->tex_ptr[a[1]] == t) return 0;
+    c->tex_valid[a[1]] = true;
+    c->tex_ptr[a[1]] = t;
+  }
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice8*>(px->real)->SetTexture(a[1], t));
 }
 uint32_t d3d8_dev_GetTextureStageState(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(D8DEV(a)->GetTextureStageState(
       a[1], static_cast<D3DTEXTURESTAGESTATETYPE>(a[2]), static_cast<DWORD*>(p32(a[3]))));
 }
 uint32_t d3d8_dev_SetTextureStageState(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(D8DEV(a)->SetTextureStageState(
+  auto* px = static_cast<ComProxy8*>(p32(a[0]));
+  auto* c = d3d8_cache_for(px);
+  if (!c->recording_sb && a[1] < 8u && a[2] < 32u) {
+    if (c->tss_valid[a[1]][a[2]] && c->tss_val[a[1]][a[2]] == a[3]) return 0;
+    c->tss_valid[a[1]][a[2]] = true;
+    c->tss_val[a[1]][a[2]] = a[3];
+  }
+  return static_cast<uint32_t>(static_cast<IDirect3DDevice8*>(px->real)->SetTextureStageState(
       a[1], static_cast<D3DTEXTURESTAGESTATETYPE>(a[2]), a[3]));
 }
 uint32_t d3d8_dev_ValidateDevice(const uint32_t* a, cpu::Guest32Regs*) {
@@ -1013,6 +1109,10 @@ uint32_t get_vtbl_d3d8_dev32() {
       {91, {4, d3d8_dev_SetPixelShaderConstant}},
       {92, {4, d3d8_dev_GetPixelShaderConstant}},
     });
+    // Fast-path TestCooperativeLevel (slot 3): pure x86-32 `xor eax, eax; ret 4` (eliminates 85k+/s FEX exits).
+    if (uint32_t fast_tcl = cpu::emit_x86_32_stdcall_ret_const(0u, 1u)) {
+      static_cast<uint32_t*>(p32(s_v))[3] = fast_tcl;
+    }
   }
   return s_v;
 }

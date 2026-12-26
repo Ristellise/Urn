@@ -414,8 +414,7 @@ uint32_t w32_InitializeConditionVariable(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_SleepConditionVariableCS(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[1]) return 0;
-  auto* m = get_wow32_cs_mutex(p32(a[1]));
-  return sleep_cv_on_recursive_mutex(p32(a[0]), m, a[2]) ? 1u : 0u;
+  return sleep_cv_on_cs32(p32(a[0]), p32(a[1]), a[2]) ? 1u : 0u;
 }
 
 // 32-bit x86 processor / group-affinity structs (4-byte KAFFINITY / ULONG_PTR!)

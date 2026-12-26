@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
 
 #include <atomic>
@@ -461,10 +462,15 @@ URN_MS_ABI void k32_WakeByAddressAll(void* addr) {
 
 } // namespace
 
-bool sleep_cv_on_recursive_mutex(void* cv, std::recursive_mutex* m, DWORD ms) {
-  if (!cv || !m) return false;
+bool sleep_cv_on_cs32(void* cv, void* cs32_raw, DWORD ms) {
+  if (!cv || !cs32_raw) return false;
   auto* c = get_or_create_cv(cv);
-  std::unique_lock<std::recursive_mutex> lk(*m, std::adopt_lock);
+  struct Cs32Adapter {
+    void* cs;
+    void lock()   { wow32_cs_enter(cs); }
+    void unlock() { wow32_cs_leave(cs); }
+  } adapter{cs32_raw};
+  std::unique_lock<Cs32Adapter> lk(adapter, std::adopt_lock);
   bool ok = true;
   if (ms == 0xFFFFFFFFu) c->wait(lk);
   else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {
