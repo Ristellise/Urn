@@ -273,4 +273,18 @@ uint32_t emit_x86_32_fast_api(std::string_view key, uint32_t slow_thunk_va) {
   return 0;
 }
 
+uint32_t emit_x86_32_thiscall1_trampoline() {
+  static uint32_t s_va = 0;
+  if (s_va) return s_va;
+  static const uint8_t code[] = {
+    0x8B, 0x44, 0x24, 0x04, // mov eax, [esp+4]  (fn_va)
+    0x8B, 0x4C, 0x24, 0x08, // mov ecx, [esp+8]  (this_ptr -> ECX)
+    0xFF, 0x74, 0x24, 0x0C, // push dword [esp+12] (arg1)
+    0xFF, 0xD0,             // call eax          (__thiscall pops arg1)
+    0xC2, 0x0C, 0x00,       // ret 12
+  };
+  s_va = emit_x86_32_stub(code, sizeof(code));
+  return s_va;
+}
+
 } // namespace urn::cpu

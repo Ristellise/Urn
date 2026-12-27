@@ -99,6 +99,7 @@ int main(int argc, char** argv) {
   bool force_bootstrap = false;
   bool no_bootstrap = false;
   bool run_self_test = false;
+  bool has_tas = false;
   bool enable_profile = (std::getenv("URN_PROFILE") && std::getenv("URN_PROFILE")[0] == '1');
   for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
@@ -122,6 +123,7 @@ int main(int argc, char** argv) {
       urn::gpu::start_video_recording(argv[++i], 60);
     } else if (arg == "--tas" && i + 1 < argc) {
       urn::tas::load_script(argv[++i]);
+      has_tas = true;
     } else if (arg == "--bootstrap") {
       force_bootstrap = true;
     } else if (arg == "--no-bootstrap") {
@@ -211,6 +213,16 @@ int main(int argc, char** argv) {
 
   if (!skip_inspect) {
     run_prelaunch_inspect(argv[0], t.root_dir);
+  }
+
+  if (!std::getenv("DXVK_CONFIG") && !has_tas) {
+    const char* env_fps = std::getenv("URN_FPS");
+    int fps_cap = (env_fps && env_fps[0]) ? std::atoi(env_fps) : -1;
+    if (fps_cap != 0) {
+      std::string cfg = "d3d9.presentInterval = 1; dxgi.syncInterval = 1";
+      if (fps_cap > 0) cfg += "; dxvk.maxFrameRate = " + std::to_string(fps_cap);
+      setenv("DXVK_CONFIG", cfg.c_str(), 0);
+    }
   }
 
   URN_INFO("run", "Launching %s [%s] (%s)",

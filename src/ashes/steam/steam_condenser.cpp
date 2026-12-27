@@ -33,14 +33,9 @@ struct CCallbackBase {
   int32_t m_iCallback;
 };
 
-struct QueuedCallback {
-  int32_t callback_id;
-  std::vector<uint8_t> payload;
-};
-
 std::mutex g_cb_mtx;
 std::vector<CCallbackBase*> g_callbacks;
-std::vector<QueuedCallback> g_queued_callbacks;
+std::vector<steam_detail::QueuedCallback> g_queued_callbacks;
 
 uint32_t detect_appid_from_game_dir() {
   if (g_appid != 0) return g_appid;
@@ -203,7 +198,7 @@ URN_MS_ABI void sc_SteamAPI_RegisterCallResult(CCallbackBase*, uint64_t) {}
 URN_MS_ABI void sc_SteamAPI_UnregisterCallResult(CCallbackBase*, uint64_t) {}
 
 URN_MS_ABI void sc_SteamAPI_RunCallbacks() {
-  std::vector<QueuedCallback> batch;
+  std::vector<steam_detail::QueuedCallback> batch;
   std::vector<CCallbackBase*> targets;
   {
     std::lock_guard<std::mutex> lk(g_cb_mtx);
@@ -214,9 +209,10 @@ URN_MS_ABI void sc_SteamAPI_RunCallbacks() {
 
   for (auto& ev : batch) {
     for (auto* cb : targets) {
-      if (!cb || cb->m_iCallback != ev.callback_id || !cb->vtable || !cb->vtable[0]) continue;
+      // MSVC reverses overloaded virtuals in CCallbackBase: vtable[1] = Run(void*)
+      if (!cb || cb->m_iCallback != ev.callback_id || !cb->vtable || !cb->vtable[1]) continue;
       cpu::backend().call_guest64(
-          reinterpret_cast<uint64_t>(cb->vtable[0]),
+          reinterpret_cast<uint64_t>(cb->vtable[1]),
           reinterpret_cast<uint64_t>(cb),
           reinterpret_cast<uint64_t>(ev.payload.data()));
     }
@@ -253,6 +249,9 @@ void set_steam_condenser_appid(uint32_t appid) { g_appid = appid; }
 
 namespace steam_detail {
 
+void init_condenser_core() {
+  sc_SteamInternal_SteamAPI_Init(nullptr, nullptr);
+}
 uint32_t get_app_id() { return detect_appid_from_game_dir(); }
 uint64_t get_steam_id() { return 76561197960287930ULL; } // Deterministic local offline SteamID64
 const std::string& get_language() {
@@ -273,6 +272,16 @@ void queue_callback(int32_t callback_id, const void* data, size_t size) {
   std::lock_guard<std::mutex> lk(g_cb_mtx);
   g_queued_callbacks.push_back(std::move(q));
 }
+std::vector<QueuedCallback> drain_queued_callbacks() {
+  std::vector<QueuedCallback> out;
+  std::lock_guard<std::mutex> lk(g_cb_mtx);
+  out.swap(g_queued_callbacks);
+  return out;
+}
+void clear_queued_callbacks() {
+  std::lock_guard<std::mutex> lk(g_cb_mtx);
+  g_queued_callbacks.clear();
+}
 
 } // namespace steam_detail
 
@@ -280,6 +289,7 @@ void register_steam_condenser(Runtime& rt) {
   if (!g_condenser_enabled) return;
 
   rt.register_forced_builtin_dll("steam_api64.dll");
+  rt.register_forced_builtin_dll("steam_api.dll");
 
   const char* dll = "steam_api64.dll";
   rt.register_api(dll, "SteamAPI_Init", &sc_SteamAPI_Init);

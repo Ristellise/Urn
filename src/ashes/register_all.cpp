@@ -143,6 +143,7 @@ void register_all_wow32_apis() {
   register_wow32_version_dbghelp();
   register_wow32_msvcrt();
   register_wow32_seh();
+  register_wow32_steam();
 }
 
 } // namespace urn::win32

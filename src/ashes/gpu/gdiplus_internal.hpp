@@ -46,6 +46,8 @@ struct GpImageObj {
   int32_t lock_stride = 0;
   uint32_t lock_flags = 0;
   uint32_t lock_fmt = 0;
+  uint8_t* guest_scan0 = nullptr; // non-null when wrapping negative-stride or 24bpp guest scan0
+  int32_t  guest_stride = 0;
 };
 
 struct GpGraphicsObj {
@@ -158,6 +160,10 @@ GpState& state();
 void apply_brush(cairo_t* cr, const GpBrushObj& b);
 void apply_pen(cairo_t* cr, const GpPenObj& p);
 void replay_path(cairo_t* cr, const GpPathObj& path);
+void sync_image_to_guest(GpImageObj* img);
+void apply_font(cairo_t* cr, const GpFontObj& font);
+std::string read_u16(uint32_t str32, int32_t len);
+bool gdiplus_trace_enabled();
 
 void register_gdiplus_paths();
 void register_gdiplus_brushes();

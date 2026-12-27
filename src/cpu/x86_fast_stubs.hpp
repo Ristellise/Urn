@@ -20,4 +20,8 @@ uint32_t emit_x86_32_stdcall_ret_const(uint32_t ret_val, uint16_t nargs);
 // Returns 0 if `key` has no fast-path stub.
 uint32_t emit_x86_32_fast_api(std::string_view key, uint32_t slow_thunk_va);
 
+// Emits a reusable x86-32 `__stdcall(fn_va, this_ptr, arg1)` -> `__thiscall`
+// adapter (`mov eax,[esp+4]; mov ecx,[esp+8]; push [esp+12]; call eax; ret 12`).
+uint32_t emit_x86_32_thiscall1_trampoline();
+
 } // namespace urn::cpu

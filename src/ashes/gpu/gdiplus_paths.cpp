@@ -1,4 +1,5 @@
 #include "ashes/gpu/gdiplus_internal.hpp"
+#include "common/log.hpp"
 
 namespace urn::win32::gp {
 
@@ -351,10 +352,71 @@ uint32_t gp_AddPathString(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(st.mtx);
   auto it = st.paths.find(a[0]);
   if (it == st.paths.end()) return 2;
+  std::string text = read_u16(a[1], static_cast<int32_t>(a[2]));
+  if (text.empty()) return kGdipOk;
+
+  GpFontObj font{};
+  if (auto fam_it = st.families.find(a[3]); fam_it != st.families.end()) {
+    font.family = fam_it->second->name;
+  } else {
+    font.family = "sans-serif";
+  }
+  font.style = static_cast<int32_t>(a[4]);
+  font.size  = std::max(1.0f, f32(a[5]));
+
+  cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
+  cairo_t* cr = cairo_create(s);
+  apply_font(cr, font);
+  cairo_font_extents_t fext{};
+  cairo_font_extents(cr, &fext);
+  float ascent = (fext.ascent > 0.0) ? static_cast<float>(fext.ascent) : font.size;
+  float x = 0.0f, y = ascent;
   if (a[6]) {
     auto* r = static_cast<const RectF*>(p32(a[6]));
-    it->second->cmds.push_back(GpPathCmd{0, r->x, r->y + f32(a[5]), 0, 0, 0, 0});
+    x = r->x;
+    y = r->y + ascent;
+    if (a[7] && r->w > 0.0f) {
+      if (auto sfit = st.sfs.find(a[7]); sfit != st.sfs.end() && sfit->second->align != 0) {
+        cairo_text_extents_t ext{};
+        cairo_text_extents(cr, text.c_str(), &ext);
+        float tw = static_cast<float>(std::max(ext.x_advance, ext.width));
+        if (sfit->second->align == 1) x = r->x + (r->w - tw) * 0.5f;
+        else if (sfit->second->align == 2) x = r->x + (r->w - tw);
+      }
+    }
   }
+  if (gdiplus_trace_enabled()) {
+    URN_INFO("gdip", "AddPathString(x=%.1f,y=%.1f em=%.1f fam='%s') '%s'",
+             x, y, font.size, font.family.c_str(), text.c_str());
+  }
+  cairo_move_to(cr, x, y);
+  cairo_text_path(cr, text.c_str());
+  cairo_path_t* cp = cairo_copy_path(cr);
+  if (cp) {
+    for (int i = 0; i < cp->num_data; i += cp->data[i].header.length) {
+      const cairo_path_data_t* d = &cp->data[i];
+      switch (d->header.type) {
+        case CAIRO_PATH_MOVE_TO:
+          it->second->cmds.push_back(GpPathCmd{0, static_cast<float>(d[1].point.x), static_cast<float>(d[1].point.y), 0, 0, 0, 0});
+          break;
+        case CAIRO_PATH_LINE_TO:
+          it->second->cmds.push_back(GpPathCmd{1, static_cast<float>(d[1].point.x), static_cast<float>(d[1].point.y), 0, 0, 0, 0});
+          break;
+        case CAIRO_PATH_CURVE_TO:
+          it->second->cmds.push_back(GpPathCmd{2,
+              static_cast<float>(d[1].point.x), static_cast<float>(d[1].point.y),
+              static_cast<float>(d[2].point.x), static_cast<float>(d[2].point.y),
+              static_cast<float>(d[3].point.x), static_cast<float>(d[3].point.y)});
+          break;
+        case CAIRO_PATH_CLOSE_PATH:
+          it->second->cmds.push_back(GpPathCmd{3, 0, 0, 0, 0, 0, 0});
+          break;
+      }
+    }
+    cairo_path_destroy(cp);
+  }
+  cairo_destroy(cr);
+  cairo_surface_destroy(s);
   return kGdipOk;
 }
 
@@ -386,9 +448,14 @@ uint32_t gp_DrawPath(const uint32_t* a, cpu::Guest32Regs*) {
   auto pit = st.pens.find(a[1]);
   auto ph = st.paths.find(a[2]);
   if (git == st.graphics.end() || pit == st.pens.end() || ph == st.paths.end()) return 2;
+  if (gdiplus_trace_enabled()) {
+    URN_INFO("gdip", "DrawPath(cmds=%zu pen_argb=0x%08x w=%.1f brush=%u)",
+             ph->second->cmds.size(), pit->second->argb, pit->second->width, pit->second->brush_id);
+  }
   apply_pen(git->second->cr, *pit->second);
   replay_path(git->second->cr, *ph->second);
   cairo_stroke(git->second->cr);
+  if (git->second->target) sync_image_to_guest(git->second->target);
   return kGdipOk;
 }
 
@@ -399,9 +466,14 @@ uint32_t gp_FillPath(const uint32_t* a, cpu::Guest32Regs*) {
   auto bit = st.brushes.find(a[1]);
   auto ph = st.paths.find(a[2]);
   if (git == st.graphics.end() || bit == st.brushes.end() || ph == st.paths.end()) return 2;
+  if (gdiplus_trace_enabled()) {
+    URN_INFO("gdip", "FillPath(cmds=%zu brush_kind=%d argb=0x%08x argb2=0x%08x)",
+             ph->second->cmds.size(), static_cast<int>(bit->second->kind), bit->second->argb, bit->second->argb2);
+  }
   apply_brush(git->second->cr, *bit->second);
   replay_path(git->second->cr, *ph->second);
   cairo_fill(git->second->cr);
+  if (git->second->target) sync_image_to_guest(git->second->target);
   return kGdipOk;
 }
 

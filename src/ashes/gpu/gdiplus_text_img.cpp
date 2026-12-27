@@ -288,14 +288,16 @@ uint32_t gp_SetTextRenderingHint(const uint32_t* a, cpu::Guest32Regs*) {
   return kGdipOk;
 }
 
-std::string gp_read_u16(uint32_t str32, int32_t len) {
+} // namespace
+
+std::string read_u16(uint32_t str32, int32_t len) {
   if (!str32) return {};
   auto* ws = static_cast<LPCWSTR>(p32(str32));
   size_t n = (len < 0) ? w16len(ws) : static_cast<size_t>(len);
   return utf::utf16_to_utf8(std::u16string_view(ws, n));
 }
 
-void gp_apply_font(cairo_t* cr, const GpFontObj& font) {
+void apply_font(cairo_t* cr, const GpFontObj& font) {
   if (FT_Face ft = gdi32_impl::resolve_ft_face_for_family(font.family)) {
     static std::unordered_map<FT_Face, cairo_font_face_t*> s_ft_cairo;
     auto it = s_ft_cairo.find(ft);
@@ -316,6 +318,8 @@ void gp_apply_font(cairo_t* cr, const GpFontObj& font) {
   cairo_set_font_size(cr, font.size);
 }
 
+namespace {
+
 uint32_t gp_DrawString(const uint32_t* a, cpu::Guest32Regs*) {
   // GdipDrawString(graphics, str, len, font, layoutRect*, sf, brush)
   auto& st = state(); std::lock_guard<std::mutex> lock(st.mtx);
@@ -323,9 +327,9 @@ uint32_t gp_DrawString(const uint32_t* a, cpu::Guest32Regs*) {
   auto fit = st.fonts.find(a[3]);
   auto bit = st.brushes.find(a[6]);
   if (git == st.graphics.end() || fit == st.fonts.end() || bit == st.brushes.end()) return 2;
-  std::string text = gp_read_u16(a[1], static_cast<int32_t>(a[2]));
+  std::string text = read_u16(a[1], static_cast<int32_t>(a[2]));
   cairo_t* cr = git->second->cr;
-  gp_apply_font(cr, *fit->second);
+  apply_font(cr, *fit->second);
   apply_brush(cr, *bit->second);
   cairo_font_extents_t fext{};
   cairo_font_extents(cr, &fext);
@@ -345,8 +349,14 @@ uint32_t gp_DrawString(const uint32_t* a, cpu::Guest32Regs*) {
       }
     }
   }
+  if (gdiplus_trace_enabled()) {
+    URN_INFO("gdip", "DrawString(x=%.1f,y=%.1f sz=%.1f fam='%s' brush_kind=%d argb=0x%08x argb2=0x%08x) '%s'",
+             x, y, fit->second->size, fit->second->family.c_str(),
+             static_cast<int>(bit->second->kind), bit->second->argb, bit->second->argb2, text.c_str());
+  }
   cairo_move_to(cr, x, y);
   cairo_show_text(cr, text.c_str());
+  if (git->second->target) sync_image_to_guest(git->second->target);
   return kGdipOk;
 }
 
@@ -356,9 +366,9 @@ uint32_t gp_MeasureString(const uint32_t* a, cpu::Guest32Regs*) {
   auto git = st.graphics.find(a[0]);
   auto fit = st.fonts.find(a[3]);
   if (git == st.graphics.end() || fit == st.fonts.end() || !a[6]) return 2;
-  std::string text = gp_read_u16(a[1], static_cast<int32_t>(a[2]));
+  std::string text = read_u16(a[1], static_cast<int32_t>(a[2]));
   cairo_t* cr = git->second->cr;
-  gp_apply_font(cr, *fit->second);
+  apply_font(cr, *fit->second);
   cairo_font_extents_t fext{};
   cairo_font_extents(cr, &fext);
   cairo_text_extents_t ext{};

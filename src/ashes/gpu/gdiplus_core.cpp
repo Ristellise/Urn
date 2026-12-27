@@ -12,6 +12,34 @@ GpState& state() {
   return s;
 }
 
+bool gdiplus_trace_enabled() {
+  static int v = []() {
+    const char* e = std::getenv("URN_GDI_TRACE");
+    return (e && *e && *e != '0') ? 1 : 0;
+  }();
+  return v != 0;
+}
+
+void sync_image_to_guest(GpImageObj* img) {
+  if (!img || !img->guest_scan0 || !img->scan0 || img->width <= 0 || img->height <= 0) return;
+  if (img->surf) cairo_surface_flush(img->surf);
+  const int32_t w = img->width, h = img->height;
+  const int32_t dst_st = img->guest_stride;
+  for (int32_t y = 0; y < h; ++y) {
+    const uint8_t* sr = img->scan0 + static_cast<ptrdiff_t>(y) * img->stride;
+    uint8_t* dr = img->guest_scan0 + static_cast<ptrdiff_t>(y) * dst_st;
+    if (img->pixel_format == 0x00021808u) {
+      for (int32_t x = 0; x < w; ++x) {
+        dr[x * 3 + 0] = sr[x * 4 + 0];
+        dr[x * 3 + 1] = sr[x * 4 + 1];
+        dr[x * 3 + 2] = sr[x * 4 + 2];
+      }
+    } else {
+      std::memcpy(dr, sr, static_cast<size_t>(w) * 4);
+    }
+  }
+}
+
 void apply_brush(cairo_t* cr, const GpBrushObj& b) {
   if (!cr) return;
   if (b.kind == BrushKind::LinearGrad) {
@@ -165,11 +193,15 @@ uint32_t gp_CreateBitmapFromScan0(const uint32_t* a, cpu::Guest32Regs*) {
     img->scan0 = static_cast<uint8_t*>(low32_calloc(1, static_cast<size_t>(img->stride) * static_cast<size_t>(h)));
     img->owns_scan0 = true;
     if (scan0_32) {
-      const auto* src = static_cast<const uint8_t*>(p32(scan0_32));
+      auto* src = static_cast<uint8_t*>(p32(scan0_32));
       int32_t src_st = in_stride ? in_stride : ((fmt == 0x00021808u) ? ((w * 3 + 3) & ~3) : (w * 4));
+      img->guest_scan0 = src;
+      img->guest_stride = src_st;
+      // In GDI+ Bitmap(w, h, stride, fmt, scan0), scan0 ALWAYS points to row 0 (highest address
+      // when stride < 0 for bottom-up DIBs / KirikiriZ layers), so row y is at scan0 + y * stride!
       for (int32_t y = 0; y < h; ++y) {
-        const uint8_t* sr = src + (src_st < 0 ? (h - 1 - y) * (-src_st) : y * src_st);
-        uint8_t* dr = img->scan0 + y * img->stride;
+        const uint8_t* sr = src + static_cast<ptrdiff_t>(y) * src_st;
+        uint8_t* dr = img->scan0 + static_cast<ptrdiff_t>(y) * img->stride;
         if (fmt == 0x00021808u) {
           for (int32_t x = 0; x < w; ++x) {
             dr[x * 4 + 0] = sr[x * 3 + 0];
@@ -182,6 +214,9 @@ uint32_t gp_CreateBitmapFromScan0(const uint32_t* a, cpu::Guest32Regs*) {
         }
       }
     }
+  }
+  if (gdiplus_trace_enabled()) {
+    URN_INFO("gdip", "CreateBitmapFromScan0(%dx%d stride=%d fmt=0x%x scan0=0x%x)", w, h, in_stride, fmt, scan0_32);
   }
   img->surf = cairo_image_surface_create_for_data(img->scan0, CAIRO_FORMAT_ARGB32, w, h, img->stride);
   auto& st = state();
@@ -196,6 +231,7 @@ uint32_t gp_DisposeImage(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
   if (auto it = st.images.find(a[0]); it != st.images.end()) {
+    sync_image_to_guest(it->second);
     if (it->second->lock_owns_buf && it->second->lock_buf) low32_free(it->second->lock_buf);
     if (it->second->surf) cairo_surface_destroy(it->second->surf);
     if (it->second->owns_scan0 && it->second->scan0) low32_free(it->second->scan0);
@@ -222,6 +258,7 @@ uint32_t gp_DeleteGraphics(const uint32_t* a, cpu::Guest32Regs*) {
   auto& st = state();
   std::lock_guard<std::mutex> lock(st.mtx);
   if (auto it = st.graphics.find(a[0]); it != st.graphics.end()) {
+    if (it->second->target) sync_image_to_guest(it->second->target);
     if (it->second->cr) cairo_destroy(it->second->cr);
     delete it->second;
     st.graphics.erase(it);
