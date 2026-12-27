@@ -181,6 +181,7 @@ void* guest_pthread_entry(void* raw) {
     sync->win_tid = static_cast<uint32_t>(teb64->ClientIdUniqueThread);
     sync->linux_tid = static_cast<int32_t>(::syscall(SYS_gettid));
     sync->tid_ready = true;
+    sync_fast_thread_metadata(sync);
   }
   ctx->boot_cv.notify_all();
   // Note: `ctx` is stack-owned by `create_guest_thread` until `tid_ready == true`; do not touch `ctx` after!
@@ -223,6 +224,7 @@ void* create_guest_thread(const GuestThreadSpec& spec, uint32_t* out_tid) {
   sync->manual_reset = true;
   sync->is_32bit_thread = spec.is_32bit;
   sync->started_suspended = spec.create_suspended;
+  sync_fast_thread_metadata(sync);
 
   // Fast path: reuse a warm 32-bit worker thread (OS pthread + FEX/TEB32 already live!)
   if (spec.is_32bit) {
@@ -257,6 +259,7 @@ void* create_guest_thread(const GuestThreadSpec& spec, uint32_t* out_tid) {
       sync->pthread_id = w->pt;
       sync->win_tid = w->win_tid;
       sync->tid_ready = true;
+      sync_fast_thread_metadata(sync);
     }
     // Add worker's internal reference BEFORE waking worker so immediate CloseHandle by parent is safe!
     sync->refs.fetch_add(1, std::memory_order_relaxed);
@@ -303,6 +306,7 @@ void* duplicate_current_thread_handle() {
   obj->pthread_id = pthread_self();
   obj->win_tid = static_cast<uint32_t>(cpu::current_teb()->ClientIdUniqueThread);
   obj->tid_ready = true;
+  sync_fast_thread_metadata(obj);
   obj->refs.fetch_add(1, std::memory_order_relaxed);
   t_self_sync = obj;
   return id_to_handle(id);
@@ -350,6 +354,7 @@ uint32_t resume_guest_thread(const void* handle) {
     if (obj->started_suspended) {
       prev = 1u;
       obj->started_suspended = false;
+      sync_fast_thread_metadata(obj);
     }
   }
   put_sync_object(obj);
@@ -391,18 +396,7 @@ bool get_guest_thread_pthread(const void* handle, pthread_t* out_pt, bool* out_s
     if (out_started_suspended) *out_started_suspended = false;
     return true;
   }
-  SyncObject* obj = get_sync_object(handle);
-  if (!obj || obj->kind != SyncKind::Thread) {
-    put_sync_object(obj);
-    return false;
-  }
-  {
-    std::lock_guard<std::mutex> lk(obj->mtx);
-    if (out_pt) *out_pt = obj->pthread_id;
-    if (out_started_suspended) *out_started_suspended = obj->started_suspended;
-  }
-  put_sync_object(obj);
-  return true;
+  return lookup_thread_pthread_lockfree(handle, out_pt, out_started_suspended);
 }
 
 void set_guest_thread_name(const void* handle, const std::string& utf8_name) {

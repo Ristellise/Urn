@@ -63,6 +63,11 @@ SyncObject* create_sync_object(SyncKind kind, uint32_t* out_id = nullptr);
 
 // Increments refcount and returns the SyncObject* (caller must `put_sync_object` when done).
 SyncObject* get_sync_object(const void* handle);
+
+// Lock-free shadow lookup for SyncKind::Thread handles (safe during BoehmGC stop-the-world
+// pauses even if a suspended thread is currently holding g_table_mtx or SyncObject::mtx!).
+void sync_fast_thread_metadata(const SyncObject* obj);
+bool lookup_thread_pthread_lockfree(const void* handle, pthread_t* out_pt, bool* out_started_suspended);
 void        put_sync_object(SyncObject* obj);
 
 // Duplicates (allocates a distinct handle ID pointing to the same SyncObject*) or closes a handle.

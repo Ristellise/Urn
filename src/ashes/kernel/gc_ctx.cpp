@@ -40,25 +40,43 @@ static_assert(offsetof(Win64Context, Rsp) == 0x98);
 static_assert(offsetof(Win64Context, Rip) == 0xF8);
 
 struct SuspendState {
+  std::atomic<uintptr_t> owner_pt{0};
   std::atomic<int> count{0};
   std::atomic<bool> in_signal{false};
+  std::atomic<bool> sem_ready{false};
   sem_t suspended_ack{};
   sem_t resume_sem{};
   Win64Context saved_ctx{};
 };
 
-std::mutex g_susp_mtx;
-std::unordered_map<pthread_t, SuspendState*> g_susp_map;
+// Lock-free preallocated pool so BoehmGC SuspendThread/GetThreadContext/ResumeThread NEVER
+// acquire a mutex or allocate heap memory (avoiding deadlocks with any suspended thread!).
+constexpr size_t kMaxSuspSlots = 512;
+SuspendState g_susp_slots[kMaxSuspSlots];
 
 SuspendState* get_susp_state(pthread_t pt) {
-  std::lock_guard<std::mutex> lock(g_susp_mtx);
-  auto it = g_susp_map.find(pt);
-  if (it != g_susp_map.end()) return it->second;
-  auto* st = new SuspendState();
-  sem_init(&st->suspended_ack, 0, 0);
-  sem_init(&st->resume_sem, 0, 0);
-  g_susp_map[pt] = st;
-  return st;
+  const uintptr_t key = static_cast<uintptr_t>(pt);
+  for (size_t i = 0; i < kMaxSuspSlots; ++i) {
+    uintptr_t cur = g_susp_slots[i].owner_pt.load(std::memory_order_acquire);
+    if (cur == key) {
+      while (!g_susp_slots[i].sem_ready.load(std::memory_order_acquire)) {}
+      return &g_susp_slots[i];
+    }
+    if (cur == 0) {
+      uintptr_t expected = 0;
+      if (g_susp_slots[i].owner_pt.compare_exchange_strong(expected, key, std::memory_order_acq_rel)) {
+        sem_init(&g_susp_slots[i].suspended_ack, 0, 0);
+        sem_init(&g_susp_slots[i].resume_sem, 0, 0);
+        g_susp_slots[i].sem_ready.store(true, std::memory_order_release);
+        return &g_susp_slots[i];
+      }
+      if (expected == key) {
+        while (!g_susp_slots[i].sem_ready.load(std::memory_order_acquire)) {}
+        return &g_susp_slots[i];
+      }
+    }
+  }
+  return &g_susp_slots[0];
 }
 
 void gc_suspend_sig_handler(int /*sig*/, siginfo_t* info, void* uctx_raw) {

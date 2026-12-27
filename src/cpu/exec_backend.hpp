@@ -2,6 +2,7 @@
 
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
+#include "common/perf_stats.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -203,7 +204,10 @@ inline void* wrap_com64_slot(Ret (*fn)(Args...), const char* dll_tag = nullptr, 
 }
 #if defined(URN_HOST_X86_64)
 template <typename Ret, typename... Args>
-inline void* wrap_com64_slot(Ret (__attribute__((ms_abi)) *fn)(Args...), const char* = nullptr, const char* = nullptr) {
+inline void* wrap_com64_slot(Ret (__attribute__((ms_abi)) *fn)(Args...), const char* dll_tag = nullptr, const char* fn_tag = nullptr) {
+  if (dll_tag && fn_tag && perf::is_deep_profile_enabled()) {
+    return backend().alloc_host64_thunk(reinterpret_cast<void*>(fn), nullptr, false, dll_tag, fn_tag);
+  }
   return reinterpret_cast<void*>(fn);
 }
 #endif

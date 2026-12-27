@@ -24,6 +24,42 @@ uint32_t g_next_id = 0x05000004u;
 std::unordered_map<uint32_t, SyncObject*> g_objects;
 std::unordered_map<std::string, SyncObject*> g_named_objects;
 
+// Lock-free thread-handle table so BoehmGC SuspendThread/GetThreadContext/ResumeThread NEVER
+// acquire g_table_mtx or SyncObject::mtx (preventing signal-vs-mutex deadlocks!).
+constexpr size_t kMaxFastThreadHandles = 1024;
+struct FastThreadSlot {
+  std::atomic<uint32_t>  id{0};
+  std::atomic<uintptr_t> obj_ptr{0};
+  std::atomic<uintptr_t> pt{0};
+  std::atomic<uint8_t>   start_susp{0};
+};
+FastThreadSlot g_fast_threads[kMaxFastThreadHandles];
+
+void register_fast_thread_locked(uint32_t id, const SyncObject* obj) {
+  if (!obj || obj->kind != SyncKind::Thread) return;
+  for (size_t i = 0; i < kMaxFastThreadHandles; ++i) {
+    if (g_fast_threads[i].id.load(std::memory_order_relaxed) == 0) {
+      g_fast_threads[i].obj_ptr.store(reinterpret_cast<uintptr_t>(obj), std::memory_order_relaxed);
+      g_fast_threads[i].pt.store(static_cast<uintptr_t>(obj->pthread_id), std::memory_order_relaxed);
+      g_fast_threads[i].start_susp.store(obj->started_suspended ? 1u : 0u, std::memory_order_relaxed);
+      g_fast_threads[i].id.store(id, std::memory_order_release);
+      return;
+    }
+  }
+}
+
+void unregister_fast_thread_locked(uint32_t id) {
+  for (size_t i = 0; i < kMaxFastThreadHandles; ++i) {
+    if (g_fast_threads[i].id.load(std::memory_order_relaxed) == id) {
+      g_fast_threads[i].id.store(0, std::memory_order_release);
+      g_fast_threads[i].obj_ptr.store(0, std::memory_order_relaxed);
+      g_fast_threads[i].pt.store(0, std::memory_order_relaxed);
+      g_fast_threads[i].start_susp.store(0, std::memory_order_relaxed);
+      return;
+    }
+  }
+}
+
 uint32_t alloc_handle_id_locked(SyncObject* obj, bool add_ref) {
   uint32_t id = g_next_id;
   g_next_id += 4u;
@@ -34,6 +70,7 @@ uint32_t alloc_handle_id_locked(SyncObject* obj, bool add_ref) {
     ++obj->handle_refs;
   }
   g_objects[id] = obj;
+  if (obj->kind == SyncKind::Thread) register_fast_thread_locked(id, obj);
   return id;
 }
 
@@ -157,6 +194,7 @@ bool close_object_handle(const void* handle) {
     if (it == g_objects.end()) return false;
     obj = it->second;
     g_objects.erase(it);
+    if (obj->kind == SyncKind::Thread) unregister_fast_thread_locked(id);
     if (obj->handle_refs > 0 && --obj->handle_refs == 0 && !obj->name.empty()) {
       auto nit = g_named_objects.find(obj->name);
       if (nit != g_named_objects.end() && nit->second == obj) {
@@ -166,6 +204,33 @@ bool close_object_handle(const void* handle) {
   }
   put_sync_object(obj);
   return true;
+}
+
+void sync_fast_thread_metadata(const SyncObject* obj) {
+  if (!obj || obj->kind != SyncKind::Thread) return;
+  const uintptr_t target = reinterpret_cast<uintptr_t>(obj);
+  const uintptr_t pt = static_cast<uintptr_t>(obj->pthread_id);
+  const uint8_t ss = obj->started_suspended ? 1u : 0u;
+  for (size_t i = 0; i < kMaxFastThreadHandles; ++i) {
+    if (g_fast_threads[i].id.load(std::memory_order_acquire) != 0 &&
+        g_fast_threads[i].obj_ptr.load(std::memory_order_relaxed) == target) {
+      g_fast_threads[i].pt.store(pt, std::memory_order_release);
+      g_fast_threads[i].start_susp.store(ss, std::memory_order_release);
+    }
+  }
+}
+
+bool lookup_thread_pthread_lockfree(const void* handle, pthread_t* out_pt, bool* out_started_suspended) {
+  uint32_t id = handle_to_id(handle);
+  if (!id) return false;
+  for (size_t i = 0; i < kMaxFastThreadHandles; ++i) {
+    if (g_fast_threads[i].id.load(std::memory_order_acquire) == id) {
+      if (out_pt) *out_pt = static_cast<pthread_t>(g_fast_threads[i].pt.load(std::memory_order_acquire));
+      if (out_started_suspended) *out_started_suspended = g_fast_threads[i].start_susp.load(std::memory_order_acquire) != 0;
+      return true;
+    }
+  }
+  return false;
 }
 
 void* find_thread_handle_by_tid(uint32_t win_tid) {
