@@ -24,6 +24,44 @@ struct alignas(16) Low32Header {
   uint32_t pad;
 };
 static_assert(sizeof(Low32Header) == 32);
+static_assert(offsetof(Low32Header, bin_idx) == 16);
+
+// Contiguous 32 MB <2 GB fast-slab arena for guest x86-32 per-TEB32 HeapAlloc/HeapFree (<=256B)
+constexpr size_t   kFastSlabClasses = 4; // 32, 64, 128, 256 bytes
+constexpr uint32_t kFastSlabArenaSize = 32u * 1024u * 1024u;
+constexpr uint32_t kFastSlabRefillCount = 32u;
+constexpr uint32_t kFastSlabMaxPerThread = 64u;
+constexpr uint32_t kFastSlabDrainBatch = 32u;
+
+std::mutex g_fast_slab_mtx;
+uint8_t*   g_fast_slab_base = nullptr;
+uint8_t*   g_fast_slab_bump = nullptr;
+uint8_t*   g_fast_slab_end  = nullptr;
+uint32_t   g_fast_slab_free[kFastSlabClasses]{}; // intrusive singly-linked list of 32-bit user ptrs
+
+inline uint32_t fast_slab_class_for(size_t bytes) {
+  if (bytes <= 32)  return 0;
+  if (bytes <= 64)  return 1;
+  if (bytes <= 128) return 2;
+  return 3;
+}
+
+void ensure_fast_slab_locked() {
+  if (g_fast_slab_base) return;
+  auto* p = static_cast<uint8_t*>(
+      alloc_low32_aligned_64k(kFastSlabArenaSize, 0x58000000ULL, PROT_READ | PROT_WRITE));
+  if (!p) return;
+  g_fast_slab_base = p;
+  g_fast_slab_bump = p;
+  g_fast_slab_end  = p + kFastSlabArenaSize;
+}
+
+inline bool is_fast_slab_addr(const void* ptr) {
+  if (!g_fast_slab_base || !ptr) return false;
+  uintptr_t a = reinterpret_cast<uintptr_t>(ptr);
+  uintptr_t b = reinterpret_cast<uintptr_t>(g_fast_slab_base);
+  return a >= b && (a - b) < kFastSlabArenaSize;
+}
 
 constexpr size_t kNumBins = 14; // 32, 64, 128, ..., 262144 bytes
 constexpr size_t kMinBinShift = 5; // 1 << 5 = 32 bytes
@@ -241,6 +279,16 @@ void* low32_calloc(size_t count, size_t elem_size) {
 
 void low32_free(void* ptr) {
   if (!ptr || !is_low32_ptr(ptr)) return;
+  if (is_fast_slab_addr(ptr)) {
+    auto* hdr = static_cast<Low32Header*>(ptr) - 1;
+    if (hdr->magic != kAllocMagic || hdr->bin_idx >= kFastSlabClasses) return;
+    uint32_t cls = hdr->bin_idx;
+    uint32_t va = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr));
+    std::lock_guard<std::mutex> lk(g_fast_slab_mtx);
+    *reinterpret_cast<uint32_t*>(ptr) = g_fast_slab_free[cls];
+    g_fast_slab_free[cls] = va;
+    return;
+  }
   auto* hdr = static_cast<Low32Header*>(ptr) - 1;
   if (hdr->magic != kAllocMagic) return;
   if (hdr->size & kLargeFlag) {
@@ -302,6 +350,108 @@ void* low32_realloc(void* ptr, size_t new_size) {
 bool is_low32_ptr(const void* ptr) {
   uintptr_t a = reinterpret_cast<uintptr_t>(ptr);
   return a >= 0x10000ULL && a < 0xFFFF0000ULL;
+}
+
+bool low32_fast_slab_range(uint32_t* out_base, uint32_t* out_size) {
+  std::lock_guard<std::mutex> lk(g_fast_slab_mtx);
+  ensure_fast_slab_locked();
+  if (!g_fast_slab_base) return false;
+  if (out_base) *out_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_fast_slab_base));
+  if (out_size) *out_size = kFastSlabArenaSize;
+  return true;
+}
+
+bool low32_is_fast_slab_ptr(const void* ptr) {
+  return is_fast_slab_addr(ptr);
+}
+
+void* low32_fast_slab_alloc(size_t bytes, uint32_t teb_heads[4], uint32_t teb_counts[4]) {
+  if (bytes > 256) return nullptr;
+  const uint32_t cls = fast_slab_class_for(bytes);
+  const uint32_t usable = 32u << cls;
+  const size_t stride = sizeof(Low32Header) + usable;
+
+  // Fast pop if thread-local list already has a block (e.g. HEAP_ZERO_MEMORY slow path!)
+  if (teb_heads && teb_heads[cls]) {
+    uint32_t va = teb_heads[cls];
+    auto* p = reinterpret_cast<void*>(static_cast<uintptr_t>(va));
+    teb_heads[cls] = *reinterpret_cast<uint32_t*>(p);
+    if (teb_counts && teb_counts[cls] > 0) --teb_counts[cls];
+    return p;
+  }
+
+  std::lock_guard<std::mutex> lk(g_fast_slab_mtx);
+  ensure_fast_slab_locked();
+  if (!g_fast_slab_base) return nullptr;
+
+  auto pop_or_carve = [&]() -> uint32_t {
+    if (g_fast_slab_free[cls]) {
+      uint32_t va = g_fast_slab_free[cls];
+      g_fast_slab_free[cls] = *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(va));
+      return va;
+    }
+    if (static_cast<size_t>(g_fast_slab_end - g_fast_slab_bump) < stride) return 0;
+    auto* hdr = reinterpret_cast<Low32Header*>(g_fast_slab_bump);
+    g_fast_slab_bump += stride;
+    hdr->magic = kAllocMagic;
+    hdr->size = usable;
+    hdr->next_free = nullptr;
+    hdr->bin_idx = cls;
+    hdr->pad = 0;
+    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hdr + 1));
+  };
+
+  uint32_t first = pop_or_carve();
+  if (!first) return nullptr;
+
+  if (teb_heads && teb_counts) {
+    for (uint32_t i = 1; i < kFastSlabRefillCount && teb_counts[cls] < kFastSlabMaxPerThread; ++i) {
+      uint32_t extra = pop_or_carve();
+      if (!extra) break;
+      *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(extra)) = teb_heads[cls];
+      teb_heads[cls] = extra;
+      ++teb_counts[cls];
+    }
+  }
+  return reinterpret_cast<void*>(static_cast<uintptr_t>(first));
+}
+
+void low32_fast_slab_free(void* ptr, uint32_t teb_heads[4], uint32_t teb_counts[4]) {
+  if (!ptr || !is_fast_slab_addr(ptr)) return;
+  auto* hdr = static_cast<Low32Header*>(ptr) - 1;
+  if (hdr->magic != kAllocMagic || hdr->bin_idx >= kFastSlabClasses) return;
+  const uint32_t cls = hdr->bin_idx;
+  const uint32_t va = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr));
+
+  std::lock_guard<std::mutex> lk(g_fast_slab_mtx);
+  *reinterpret_cast<uint32_t*>(ptr) = g_fast_slab_free[cls];
+  g_fast_slab_free[cls] = va;
+  // Drain half of the overflowing thread-local freelist in the same lock acquisition
+  if (teb_heads && teb_counts && teb_counts[cls] >= kFastSlabMaxPerThread) {
+    for (uint32_t i = 0; i < kFastSlabDrainBatch && teb_heads[cls]; ++i) {
+      uint32_t cur = teb_heads[cls];
+      auto* p = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(cur));
+      teb_heads[cls] = *p;
+      --teb_counts[cls];
+      *p = g_fast_slab_free[cls];
+      g_fast_slab_free[cls] = cur;
+    }
+  }
+}
+
+void low32_fast_slab_drain_thread(uint32_t teb_heads[4], uint32_t teb_counts[4]) {
+  if (!teb_heads || !teb_counts) return;
+  std::lock_guard<std::mutex> lk(g_fast_slab_mtx);
+  for (uint32_t cls = 0; cls < kFastSlabClasses; ++cls) {
+    while (teb_heads[cls]) {
+      uint32_t cur = teb_heads[cls];
+      auto* p = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(cur));
+      teb_heads[cls] = *p;
+      *p = g_fast_slab_free[cls];
+      g_fast_slab_free[cls] = cur;
+    }
+    teb_counts[cls] = 0;
+  }
 }
 
 } // namespace urn::win32

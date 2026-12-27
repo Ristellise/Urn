@@ -434,13 +434,13 @@ static_assert(sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION32) == 24);
 
 uint32_t w32_SetThreadPriority(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = BOOL (URN_MS_ABI*)(HANDLE, int32_t);
-  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetThreadPriority"));
+  static Fn fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetThreadPriority"));
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]), static_cast<int32_t>(a[1]))) : 1u;
 }
 
 uint32_t w32_GetThreadPriority(const uint32_t* a, cpu::Guest32Regs*) {
   using Fn = int32_t (URN_MS_ABI*)(HANDLE);
-  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetThreadPriority"));
+  static Fn fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GetThreadPriority"));
   return fn ? static_cast<uint32_t>(fn(unwrap_h32(a[0]))) : 0u;
 }
 

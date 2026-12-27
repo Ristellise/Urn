@@ -212,6 +212,14 @@ uint32_t w32_HeapDestroy(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t w32_HeapAlloc(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t flags = a[1];
   uint32_t bytes = a[2];
+  if (bytes <= 256) {
+    if (auto* t32 = cpu::current_teb32()) {
+      if (void* sp = low32_fast_slab_alloc(bytes, t32->UrnSlabHeads, t32->UrnSlabCounts)) {
+        if ((flags & 0x08u) && bytes > 0) std::memset(sp, 0, bytes);
+        return to32(sp);
+      }
+    }
+  }
   void* p = (flags & 0x08u) ? low32_calloc(1, bytes) : low32_malloc(bytes);
   return to32(p);
 }
@@ -229,7 +237,13 @@ uint32_t w32_HeapReAlloc(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 uint32_t w32_HeapFree(const uint32_t* a, cpu::Guest32Regs*) {
-  low32_free(p32(a[2]));
+  void* ptr = p32(a[2]);
+  if (low32_is_fast_slab_ptr(ptr)) {
+    auto* t32 = cpu::current_teb32();
+    low32_fast_slab_free(ptr, t32 ? t32->UrnSlabHeads : nullptr, t32 ? t32->UrnSlabCounts : nullptr);
+    return 1;
+  }
+  low32_free(ptr);
   return 1;
 }
 

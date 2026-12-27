@@ -107,19 +107,50 @@ inline uint32_t build_d3d_vtbl32(
 }
 
 // Reusable <2 GB bounce buffer for 32-bit guests locking 64-bit DXVK surfaces, textures, VBs, or IBs.
+inline size_t d3d_uncompressed_bpp(uint32_t fmt) {
+  switch (fmt) {
+    case 21: /*A8R8G8B8*/ case 22: /*X8R8G8B8*/
+    case 32: /*A8B8G8R8*/ case 33: /*X8B8G8R8*/
+    case 31: /*A2B10G10R10*/ case 35: /*A2R10G10B10*/
+    case 34: /*G16R16*/ case 114: /*R32F*/
+      return 4;
+    case 20: /*R8G8B8*/
+      return 3;
+    case 23: /*R5G6B5*/ case 24: /*X1R5G5B5*/ case 25: /*A1R5G5B5*/
+    case 26: /*A4R4G4B4*/ case 29: /*A8L8*/ case 51: /*A8P8*/
+      return 2;
+    case 28: /*A8*/ case 50: /*L8*/ case 41: /*P8*/
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 struct LockBounce32 {
   void*  real_bits = nullptr;
   void*  low32_bits = nullptr;
   size_t capacity = 0;
   size_t active_bytes = 0;
+  size_t active_pitch = 0;
+  size_t active_row_bytes = 0;
+  size_t active_rows = 0;
+  size_t shadow_bytes = 0;
   bool   readonly = false;
+  bool   reuse_shadow_cur = false;
+  bool   shadow_valid = false;
 
-  uint32_t map(void* host_bits, size_t bytes, uint32_t flags) {
+  void invalidate_shadow() { shadow_valid = false; }
+
+  uint32_t map(void* host_bits, size_t bytes, uint32_t flags,
+               bool can_reuse_shadow = false,
+               size_t pitch = 0, size_t row_bytes = 0, size_t rows = 0) {
     if (!host_bits) return 0;
     if (is_low32_ptr(host_bits)) {
       real_bits = nullptr;
       active_bytes = 0;
+      active_rows = 0;
       readonly = true;
+      reuse_shadow_cur = false;
       return to32(host_bits);
     }
     if (bytes == 0) bytes = 4;
@@ -127,26 +158,61 @@ struct LockBounce32 {
       low32_free(low32_bits);
       low32_bits = nullptr;
       capacity = 0;
+      shadow_valid = false;
     }
     if (!low32_bits) {
       low32_bits = low32_malloc(bytes);
       capacity = low32_bits ? bytes : 0;
+      shadow_valid = false;
     }
     real_bits = host_bits;
     active_bytes = low32_bits ? bytes : 0;
+    const bool use_strided = (pitch > 0 && row_bytes > 0 && rows > 0 && row_bytes * 4 < pitch * 3);
+    active_pitch = use_strided ? pitch : 0;
+    active_row_bytes = use_strided ? row_bytes : 0;
+    active_rows = use_strided ? rows : 0;
     readonly = (flags & kD3DLockReadOnly) != 0;
-    if (low32_bits && !(flags & kD3DLockDiscard)) {
-      std::memcpy(low32_bits, host_bits, bytes);
+    reuse_shadow_cur = can_reuse_shadow && !use_strided;
+    if (low32_bits) {
+      const bool skip_read = (flags & kD3DLockDiscard) != 0 ||
+                             (reuse_shadow_cur && shadow_valid && shadow_bytes == bytes);
+      if (!skip_read) {
+        if (use_strided) {
+          const auto* s = static_cast<const uint8_t*>(host_bits);
+          auto* d = static_cast<uint8_t*>(low32_bits);
+          for (size_t r = 0; r < rows; ++r) {
+            std::memcpy(d + r * pitch, s + r * pitch, row_bytes);
+          }
+        } else {
+          std::memcpy(low32_bits, host_bits, bytes);
+        }
+      }
+      if (!reuse_shadow_cur) shadow_valid = false;
     }
     return to32(low32_bits);
   }
 
   void unmap_copyback() {
     if (!readonly && real_bits && low32_bits && active_bytes > 0) {
-      std::memcpy(real_bits, low32_bits, active_bytes);
+      if (active_rows > 0 && active_pitch > 0 && active_row_bytes > 0) {
+        const auto* s = static_cast<const uint8_t*>(low32_bits);
+        auto* d = static_cast<uint8_t*>(real_bits);
+        for (size_t r = 0; r < active_rows; ++r) {
+          std::memcpy(d + r * active_pitch, s + r * active_pitch, active_row_bytes);
+        }
+        shadow_valid = false;
+      } else {
+        std::memcpy(real_bits, low32_bits, active_bytes);
+        if (reuse_shadow_cur) {
+          shadow_valid = true;
+          shadow_bytes = active_bytes;
+        }
+      }
     }
     real_bits = nullptr;
     active_bytes = 0;
+    active_rows = 0;
+    reuse_shadow_cur = false;
   }
 
   void release() {
@@ -157,6 +223,9 @@ struct LockBounce32 {
     real_bits = nullptr;
     capacity = 0;
     active_bytes = 0;
+    active_rows = 0;
+    shadow_valid = false;
+    shadow_bytes = 0;
   }
 };
 

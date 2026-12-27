@@ -86,6 +86,9 @@ URN_MS_ABI DWORD k32_FlsAlloc(void* lpCallback) {
 URN_MS_ABI LPVOID k32_FlsGetValue(DWORD idx) {
   cpu::set_last_error(kErrorSuccess);
   if (idx < kMaxFlsSlots) {
+    if (auto* t32 = cpu::current_teb32()) {
+      return reinterpret_cast<LPVOID>(static_cast<uintptr_t>(t32->UrnFlsSlots[idx]));
+    }
     return t_fls_vals[idx];
   }
   cpu::set_last_error(kErrorInvalidParameter);
@@ -94,12 +97,19 @@ URN_MS_ABI LPVOID k32_FlsGetValue(DWORD idx) {
 
 // Win11 FlsGetValue2: identical to FlsGetValue without modifying LastError
 URN_MS_ABI LPVOID k32_FlsGetValue2(DWORD idx) {
-  return (idx < kMaxFlsSlots) ? t_fls_vals[idx] : nullptr;
+  if (idx >= kMaxFlsSlots) return nullptr;
+  if (auto* t32 = cpu::current_teb32()) {
+    return reinterpret_cast<LPVOID>(static_cast<uintptr_t>(t32->UrnFlsSlots[idx]));
+  }
+  return t_fls_vals[idx];
 }
 
 URN_MS_ABI BOOL k32_FlsSetValue(DWORD idx, LPVOID val) {
   if (idx < kMaxFlsSlots) {
     t_fls_vals[idx] = val;
+    if (auto* t32 = cpu::current_teb32()) {
+      t32->UrnFlsSlots[idx] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(val));
+    }
     return 1;
   }
   cpu::set_last_error(kErrorInvalidParameter);

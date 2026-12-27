@@ -43,7 +43,10 @@ struct alignas(16) Win32TEB {
   uint32_t CountOfOwnedCriticalSections; // 0x0038
   uint8_t  ReservedPad[0x0E10 - 0x003C];
   uint32_t TlsSlots[64];               // 0x0E10 .. 0x0F10
-  uint8_t  ReservedTail[0x100];
+  uint8_t  ReservedTail[0x100];        // 0x0F10 .. 0x1010
+  uint32_t UrnFlsSlots[128];           // 0x1010 .. 0x1210 (fast guest FLS slots)
+  uint32_t UrnSlabHeads[4];            // 0x1210 .. 0x1220 (thread-local small-block freelists: 32,64,128,256B)
+  uint32_t UrnSlabCounts[4];           // 0x1220 .. 0x1230 (cached block count per class)
 };
 static_assert(offsetof(Win32TEB, ExceptionList) == 0x00);
 static_assert(offsetof(Win32TEB, StackBase) == 0x04);
@@ -55,6 +58,9 @@ static_assert(offsetof(Win32TEB, ThreadLocalStoragePointer) == 0x2C);
 static_assert(offsetof(Win32TEB, ProcessEnvironmentBlock) == 0x30);
 static_assert(offsetof(Win32TEB, LastErrorValue) == 0x34);
 static_assert(offsetof(Win32TEB, TlsSlots) == 0x0E10);
+static_assert(offsetof(Win32TEB, UrnFlsSlots) == 0x1010);
+static_assert(offsetof(Win32TEB, UrnSlabHeads) == 0x1210);
+static_assert(offsetof(Win32TEB, UrnSlabCounts) == 0x1220);
 
 Win32PEB* init_process_peb32(uint32_t main_image_base);
 Win32PEB* get_process_peb32();

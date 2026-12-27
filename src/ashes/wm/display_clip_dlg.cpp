@@ -1,6 +1,7 @@
 #include "ashes/wm/wm_core.hpp"
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
+#include "common/win_clock.hpp"
 #include "tools/tas_driver.hpp"
 
 #include <SDL3/SDL.h>
@@ -34,6 +35,16 @@ void clamp_virtual_display_size(int32_t raw_w, int32_t raw_h, int32_t* out_w, in
 }
 
 DisplayMetrics query_display_metrics(SDL_Window* win) {
+  static std::mutex s_dm_mtx;
+  static DisplayMetrics s_cached_dm{};
+  static uint64_t s_cached_ms = 0;
+  const uint64_t now_ms = urn::win_tick_ms64();
+  if (!win) {
+    std::lock_guard<std::mutex> lk(s_dm_mtx);
+    if (s_cached_ms != 0 && (now_ms - s_cached_ms) < 250ULL) {
+      return s_cached_dm;
+    }
+  }
   ensure_sdl_video();
   DisplayMetrics dm{};
   SDL_Window* target = win ? win : primary_sdl_window();
@@ -85,28 +96,36 @@ DisplayMetrics query_display_metrics(SDL_Window* win) {
     dm.mon_x = 0; dm.mon_y = 0; dm.mon_w = vw; dm.mon_h = vh;
     dm.work_x = 0; dm.work_y = 0; dm.work_w = vw; dm.work_h = vh;
   }
+  if (!win) {
+    std::lock_guard<std::mutex> lk(s_dm_mtx);
+    s_cached_dm = dm;
+    s_cached_ms = now_ms ? now_ms : 1ULL;
+  }
   return dm;
 }
 
 int32_t get_system_metric(int32_t idx) {
+  // Fast constant path avoids touching SDL3 / display metrics mutex for non-screen metrics
+  switch (idx) {
+    case 4:  return 0; // SM_CYCAPTION
+    case 15: return 0; // SM_CYMENU
+    case 32: case 33: return 0; // SM_CXFRAME / SM_CYFRAME
+    case 43: return 3; // SM_CMOUSEBUTTONS
+    case 75: return 1; // SM_MOUSEWHEELPRESENT
+    case 80: return 1; // SM_CMONITORS
+    case 0: case 1: case 16: case 17: case 76: case 77: case 78: case 79: break;
+    default: return 0;
+  }
   auto dm = query_display_metrics();
   switch (idx) {
     case 0:  return dm.mon_w;  // SM_CXSCREEN
     case 1:  return dm.mon_h;  // SM_CYSCREEN
-    // OS decorations live outside SDL3's client surface; keep non-client frame metrics 0
-    // to match AdjustWindowRect[Ex], GetWindowRect, ScreenToClient, and SetWindowPos!
-    case 4:  return 0;         // SM_CYCAPTION
-    case 15: return 0;         // SM_CYMENU
     case 16: return dm.work_w; // SM_CXFULLSCREEN
     case 17: return dm.work_h; // SM_CYFULLSCREEN
-    case 32: case 33: return 0; // SM_CXFRAME / SM_CYFRAME
-    case 43: return 3;         // SM_CMOUSEBUTTONS
-    case 75: return 1;         // SM_MOUSEWHEELPRESENT
     case 76: return dm.mon_x;  // SM_XVIRTUALSCREEN
     case 77: return dm.mon_y;  // SM_YVIRTUALSCREEN
     case 78: return dm.mon_w;  // SM_CXVIRTUALSCREEN
     case 79: return dm.mon_h;  // SM_CYVIRTUALSCREEN
-    case 80: return 1;         // SM_CMONITORS
     default: return 0;
   }
 }

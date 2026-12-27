@@ -45,6 +45,10 @@ struct ComProxy32 {
   int32_t  surf_lr_pitch = 0;
   uint32_t surf_w = 0;
   uint32_t surf_h = 0;
+  bool     tex_desc_cached = false;
+  D3DFORMAT tex_fmt = D3DFMT_UNKNOWN;
+  uint32_t tex_h = 0;
+  uint32_t tex_usage = 0;
   // Fast CPU-backed shadow VertexBuffer pool (Length <= 4096) & device state cache
   bool     is_shadow_vb = false;
   uint32_t shadow_refs = 0;

@@ -474,7 +474,9 @@ uint32_t d3d9_dev_StretchRect(const uint32_t* a, cpu::Guest32Regs*) {
   dev_cache_for(px)->flush();
   auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s1 = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
-  auto* s2 = a[3] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[3]))->real) : nullptr;
+  auto* p2 = a[3] ? static_cast<ComProxy32*>(p32(a[3])) : nullptr;
+  if (p2) p2->lock_bounce.invalidate_shadow();
+  auto* s2 = p2 ? static_cast<IDirect3DSurface9*>(p2->real) : nullptr;
   return static_cast<uint32_t>(dev->StretchRect(
       s1, static_cast<const RECT*>(p32(a[2])), s2, static_cast<const RECT*>(p32(a[4])),
       static_cast<D3DTEXTUREFILTERTYPE>(a[5])));
@@ -483,7 +485,9 @@ uint32_t d3d9_dev_ColorFill(const uint32_t* a, cpu::Guest32Regs*) {
   auto* px = static_cast<ComProxy32*>(p32(a[0]));
   dev_cache_for(px)->flush();
   auto* dev = static_cast<IDirect3DDevice9*>(px->real);
-  auto* s = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
+  auto* p1 = a[1] ? static_cast<ComProxy32*>(p32(a[1])) : nullptr;
+  if (p1) p1->lock_bounce.invalidate_shadow();
+  auto* s = p1 ? static_cast<IDirect3DSurface9*>(p1->real) : nullptr;
   return static_cast<uint32_t>(dev->ColorFill(s, static_cast<const RECT*>(p32(a[2])), a[3]));
 }
 uint32_t d3d9_dev_UpdateSurface(const uint32_t* a, cpu::Guest32Regs*) {
@@ -491,7 +495,9 @@ uint32_t d3d9_dev_UpdateSurface(const uint32_t* a, cpu::Guest32Regs*) {
   dev_cache_for(px)->flush();
   auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s1 = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
-  auto* s2 = a[3] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[3]))->real) : nullptr;
+  auto* p2 = a[3] ? static_cast<ComProxy32*>(p32(a[3])) : nullptr;
+  if (p2) p2->lock_bounce.invalidate_shadow();
+  auto* s2 = p2 ? static_cast<IDirect3DSurface9*>(p2->real) : nullptr;
   return static_cast<uint32_t>(dev->UpdateSurface(
       s1, static_cast<const RECT*>(p32(a[2])), s2, static_cast<const POINT*>(p32(a[4]))));
 }
@@ -500,7 +506,9 @@ uint32_t d3d9_dev_UpdateTexture(const uint32_t* a, cpu::Guest32Regs*) {
   dev_cache_for(px)->flush();
   auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* t1 = a[1] ? static_cast<IDirect3DBaseTexture9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
-  auto* t2 = a[2] ? static_cast<IDirect3DBaseTexture9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
+  auto* p2 = a[2] ? static_cast<ComProxy32*>(p32(a[2])) : nullptr;
+  if (p2) p2->lock_bounce.invalidate_shadow();
+  auto* t2 = p2 ? static_cast<IDirect3DBaseTexture9*>(p2->real) : nullptr;
   return static_cast<uint32_t>(dev->UpdateTexture(t1, t2));
 }
 uint32_t d3d9_dev_SetVertexShader(const uint32_t* a, cpu::Guest32Regs*) {
@@ -659,7 +667,9 @@ uint32_t d3d9_dev_GetRenderTargetData(const uint32_t* a, cpu::Guest32Regs*) {
   dev_cache_for(px)->flush();
   auto* dev = static_cast<IDirect3DDevice9*>(px->real);
   auto* s1 = a[1] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[1]))->real) : nullptr;
-  auto* s2 = a[2] ? static_cast<IDirect3DSurface9*>(static_cast<ComProxy32*>(p32(a[2]))->real) : nullptr;
+  auto* p2 = a[2] ? static_cast<ComProxy32*>(p32(a[2])) : nullptr;
+  if (p2) p2->lock_bounce.invalidate_shadow();
+  auto* s2 = p2 ? static_cast<IDirect3DSurface9*>(p2->real) : nullptr;
   return static_cast<uint32_t>(dev->GetRenderTargetData(s1, s2));
 }
 uint32_t d3d9_dev_GetFrontBufferData(const uint32_t* a, cpu::Guest32Regs*) {

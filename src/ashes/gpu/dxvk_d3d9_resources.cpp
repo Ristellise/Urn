@@ -203,10 +203,40 @@ uint32_t d3d9_tex_LockRect(const uint32_t* a, cpu::Guest32Regs*) {
   if (hr >= 0 && a[2]) {
     auto* out = static_cast<uint32_t*>(p32(a[2]));
     out[0] = static_cast<uint32_t>(lr.Pitch);
-    D3DSURFACE_DESC desc{};
-    t->GetLevelDesc(a[1], &desc);
-    size_t sz = static_cast<size_t>(lr.Pitch) * compute_d3d9_lock_rows(desc.Format, desc.Height, rect);
-    out[1] = px->lock_bounce.map(lr.pBits, sz, a[4]);
+    D3DFORMAT fmt = D3DFMT_UNKNOWN;
+    uint32_t full_h = 0;
+    uint32_t usage = 0;
+    if (a[1] == 0 && px->tex_desc_cached) {
+      fmt = px->tex_fmt;
+      full_h = px->tex_h;
+      usage = px->tex_usage;
+    } else {
+      D3DSURFACE_DESC desc{};
+      if (t->GetLevelDesc(a[1], &desc) >= 0) {
+        fmt = desc.Format;
+        full_h = desc.Height;
+        usage = desc.Usage;
+        if (a[1] == 0) {
+          px->tex_desc_cached = true;
+          px->tex_fmt = fmt;
+          px->tex_h = full_h;
+          px->tex_usage = usage;
+        }
+      }
+    }
+    const size_t rows = compute_d3d9_lock_rows(fmt, full_h, rect);
+    const size_t pitch = static_cast<size_t>(std::max<int32_t>(0, lr.Pitch));
+    const size_t sz = pitch * rows;
+    size_t row_bytes = 0;
+    if (rect && rect->right > rect->left) {
+      if (size_t bpp = d3d_common::d3d_uncompressed_bpp(static_cast<uint32_t>(fmt)); bpp > 0) {
+        row_bytes = std::min(pitch, static_cast<size_t>(rect->right - rect->left) * bpp);
+      }
+    }
+    const bool can_reuse = (a[1] == 0 && !rect &&
+                            !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) &&
+                            !(a[4] & D3DLOCK_READONLY));
+    out[1] = px->lock_bounce.map(lr.pBits, sz, a[4], can_reuse, pitch, row_bytes, rows);
   }
   return static_cast<uint32_t>(hr);
 }

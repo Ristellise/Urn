@@ -186,6 +186,7 @@ URN_MS_ABI BOOL k32_SetThreadPriority(HANDLE h, int32_t prio) {
   if (!h || h == kCurrentThreadPseudo) {
     prev_nice = prio_to_nice(t_thread_priority);
     t_thread_priority = prio;
+    if (new_nice == prev_nice) return 1;
     target_tid = static_cast<int32_t>(::syscall(SYS_gettid));
   } else if (auto* obj = kernel::get_sync_object(h)) {
     if (obj->kind == kernel::SyncKind::Thread) {

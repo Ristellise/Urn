@@ -71,7 +71,7 @@ uint32_t alloc_ldt_slot_for_teb32(Win32TEB* teb) {
   struct user_desc ud{};
   ud.entry_number    = slot;
   ud.base_addr       = static_cast<unsigned int>(reinterpret_cast<uintptr_t>(teb));
-  ud.limit           = 0x0FFF; // 4 KB TEB32 segment
+  ud.limit           = static_cast<unsigned int>(sizeof(Win32TEB) - 1); // full TEB32 segment
   ud.seg_32bit       = 1;
   ud.contents        = MODIFY_LDT_CONTENTS_DATA;
   ud.read_exec_only  = 0;
@@ -193,6 +193,7 @@ void cleanup_current_thread_teb32() {
     t_guest_stack = nullptr;
   }
   if (t_teb32) {
+    win32::low32_fast_slab_drain_thread(t_teb32->UrnSlabHeads, t_teb32->UrnSlabCounts);
     if (t_teb32->ThreadLocalStoragePointer) {
       win32::low32_free(reinterpret_cast<void*>(static_cast<uintptr_t>(t_teb32->ThreadLocalStoragePointer)));
     }
