@@ -655,7 +655,9 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
       return create_dshow_filter_graph32(a[3], a[4]);
     }
     if (g[0] == 0xb87beb7bu || g[0] == 0x51b4abf3u || g[0] == 0xfa10746cu ||
-        g[0] == 0x6bc1cffaU || g[0] == 0x70e102b0u || g[0] == 0x79376820u || g[0] == 0xe30629d1u) {
+        g[0] == 0x6bc1cffaU || g[0] == 0x70e102b0u || g[0] == 0x79376820u || g[0] == 0xe30629d1u ||
+        g[0] == 0x336475d0u || g[0] == 0xfeb50740u || g[0] == 0x4a2286e0u ||
+        g[0] == 0x94297043u || g[0] == 0xc1f400a4u || g[0] == 0xc1f400a0u) {
       return create_dshow_renderer_filter32(g[0], a[3], a[4]);
     }
     if (g[0] == 0x3C305196u || g[0] == 0xD7B70EE0u) {
