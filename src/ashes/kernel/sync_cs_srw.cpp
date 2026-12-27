@@ -12,6 +12,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <sys/syscall.h>
+#include <thread>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -31,56 +32,112 @@ struct alignas(8) RtlCritSecDebug {
   uint64_t Spare[4]{};
 };
 
-struct CsState {
-  static constexpr uint64_t kMagic = 0x55524E43533634ULL; // "URNCS64"
-  uint64_t magic = kMagic;
-  CRITICAL_SECTION* owner_cs = nullptr;
-  std::recursive_mutex mtx;
-  RtlCritSecDebug debug_info;
-};
+// In-place 3-state futex CRITICAL_SECTION64 (40 bytes):
+//   +0x00 DebugInfo      (non-null dummy debug struct)
+//   +0x08 LockCount      (0 = unlocked, 1 = locked uncontended, 2 = locked with waiters)
+//   +0x0C RecursionCount (recursive acquire depth by OwningThread)
+//   +0x10 OwningThread   (TEB64->ClientIdUniqueThread = gs:[0x48])
+// Zero global map, zero heap allocs, zero leaks, and directly compatible with pure-guest
+// x86_64 fast-path stubs on FEX-Core ARM64!
+static_assert(offsetof(CRITICAL_SECTION, LockCount) == 0x08);
+static_assert(offsetof(CRITICAL_SECTION, RecursionCount) == 0x0C);
+static_assert(offsetof(CRITICAL_SECTION, OwningThread) == 0x10);
 
-std::mutex g_cs_map_mtx;
-std::unordered_map<CRITICAL_SECTION*, CsState*> g_cs_map;
+RtlCritSecDebug g_dummy_cs_debug{};
 
-CsState* get_or_create_cs_state_slow(CRITICAL_SECTION* cs) {
-  std::lock_guard<std::mutex> lock(g_cs_map_mtx);
-  auto it = g_cs_map.find(cs);
-  CsState* st = nullptr;
-  if (it != g_cs_map.end()) {
-    st = it->second;
-  } else {
-    st = new CsState();
-    st->owner_cs = cs;
-    st->debug_info.CriticalSection = cs;
-    g_cs_map[cs] = st;
-  }
-  cs->DebugInfo = &st->debug_info;
-  __atomic_store_n(&cs->LockSemaphore, static_cast<HANDLE>(st), __ATOMIC_RELEASE);
-  return st;
+inline uint64_t current_tid64() {
+  if (auto* t = cpu::current_teb(); t && t->ClientIdUniqueThread) return t->ClientIdUniqueThread;
+  return static_cast<uint64_t>(syscall(SYS_gettid));
 }
 
-inline CsState* get_or_create_cs_state(CRITICAL_SECTION* cs) {
-  // Lock-free O(1) fast path: avoids global g_cs_map_mtx + unordered_map on 500k+ calls/sec!
-  void* cached = __atomic_load_n(&cs->LockSemaphore, __ATOMIC_ACQUIRE);
-  if (cached && reinterpret_cast<uintptr_t>(cached) > 0x10000ULL &&
-      (reinterpret_cast<uintptr_t>(cached) & 7ULL) == 0) {
-    auto* st = static_cast<CsState*>(cached);
-    if (st->magic == CsState::kMagic && st->owner_cs == cs) {
-      return st;
+inline void cs64_enter(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  auto* lock_word = reinterpret_cast<uint32_t*>(&cs->LockCount);
+  auto* rec_word  = reinterpret_cast<uint32_t*>(&cs->RecursionCount);
+  const uint64_t tid = current_tid64();
+  if (__atomic_load_n(reinterpret_cast<uint64_t*>(&cs->OwningThread), __ATOMIC_RELAXED) == tid) {
+    *rec_word += 1u;
+    return;
+  }
+  uint32_t expected = 0;
+  if (__atomic_compare_exchange_n(lock_word, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) [[likely]] {
+    cs->OwningThread = reinterpret_cast<HANDLE>(tid);
+    *rec_word = 1u;
+    return;
+  }
+  for (int spin = 0; spin < 64; ++spin) {
+    expected = 0;
+    if (__atomic_compare_exchange_n(lock_word, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      cs->OwningThread = reinterpret_cast<HANDLE>(tid);
+      *rec_word = 1u;
+      return;
+    }
+    if (expected == 2u) break;
+    std::this_thread::yield();
+  }
+  for (;;) {
+    expected = 0;
+    if (__atomic_compare_exchange_n(lock_word, &expected, 2u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      cs->OwningThread = reinterpret_cast<HANDLE>(tid);
+      *rec_word = 1u;
+      return;
+    }
+    if (expected == 1u) {
+      __atomic_compare_exchange_n(lock_word, &expected, 2u, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    }
+    if (__atomic_load_n(lock_word, __ATOMIC_ACQUIRE) == 2u) {
+      syscall(SYS_futex, lock_word, FUTEX_WAIT_PRIVATE, 2u, nullptr, nullptr, 0);
     }
   }
-  return get_or_create_cs_state_slow(cs);
 }
 
-std::recursive_mutex* get_or_create_cs_mutex(CRITICAL_SECTION* cs) {
-  return &get_or_create_cs_state(cs)->mtx;
+inline bool cs64_try_enter(CRITICAL_SECTION* cs) {
+  if (!cs) return false;
+  auto* lock_word = reinterpret_cast<uint32_t*>(&cs->LockCount);
+  auto* rec_word  = reinterpret_cast<uint32_t*>(&cs->RecursionCount);
+  const uint64_t tid = current_tid64();
+  if (__atomic_load_n(reinterpret_cast<uint64_t*>(&cs->OwningThread), __ATOMIC_RELAXED) == tid) {
+    *rec_word += 1u;
+    return true;
+  }
+  uint32_t expected = 0;
+  if (__atomic_compare_exchange_n(lock_word, &expected, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    cs->OwningThread = reinterpret_cast<HANDLE>(tid);
+    *rec_word = 1u;
+    return true;
+  }
+  return false;
 }
+
+inline void cs64_leave(CRITICAL_SECTION* cs) {
+  if (!cs) return;
+  auto* lock_word = reinterpret_cast<uint32_t*>(&cs->LockCount);
+  auto* rec_word  = reinterpret_cast<uint32_t*>(&cs->RecursionCount);
+  uint32_t rc = *rec_word;
+  if (rc > 1u) {
+    *rec_word = rc - 1u;
+    return;
+  }
+  if (rc == 1u) {
+    *rec_word = 0u;
+    cs->OwningThread = nullptr;
+  }
+  // Handles both direct calls (rc was 1) and FEX fast_leave_cs64 slow path (rc already 0, LockCount==2)
+  if (__atomic_exchange_n(lock_word, 0u, __ATOMIC_RELEASE) == 2u) {
+    syscall(SYS_futex, lock_word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  }
+}
+
+struct Cs64LockAdapter {
+  CRITICAL_SECTION* cs;
+  void lock()   { cs64_enter(cs); }
+  void unlock() { cs64_leave(cs); }
+};
 
 URN_MS_ABI void k32_InitializeCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
   std::memset(cs, 0, sizeof(CRITICAL_SECTION));
-  cs->LockCount = -1;
-  (void)get_or_create_cs_state_slow(cs);
+  cs->DebugInfo = &g_dummy_cs_debug;
 }
 
 URN_MS_ABI BOOL k32_InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION* cs, DWORD spin) {
@@ -94,28 +151,20 @@ URN_MS_ABI BOOL k32_InitializeCriticalSectionEx(CRITICAL_SECTION* cs, DWORD spin
 }
 
 URN_MS_ABI void k32_EnterCriticalSection(CRITICAL_SECTION* cs) {
-  if (cs) get_or_create_cs_state(cs)->mtx.lock();
+  cs64_enter(cs);
 }
 
 URN_MS_ABI BOOL k32_TryEnterCriticalSection(CRITICAL_SECTION* cs) {
-  return (cs && get_or_create_cs_state(cs)->mtx.try_lock()) ? 1 : 0;
+  return cs64_try_enter(cs) ? 1 : 0;
 }
 
 URN_MS_ABI void k32_LeaveCriticalSection(CRITICAL_SECTION* cs) {
-  if (cs) get_or_create_cs_state(cs)->mtx.unlock();
+  cs64_leave(cs);
 }
 
 URN_MS_ABI void k32_DeleteCriticalSection(CRITICAL_SECTION* cs) {
   if (!cs) return;
-  std::lock_guard<std::mutex> lock(g_cs_map_mtx);
-  __atomic_store_n(&cs->LockSemaphore, static_cast<HANDLE>(nullptr), __ATOMIC_RELEASE);
-  cs->DebugInfo = nullptr;
-  if (auto it = g_cs_map.find(cs); it != g_cs_map.end()) {
-    it->second->magic = 0;
-    it->second->owner_cs = nullptr;
-    delete it->second;
-    g_cs_map.erase(it);
-  }
+  std::memset(cs, 0, sizeof(CRITICAL_SECTION));
 }
 
 // Lock-free in-place 32-bit futex SRWLOCK (0 = unlocked, bits 0..29 = shared readers,
@@ -283,8 +332,8 @@ URN_MS_ABI void k32_WakeAllConditionVariable(void* cv) { if (cv) get_or_create_c
 URN_MS_ABI BOOL k32_SleepConditionVariableCS(void* cv, CRITICAL_SECTION* cs, DWORD ms) {
   if (!cv || !cs) return 0;
   auto* c = get_or_create_cv(cv);
-  auto* m = get_or_create_cs_mutex(cs);
-  std::unique_lock<std::recursive_mutex> lk(*m, std::adopt_lock);
+  Cs64LockAdapter adapter{cs};
+  std::unique_lock<Cs64LockAdapter> lk(adapter, std::adopt_lock);
   bool ok = true;
   if (ms == 0xFFFFFFFFu) c->wait(lk);
   else if (c->wait_for(lk, std::chrono::milliseconds(ms)) == std::cv_status::timeout) {

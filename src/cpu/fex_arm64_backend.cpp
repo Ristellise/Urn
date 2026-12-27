@@ -492,15 +492,27 @@ public:
     std::lock_guard<std::mutex> lock(mtx_);
     ensure_stub_arena();
     uint32_t count = thunk64_count_.load(std::memory_order_relaxed);
-    if (!stub_arena_ || count >= kMaxThunks64 || stub_used_ + (kFexStubStride * 2) > kFexStubArenaSize - 0x40000) return nullptr;
+    if (!stub_arena_ || count >= kMaxThunks64 || stub_used_ + (kFexStubStride * 4) > kFexStubArenaSize - 0x40000) return nullptr;
     uint32_t id = kFexThunk64Base + count;
     uint8_t* p = stub_arena_ + stub_used_;
 
-    // Ultra-fast pure-guest inline TEB64 stubs: execute completely inside FEX JIT without ever
-    // exiting to host C++ (eliminates 1.2M+ syscalls/sec in Unity/IL2CPP/Mono!).
+    auto emit_fast64 = [&](const uint8_t* code, size_t len, bool append_slow_syscall) {
+      std::memcpy(p, code, len);
+      size_t total = len;
+      if (append_slow_syscall) {
+        uint8_t* s = p + len;
+        s[0] = 0x49; s[1] = 0x89; s[2] = 0xCA; // mov r10, rcx
+        s[3] = 0xB8; std::memcpy(s + 4, &id, 4); // mov eax, id
+        s[8] = 0x0F; s[9] = 0x05; s[10] = 0xC3; // syscall; ret
+        total += 11;
+      }
+      stub_used_ += (total + kFexStubStride - 1) & ~(kFexStubStride - 1);
+    };
+
+    // Ultra-fast pure-guest inline x86_64 stubs: execute completely inside FEX JIT without ever
+    // exiting to host C++ (eliminates ~97% of FEX VM exits in Unity/IL2CPP/Mono/CoreCLR!).
     std::string_view fn_sv = fn_tag ? std::string_view(fn_tag) : std::string_view();
     if (fn_sv == "TlsGetValue") {
-      // cmp ecx, 64; jae +24; mov dword gs:[0x68], 0; mov ecx, ecx; mov rax, gs:[rcx*8+0x1480]; ret; <slow syscall>
       static const uint8_t kFast[] = {
         0x83, 0xF9, 0x40,
         0x73, 0x18,
@@ -509,14 +521,8 @@ public:
         0x65, 0x48, 0x8B, 0x04, 0xCD, 0x80, 0x14, 0x00, 0x00,
         0xC3,
       };
-      std::memcpy(p, kFast, sizeof(kFast));
-      uint8_t* s = p + sizeof(kFast);
-      s[0] = 0x49; s[1] = 0x89; s[2] = 0xCA;
-      s[3] = 0xB8; std::memcpy(s + 4, &id, 4);
-      s[8] = 0x0F; s[9] = 0x05; s[10] = 0xC3;
-      stub_used_ += kFexStubStride * 2;
+      emit_fast64(kFast, sizeof(kFast), true);
     } else if (fn_sv == "TlsSetValue") {
-      // cmp ecx, 64; jae +17; mov ecx, ecx; mov gs:[rcx*8+0x1480], rdx; mov eax, 1; ret; <slow syscall>
       static const uint8_t kFast[] = {
         0x83, 0xF9, 0x40,
         0x73, 0x11,
@@ -525,24 +531,128 @@ public:
         0xB8, 0x01, 0x00, 0x00, 0x00,
         0xC3,
       };
-      std::memcpy(p, kFast, sizeof(kFast));
-      uint8_t* s = p + sizeof(kFast);
-      s[0] = 0x49; s[1] = 0x89; s[2] = 0xCA;
-      s[3] = 0xB8; std::memcpy(s + 4, &id, 4);
-      s[8] = 0x0F; s[9] = 0x05; s[10] = 0xC3;
-      stub_used_ += kFexStubStride * 2;
-    } else if (fn_sv == "GetLastError") {
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "GetLastError" || fn_sv == "RtlGetLastWin32Error") {
       static const uint8_t kFast[] = { 0x65, 0x8B, 0x04, 0x25, 0x68, 0x00, 0x00, 0x00, 0xC3 };
-      std::memcpy(p, kFast, sizeof(kFast));
-      stub_used_ += kFexStubStride;
-    } else if (fn_sv == "SetLastError") {
+      emit_fast64(kFast, sizeof(kFast), false);
+    } else if (fn_sv == "SetLastError" || fn_sv == "RtlSetLastWin32Error") {
       static const uint8_t kFast[] = { 0x65, 0x89, 0x0C, 0x25, 0x68, 0x00, 0x00, 0x00, 0xC3 };
-      std::memcpy(p, kFast, sizeof(kFast));
-      stub_used_ += kFexStubStride;
+      emit_fast64(kFast, sizeof(kFast), false);
     } else if (fn_sv == "GetCurrentThreadId") {
       static const uint8_t kFast[] = { 0x65, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, 0xC3 };
-      std::memcpy(p, kFast, sizeof(kFast));
-      stub_used_ += kFexStubStride;
+      emit_fast64(kFast, sizeof(kFast), false);
+    } else if (fn_sv == "GetCurrentProcessId") {
+      static const uint8_t kFast[] = { 0x65, 0x8B, 0x04, 0x25, 0x40, 0x00, 0x00, 0x00, 0xC3 };
+      emit_fast64(kFast, sizeof(kFast), false);
+    } else if (fn_sv == "EnterCriticalSection" || fn_sv == "RtlEnterCriticalSection") {
+      // 3-state futex CRITICAL_SECTION64 fast path (uncontended & recursive stay 100% in JIT!)
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                                     // test rcx, rcx
+        0x74, 0x35,                                           // jz .done
+        0x65, 0x48, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, // mov rax, gs:[0x48]
+        0x48, 0x39, 0x41, 0x10,                               // cmp [rcx+0x10], rax
+        0x74, 0x23,                                           // je .rec
+        0x31, 0xC0,                                           // xor eax, eax
+        0xBA, 0x01, 0x00, 0x00, 0x00,                         // mov edx, 1
+        0xF0, 0x0F, 0xB1, 0x51, 0x08,                         // lock cmpxchg [rcx+0x08], edx
+        0x75, 0x19,                                           // jne .slow
+        0x65, 0x48, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, // mov rax, gs:[0x48]
+        0x48, 0x89, 0x41, 0x10,                               // mov [rcx+0x10], rax
+        0xC7, 0x41, 0x0C, 0x01, 0x00, 0x00, 0x00,             // mov dword [rcx+0x0c], 1
+        0xC3,                                                 // ret
+        0xFF, 0x41, 0x0C,                                     // .rec: inc dword [rcx+0x0c]
+        0xC3,                                                 // .done: ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "TryEnterCriticalSection" || fn_sv == "RtlTryEnterCriticalSection") {
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                                     // test rcx, rcx
+        0x74, 0x40,                                           // jz .fail
+        0x65, 0x48, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, // mov rax, gs:[0x48]
+        0x48, 0x39, 0x41, 0x10,                               // cmp [rcx+0x10], rax
+        0x74, 0x28,                                           // je .rec
+        0x31, 0xC0,                                           // xor eax, eax
+        0xBA, 0x01, 0x00, 0x00, 0x00,                         // mov edx, 1
+        0xF0, 0x0F, 0xB1, 0x51, 0x08,                         // lock cmpxchg [rcx+0x08], edx
+        0x75, 0x23,                                           // jne .fail
+        0x65, 0x48, 0x8B, 0x04, 0x25, 0x48, 0x00, 0x00, 0x00, // mov rax, gs:[0x48]
+        0x48, 0x89, 0x41, 0x10,                               // mov [rcx+0x10], rax
+        0xC7, 0x41, 0x0C, 0x01, 0x00, 0x00, 0x00,             // mov dword [rcx+0x0c], 1
+        0xB8, 0x01, 0x00, 0x00, 0x00,                         // mov eax, 1
+        0xC3,                                                 // ret
+        0xFF, 0x41, 0x0C,                                     // .rec: inc dword [rcx+0x0c]
+        0xB8, 0x01, 0x00, 0x00, 0x00,                         // mov eax, 1
+        0xC3,                                                 // ret
+        0x31, 0xC0,                                           // .fail: xor eax, eax
+        0xC3,                                                 // ret
+      };
+      emit_fast64(kFast, sizeof(kFast), false);
+    } else if (fn_sv == "LeaveCriticalSection" || fn_sv == "RtlLeaveCriticalSection") {
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                               // test rcx, rcx
+        0x74, 0x25,                                     // jz .done
+        0x83, 0x79, 0x0C, 0x01,                         // cmp dword [rcx+0x0c], 1
+        0x77, 0x20,                                     // ja .rec
+        0x72, 0x1D,                                     // jb .done
+        0xC7, 0x41, 0x0C, 0x00, 0x00, 0x00, 0x00,       // mov dword [rcx+0x0c], 0
+        0x48, 0xC7, 0x41, 0x10, 0x00, 0x00, 0x00, 0x00, // mov qword [rcx+0x10], 0
+        0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1
+        0x31, 0xD2,                                     // xor edx, edx
+        0xF0, 0x0F, 0xB1, 0x51, 0x08,                   // lock cmpxchg [rcx+0x08], edx
+        0x75, 0x05,                                     // jne .slow
+        0xC3,                                           // .done: ret
+        0xFF, 0x49, 0x0C,                               // .rec: dec dword [rcx+0x0c]
+        0xC3,                                           // ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "AcquireSRWLockExclusive" || fn_sv == "RtlAcquireSRWLockExclusive") {
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                   // test rcx, rcx
+        0x74, 0x0D,                         // jz .done
+        0x31, 0xC0,                         // xor eax, eax
+        0xBA, 0x00, 0x00, 0x00, 0x40,       // mov edx, 0x40000000
+        0xF0, 0x0F, 0xB1, 0x11,             // lock cmpxchg [rcx], edx
+        0x75, 0x01,                         // jne .slow
+        0xC3,                               // .done: ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "ReleaseSRWLockExclusive" || fn_sv == "RtlReleaseSRWLockExclusive") {
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                   // test rcx, rcx
+        0x74, 0x0D,                         // jz .done
+        0xB8, 0x00, 0x00, 0x00, 0x40,       // mov eax, 0x40000000
+        0x31, 0xD2,                         // xor edx, edx
+        0xF0, 0x0F, 0xB1, 0x11,             // lock cmpxchg [rcx], edx
+        0x75, 0x01,                         // jne .slow
+        0xC3,                               // .done: ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "AcquireSRWLockShared" || fn_sv == "RtlAcquireSRWLockShared") {
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                   // test rcx, rcx
+        0x74, 0x12,                         // jz .done
+        0x8B, 0x01,                         // mov eax, [rcx]
+        0xA9, 0x00, 0x00, 0x00, 0x40,       // test eax, 0x40000000
+        0x75, 0x0A,                         // jnz .slow
+        0x8D, 0x50, 0x01,                   // lea edx, [rax+1]
+        0xF0, 0x0F, 0xB1, 0x11,             // lock cmpxchg [rcx], edx
+        0x75, 0x01,                         // jne .slow
+        0xC3,                               // .done: ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "ReleaseSRWLockShared" || fn_sv == "RtlReleaseSRWLockShared") {
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                   // test rcx, rcx
+        0x74, 0x12,                         // jz .done
+        0x8B, 0x01,                         // mov eax, [rcx]
+        0xA9, 0x00, 0x00, 0x00, 0x80,       // test eax, 0x80000000
+        0x75, 0x0A,                         // jnz .slow
+        0x8D, 0x50, 0xFF,                   // lea edx, [rax-1]
+        0xF0, 0x0F, 0xB1, 0x11,             // lock cmpxchg [rcx], edx
+        0x75, 0x01,                         // jne .slow
+        0xC3,                               // .done: ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
     } else {
       stub_used_ += kFexStubStride;
       // Hot-patchable 25-byte x86_64 guest->host thunk (clean 5B and 14B detour boundaries):

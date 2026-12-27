@@ -14,8 +14,8 @@ namespace urn::cpu {
 
 namespace {
 
-constexpr size_t kBridgeArenaSize = 512 * 1024; // 512 KB (first 256 KB thunks, upper 256 KB PE32 export dir)
-constexpr size_t kThunkLimitOff   = 256 * 1024;
+constexpr size_t kBridgeArenaSize = 512 * 1024; // 512 KB (0x300..0x38000 thunks, 0x38000..0x40000 fast-stub export wrappers, upper 256 KB PE32 export dir)
+constexpr size_t kThunkLimitOff   = 224 * 1024;
 constexpr size_t kThunkStartOff   = 0x300;
 constexpr size_t kThunkStride     = 32;
 

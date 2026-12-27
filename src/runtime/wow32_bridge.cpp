@@ -844,7 +844,10 @@ void build_pe32_dll_export_image(Runtime& rt, std::string_view dll_lower,
   base[noop_rva + 0] = 0x31; base[noop_rva + 1] = 0xC0; base[noop_rva + 2] = 0xC3;
   for (uint32_t i = 0; i < n_funcs; ++i) funcs[i] = noop_rva;
 
-  uint32_t next_local_rva = 0x300u;
+  // For kernel32.dll (shared with the 32-bit thunk arena at 0x300..0x38000), place local
+  // jump wrappers for out-of-arena fast stubs in the dedicated 0x38000..0x40000 zone so
+  // they NEVER overwrite live host32 thunks!
+  uint32_t next_local_rva = (base == cpu::backend().host32_arena_base()) ? 0x38000u : 0x300u;
   auto wrap_local_stub = [&](std::string_view sym_key, uint32_t stub_va) -> uint32_t {
     if (stub_va < base32 || stub_va >= base32 + arena_sz) {
       if (next_local_rva + 24u <= exp_rva) {
