@@ -7,6 +7,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #include <d3d11_4.h>
@@ -64,6 +66,17 @@ struct ProxyKeyHash {
 };
 
 std::unordered_map<ProxyKey, GuestComProxy*, ProxyKeyHash> g_proxies;
+std::vector<D3D11CtxShadow*> g_ctx_shadows;
+
+bool is_d3d11_context_iface(uint32_t iface_id) {
+  static const uint32_t kCtx0 = []() { GUID g = __uuidof(ID3D11DeviceContext);  return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kCtx1 = []() { GUID g = __uuidof(ID3D11DeviceContext1); return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kCtx2 = []() { GUID g = __uuidof(ID3D11DeviceContext2); return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kCtx3 = []() { GUID g = __uuidof(ID3D11DeviceContext3); return lookup_iface_id_by_guid(&g); }();
+  static const uint32_t kCtx4 = []() { GUID g = __uuidof(ID3D11DeviceContext4); return lookup_iface_id_by_guid(&g); }();
+  return iface_id != 0 && (iface_id == kCtx0 || iface_id == kCtx1 || iface_id == kCtx2 ||
+                           iface_id == kCtx3 || iface_id == kCtx4);
+}
 
 bool ensure_dxvk_loaded() {
   if (g_dxvk.d3d11_so && g_dxvk.dxgi_so) return true;
@@ -228,7 +241,12 @@ void* wrap_com_ptr(void* real_obj, uint32_t iface_id) {
   if (auto it = g_proxies.find(key); it != g_proxies.end()) {
     return it->second;
   }
-  auto* p = new GuestComProxy{get_vtable_for_iface(iface_id), real_obj, kComProxyMagic, iface_id};
+  D3D11CtxShadow* shadow = nullptr;
+  if (is_d3d11_context_iface(iface_id)) {
+    shadow = new D3D11CtxShadow();
+    g_ctx_shadows.push_back(shadow);
+  }
+  auto* p = new GuestComProxy{get_vtable_for_iface(iface_id), real_obj, kComProxyMagic, iface_id, shadow};
   g_proxies[key] = p;
   memdbg::record_com_alloc(iface_id);
   return p;
@@ -253,6 +271,16 @@ void notify_com_released(GuestComProxy* proxy, uint32_t remaining_refs) {
   if (remaining_refs != 0 || !proxy) return;
   std::lock_guard<std::mutex> lock(g_com_mtx);
   g_proxies.erase(ProxyKey{proxy->real, proxy->iface_id});
+  if (proxy->ctx_shadow) {
+    auto it = std::find(g_ctx_shadows.begin(), g_ctx_shadows.end(), proxy->ctx_shadow);
+    if (it != g_ctx_shadows.end()) g_ctx_shadows.erase(it);
+    delete proxy->ctx_shadow;
+    proxy->ctx_shadow = nullptr;
+  } else if (!g_ctx_shadows.empty()) {
+    // ABA-safe: clear any cached slot referencing this freed GuestComProxy* address!
+    uint64_t dead_va = reinterpret_cast<uint64_t>(proxy);
+    for (auto* sh : g_ctx_shadows) sh->invalidate_ptr(dead_va);
+  }
   memdbg::record_com_free(proxy->iface_id);
   proxy->magic = 0;
   delete proxy;

@@ -95,7 +95,6 @@ size_t collect_adpf_pipeline_tids(int32_t present_tid, int32_t out_tids[kMaxAdpf
     size_t len = std::strlen(comm);
     while (len > 0 && (comm[len - 1] == '\n' || comm[len - 1] == '\r')) comm[--len] = '\0';
     if (std::strcmp(comm, "dxvk-cs") == 0 ||
-        std::strcmp(comm, "dxvk-queue") == 0 ||
         std::strncmp(comm, "UnityGfx", 8) == 0 ||
         std::strncmp(comm, "GfxDevice", 9) == 0 ||
         std::strcmp(comm, "RenderThread") == 0) {

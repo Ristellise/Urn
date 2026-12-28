@@ -10227,6 +10227,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetConstantBuffers_7(GuestComProxy* 
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->vs_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -10235,6 +10236,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetShaderResources_8(GuestComProxy* 
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->ps_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -10243,6 +10245,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetShader_9(GuestComProxy* self, ID3
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->ps_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pPixelShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -10251,6 +10254,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetSamplers_10(GuestComProxy* self, 
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->ps_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -10259,6 +10263,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetShader_11(GuestComProxy* self, ID
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->vs_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pVertexShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_DrawIndexed_12(GuestComProxy* self, UINT IndexCount, UINT StartIndexLocation, INT BaseVertexLocation) {
@@ -10290,11 +10295,13 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_PSSetConstantBuffers_16(GuestComProxy*
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->ps_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_IASetInputLayout_17(GuestComProxy* self, ID3D11InputLayout * pInputLayout) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
   real->IASetInputLayout(static_cast<ID3D11InputLayout *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pInputLayout)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_layout = reinterpret_cast<uint64_t>(pInputLayout);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
@@ -10341,6 +10348,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_GSSetShader_23(GuestComProxy* self, ID
 URN_MS_ABI void thunk_ID3D11DeviceContext_IASetPrimitiveTopology_24(GuestComProxy* self, D3D11_PRIMITIVE_TOPOLOGY Topology) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
   real->IASetPrimitiveTopology(Topology);
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_topo = static_cast<uint64_t>(Topology);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -10349,6 +10357,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetShaderResources_25(GuestComProxy*
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->vs_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -10357,6 +10366,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_VSSetSamplers_26(GuestComProxy* self, 
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->vs_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_Begin_27(GuestComProxy* self, ID3D11Asynchronous * pAsync) {
@@ -10402,6 +10412,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetRenderTargets_33(GuestComProxy* s
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
   if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
@@ -10413,6 +10424,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessVi
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_OMSetBlendState_35(GuestComProxy* self, ID3D11BlendState * pBlendState, const FLOAT BlendFactor[4], UINT SampleMask) {
@@ -10538,6 +10550,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_ResolveSubresource_57(GuestComProxy* s
 URN_MS_ABI void thunk_ID3D11DeviceContext_ExecuteCommandList_58(GuestComProxy* self, ID3D11CommandList * pCommandList, WINBOOL RestoreContextState) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
   real->ExecuteCommandList(static_cast<ID3D11CommandList *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pCommandList)))), RestoreContextState);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -10618,6 +10631,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetUnorderedAccessViews_68(GuestComP
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -10957,6 +10971,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext_CSGetConstantBuffers_109(GuestComProxy
 URN_MS_ABI void thunk_ID3D11DeviceContext_ClearState_110(GuestComProxy* self) {
   auto* real = static_cast<ID3D11DeviceContext*>(self->real);
   real->ClearState();
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext_Flush_111(GuestComProxy* self) {
@@ -11274,6 +11289,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetConstantBuffers_7(GuestComProxy*
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->vs_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -11282,6 +11298,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetShaderResources_8(GuestComProxy*
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->ps_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -11290,6 +11307,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetShader_9(GuestComProxy* self, ID
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->ps_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pPixelShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -11298,6 +11316,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetSamplers_10(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->ps_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -11306,6 +11325,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetShader_11(GuestComProxy* self, I
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->vs_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pVertexShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_DrawIndexed_12(GuestComProxy* self, UINT IndexCount, UINT StartIndexLocation, INT BaseVertexLocation) {
@@ -11337,11 +11357,13 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetConstantBuffers_16(GuestComProxy
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->ps_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_IASetInputLayout_17(GuestComProxy* self, ID3D11InputLayout * pInputLayout) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
   real->IASetInputLayout(static_cast<ID3D11InputLayout *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pInputLayout)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_layout = reinterpret_cast<uint64_t>(pInputLayout);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
@@ -11388,6 +11410,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_GSSetShader_23(GuestComProxy* self, I
 URN_MS_ABI void thunk_ID3D11DeviceContext1_IASetPrimitiveTopology_24(GuestComProxy* self, D3D11_PRIMITIVE_TOPOLOGY Topology) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
   real->IASetPrimitiveTopology(Topology);
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_topo = static_cast<uint64_t>(Topology);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -11396,6 +11419,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetShaderResources_25(GuestComProxy
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->vs_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -11404,6 +11428,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetSamplers_26(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->vs_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_Begin_27(GuestComProxy* self, ID3D11Asynchronous * pAsync) {
@@ -11449,6 +11474,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetRenderTargets_33(GuestComProxy* 
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
   if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
@@ -11460,6 +11486,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetRenderTargetsAndUnorderedAccessV
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_OMSetBlendState_35(GuestComProxy* self, ID3D11BlendState * pBlendState, const FLOAT BlendFactor[4], UINT SampleMask) {
@@ -11585,6 +11612,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_ResolveSubresource_57(GuestComProxy* 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_ExecuteCommandList_58(GuestComProxy* self, ID3D11CommandList * pCommandList, WINBOOL RestoreContextState) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
   real->ExecuteCommandList(static_cast<ID3D11CommandList *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pCommandList)))), RestoreContextState);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -11665,6 +11693,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetUnorderedAccessViews_68(GuestCom
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -12004,6 +12033,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_CSGetConstantBuffers_109(GuestComProx
 URN_MS_ABI void thunk_ID3D11DeviceContext1_ClearState_110(GuestComProxy* self) {
   auto* real = static_cast<ID3D11DeviceContext1*>(self->real);
   real->ClearState();
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_Flush_111(GuestComProxy* self) {
@@ -12057,6 +12087,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_VSSetConstantBuffers1_119(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -12089,6 +12120,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext1_PSSetConstantBuffers1_123(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext1_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -12490,6 +12522,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetConstantBuffers_7(GuestComProxy*
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->vs_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -12498,6 +12531,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetShaderResources_8(GuestComProxy*
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->ps_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -12506,6 +12540,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetShader_9(GuestComProxy* self, ID
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->ps_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pPixelShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -12514,6 +12549,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetSamplers_10(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->ps_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -12522,6 +12558,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetShader_11(GuestComProxy* self, I
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->vs_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pVertexShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_DrawIndexed_12(GuestComProxy* self, UINT IndexCount, UINT StartIndexLocation, INT BaseVertexLocation) {
@@ -12553,11 +12590,13 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetConstantBuffers_16(GuestComProxy
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->ps_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_IASetInputLayout_17(GuestComProxy* self, ID3D11InputLayout * pInputLayout) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
   real->IASetInputLayout(static_cast<ID3D11InputLayout *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pInputLayout)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_layout = reinterpret_cast<uint64_t>(pInputLayout);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
@@ -12604,6 +12643,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_GSSetShader_23(GuestComProxy* self, I
 URN_MS_ABI void thunk_ID3D11DeviceContext2_IASetPrimitiveTopology_24(GuestComProxy* self, D3D11_PRIMITIVE_TOPOLOGY Topology) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
   real->IASetPrimitiveTopology(Topology);
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_topo = static_cast<uint64_t>(Topology);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -12612,6 +12652,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetShaderResources_25(GuestComProxy
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->vs_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -12620,6 +12661,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetSamplers_26(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->vs_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_Begin_27(GuestComProxy* self, ID3D11Asynchronous * pAsync) {
@@ -12665,6 +12707,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetRenderTargets_33(GuestComProxy* 
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
   if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
@@ -12676,6 +12719,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetRenderTargetsAndUnorderedAccessV
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_OMSetBlendState_35(GuestComProxy* self, ID3D11BlendState * pBlendState, const FLOAT BlendFactor[4], UINT SampleMask) {
@@ -12801,6 +12845,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_ResolveSubresource_57(GuestComProxy* 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_ExecuteCommandList_58(GuestComProxy* self, ID3D11CommandList * pCommandList, WINBOOL RestoreContextState) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
   real->ExecuteCommandList(static_cast<ID3D11CommandList *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pCommandList)))), RestoreContextState);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -12881,6 +12926,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetUnorderedAccessViews_68(GuestCom
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -13220,6 +13266,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_CSGetConstantBuffers_109(GuestComProx
 URN_MS_ABI void thunk_ID3D11DeviceContext2_ClearState_110(GuestComProxy* self) {
   auto* real = static_cast<ID3D11DeviceContext2*>(self->real);
   real->ClearState();
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_Flush_111(GuestComProxy* self) {
@@ -13273,6 +13320,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_VSSetConstantBuffers1_119(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -13305,6 +13353,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext2_PSSetConstantBuffers1_123(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext2_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -13782,6 +13831,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetConstantBuffers_7(GuestComProxy*
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->vs_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -13790,6 +13840,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetShaderResources_8(GuestComProxy*
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->ps_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -13798,6 +13849,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetShader_9(GuestComProxy* self, ID
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->ps_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pPixelShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -13806,6 +13858,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetSamplers_10(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->ps_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -13814,6 +13867,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetShader_11(GuestComProxy* self, I
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->vs_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pVertexShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_DrawIndexed_12(GuestComProxy* self, UINT IndexCount, UINT StartIndexLocation, INT BaseVertexLocation) {
@@ -13845,11 +13899,13 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetConstantBuffers_16(GuestComProxy
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->ps_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_IASetInputLayout_17(GuestComProxy* self, ID3D11InputLayout * pInputLayout) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
   real->IASetInputLayout(static_cast<ID3D11InputLayout *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pInputLayout)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_layout = reinterpret_cast<uint64_t>(pInputLayout);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
@@ -13896,6 +13952,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_GSSetShader_23(GuestComProxy* self, I
 URN_MS_ABI void thunk_ID3D11DeviceContext3_IASetPrimitiveTopology_24(GuestComProxy* self, D3D11_PRIMITIVE_TOPOLOGY Topology) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
   real->IASetPrimitiveTopology(Topology);
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_topo = static_cast<uint64_t>(Topology);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -13904,6 +13961,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetShaderResources_25(GuestComProxy
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->vs_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -13912,6 +13970,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetSamplers_26(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->vs_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_Begin_27(GuestComProxy* self, ID3D11Asynchronous * pAsync) {
@@ -13957,6 +14016,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetRenderTargets_33(GuestComProxy* 
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
   if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
@@ -13968,6 +14028,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetRenderTargetsAndUnorderedAccessV
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_OMSetBlendState_35(GuestComProxy* self, ID3D11BlendState * pBlendState, const FLOAT BlendFactor[4], UINT SampleMask) {
@@ -14093,6 +14154,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_ResolveSubresource_57(GuestComProxy* 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_ExecuteCommandList_58(GuestComProxy* self, ID3D11CommandList * pCommandList, WINBOOL RestoreContextState) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
   real->ExecuteCommandList(static_cast<ID3D11CommandList *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pCommandList)))), RestoreContextState);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -14173,6 +14235,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetUnorderedAccessViews_68(GuestCom
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -14512,6 +14575,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_CSGetConstantBuffers_109(GuestComProx
 URN_MS_ABI void thunk_ID3D11DeviceContext3_ClearState_110(GuestComProxy* self) {
   auto* real = static_cast<ID3D11DeviceContext3*>(self->real);
   real->ClearState();
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_Flush_111(GuestComProxy* self) {
@@ -14565,6 +14629,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_VSSetConstantBuffers1_119(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -14597,6 +14662,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext3_PSSetConstantBuffers1_123(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext3_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -15095,6 +15161,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetConstantBuffers_7(GuestComProxy*
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->vs_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetShaderResources_8(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -15103,6 +15170,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetShaderResources_8(GuestComProxy*
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->PSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->ps_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetShader_9(GuestComProxy* self, ID3D11PixelShader * pPixelShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -15111,6 +15179,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetShader_9(GuestComProxy* self, ID
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->PSSetShader(static_cast<ID3D11PixelShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pPixelShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->ps_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pPixelShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetSamplers_10(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -15119,6 +15188,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetSamplers_10(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->PSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->ps_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetShader_11(GuestComProxy* self, ID3D11VertexShader * pVertexShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -15127,6 +15197,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetShader_11(GuestComProxy* self, I
   ID3D11ClassInstance** ptr_ppClassInstances = nullptr;
   if (ppClassInstances && NumClassInstances > 0) { UINT n_ = (NumClassInstances <= 128u) ? NumClassInstances : 128u; for (UINT k = 0; k < n_; ++k) stack_ppClassInstances[k] = static_cast<ID3D11ClassInstance*>(unwrap_com_ptr(ppClassInstances[k])); ptr_ppClassInstances = stack_ppClassInstances; }
   real->VSSetShader(static_cast<ID3D11VertexShader *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pVertexShader)))), ptr_ppClassInstances, NumClassInstances);
+  if (auto* sh_ = self->ctx_shadow) { sh_->vs_shader = (NumClassInstances == 0) ? reinterpret_cast<uint64_t>(pVertexShader) : D3D11CtxShadow::kUnknown; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_DrawIndexed_12(GuestComProxy* self, UINT IndexCount, UINT StartIndexLocation, INT BaseVertexLocation) {
@@ -15158,11 +15229,13 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetConstantBuffers_16(GuestComProxy
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers(StartSlot, NumBuffers, ptr_ppConstantBuffers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumBuffers && (StartSlot + k_) < 14u; ++k_) sh_->ps_cb[StartSlot + k_] = ppConstantBuffers ? reinterpret_cast<uint64_t>(ppConstantBuffers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_IASetInputLayout_17(GuestComProxy* self, ID3D11InputLayout * pInputLayout) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
   real->IASetInputLayout(static_cast<ID3D11InputLayout *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pInputLayout)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_layout = reinterpret_cast<uint64_t>(pInputLayout);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_IASetVertexBuffers_18(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppVertexBuffers, const UINT * pStrides, const UINT * pOffsets) {
@@ -15209,6 +15282,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_GSSetShader_23(GuestComProxy* self, I
 URN_MS_ABI void thunk_ID3D11DeviceContext4_IASetPrimitiveTopology_24(GuestComProxy* self, D3D11_PRIMITIVE_TOPOLOGY Topology) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
   real->IASetPrimitiveTopology(Topology);
+  if (auto* sh_ = self->ctx_shadow) sh_->ia_topo = static_cast<uint64_t>(Topology);
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetShaderResources_25(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -15217,6 +15291,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetShaderResources_25(GuestComProxy
   ID3D11ShaderResourceView** ptr_ppShaderResourceViews = nullptr;
   if (ppShaderResourceViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppShaderResourceViews[k] = static_cast<ID3D11ShaderResourceView*>(unwrap_com_ptr(ppShaderResourceViews[k])); ptr_ppShaderResourceViews = stack_ppShaderResourceViews; }
   real->VSSetShaderResources(StartSlot, NumViews, ptr_ppShaderResourceViews);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumViews && (StartSlot + k_) < 16u; ++k_) sh_->vs_srv[StartSlot + k_] = ppShaderResourceViews ? reinterpret_cast<uint64_t>(ppShaderResourceViews[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetSamplers_26(GuestComProxy* self, UINT StartSlot, UINT NumSamplers, ID3D11SamplerState *const * ppSamplers) {
@@ -15225,6 +15300,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetSamplers_26(GuestComProxy* self,
   ID3D11SamplerState** ptr_ppSamplers = nullptr;
   if (ppSamplers && NumSamplers > 0) { UINT n_ = (NumSamplers <= 128u) ? NumSamplers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppSamplers[k] = static_cast<ID3D11SamplerState*>(unwrap_com_ptr(ppSamplers[k])); ptr_ppSamplers = stack_ppSamplers; }
   real->VSSetSamplers(StartSlot, NumSamplers, ptr_ppSamplers);
+  if (auto* sh_ = self->ctx_shadow) { for (UINT k_ = 0; k_ < NumSamplers && (StartSlot + k_) < 16u; ++k_) sh_->vs_smp[StartSlot + k_] = ppSamplers ? reinterpret_cast<uint64_t>(ppSamplers[k_]) : 0ULL; }
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_Begin_27(GuestComProxy* self, ID3D11Asynchronous * pAsync) {
@@ -15270,6 +15346,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetRenderTargets_33(GuestComProxy* 
   ID3D11RenderTargetView** ptr_ppRenderTargetViews = nullptr;
   if (ppRenderTargetViews && NumViews > 0) { UINT n_ = (NumViews <= 128u) ? NumViews : 128u; for (UINT k = 0; k < n_; ++k) stack_ppRenderTargetViews[k] = static_cast<ID3D11RenderTargetView*>(unwrap_com_ptr(ppRenderTargetViews[k])); ptr_ppRenderTargetViews = stack_ppRenderTargetViews; }
   real->OMSetRenderTargets(NumViews, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))));
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetRenderTargetsAndUnorderedAccessViews_34(GuestComProxy* self, UINT NumRTVs, ID3D11RenderTargetView *const * ppRenderTargetViews, ID3D11DepthStencilView * pDepthStencilView, UINT UAVStartSlot, UINT NumUAVs, ID3D11UnorderedAccessView *const * ppUnorderedAccessViews, const UINT * pUAVInitialCounts) {
@@ -15281,6 +15358,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetRenderTargetsAndUnorderedAccessV
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, ptr_ppRenderTargetViews, static_cast<ID3D11DepthStencilView *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pDepthStencilView)))), UAVStartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_OMSetBlendState_35(GuestComProxy* self, ID3D11BlendState * pBlendState, const FLOAT BlendFactor[4], UINT SampleMask) {
@@ -15406,6 +15484,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_ResolveSubresource_57(GuestComProxy* 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_ExecuteCommandList_58(GuestComProxy* self, ID3D11CommandList * pCommandList, WINBOOL RestoreContextState) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
   real->ExecuteCommandList(static_cast<ID3D11CommandList *>(unwrap_com_ptr(const_cast<void*>(reinterpret_cast<const void*>(pCommandList)))), RestoreContextState);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetShaderResources_59(GuestComProxy* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView *const * ppShaderResourceViews) {
@@ -15486,6 +15565,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetUnorderedAccessViews_68(GuestCom
   ID3D11UnorderedAccessView** ptr_ppUnorderedAccessViews = nullptr;
   if (ppUnorderedAccessViews && NumUAVs > 0) { UINT n_ = (NumUAVs <= 128u) ? NumUAVs : 128u; for (UINT k = 0; k < n_; ++k) stack_ppUnorderedAccessViews[k] = static_cast<ID3D11UnorderedAccessView*>(unwrap_com_ptr(ppUnorderedAccessViews[k])); ptr_ppUnorderedAccessViews = stack_ppUnorderedAccessViews; }
   real->CSSetUnorderedAccessViews(StartSlot, NumUAVs, ptr_ppUnorderedAccessViews, pUAVInitialCounts);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetShader_69(GuestComProxy* self, ID3D11ComputeShader * pComputeShader, ID3D11ClassInstance *const * ppClassInstances, UINT NumClassInstances) {
@@ -15825,6 +15905,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_CSGetConstantBuffers_109(GuestComProx
 URN_MS_ABI void thunk_ID3D11DeviceContext4_ClearState_110(GuestComProxy* self) {
   auto* real = static_cast<ID3D11DeviceContext4*>(self->real);
   real->ClearState();
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_Flush_111(GuestComProxy* self) {
@@ -15878,6 +15959,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_VSSetConstantBuffers1_119(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->VSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_HSSetConstantBuffers1_120(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {
@@ -15910,6 +15992,7 @@ URN_MS_ABI void thunk_ID3D11DeviceContext4_PSSetConstantBuffers1_123(GuestComPro
   ID3D11Buffer** ptr_ppConstantBuffers = nullptr;
   if (ppConstantBuffers && NumBuffers > 0) { UINT n_ = (NumBuffers <= 128u) ? NumBuffers : 128u; for (UINT k = 0; k < n_; ++k) stack_ppConstantBuffers[k] = static_cast<ID3D11Buffer*>(unwrap_com_ptr(ppConstantBuffers[k])); ptr_ppConstantBuffers = stack_ppConstantBuffers; }
   real->PSSetConstantBuffers1(StartSlot, NumBuffers, ptr_ppConstantBuffers, pFirstConstant, pNumConstants);
+  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();
 }
 
 URN_MS_ABI void thunk_ID3D11DeviceContext4_CSSetConstantBuffers1_124(GuestComProxy* self, UINT StartSlot, UINT NumBuffers, ID3D11Buffer *const * ppConstantBuffers, const UINT * pFirstConstant, const UINT * pNumConstants) {

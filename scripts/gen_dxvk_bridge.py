@@ -335,6 +335,32 @@ def emit():
                 out.append("  if (::urn::gpu::is_recording()) ::urn::gpu::record_swapchain_frame(real);")
             if ret == "void":
                 out.append(f"  {call_expr};")
+                if iface.startswith("ID3D11DeviceContext"):
+                    arr_shadow = {
+                        "PSSetShaderResources": ("ps_srv", 16),
+                        "VSSetShaderResources": ("vs_srv", 16),
+                        "PSSetSamplers":        ("ps_smp", 16),
+                        "VSSetSamplers":        ("vs_smp", 16),
+                        "PSSetConstantBuffers": ("ps_cb",  14),
+                        "VSSetConstantBuffers": ("vs_cb",  14),
+                    }
+                    if mname in arr_shadow and len(params) >= 4:
+                        field, lim = arr_shadow[mname]
+                        p_slot, p_cnt, p_arr = params[1][1], params[2][1], params[3][1]
+                        out.append(f"  if (auto* sh_ = self->ctx_shadow) {{ for (UINT k_ = 0; k_ < {p_cnt} && ({p_slot} + k_) < {lim}u; ++k_) sh_->{field}[{p_slot} + k_] = {p_arr} ? reinterpret_cast<uint64_t>({p_arr}[k_]) : 0ULL; }}")
+                    elif mname in ("PSSetShader", "VSSetShader") and len(params) >= 4:
+                        field = "ps_shader" if mname == "PSSetShader" else "vs_shader"
+                        out.append(f"  if (auto* sh_ = self->ctx_shadow) {{ sh_->{field} = ({params[3][1]} == 0) ? reinterpret_cast<uint64_t>({params[1][1]}) : D3D11CtxShadow::kUnknown; }}")
+                    elif mname == "IASetInputLayout" and len(params) >= 2:
+                        out.append(f"  if (auto* sh_ = self->ctx_shadow) sh_->ia_layout = reinterpret_cast<uint64_t>({params[1][1]});")
+                    elif mname == "IASetPrimitiveTopology" and len(params) >= 2:
+                        out.append(f"  if (auto* sh_ = self->ctx_shadow) sh_->ia_topo = static_cast<uint64_t>({params[1][1]});")
+                    elif mname in ("OMSetRenderTargets", "OMSetRenderTargetsAndUnorderedAccessViews", "CSSetUnorderedAccessViews"):
+                        out.append("  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_srvs();")
+                    elif mname in ("PSSetConstantBuffers1", "VSSetConstantBuffers1"):
+                        out.append("  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_cbs();")
+                    elif mname in ("ClearState", "ExecuteCommandList"):
+                        out.append("  if (auto* sh_ = self->ctx_shadow) sh_->invalidate_all();")
                 for l in post_lines:
                     out.append(l)
             else:

@@ -703,6 +703,74 @@ public:
         p[8] = 0x0F; p[9] = 0x05; p[10] = 0xC3;
       }
 #endif
+    } else if (fn_sv.ends_with("::PSSetShaderResources") ||
+               fn_sv.ends_with("::VSSetShaderResources") ||
+               fn_sv.ends_with("::PSSetSamplers") ||
+               fn_sv.ends_with("::VSSetSamplers") ||
+               fn_sv.ends_with("::PSSetConstantBuffers") ||
+               fn_sv.ends_with("::VSSetConstantBuffers")) {
+      // Pure-guest x86_64 D3D11 redundant single-slot state-bind elision via GuestComProxy::ctx_shadow
+      // (eliminates redundant FEX VM exits on Unity's ~171k/s PSSetShaderResources & CB/Sampler binds!).
+      uint8_t lim = 16;
+      uint32_t off = 0x000;
+      if (fn_sv.ends_with("::PSSetShaderResources"))      { lim = 16; off = 0x000; }
+      else if (fn_sv.ends_with("::VSSetShaderResources")) { lim = 16; off = 0x080; }
+      else if (fn_sv.ends_with("::PSSetSamplers"))        { lim = 16; off = 0x100; }
+      else if (fn_sv.ends_with("::VSSetSamplers"))        { lim = 16; off = 0x180; }
+      else if (fn_sv.ends_with("::PSSetConstantBuffers")) { lim = 14; off = 0x200; }
+      else                                                { lim = 14; off = 0x270; }
+      uint8_t kFast[] = {
+        0x41, 0x83, 0xF8, 0x01,                               // cmp r8d, 1
+        0x75, 0x23,                                           // jne .slow
+        0x83, 0xFA, lim,                                      // cmp edx, lim
+        0x73, 0x1E,                                           // jae .slow
+        0x4D, 0x85, 0xC9,                                     // test r9, r9
+        0x74, 0x19,                                           // jz .slow
+        0x4C, 0x8B, 0x51, 0x18,                               // mov r10, [rcx + 0x18]
+        0x4D, 0x85, 0xD2,                                     // test r10, r10
+        0x74, 0x10,                                           // jz .slow
+        0x89, 0xD2,                                           // mov edx, edx
+        0x49, 0x8B, 0x01,                                     // mov rax, [r9]
+        0x49, 0x39, 0x84, 0xD2, 0, 0, 0, 0,                   // cmp [r10 + rdx*8 + off], rax
+        0x75, 0x01,                                           // jne .slow
+        0xC3,                                                 // ret
+      };
+      std::memcpy(kFast + 34, &off, 4);
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv.ends_with("::PSSetShader") || fn_sv.ends_with("::VSSetShader")) {
+      uint32_t off = fn_sv.ends_with("::PSSetShader") ? 0x2E0u : 0x2E8u;
+      uint8_t kFast[] = {
+        0x45, 0x85, 0xC9,                         // test r9d, r9d
+        0x75, 0x13,                               // jnz .slow
+        0x4C, 0x8B, 0x51, 0x18,                   // mov r10, [rcx + 0x18]
+        0x4D, 0x85, 0xD2,                         // test r10, r10
+        0x74, 0x0A,                               // jz .slow
+        0x49, 0x39, 0x92, 0, 0, 0, 0,             // cmp [r10 + off], rdx
+        0x75, 0x01,                               // jne .slow
+        0xC3,                                     // ret
+      };
+      std::memcpy(kFast + 17, &off, 4);
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv.ends_with("::IASetInputLayout")) {
+      static const uint8_t kFast[] = {
+        0x4C, 0x8B, 0x51, 0x18,                   // mov r10, [rcx + 0x18]
+        0x4D, 0x85, 0xD2,                         // test r10, r10
+        0x74, 0x0A,                               // jz .slow
+        0x49, 0x39, 0x92, 0xF0, 0x02, 0x00, 0x00, // cmp [r10 + 0x2f0], rdx
+        0x75, 0x01,                               // jne .slow
+        0xC3,                                     // ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv.ends_with("::IASetPrimitiveTopology")) {
+      static const uint8_t kFast[] = {
+        0x4C, 0x8B, 0x51, 0x18,                   // mov r10, [rcx + 0x18]
+        0x4D, 0x85, 0xD2,                         // test r10, r10
+        0x74, 0x0A,                               // jz .slow
+        0x41, 0x39, 0x92, 0xF8, 0x02, 0x00, 0x00, // cmp dword [r10 + 0x2f8], edx
+        0x75, 0x01,                               // jne .slow
+        0xC3,                                     // ret
+      };
+      emit_fast64(kFast, sizeof(kFast), true);
     } else if (fn_sv == "ReleaseSRWLockShared" || fn_sv == "RtlReleaseSRWLockShared") {
       static const uint8_t kFast[] = {
         0x48, 0x85, 0xC9,                   // test rcx, rcx

@@ -389,7 +389,7 @@ CvWaitBucket g_cv_buckets[kCvWaitBuckets];
 
 inline void cpu_pause_hint() {
 #if defined(__aarch64__) || defined(_M_ARM64)
-  asm volatile("yield" ::: "memory");
+  asm volatile("isb" ::: "memory");
 #elif defined(__x86_64__) || defined(__i386__)
   asm volatile("pause" ::: "memory");
 #endif
