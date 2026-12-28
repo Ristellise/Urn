@@ -255,6 +255,7 @@ uint32_t u32_SetWindowTextA(const uint32_t* a, cpu::Guest32Regs*) {
   std::string s = a[1] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[1]))) : "";
   if (!wm::set_window_text(a[0], s) && !s.empty()) {
     URN_INFO("user32", "DialogControl SetWindowTextA(hwnd=0x%x): %s", a[0], s.c_str());
+    wm::dlg_note_control_text(a[0], s);
   }
   return 1;
 }
@@ -285,9 +286,12 @@ uint32_t u32_LoadStringA(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 uint32_t u32_SetDlgItemTextA(const uint32_t* a, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lock(g_w32u_mtx);
-  const char* s = static_cast<const char*>(p32(a[2]));
-  g_dlg32_text[(static_cast<uint64_t>(a[0]) << 32) | a[1]] = s ? utf::utf8_to_utf16(s) : std::u16string{};
+  std::string u8 = a[2] ? utf::ansi_to_utf8(static_cast<const char*>(p32(a[2]))) : "";
+  {
+    std::lock_guard<std::mutex> lock(g_w32u_mtx);
+    g_dlg32_text[(static_cast<uint64_t>(a[0]) << 32) | a[1]] = utf::utf8_to_utf16(u8);
+  }
+  wm::dlg_note_control_text((a[0] & 0xFFFF0000u) | (a[1] & 0xFFFFu), u8);
   return 1;
 }
 uint32_t u32_GetDlgItemTextA(const uint32_t* a, cpu::Guest32Regs*) {
@@ -306,9 +310,13 @@ uint32_t u32_GetDialogBaseUnits(const uint32_t*, cpu::Guest32Regs*) { return (16
 uint32_t u32_GetDlgCtrlID(const uint32_t* a, cpu::Guest32Regs*)     { return a[0] & 0xFFFFu; }
 uint32_t u32_GetDlgItem(const uint32_t* a, cpu::Guest32Regs*)       { return a[0] ? ((a[0] & 0xFFFF0000u) | (a[1] & 0xFFFFu)) : 0u; }
 uint32_t u32_SetDlgItemTextW(const uint32_t* a, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lock(g_w32u_mtx);
   auto* ws = static_cast<LPCWSTR>(p32(a[2]));
-  g_dlg32_text[(static_cast<uint64_t>(a[0]) << 32) | a[1]] = ws ? std::u16string(ws, w16len(ws)) : std::u16string{};
+  std::u16string u16 = ws ? std::u16string(ws, w16len(ws)) : std::u16string{};
+  {
+    std::lock_guard<std::mutex> lock(g_w32u_mtx);
+    g_dlg32_text[(static_cast<uint64_t>(a[0]) << 32) | a[1]] = u16;
+  }
+  wm::dlg_note_control_text((a[0] & 0xFFFF0000u) | (a[1] & 0xFFFFu), utf::utf16_to_utf8(u16));
   return 1;
 }
 uint32_t u32_GetDlgItemTextW(const uint32_t* a, cpu::Guest32Regs*) {

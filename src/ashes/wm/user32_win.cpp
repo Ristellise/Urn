@@ -406,7 +406,10 @@ URN_MS_ABI HANDLE u32_GetDesktopWindow()        { return reinterpret_cast<HANDLE
 
 URN_MS_ABI BOOL u32_SetWindowTextW(HANDLE hwnd, LPCWSTR title) {
   if (!title) return 1;
-  wm::set_window_text(hw32(hwnd), utf::wstr_to_utf8(title));
+  std::string s = utf::wstr_to_utf8(title);
+  if (!wm::set_window_text(hw32(hwnd), s) && !s.empty()) {
+    wm::dlg_note_control_text(hw32(hwnd), s);
+  }
   return 1;
 }
 URN_MS_ABI DWORD u32_GetWindowThreadProcessId(HANDLE hwnd, DWORD* pid_out) {

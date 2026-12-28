@@ -181,11 +181,13 @@ struct ModalDialogState {
   bool ended = false;
   int64_t result = 1; // IDOK
   uint32_t def_id = 1u; // DM_SETDEFID override (default IDOK)
+  std::vector<std::string> ctrl_texts;
   std::unordered_map<int32_t, DlgCtrlState> ctrls;
 };
 
 std::mutex g_dlg_mtx;
 std::unordered_map<uint32_t, ModalDialogState*> g_dlgs;
+thread_local uint32_t t_active_modal_hdlg = 0;
 
 int64_t invoke_dlgproc(uint64_t dlgproc_va, bool is_32bit, uint32_t hdlg,
                        uint32_t msg, uint64_t wp, int64_t lp) {
@@ -219,24 +221,41 @@ int64_t run_modal_dialog(uint32_t parent_hwnd, uint64_t dlgproc_va, int64_t init
   URN_INFO("wm", "DialogBoxParam(hdlg=0x%x, dlgproc=0x%llx, init=0x%llx) -> WM_INITDIALOG + IDOK",
            hdlg, static_cast<unsigned long long>(dlgproc_va), static_cast<unsigned long long>(init_param));
 
+  uint32_t prev_modal = t_active_modal_hdlg;
+  t_active_modal_hdlg = hdlg;
+
   if (dlgproc_va) {
     invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0110u /*WM_INITDIALOG*/, 0, init_param);
     bool ended = false;
     uint32_t ok_id = 1u;
+    std::string body;
     {
       std::lock_guard<std::mutex> lk(g_dlg_mtx);
       ended = st->ended;
       ok_id = st->def_id;
+      for (const auto& t : st->ctrl_texts) {
+        if (!body.empty()) body += "\n";
+        body += t;
+      }
+    }
+    uint32_t chosen_cmd = ok_id;
+    if (!ended && !body.empty()) {
+      std::string title = get_window_text(hdlg);
+      if (title.empty()) title = "Dialog";
+      int32_t mb_res = show_message_box(parent_hwnd, body, title, 0x00000001u /*MB_OKCANCEL*/ | 0x00000030u /*MB_ICONWARNING*/);
+      if (mb_res == 2 /*IDCANCEL*/) chosen_cmd = 2u;
     }
     if (!ended) {
-      invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0111u /*WM_COMMAND*/, ok_id, 0);
+      invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0111u /*WM_COMMAND*/, chosen_cmd, 0);
       std::lock_guard<std::mutex> lk(g_dlg_mtx);
       ended = st->ended;
     }
-    if (!ended && ok_id != 1u) {
+    if (!ended && chosen_cmd != 1u) {
       invoke_dlgproc(dlgproc_va, is_32bit, hdlg, 0x0111u /*WM_COMMAND*/, 1u /*IDOK*/, 0);
     }
   }
+
+  t_active_modal_hdlg = prev_modal;
 
   int64_t res = 1;
   {
@@ -262,6 +281,22 @@ void dlg_set_def_id(uint32_t hdlg, uint32_t id) {
   std::lock_guard<std::mutex> lk(g_dlg_mtx);
   if (auto it = g_dlgs.find(hdlg); it != g_dlgs.end() && id != 0) {
     it->second->def_id = id;
+  }
+}
+
+void dlg_note_control_text(uint32_t target_hwnd, const std::string& utf8_text) {
+  if (utf8_text.empty()) return;
+  uint32_t hdlg = t_active_modal_hdlg;
+  if (!hdlg) return;
+  if (target_hwnd == hdlg) return;
+  std::lock_guard<std::mutex> lk(g_dlg_mtx);
+  auto it = g_dlgs.find(hdlg);
+  if (it == g_dlgs.end()) return;
+  for (const auto& existing : it->second->ctrl_texts) {
+    if (existing == utf8_text) return;
+  }
+  if (it->second->ctrl_texts.size() < 16) {
+    it->second->ctrl_texts.push_back(utf8_text);
   }
 }
 

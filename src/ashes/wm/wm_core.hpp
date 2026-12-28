@@ -168,6 +168,7 @@ int32_t        show_message_box(uint32_t owner_hwnd, const std::string& text,
 int64_t        run_modal_dialog(uint32_t parent_hwnd, uint64_t dlgproc_va, int64_t init_param, bool is_32bit);
 bool           end_modal_dialog(uint32_t hdlg, int64_t result);
 void           dlg_set_def_id(uint32_t hdlg, uint32_t id);
+void           dlg_note_control_text(uint32_t target_hwnd, const std::string& utf8_text);
 bool           dlg_check_button(uint32_t hdlg, int32_t ctrl_id, uint32_t state);
 bool           dlg_check_radio_button(uint32_t hdlg, int32_t first_id, int32_t last_id, int32_t check_id);
 uint32_t       dlg_is_button_checked(uint32_t hdlg, int32_t ctrl_id);

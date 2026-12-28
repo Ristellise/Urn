@@ -277,7 +277,11 @@ uint32_t u32_32_MoveWindow(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t u32_32_SetWindowTextW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 1;
   auto* ws = static_cast<LPCWSTR>(p32(a[1]));
-  wm::set_window_text(a[0], utf::wstr_to_utf8(ws));
+  std::string s = utf::wstr_to_utf8(ws);
+  if (!wm::set_window_text(a[0], s) && !s.empty()) {
+    URN_INFO("user32", "DialogControl SetWindowTextW(hwnd=0x%x): %s", a[0], s.c_str());
+    wm::dlg_note_control_text(a[0], s);
+  }
   return 1;
 }
 uint32_t u32_32_GetWindowTextW(const uint32_t* a, cpu::Guest32Regs*) {
