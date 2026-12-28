@@ -3,12 +3,15 @@
 
 #include <argparse/argparse.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -49,6 +52,10 @@ struct BootstrapPackage {
   std::string id;
   std::string title;
   std::string description;
+  std::string license_name;
+  std::string license_url;
+  std::string license_summary;
+  bool        requires_eula = false;
   std::function<fs::path()> dir;
   std::function<bool()> is_installed;
   std::function<bool(std::string*)> install;
@@ -61,6 +68,11 @@ const std::vector<BootstrapPackage>& registry() {
       "vcrun-x64",
       "VC++ Redistributable (x64)",
       "Microsoft Visual C++ 2015-2022 64-bit runtime DLLs (msvcp140, vcruntime140, concrt140)",
+      "Microsoft Software License Terms (Visual C++ Redistributable)",
+      "https://visualstudio.microsoft.com/license-terms/",
+      "Proprietary Microsoft C++ runtime DLLs fetched from official Microsoft NuGet packages.\n"
+      "    Use is governed by Microsoft Software License Terms.",
+      true,
       []() { return urn::redist::default_sys32_dir() / "x64"; },
       []() { return !urn::redist::needs_bootstrap(false); },
       [](std::string* err) { return urn::redist::ensure_bootstrapped(false, err); },
@@ -75,6 +87,11 @@ const std::vector<BootstrapPackage>& registry() {
       "vcrun-x86",
       "VC++ Redistributable (x86)",
       "Microsoft Visual C++ 2015-2022 32-bit runtime DLLs (msvcp140, vcruntime140, concrt140)",
+      "Microsoft Software License Terms (Visual C++ Redistributable)",
+      "https://visualstudio.microsoft.com/license-terms/",
+      "Proprietary Microsoft C++ runtime DLLs fetched from official Microsoft NuGet packages.\n"
+      "    Use is governed by Microsoft Software License Terms.",
+      true,
       []() { return urn::redist::default_sys32_dir() / "x86"; },
       []() { return !urn::redist::needs_bootstrap(true); },
       [](std::string* err) { return urn::redist::ensure_bootstrapped(true, err); },
@@ -89,6 +106,11 @@ const std::vector<BootstrapPackage>& registry() {
       "fonts",
       "Core Replacement Fonts",
       "Metric-compatible open-source Windows fonts (DejaVu, Arimo, Tinos, Cousine, Carlito)",
+      "Bitstream Vera / Apache-2.0 / SIL OFL-1.1",
+      "https://dejavu-fonts.github.io/License.html",
+      "Open-source metric-compatible replacement fonts fetched from upstream DejaVu & Google Fonts.\n"
+      "    DejaVu (Bitstream Vera), Arimo/Tinos/Cousine (Apache-2.0), Carlito (SIL OFL-1.1).",
+      false,
       []() { return urn::redist::default_fonts_dir(); },
       []() { return !urn::redist::needs_fonts(); },
       [](std::string* err) { return urn::redist::ensure_fonts(err); },
@@ -168,13 +190,75 @@ int cmd_list() {
   return 0;
 }
 
-int cmd_install(const std::vector<std::string>& names, bool force) {
+void print_license_notice(const BootstrapPackage& p) {
+  std::printf("  %s (%s)\n", p.id.c_str(), p.title.c_str());
+  std::printf("    License : %s%s\n", p.license_name.c_str(), p.requires_eula ? " [EULA required]" : "");
+  std::printf("    Terms   : %s\n", p.license_url.c_str());
+  std::printf("    Notes   : %s\n", p.license_summary.c_str());
+}
+
+int cmd_license(const std::vector<std::string>& names) {
   std::string err;
   auto selected = resolve_selection(names, &err);
   if (selected.empty()) {
     std::fprintf(stderr, "urn-bootstrap: %s\n", err.c_str());
     return 1;
   }
+  std::printf("Third-Party Package Licenses & EULA Terms\n");
+  std::printf("------------------------------------------------------------\n");
+  for (size_t i = 0; i < selected.size(); ++i) {
+    if (i > 0) std::printf("\n");
+    print_license_notice(*selected[i]);
+  }
+  return 0;
+}
+
+int cmd_install(const std::vector<std::string>& names, bool force, bool accept_eula) {
+  std::string err;
+  auto selected = resolve_selection(names, &err);
+  if (selected.empty()) {
+    std::fprintf(stderr, "urn-bootstrap: %s\n", err.c_str());
+    return 1;
+  }
+
+  std::vector<const BootstrapPackage*> pending;
+  bool needs_eula = false;
+  for (const auto* p : selected) {
+    if (force || !p->is_installed()) {
+      pending.push_back(p);
+      if (p->requires_eula) needs_eula = true;
+    }
+  }
+
+  if (!pending.empty()) {
+    std::printf("License / EULA Notice for packages to be installed:\n");
+    std::printf("------------------------------------------------------------\n");
+    for (size_t i = 0; i < pending.size(); ++i) {
+      if (i > 0) std::printf("\n");
+      print_license_notice(*pending[i]);
+    }
+    std::printf("------------------------------------------------------------\n");
+
+    if (needs_eula && !accept_eula) {
+      if (!::isatty(STDIN_FILENO)) {
+        std::fprintf(stderr,
+            "urn-bootstrap: one or more packages require EULA acceptance.\n"
+            "Review the terms above and re-run with `-y` / `--accept-eula`.\n");
+        return 1;
+      }
+      std::printf("Accept the license / EULA terms above and proceed? [y/N]: ");
+      std::fflush(stdout);
+      std::string reply;
+      if (!std::getline(std::cin, reply)) reply.clear();
+      std::transform(reply.begin(), reply.end(), reply.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (reply != "y" && reply != "yes") {
+        std::printf("Aborted (license terms not accepted).\n");
+        return 1;
+      }
+    }
+  }
+
   bool all_ok = true;
   for (const auto* p : selected) {
     if (force) {
@@ -256,6 +340,15 @@ int main(int argc, char** argv) {
   install_cmd.add_argument("-f", "--force")
       .help("Re-download and reinstall even if already cached")
       .flag();
+  install_cmd.add_argument("-y", "--yes", "--accept-eula")
+      .help("Accept third-party package license / EULA terms non-interactively")
+      .flag();
+
+  argparse::ArgumentParser license_cmd("license");
+  license_cmd.add_description("Display third-party license and EULA terms for packages");
+  license_cmd.add_argument("packages")
+      .help("Package names or groups to inspect (default: all)")
+      .remaining();
 
   argparse::ArgumentParser clean_cmd("clean");
   clean_cmd.add_description("Remove cached bootstrap package files");
@@ -272,6 +365,7 @@ int main(int argc, char** argv) {
 
   program.add_subparser(status_cmd);
   program.add_subparser(list_cmd);
+  program.add_subparser(license_cmd);
   program.add_subparser(install_cmd);
   program.add_subparser(clean_cmd);
   program.add_subparser(path_cmd);
@@ -285,10 +379,15 @@ int main(int argc, char** argv) {
 
   if (program.is_subcommand_used(status_cmd))  return cmd_status();
   if (program.is_subcommand_used(list_cmd))    return cmd_list();
+  if (program.is_subcommand_used(license_cmd)) {
+    std::vector<std::string> pkgs;
+    if (auto p = license_cmd.present<std::vector<std::string>>("packages")) pkgs = *p;
+    return cmd_license(pkgs);
+  }
   if (program.is_subcommand_used(install_cmd)) {
     std::vector<std::string> pkgs;
     if (auto p = install_cmd.present<std::vector<std::string>>("packages")) pkgs = *p;
-    return cmd_install(pkgs, install_cmd.get<bool>("--force"));
+    return cmd_install(pkgs, install_cmd.get<bool>("--force"), install_cmd.get<bool>("--yes"));
   }
   if (program.is_subcommand_used(clean_cmd)) {
     std::vector<std::string> pkgs;
