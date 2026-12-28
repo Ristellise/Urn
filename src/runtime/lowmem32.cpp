@@ -216,12 +216,15 @@ void* low32_malloc(size_t size) {
   int bin = size_to_bin(size);
   if (bin < 0 || size > kMaxBinSize) {
     size_t total = sizeof(Low32Header) + size;
-    auto* hdr = static_cast<Low32Header*>(alloc_low32_pages(total, 0, PROT_READ | PROT_WRITE));
+    const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    size_t map_sz = align_up(total, page_sz);
+    auto* hdr = static_cast<Low32Header*>(alloc_low32_pages(map_sz, 0, PROT_READ | PROT_WRITE));
     if (!hdr) return nullptr;
     hdr->magic = kAllocMagic;
     hdr->size = static_cast<uint32_t>(size) | kLargeFlag;
     hdr->next_free = nullptr;
     hdr->bin_idx = 0xFFFFFFFFu;
+    hdr->pad = static_cast<uint32_t>(map_sz);
     return hdr + 1;
   }
 
@@ -293,10 +296,12 @@ void low32_free(void* ptr) {
   auto* hdr = static_cast<Low32Header*>(ptr) - 1;
   if (hdr->magic != kAllocMagic) return;
   if (hdr->size & kLargeFlag) {
-    size_t sz = (hdr->size & ~kLargeFlag) + sizeof(Low32Header);
     const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    size_t map_sz = hdr->pad
+        ? static_cast<size_t>(hdr->pad)
+        : align_up((hdr->size & ~kLargeFlag) + sizeof(Low32Header), page_sz);
     hdr->magic = 0;
-    munmap(hdr, align_up(sz, page_sz));
+    munmap(hdr, map_sz);
     return;
   }
   uint32_t bin = hdr->bin_idx;
@@ -328,12 +333,12 @@ size_t low32_msize(void* ptr) {
   return hdr->size & ~kLargeFlag;
 }
 
-void* low32_realloc(void* ptr, size_t new_size, bool keep_zero_nonnull) {
-  if (!ptr) return low32_malloc(new_size);
+void* low32_realloc(void* ptr, size_t new_size, bool keep_zero_nonnull, bool in_place_only) {
+  if (!ptr) return in_place_only ? nullptr : low32_malloc(new_size);
   if (new_size == 0 && !keep_zero_nonnull) { low32_free(ptr); return nullptr; }
   size_t old_sz = low32_msize(ptr);
   auto* hdr = static_cast<Low32Header*>(ptr) - 1;
-  if (hdr->magic != kAllocMagic) return low32_malloc(new_size);
+  if (hdr->magic != kAllocMagic) return in_place_only ? nullptr : low32_malloc(new_size);
   if (is_fast_slab_addr(ptr)) {
     if (hdr->bin_idx < kFastSlabClasses) {
       size_t cap = 32ULL << hdr->bin_idx;
@@ -342,6 +347,7 @@ void* low32_realloc(void* ptr, size_t new_size, bool keep_zero_nonnull) {
         return ptr;
       }
     }
+    if (in_place_only) return nullptr;
     void* np = low32_malloc(new_size);
     if (!np) return nullptr;
     if (old_sz > 0 && new_size > 0) std::memcpy(np, ptr, std::min(old_sz, new_size));
@@ -354,7 +360,14 @@ void* low32_realloc(void* ptr, size_t new_size, bool keep_zero_nonnull) {
       hdr->size = static_cast<uint32_t>(new_size);
       return ptr;
     }
+  } else if (hdr->size & kLargeFlag) {
+    size_t cap = (hdr->pad > sizeof(Low32Header)) ? (static_cast<size_t>(hdr->pad) - sizeof(Low32Header)) : old_sz;
+    if (new_size <= cap) {
+      hdr->size = static_cast<uint32_t>(new_size) | kLargeFlag;
+      return ptr;
+    }
   }
+  if (in_place_only) return nullptr;
   void* np = low32_malloc(new_size);
   if (!np) return nullptr;
   if (new_size == 0) (static_cast<Low32Header*>(np) - 1)->size = 0;

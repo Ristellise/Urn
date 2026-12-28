@@ -434,10 +434,36 @@ bool run_selftest_pe32_child(int report_fd) {
 
     bool fuzz_ok = (fn_halloc && fn_hrealloc && fn_hfree && fn_hsize);
     const char* fail_why = "resolve";
-    // 13a. Deterministic shrink -> free (TEB32 slab) -> reuse -> grow reproducer:
+    // 13a. Deterministic shrink -> free (TEB32 slab) -> reuse -> grow + Win32 flags & edge sizes:
     if (fuzz_ok) {
-      uint32_t p1 = g_alloc(0, 28);
-      if (!p1 || g_size(p1) != 28) { fuzz_ok = false; fail_why = "13a-p1"; }
+      // Unique non-null zero-byte allocations
+      uint32_t z1 = g_alloc(0, 0), z2 = g_alloc(0, 0);
+      if (!z1 || !z2 || z1 == z2) { fuzz_ok = false; fail_why = "13a-zero-alloc"; }
+      if (z1) g_free(z1);
+      if (z2) g_free(z2);
+
+      // Edge sizes (1, 4095, 4096, 4097, 300000 large mmap): write up to exact HeapSize!
+      const uint32_t edge_sizes[] = {1u, 31u, 32u, 33u, 255u, 256u, 257u, 4095u, 4096u, 4097u, 300000u};
+      for (uint32_t esz : edge_sizes) {
+        if (!fuzz_ok) break;
+        uint32_t ep = g_alloc(0x08u, esz);
+        uint32_t hs = ep ? g_size(ep) : 0;
+        if (!ep || hs < esz) { fuzz_ok = false; fail_why = "13a-edge-alloc"; break; }
+        auto* eb = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(ep));
+        for (uint32_t i = 0; i < esz; ++i) if (eb[i] != 0) { fuzz_ok = false; fail_why = "13a-edge-zero"; break; }
+        std::memset(eb, 0x5Au, hs); // poison up to full reported HeapSize!
+        // HEAP_REALLOC_IN_PLACE_ONLY (0x10): shrink must succeed in-place; over-cap grow must return NULL & preserve data!
+        if (esz >= 32u) {
+          uint32_t ip_fail = g_realloc(0x10u, ep, esz + 65536u);
+          if (ip_fail != 0 || eb[0] != 0x5Au || eb[esz - 1] != 0x5Au) { fuzz_ok = false; fail_why = "13a-inplace-fail"; }
+          uint32_t ip_ok = g_realloc(0x10u, ep, esz - 8u);
+          if (ip_ok != ep || g_size(ep) != esz - 8u) { fuzz_ok = false; fail_why = "13a-inplace-shrink"; }
+        }
+        g_free(ep);
+      }
+
+      uint32_t p1 = fuzz_ok ? g_alloc(0, 28) : 0;
+      if (fuzz_ok && (!p1 || g_size(p1) != 28)) { fuzz_ok = false; fail_why = "13a-p1"; }
       uint32_t p2 = fuzz_ok ? g_realloc(0, p1, 8) : 0; // shrinks hdr->size to 8 in-place!
       if (fuzz_ok && (!p2 || g_size(p2) != 8)) { fuzz_ok = false; fail_why = "13a-p2"; }
       if (fuzz_ok) g_free(p2); // returns to TEB32 fast slab head!
@@ -446,6 +472,8 @@ bool run_selftest_pe32_child(int report_fd) {
       if (fuzz_ok) {
         auto* b = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p3));
         for (uint32_t i = 0; i < 28; ++i) b[i] = static_cast<uint8_t>(0xA0u + i);
+        // HEAP_REALLOC_IN_PLACE_ONLY within 32B class succeeds; beyond 32B returns NULL without moving/corrupting!
+        if (g_realloc(0x10u, p3, 48) != 0) { fuzz_ok = false; fail_why = "13a-slab-inplace-oob"; }
         uint32_t p4 = g_realloc(0x08u /*HEAP_ZERO_MEMORY*/, p3, 48);
         if (!p4 || g_size(p4) != 48) { fuzz_ok = false; fail_why = "13a-p4"; }
         if (fuzz_ok) {
@@ -456,9 +484,9 @@ bool run_selftest_pe32_child(int report_fd) {
           for (uint32_t i = 28; i < 48; ++i) {
             if (b4[i] != 0) { fuzz_ok = false; fail_why = "13a-zero"; }
           }
-          // Win32 HeapReAlloc(ptr, 0) must return non-NULL valid allocation
+          // Win32 HeapReAlloc(ptr, 0) must return non-NULL valid allocation with size 0
           uint32_t p5 = g_realloc(0, p4, 0);
-          if (!p5) { fuzz_ok = false; fail_why = "13a-p5"; }
+          if (!p5 || g_size(p5) != 0) { fuzz_ok = false; fail_why = "13a-p5"; }
           if (p5) g_free(p5);
         }
       }
@@ -535,12 +563,152 @@ bool run_selftest_pe32_child(int report_fd) {
       }
     }
 
+    // 13c. Cross-Thread Producer-Consumer Ring + ABA Race Stress:
+    // Producer allocates 4,000 blocks via real guest x86-32 HeapAlloc fast-stub; consumer on a
+    // second OS thread with its own TEB32 verifies every canary byte & frees via guest HeapFree!
+    if (fuzz_ok) {
+      constexpr uint32_t kRingN = 256;
+      constexpr uint32_t kTotalItems = 4000;
+      struct RingItem { uint32_t ptr; uint32_t sz; uint32_t seq; };
+      RingItem ring[kRingN]{};
+      std::atomic<uint32_t> head{0}, tail{0};
+      std::atomic<bool> consumer_ok{true};
+
+      std::thread consumer([&]() {
+        be.init_thread_teb64();
+        be.init_thread_teb32();
+        for (uint32_t got = 0; got < kTotalItems; ++got) {
+          uint32_t t = tail.load(std::memory_order_relaxed);
+          while (t == head.load(std::memory_order_acquire)) std::this_thread::yield();
+          RingItem it = ring[t & (kRingN - 1)];
+          tail.store(t + 1, std::memory_order_release);
+          auto* b = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(it.ptr));
+          uint8_t expect = static_cast<uint8_t>((it.seq * 53u + 7u) & 0xFFu);
+          for (uint32_t i = 0; i < it.sz; ++i) {
+            if (b[i] != static_cast<uint8_t>(expect ^ i)) {
+              consumer_ok.store(false, std::memory_order_relaxed);
+              break;
+            }
+          }
+          uint32_t fa[3] = {0x10000u, 0u, it.ptr};
+          be.call_guest32(fn_hfree, fa, 3, /*is_cdecl=*/false);
+        }
+        be.cleanup_thread_teb32();
+      });
+
+      for (uint32_t seq = 0; seq < kTotalItems && fuzz_ok; ++seq) {
+        uint32_t sz = 8u + ((seq * 29u) % 248u); // hits all 4 fast-slab classes!
+        uint32_t p = g_alloc(0, sz);
+        if (!p || p >= 0x80000000u) { fuzz_ok = false; fail_why = "13c-prod-alloc"; break; }
+        auto* b = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p));
+        uint8_t expect = static_cast<uint8_t>((seq * 53u + 7u) & 0xFFu);
+        for (uint32_t i = 0; i < sz; ++i) b[i] = static_cast<uint8_t>(expect ^ i);
+        uint32_t h = head.load(std::memory_order_relaxed);
+        while (h - tail.load(std::memory_order_acquire) >= kRingN) std::this_thread::yield();
+        ring[h & (kRingN - 1)] = RingItem{p, sz, seq};
+        head.store(h + 1, std::memory_order_release);
+      }
+      consumer.join();
+      if (fuzz_ok && !consumer_ok.load()) { fuzz_ok = false; fail_why = "13c-consumer-canary"; }
+    }
+
+    // 13d. Thread Churn (mleak pattern): 12 short-lived 32-bit threads each alloc 80 slab blocks,
+    // free half into TEB32 cache, hand half to global vector, and exit -> verify drain & survival!
+    if (fuzz_ok) {
+      constexpr int kChurnThreads = 12;
+      constexpr int kKeepPerThr = 40;
+      struct Kept { uint32_t ptr; uint32_t sz; uint8_t tag; };
+      std::vector<Kept> kept(kChurnThreads * kKeepPerThr);
+      std::atomic<bool> churn_ok{true};
+      for (int t = 0; t < kChurnThreads; ++t) {
+        std::thread th([&, t]() {
+          be.init_thread_teb64();
+          be.init_thread_teb32();
+          std::vector<uint32_t> tmp_free;
+          tmp_free.reserve(kKeepPerThr);
+          for (int i = 0; i < kKeepPerThr; ++i) {
+            uint32_t sz = 16u + static_cast<uint32_t>((i * 19) % 240);
+            uint32_t aa[3] = {0x10000u, 0u, sz};
+            uint32_t p1 = be.call_guest32(fn_halloc, aa, 3, false);
+            uint32_t p2 = be.call_guest32(fn_halloc, aa, 3, false);
+            if (!p1 || !p2) { churn_ok.store(false); break; }
+            uint8_t tag = static_cast<uint8_t>((t * 31 + i) & 0xFF);
+            std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(p1)), tag, sz);
+            kept[static_cast<size_t>(t * kKeepPerThr + i)] = Kept{p1, sz, tag};
+            tmp_free.push_back(p2);
+          }
+          for (uint32_t fp : tmp_free) {
+            uint32_t fa[3] = {0x10000u, 0u, fp};
+            be.call_guest32(fn_hfree, fa, 3, false);
+          }
+          be.cleanup_thread_teb32();
+        });
+        th.join();
+      }
+      if (!churn_ok.load()) { fuzz_ok = false; fail_why = "13d-churn-alloc"; }
+      for (const auto& k : kept) {
+        if (!k.ptr) continue;
+        auto* b = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(k.ptr));
+        for (uint32_t i = 0; i < k.sz; ++i) {
+          if (b[i] != k.tag) { fuzz_ok = false; fail_why = "13d-churn-canary"; break; }
+        }
+        g_free(k.ptr);
+      }
+    }
+
+    // 13e. Swiss-Cheese Deallocation + Size-Class Oscillation + 64KB VirtualAlloc/VirtualFree Thrashing:
+    if (fuzz_ok) {
+      constexpr size_t kSwissN = 8192;
+      std::vector<uint32_t> smalls(kSwissN, 0);
+      for (size_t i = 0; i < kSwissN; ++i) {
+        smalls[i] = g_alloc(0, 32);
+        if (!smalls[i]) { fuzz_ok = false; fail_why = "13e-swiss-alloc"; break; }
+        *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(smalls[i])) = static_cast<uint32_t>(0xC0DE0000u ^ i);
+      }
+      // Free 99% (leaving 1 out of every 100 live!)
+      for (size_t i = 0; i < kSwissN && fuzz_ok; ++i) {
+        if ((i % 100) != 0) { g_free(smalls[i]); smalls[i] = 0; }
+      }
+      // Oscillate into 4 KB blocks (2 MB total) and back
+      std::vector<uint32_t> bigs(512, 0);
+      for (size_t i = 0; i < bigs.size() && fuzz_ok; ++i) {
+        bigs[i] = g_alloc(0x08u, 4096);
+        if (!bigs[i]) { fuzz_ok = false; fail_why = "13e-osc-4k"; break; }
+        *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(bigs[i])) = static_cast<uint32_t>(i);
+      }
+      for (uint32_t bp : bigs) if (bp) g_free(bp);
+      for (size_t i = 0; i < kSwissN && fuzz_ok; ++i) {
+        if (smalls[i]) {
+          if (*reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(smalls[i])) != static_cast<uint32_t>(0xC0DE0000u ^ i)) {
+            fuzz_ok = false; fail_why = "13e-swiss-canary";
+          }
+          g_free(smalls[i]);
+        }
+      }
+      // 64 KB Reserve/Commit/Decommit(0)/Release boundary thrash via guest VirtualAlloc/VirtualFree
+      uint32_t fn_va = res32("VirtualAlloc");
+      uint32_t fn_vf = res32("VirtualFree");
+      for (int iter = 0; iter < 16 && fuzz_ok; ++iter) {
+        uint32_t va_res[4] = {0u, 0x20000u, 0x2000u /*MEM_RESERVE*/, 0x04u};
+        uint32_t base_v = be.call_guest32(fn_va, va_res, 4, false);
+        if (!base_v || (base_v & 0xFFFFu) != 0 || base_v >= 0x80000000u) { fuzz_ok = false; fail_why = "13e-va-reserve"; break; }
+        uint32_t va_com[4] = {base_v + 0x1000u, 0x3000u, 0x1000u /*MEM_COMMIT*/, 0x04u};
+        uint32_t c_v = be.call_guest32(fn_va, va_com, 4, false);
+        if (c_v != base_v + 0x1000u) { fuzz_ok = false; fail_why = "13e-va-commit"; }
+        if (fuzz_ok) std::memset(reinterpret_cast<void*>(static_cast<uintptr_t>(c_v)), 0x77, 0x3000u);
+        uint32_t vf_dec[3] = {c_v, 0x3000u, 0x4000u /*MEM_DECOMMIT*/};
+        be.call_guest32(fn_vf, vf_dec, 3, false);
+        uint32_t vf_rel[3] = {base_v, 0u, 0x8000u /*MEM_RELEASE*/};
+        be.call_guest32(fn_vf, vf_rel, 3, false);
+      }
+    }
+
     if (!fuzz_ok) {
       std::string msg = std::string("[FAIL] PE32 [13] Fast-Slab HeapAlloc/HeapReAlloc/HeapFree/HeapSize Fuzz (") + fail_why + ")\n";
       report(msg.c_str());
       return false;
     }
-    report("[PASS] PE32 [13] Fast-Slab HeapAlloc/HeapReAlloc/HeapFree/HeapSize Fuzz & Corruption Torture\n");
+    report("[PASS] PE32 [13] Heap/VM Torture (Flags + 2500x Fuzz + Cross-Thread Ring + Churn + Swiss-Cheese)\n");
   }
 
   munmap(page, 65536);

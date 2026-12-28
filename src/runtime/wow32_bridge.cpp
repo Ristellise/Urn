@@ -230,8 +230,10 @@ uint32_t w32_HeapReAlloc(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t bytes = a[3];
   if (!ptr) return w32_HeapAlloc(a, nullptr);
   size_t old_sz = low32_msize(ptr);
-  // Win32 HeapReAlloc(h, flags, ptr, 0) returns a valid non-NULL 0-byte block (never frees!).
-  void* np = low32_realloc(ptr, bytes, /*keep_zero_nonnull=*/true);
+  // Win32 HeapReAlloc(h, flags, ptr, 0) returns a valid non-NULL 0-byte block (never frees!),
+  // and HEAP_REALLOC_IN_PLACE_ONLY (0x10) returns NULL without moving/freeing if growth won't fit.
+  bool in_place = (flags & 0x10u) != 0;
+  void* np = low32_realloc(ptr, bytes, /*keep_zero_nonnull=*/true, in_place);
   if (np && (flags & 0x08u) && bytes > old_sz) {
     std::memset(static_cast<uint8_t*>(np) + old_sz, 0, bytes - old_sz);
   }

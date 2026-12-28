@@ -85,6 +85,17 @@ URN_MS_ABI LPVOID k32_HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZ
   if (!lpMem) return k32_HeapAlloc(hHeap, dwFlags, dwBytes);
   auto* old_hdr = static_cast<HeapAllocHeader*>(lpMem) - 1;
   size_t old_sz = (old_hdr->magic == kHeapMagic) ? old_hdr->size : 0;
+  if (dwFlags & 0x10u /*HEAP_REALLOC_IN_PLACE_ONLY*/) {
+    if (dwBytes <= old_sz) {
+      if (old_hdr->magic == kHeapMagic) {
+        memdbg::record_heap_free(old_sz);
+        old_hdr->size = dwBytes;
+        memdbg::record_heap_alloc(dwBytes);
+      }
+      return lpMem;
+    }
+    return nullptr;
+  }
   void* raw = std::realloc(old_hdr, sizeof(HeapAllocHeader) + dwBytes);
   if (!raw) return nullptr;
   auto* hdr = static_cast<HeapAllocHeader*>(raw);
