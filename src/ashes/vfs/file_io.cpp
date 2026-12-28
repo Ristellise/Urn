@@ -782,6 +782,109 @@ URN_MS_ABI BOOL k32_GetDiskFreeSpaceW(LPCWSTR, DWORD* spc, DWORD* bps, DWORD* fr
   return 1;
 }
 
+URN_MS_ABI DWORD k32_GetWindowsDirectoryA(LPSTR lpBuffer, DWORD uSize) {
+  static constexpr char kDir[] = "C:\\Windows";
+  if (!lpBuffer || uSize <= sizeof(kDir) - 1) return static_cast<DWORD>(sizeof(kDir));
+  std::memcpy(lpBuffer, kDir, sizeof(kDir));
+  return static_cast<DWORD>(sizeof(kDir) - 1);
+}
+
+URN_MS_ABI DWORD k32_GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer) {
+  static constexpr char kTmp[] = "C:\\Temp\\";
+  if (!lpBuffer || nBufferLength <= sizeof(kTmp) - 1) return static_cast<DWORD>(sizeof(kTmp));
+  std::memcpy(lpBuffer, kTmp, sizeof(kTmp));
+  return static_cast<DWORD>(sizeof(kTmp) - 1);
+}
+
+URN_MS_ABI BOOL k32_GetFileAttributesExA(LPCSTR lpFileName, DWORD level, WIN32_FILE_ATTRIBUTE_DATA* lpInfo) {
+  if (!lpFileName) return 0;
+  std::u16string w = utf::ansi_to_utf16(lpFileName);
+  return k32_GetFileAttributesExW(w.c_str(), level, lpInfo);
+}
+
+URN_MS_ABI BOOL k32_CreateHardLinkW(LPCWSTR lpFileName, LPCWSTR lpExistingFileName, void*) {
+  if (!lpFileName || !lpExistingFileName) return 0;
+  auto dst = Runtime::instance().vfs.to_host_path(utf::wstr_to_utf8(lpFileName), true);
+  auto src = Runtime::instance().vfs.to_host_path(utf::wstr_to_utf8(lpExistingFileName), false);
+  return (::link(src.c_str(), dst.c_str()) == 0) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_GetDiskFreeSpaceA(LPCSTR root, DWORD* spc, DWORD* bps, DWORD* nfc, DWORD* tnc) {
+  std::u16string w = root ? utf::ansi_to_utf16(root) : std::u16string{};
+  return k32_GetDiskFreeSpaceW(root ? w.c_str() : nullptr, spc, bps, nfc, tnc);
+}
+
+URN_MS_ABI DWORD k32_GetDriveTypeA(LPCSTR) { return 3u; /*DRIVE_FIXED*/ }
+
+URN_MS_ABI BOOL k32_CheckRemoteDebuggerPresent(HANDLE, BOOL* pb) {
+  if (pb) *pb = 0;
+  return 1;
+}
+
+URN_MS_ABI DWORD k32_GetVersion() { return 0x4A65000Au; /*Win10 10.0.19045*/ }
+
+URN_MS_ABI BOOL k32_GetVersionExA(void* lpVersionInfo) {
+  if (!lpVersionInfo) return 0;
+  auto* v = static_cast<uint32_t*>(lpVersionInfo);
+  uint32_t sz = v[0];
+  if (sz < 148) return 0;
+  std::memset(v + 1, 0, sz - 4);
+  v[1] = 10; v[2] = 0; v[3] = 19045; v[4] = 2; // VER_PLATFORM_WIN32_NT
+  if (sz >= 156) {
+    auto* p = static_cast<uint8_t*>(lpVersionInfo);
+    uint16_t sp_maj = 0, sp_min = 0, suite = 0x100;
+    std::memcpy(p + 148, &sp_maj, 2);
+    std::memcpy(p + 150, &sp_min, 2);
+    std::memcpy(p + 152, &suite,  2);
+    p[154] = 1; // VER_NT_WORKSTATION
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_DeviceIoControl(HANDLE, DWORD, void*, DWORD, void*, DWORD, DWORD* lpBytesReturned, void*) {
+  if (lpBytesReturned) *lpBytesReturned = 0;
+  cpu::set_last_error(1u /*ERROR_INVALID_FUNCTION*/);
+  return 0;
+}
+
+URN_MS_ABI BOOL k32_FileTimeToDosDateTime(const FILETIME* ft, WORD* fatDate, WORD* fatTime) {
+  if (!ft || !fatDate || !fatTime) return 0;
+  uint64_t ticks = (static_cast<uint64_t>(ft->dwHighDateTime) << 32) | ft->dwLowDateTime;
+  time_t unix_s = (ticks > 116444736000000000ULL)
+      ? static_cast<time_t>((ticks - 116444736000000000ULL) / 10000000ULL) : 0;
+  struct tm t{};
+  gmtime_r(&unix_s, &t);
+  int yr = std::clamp(t.tm_year + 1900 - 1980, 0, 127);
+  *fatDate = static_cast<WORD>((yr << 9) | ((t.tm_mon + 1) << 5) | t.tm_mday);
+  *fatTime = static_cast<WORD>((t.tm_hour << 11) | (t.tm_min << 5) | (t.tm_sec / 2));
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_DosDateTimeToFileTime(WORD fatDate, WORD fatTime, FILETIME* ft) {
+  if (!ft) return 0;
+  struct tm t{};
+  t.tm_year = ((fatDate >> 9) & 0x7F) + 80;
+  t.tm_mon  = std::max(0, ((fatDate >> 5) & 0x0F) - 1);
+  t.tm_mday = std::max(1, fatDate & 0x1F);
+  t.tm_hour = (fatTime >> 11) & 0x1F;
+  t.tm_min  = (fatTime >> 5) & 0x3F;
+  t.tm_sec  = (fatTime & 0x1F) * 2;
+  time_t unix_s = timegm(&t);
+  uint64_t ticks = (unix_s > 0 ? static_cast<uint64_t>(unix_s) : 0ULL) * 10000000ULL + 116444736000000000ULL;
+  ft->dwLowDateTime  = static_cast<DWORD>(ticks & 0xFFFFFFFFULL);
+  ft->dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_CopyFileA(LPCSTR lpExisting, LPCSTR lpNew, BOOL bFailIfExists) {
+  if (!lpExisting || !lpNew) return 0;
+  auto src = Runtime::instance().vfs.to_host_path(utf::ansi_to_utf8(lpExisting), false);
+  auto dst = Runtime::instance().vfs.to_host_path(utf::ansi_to_utf8(lpNew), true);
+  std::error_code ec;
+  auto opt = bFailIfExists ? fs::copy_options::none : fs::copy_options::overwrite_existing;
+  return fs::copy_file(src, dst, opt, ec) ? 1 : 0;
+}
+
 } // namespace
 
 int get_fd_for_file_handle(HANDLE h) {
@@ -866,8 +969,23 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "CreateDirectoryW",      k32_CreateDirectoryW);
   URN_REG_K32(rt, "GetTempPathW",          k32_GetTempPathW);
   URN_REG_K32(rt, "GetTempPath2W",         k32_GetTempPathW);
+  URN_REG_K32(rt, "GetTempPathA",          k32_GetTempPathA);
   URN_REG_K32(rt, "GetSystemDirectoryW",   k32_GetSystemDirectoryW);
   URN_REG_K32(rt, "GetWindowsDirectoryW",  k32_GetWindowsDirectoryW);
+  URN_REG_K32(rt, "GetSystemWindowsDirectoryW", k32_GetWindowsDirectoryW);
+  URN_REG_K32(rt, "GetWindowsDirectoryA",  k32_GetWindowsDirectoryA);
+  URN_REG_K32(rt, "GetSystemWindowsDirectoryA", k32_GetWindowsDirectoryA);
+  URN_REG_K32(rt, "GetFileAttributesExA",  k32_GetFileAttributesExA);
+  URN_REG_K32(rt, "CreateHardLinkW",       k32_CreateHardLinkW);
+  URN_REG_K32(rt, "CopyFileA",             k32_CopyFileA);
+  URN_REG_K32(rt, "GetDriveTypeA",         k32_GetDriveTypeA);
+  URN_REG_K32(rt, "GetDiskFreeSpaceA",     k32_GetDiskFreeSpaceA);
+  URN_REG_K32(rt, "CheckRemoteDebuggerPresent", k32_CheckRemoteDebuggerPresent);
+  URN_REG_K32(rt, "GetVersion",            k32_GetVersion);
+  URN_REG_K32(rt, "GetVersionExA",         k32_GetVersionExA);
+  URN_REG_K32(rt, "DeviceIoControl",       k32_DeviceIoControl);
+  URN_REG_K32(rt, "FileTimeToDosDateTime", k32_FileTimeToDosDateTime);
+  URN_REG_K32(rt, "DosDateTimeToFileTime", k32_DosDateTimeToFileTime);
   URN_REG_K32(rt, "GetFullPathNameW",      k32_GetFullPathNameW);
   URN_REG_K32(rt, "GetFullPathNameA",      k32_GetFullPathNameA);
   URN_REG_K32(rt, "GetLongPathNameW",      k32_GetLongPathNameW);
@@ -880,10 +998,7 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetNumberOfConsoleInputEvents", k32_GetNumberOfConsoleInputEvents);
   URN_REG_K32(rt, "GetDiskFreeSpaceW",     k32_GetDiskFreeSpaceW);
   URN_REG_K32(rt, "CloseHandle",           k32_CloseHandle);
-  rt.register_soft_stub("kernel32.dll", "PeekConsoleInputA", StubBehavior::ReturnZero);
-  rt.register_soft_stub("kernel32.dll", "ReadConsoleA",      StubBehavior::ReturnZero);
-  rt.register_soft_stub("kernel32.dll", "ReadConsoleInputA", StubBehavior::ReturnZero);
-  rt.register_soft_stub("kernel32.dll", "ReadConsoleInputW", StubBehavior::ReturnZero);
+  rt.register_soft_stub("kernel32.dll", "ReadConsoleA", StubBehavior::ReturnZero);
 }
 
 } // namespace urn::win32

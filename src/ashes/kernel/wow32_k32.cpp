@@ -484,12 +484,7 @@ void register_wow32_k32_extra() {
   reg32_fwd("kernel32.dll",    "GetPrivateProfileSectionNamesW", 3);
   reg32_fwd("kernel32.dll",    "WaitForMultipleObjectsEx",    5);
   reg32_fwd("kernel32.dll",    "VerifyConsoleIoHandle",       1);
-  reg32_custom("kernel32.dll", "CreateHardLinkW",             3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    if (!a[0] || !a[1]) return 0u;
-    auto dst = Runtime::instance().vfs.to_host_path(utf::wstr_to_utf8(static_cast<LPCWSTR>(p32(a[0]))), true);
-    auto src = Runtime::instance().vfs.to_host_path(utf::wstr_to_utf8(static_cast<LPCWSTR>(p32(a[1]))), false);
-    return (::link(src.c_str(), dst.c_str()) == 0) ? 1u : 0u;
-  });
+  reg32_fwd("kernel32.dll",    "CreateHardLinkW",             3);
 
   reg32_fwd("kernel32.dll", "FlsGetValue2",                1);
   reg32_fwd("kernel32.dll", "GlobalMemoryStatusEx",        1);

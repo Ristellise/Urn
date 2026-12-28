@@ -550,13 +550,13 @@ SDL_Gamepad* open_joy_gamepad(uint32_t joy_id) {
   return gp;
 }
 
-uint32_t w32_joyGetNumDevs(const uint32_t*, cpu::Guest32Regs*) { return 16u; }
+URN_MS_ABI uint32_t mm_joyGetNumDevs() { return 16u; }
 
-uint32_t w32_joyGetDevCapsW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1] || a[2] < 728) return 165u;
-  SDL_Gamepad* gp = open_joy_gamepad(a[0]);
+URN_MS_ABI uint32_t mm_joyGetDevCapsW(uint32_t joy_id, void* pjc, uint32_t cbjc) {
+  if (!pjc || cbjc < 728) return 165u;
+  SDL_Gamepad* gp = open_joy_gamepad(joy_id);
   if (!gp) return 167u; // JOYERR_UNPLUGGED
-  auto* p = static_cast<uint8_t*>(p32(a[1]));
+  auto* p = static_cast<uint8_t*>(pjc);
   std::memset(p, 0, 728);
   const char16_t nm[] = u"SDL3 Gamepad";
   std::memcpy(p + 4, nm, sizeof(nm));
@@ -573,11 +573,31 @@ uint32_t w32_joyGetDevCapsW(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t w32_joyGetPosEx(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 165u;
-  SDL_Gamepad* gp = open_joy_gamepad(a[0]);
+URN_MS_ABI uint32_t mm_joyGetDevCapsA(uint32_t joy_id, void* pjc, uint32_t cbjc) {
+  if (!pjc || cbjc < 404) return 165u;
+  SDL_Gamepad* gp = open_joy_gamepad(joy_id);
+  if (!gp) return 167u;
+  auto* p = static_cast<uint8_t*>(pjc);
+  std::memset(p, 0, 404);
+  std::memcpy(p + 4, "SDL3 Gamepad", 13);
+  uint32_t umax = 65535u, nbtn = 16u, max_ax = 6u, n_ax = 4u, max_btn = 32u, caps = 16u;
+  std::memcpy(p + 40,  &umax,   4);
+  std::memcpy(p + 48,  &umax,   4);
+  std::memcpy(p + 56,  &umax,   4);
+  std::memcpy(p + 60,  &nbtn,   4);
+  std::memcpy(p + 96,  &caps,   4);
+  std::memcpy(p + 100, &max_ax, 4);
+  std::memcpy(p + 104, &n_ax,   4);
+  std::memcpy(p + 108, &max_btn,4);
+  SDL_CloseGamepad(gp);
+  return 0;
+}
+
+URN_MS_ABI uint32_t mm_joyGetPosEx(uint32_t joy_id, void* pji) {
+  if (!pji) return 165u;
+  SDL_Gamepad* gp = open_joy_gamepad(joy_id);
   if (!gp) return 167u; // JOYERR_UNPLUGGED
-  auto* j = static_cast<uint32_t*>(p32(a[1]));
+  auto* j = static_cast<uint32_t*>(pji);
   auto norm_ax = [](Sint16 v) -> uint32_t {
     return static_cast<uint32_t>(std::clamp<int32_t>(static_cast<int32_t>(v) + 32768, 0, 65535));
   };
@@ -612,18 +632,53 @@ uint32_t w32_joyGetPosEx(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+URN_MS_ABI uint32_t mm_joyGetPos(uint32_t joy_id, void* pji) {
+  if (!pji) return 165u;
+  uint32_t ex[13]{};
+  ex[0] = sizeof(ex);
+  ex[1] = 0xFFu;
+  uint32_t rc = mm_joyGetPosEx(joy_id, ex);
+  if (rc != 0) return rc;
+  auto* j = static_cast<uint32_t*>(pji);
+  j[0] = ex[2]; j[1] = ex[3]; j[2] = ex[4]; j[3] = ex[8];
+  return 0;
+}
+
+URN_MS_ABI uint32_t mm_mmioStringToFOURCCA(const char* s, uint32_t flags) {
+  if (!s) return 0;
+  uint8_t b[4] = {' ', ' ', ' ', ' '};
+  for (int i = 0; i < 4 && s[i]; ++i) {
+    char c = s[i];
+    if ((flags & 0x10u /*MMIO_TOUPPER*/) && c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
+    b[i] = static_cast<uint8_t>(c);
+  }
+  return static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
+         (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
+}
+
+URN_MS_ABI uint32_t mm_mmioStringToFOURCCW(LPCWSTR ws, uint32_t flags) {
+  if (!ws) return 0;
+  char tmp[5]{};
+  for (int i = 0; i < 4 && ws[i]; ++i) tmp[i] = static_cast<char>(ws[i] & 0x7Fu);
+  return mm_mmioStringToFOURCCA(tmp, flags);
+}
+
+URN_MS_ABI uint32_t mm_ret0_0() { return 0; }
+URN_MS_ABI uint32_t mm_ret0_1(uint64_t) { return 0; }
+URN_MS_ABI uint32_t mm_ret0_2(uint64_t, uint64_t) { return 0; }
+URN_MS_ABI uint32_t mm_ret0_3(uint64_t, uint64_t, uint64_t) { return 0; }
+URN_MS_ABI uint32_t mm_ret0_4(uint64_t, uint64_t, uint64_t, uint64_t) { return 0; }
+URN_MS_ABI uint32_t mm_ret1_2(uint64_t, uint64_t) { return 1; }
+URN_MS_ABI uint32_t mm_ret1_3(uint64_t, uint64_t, uint64_t) { return 1; }
+URN_MS_ABI uint32_t mm_reterr_3(uint64_t, uint64_t, uint64_t) { return 1; }
+URN_MS_ABI uint32_t mm_reterr_5(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) { return 1; }
+URN_MS_ABI uint32_t mm_reterr_6(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) { return 1; }
+
 URN_MS_ABI DWORD mm_timeGetTime() {
   return urn::win_tick_ms32();
 }
 URN_MS_ABI DWORD mm_timeBeginPeriod(DWORD) { return 0; }
 URN_MS_ABI DWORD mm_timeEndPeriod(DWORD)   { return 0; }
-
-uint32_t w32_timeGetDevCaps(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || a[1] < 8) return 11u;
-  auto* caps = static_cast<uint32_t*>(p32(a[0]));
-  caps[0] = 1; caps[1] = 1000000;
-  return 0;
-}
 
 URN_MS_ABI uint32_t mm_timeGetDevCaps(uint32_t* ptc, uint32_t cbtc) {
   if (!ptc || cbtc < 8) return 11u;
@@ -708,17 +763,57 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api("winmm.dll", "waveInAddBuffer",         &mm_waveInAddBuffer);
   rt.register_api("winmm.dll", "waveInStart",             &mm_waveInStart);
   rt.register_api("winmm.dll", "waveInReset",             &mm_waveInReset);
-  rt.register_soft_stub("dsound.dll", "DirectSoundCreate", StubBehavior::ReturnZero);
-}
 
-uint32_t w32_joyGetPos(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 165u;
-  SDL_Gamepad* gp = open_joy_gamepad(a[0]);
-  if (!gp) return 167u; // JOYERR_UNPLUGGED
-  auto* j = static_cast<uint32_t*>(p32(a[1]));
-  j[0] = 32768u; j[1] = 32768u; j[2] = 32768u; j[3] = 0u;
-  SDL_CloseGamepad(gp);
-  return 0;
+  // Unified 64-bit native implementations (forwarded to 32-bit via reg32_fwd below!)
+  rt.register_api("winmm.dll", "joyGetNumDevs",           &mm_joyGetNumDevs);
+  rt.register_api("winmm.dll", "joyGetDevCapsW",          &mm_joyGetDevCapsW);
+  rt.register_api("winmm.dll", "joyGetDevCapsA",          &mm_joyGetDevCapsA);
+  rt.register_api("winmm.dll", "joyGetPos",               &mm_joyGetPos);
+  rt.register_api("winmm.dll", "joyGetPosEx",             &mm_joyGetPosEx);
+  rt.register_api("winmm.dll", "mmioStringToFOURCCA",     &mm_mmioStringToFOURCCA);
+  rt.register_api("winmm.dll", "mmioStringToFOURCCW",     &mm_mmioStringToFOURCCW);
+  rt.register_api("winmm.dll", "PlaySoundA",              &mm_ret1_3);
+  rt.register_api("winmm.dll", "PlaySoundW",              &mm_ret1_3);
+  rt.register_api("winmm.dll", "sndPlaySoundA",           &mm_ret1_2);
+  rt.register_api("winmm.dll", "sndPlaySoundW",           &mm_ret1_2);
+  rt.register_api("winmm.dll", "mciSendCommandA",         &mm_ret0_4);
+  rt.register_api("winmm.dll", "mciSendCommandW",         &mm_ret0_4);
+  rt.register_api("winmm.dll", "mciSendStringA",          &mm_ret0_4);
+  rt.register_api("winmm.dll", "mciSendStringW",          &mm_ret0_4);
+  rt.register_api("winmm.dll", "mixerGetNumDevs",         &mm_ret0_0);
+  rt.register_api("winmm.dll", "mixerOpen",               &mm_reterr_5);
+  rt.register_api("winmm.dll", "mixerClose",              &mm_ret0_1);
+  rt.register_api("winmm.dll", "mixerGetID",              &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetDevCapsA",        &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetDevCapsW",        &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetLineInfoA",       &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetLineInfoW",       &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetLineControlsA",   &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetLineControlsW",   &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetControlDetailsA", &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerGetControlDetailsW", &mm_reterr_3);
+  rt.register_api("winmm.dll", "mixerSetControlDetails",  &mm_reterr_3);
+  rt.register_api("winmm.dll", "midiOutGetNumDevs",       &mm_ret0_0);
+  rt.register_api("winmm.dll", "midiOutGetDevCapsA",      &mm_reterr_3);
+  rt.register_api("winmm.dll", "midiOutGetDevCapsW",      &mm_reterr_3);
+  rt.register_api("winmm.dll", "midiOutOpen",             &mm_reterr_5);
+  rt.register_api("winmm.dll", "midiOutClose",            &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiOutReset",            &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiOutShortMsg",         &mm_ret0_2);
+  rt.register_api("winmm.dll", "midiOutLongMsg",          &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiOutPrepareHeader",    &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiOutUnprepareHeader",  &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiOutSetVolume",        &mm_ret0_2);
+  rt.register_api("winmm.dll", "midiOutGetVolume",        &mm_ret0_2);
+  rt.register_api("winmm.dll", "midiStreamOpen",          &mm_reterr_6);
+  rt.register_api("winmm.dll", "midiStreamClose",         &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiStreamOut",           &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiStreamProperty",      &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiStreamRestart",       &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiStreamStop",          &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiStreamPause",         &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiStreamPosition",      &mm_ret0_3);
+  rt.register_soft_stub("dsound.dll", "DirectSoundCreate", StubBehavior::ReturnZero);
 }
 
 uint32_t w32_mmioDescend(const uint32_t* a, cpu::Guest32Regs*) {
@@ -790,99 +885,71 @@ uint32_t w32_mmioAscend(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t w32_mmioStringToFOURCCA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  const char* s = static_cast<const char*>(p32(a[0]));
-  uint8_t b[4] = {' ', ' ', ' ', ' '};
-  for (int i = 0; i < 4 && s[i]; ++i) {
-    char c = s[i];
-    if ((a[1] & 0x10u /*MMIO_TOUPPER*/) && c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
-    b[i] = static_cast<uint8_t>(c);
-  }
-  return static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
-         (static_cast<uint32_t>(b[2]) << 16) | (static_cast<uint32_t>(b[3]) << 24);
-}
-
-uint32_t w32_mmRet0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t w32_mmRetErr(const uint32_t*, cpu::Guest32Regs*) { return 1u; /*MMSYSERR_ERROR*/ }
-
 void register_wow32_winmm_extra() {
-  reg32_custom("winmm.dll", "timeGetDevCaps",    2, w32_timeGetDevCaps);
-  reg32_custom("winmm.dll", "timeSetEvent",      5, w32_timeSetEvent);
-  reg32_custom("winmm.dll", "timeKillEvent",     1, w32_timeKillEvent);
-  reg32_custom("winmm.dll", "mmioOpenW",         3, w32_mmioOpenW);
-  reg32_custom("winmm.dll", "mmioOpenA",         3, w32_mmioOpenA);
-  reg32_custom("winmm.dll", "mmioClose",         2, w32_mmioClose);
-  reg32_custom("winmm.dll", "mmioRead",          3, w32_mmioRead);
-  reg32_custom("winmm.dll", "mmioSeek",          3, w32_mmioSeek);
-  reg32_custom("winmm.dll", "mmioDescend",       4, w32_mmioDescend);
-  reg32_custom("winmm.dll", "mmioAscend",        3, w32_mmioAscend);
-  reg32_custom("winmm.dll", "mmioStringToFOURCCA", 2, w32_mmioStringToFOURCCA);
-  reg32_fwd("winmm.dll",    "waveOutGetNumDevs", 0);
-  reg32_fwd("winmm.dll",    "waveOutGetDevCapsA", 3);
-  reg32_fwd("winmm.dll",    "waveOutGetDevCapsW", 3);
-  reg32_fwd("winmm.dll",    "waveInGetNumDevs",  0);
-  reg32_fwd("winmm.dll",    "waveInGetDevCapsA", 3);
-  reg32_fwd("winmm.dll",    "waveInGetDevCapsW", 3);
-  reg32_custom("winmm.dll", "mciSendCommandA",   4, w32_mmRet0);
-  reg32_custom("winmm.dll", "mciSendCommandW",   4, w32_mmRet0);
-  reg32_custom("winmm.dll", "PlaySoundW",        3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-  reg32_custom("winmm.dll", "PlaySoundA",        3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-  reg32_custom("winmm.dll", "sndPlaySoundW",     2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-  reg32_custom("winmm.dll", "sndPlaySoundA",     2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-  reg32_custom("winmm.dll", "mciSendStringA",    4, w32_mmRet0);
-  reg32_custom("winmm.dll", "mciSendStringW",    4, w32_mmRet0);
-  reg32_custom("winmm.dll", "mixerGetNumDevs",   0, w32_mmRet0);
-  reg32_custom("winmm.dll", "mixerOpen",         5, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerClose",        1, w32_mmRet0);
-  reg32_custom("winmm.dll", "mixerGetID",        3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetDevCapsA",  3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetDevCapsW",  3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetLineInfoA", 3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetLineInfoW", 3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetLineControlsA", 3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetLineControlsW", 3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetControlDetailsA", 3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerGetControlDetailsW", 3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "mixerSetControlDetails",  3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "midiOutGetNumDevs",       0, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutGetDevCapsA",      3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "midiOutGetDevCapsW",      3, w32_mmRetErr);
-  reg32_custom("winmm.dll", "midiOutOpen",             5, w32_mmRetErr);
-  reg32_custom("winmm.dll", "midiOutClose",            1, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutReset",            1, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutShortMsg",         2, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutLongMsg",          3, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutPrepareHeader",    3, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutUnprepareHeader",  3, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutSetVolume",        2, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiOutGetVolume",        2, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamOpen",          6, w32_mmRetErr);
-  reg32_custom("winmm.dll", "midiStreamClose",         1, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamOut",           3, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamProperty",      3, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamRestart",       1, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamStop",          1, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamPause",         1, w32_mmRet0);
-  reg32_custom("winmm.dll", "midiStreamPosition",      3, w32_mmRet0);
-  reg32_custom("winmm.dll", "joyGetNumDevs",  0, w32_joyGetNumDevs);
-  reg32_custom("winmm.dll", "joyGetDevCapsW", 3, w32_joyGetDevCapsW);
-  reg32_custom("winmm.dll", "joyGetDevCapsA", 3, w32_joyGetDevCapsW);
-  reg32_custom("winmm.dll", "joyGetPos",      2, w32_joyGetPos);
-  reg32_custom("winmm.dll", "joyGetPosEx",    2, w32_joyGetPosEx);
-  reg32_custom("winmm.dll", "mmioStringToFOURCCW", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    if (!a[0]) return 0;
-    const auto* w = static_cast<const char16_t*>(p32(a[0]));
-    bool upper = (a[1] & 0x10u /*MMIO_TOUPPER*/) != 0;
-    uint8_t ch[4] = {' ', ' ', ' ', ' '};
-    for (int i = 0; i < 4 && w[i]; ++i) {
-      uint8_t c = static_cast<uint8_t>(w[i] & 0xFFu);
-      if (upper && c >= 'a' && c <= 'z') c = static_cast<uint8_t>(c - 32);
-      ch[i] = c;
-    }
-    return static_cast<uint32_t>(ch[0]) | (static_cast<uint32_t>(ch[1]) << 8) |
-           (static_cast<uint32_t>(ch[2]) << 16) | (static_cast<uint32_t>(ch[3]) << 24);
-  });
+  reg32_fwd("winmm.dll",    "timeGetDevCaps",           2);
+  reg32_custom("winmm.dll", "timeSetEvent",             5, w32_timeSetEvent);
+  reg32_custom("winmm.dll", "timeKillEvent",            1, w32_timeKillEvent);
+  reg32_custom("winmm.dll", "mmioOpenW",                3, w32_mmioOpenW);
+  reg32_custom("winmm.dll", "mmioOpenA",                3, w32_mmioOpenA);
+  reg32_custom("winmm.dll", "mmioClose",                2, w32_mmioClose);
+  reg32_custom("winmm.dll", "mmioRead",                 3, w32_mmioRead);
+  reg32_custom("winmm.dll", "mmioSeek",                 3, w32_mmioSeek);
+  reg32_custom("winmm.dll", "mmioDescend",              4, w32_mmioDescend);
+  reg32_custom("winmm.dll", "mmioAscend",               3, w32_mmioAscend);
+  reg32_fwd("winmm.dll",    "mmioStringToFOURCCA",      2);
+  reg32_fwd("winmm.dll",    "mmioStringToFOURCCW",      2);
+  reg32_fwd("winmm.dll",    "waveOutGetNumDevs",        0);
+  reg32_fwd("winmm.dll",    "waveOutGetDevCapsA",       3);
+  reg32_fwd("winmm.dll",    "waveOutGetDevCapsW",       3);
+  reg32_fwd("winmm.dll",    "waveInGetNumDevs",         0);
+  reg32_fwd("winmm.dll",    "waveInGetDevCapsA",        3);
+  reg32_fwd("winmm.dll",    "waveInGetDevCapsW",        3);
+  reg32_fwd("winmm.dll",    "mciSendCommandA",          4);
+  reg32_fwd("winmm.dll",    "mciSendCommandW",          4);
+  reg32_fwd("winmm.dll",    "PlaySoundW",               3);
+  reg32_fwd("winmm.dll",    "PlaySoundA",               3);
+  reg32_fwd("winmm.dll",    "sndPlaySoundW",            2);
+  reg32_fwd("winmm.dll",    "sndPlaySoundA",            2);
+  reg32_fwd("winmm.dll",    "mciSendStringA",           4);
+  reg32_fwd("winmm.dll",    "mciSendStringW",           4);
+  reg32_fwd("winmm.dll",    "mixerGetNumDevs",          0);
+  reg32_fwd("winmm.dll",    "mixerOpen",                5);
+  reg32_fwd("winmm.dll",    "mixerClose",               1);
+  reg32_fwd("winmm.dll",    "mixerGetID",               3);
+  reg32_fwd("winmm.dll",    "mixerGetDevCapsA",         3);
+  reg32_fwd("winmm.dll",    "mixerGetDevCapsW",         3);
+  reg32_fwd("winmm.dll",    "mixerGetLineInfoA",        3);
+  reg32_fwd("winmm.dll",    "mixerGetLineInfoW",        3);
+  reg32_fwd("winmm.dll",    "mixerGetLineControlsA",    3);
+  reg32_fwd("winmm.dll",    "mixerGetLineControlsW",    3);
+  reg32_fwd("winmm.dll",    "mixerGetControlDetailsA",  3);
+  reg32_fwd("winmm.dll",    "mixerGetControlDetailsW",  3);
+  reg32_fwd("winmm.dll",    "mixerSetControlDetails",   3);
+  reg32_fwd("winmm.dll",    "midiOutGetNumDevs",        0);
+  reg32_fwd("winmm.dll",    "midiOutGetDevCapsA",       3);
+  reg32_fwd("winmm.dll",    "midiOutGetDevCapsW",       3);
+  reg32_fwd("winmm.dll",    "midiOutOpen",              5);
+  reg32_fwd("winmm.dll",    "midiOutClose",             1);
+  reg32_fwd("winmm.dll",    "midiOutReset",             1);
+  reg32_fwd("winmm.dll",    "midiOutShortMsg",          2);
+  reg32_fwd("winmm.dll",    "midiOutLongMsg",           3);
+  reg32_fwd("winmm.dll",    "midiOutPrepareHeader",     3);
+  reg32_fwd("winmm.dll",    "midiOutUnprepareHeader",   3);
+  reg32_fwd("winmm.dll",    "midiOutSetVolume",         2);
+  reg32_fwd("winmm.dll",    "midiOutGetVolume",         2);
+  reg32_fwd("winmm.dll",    "midiStreamOpen",           6);
+  reg32_fwd("winmm.dll",    "midiStreamClose",          1);
+  reg32_fwd("winmm.dll",    "midiStreamOut",            3);
+  reg32_fwd("winmm.dll",    "midiStreamProperty",       3);
+  reg32_fwd("winmm.dll",    "midiStreamRestart",        1);
+  reg32_fwd("winmm.dll",    "midiStreamStop",           1);
+  reg32_fwd("winmm.dll",    "midiStreamPause",          1);
+  reg32_fwd("winmm.dll",    "midiStreamPosition",       3);
+  reg32_fwd("winmm.dll",    "joyGetNumDevs",            0);
+  reg32_fwd("winmm.dll",    "joyGetDevCapsW",           3);
+  reg32_fwd("winmm.dll",    "joyGetDevCapsA",           3);
+  reg32_fwd("winmm.dll",    "joyGetPos",                2);
+  reg32_fwd("winmm.dll",    "joyGetPosEx",              2);
 }
 
 } // namespace urn::win32

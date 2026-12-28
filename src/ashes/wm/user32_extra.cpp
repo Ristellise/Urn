@@ -302,6 +302,67 @@ URN_MS_ABI BOOL imm_GetConversionStatus(HANDLE, DWORD* conv, DWORD* sent) {
 URN_MS_ABI BOOL imm_NotifyIME(HANDLE, DWORD, DWORD, DWORD) { return 1; }
 URN_MS_ABI BOOL imm_SetCompositionStringW(HANDLE, DWORD, LPCVOID, DWORD, LPCVOID, DWORD) { return 1; }
 
+URN_MS_ABI int64_t u32_DialogBoxParamA(HANDLE, LPCSTR, HANDLE parent, void* dlgproc, int64_t init_param) {
+  return wm::run_modal_dialog(wm::handle_to_hwnd(parent), reinterpret_cast<uint64_t>(dlgproc), init_param, /*is_32bit=*/false);
+}
+URN_MS_ABI int64_t u32_DialogBoxIndirectParamW(HANDLE, const void*, HANDLE parent, void* dlgproc, int64_t init_param) {
+  return wm::run_modal_dialog(wm::handle_to_hwnd(parent), reinterpret_cast<uint64_t>(dlgproc), init_param, /*is_32bit=*/false);
+}
+URN_MS_ABI HANDLE u32_GetDlgItem(HANDLE hdlg, int32_t id) {
+  uint32_t h = wm::handle_to_hwnd(hdlg);
+  return h ? wm::hwnd_to_handle((h & 0xFFFF0000u) | (static_cast<uint32_t>(id) & 0xFFFFu)) : nullptr;
+}
+URN_MS_ABI int32_t u32_GetDlgCtrlID(HANDLE hctrl) { return static_cast<int32_t>(wm::handle_to_hwnd(hctrl) & 0xFFFFu); }
+URN_MS_ABI BOOL u32_CheckDlgButton(HANDLE hdlg, int32_t id, uint32_t state) {
+  return wm::dlg_check_button(wm::handle_to_hwnd(hdlg), id, state) ? 1 : 0;
+}
+URN_MS_ABI uint32_t u32_IsDlgButtonChecked(HANDLE hdlg, int32_t id) {
+  return wm::dlg_is_button_checked(wm::handle_to_hwnd(hdlg), id);
+}
+URN_MS_ABI BOOL u32_CheckRadioButton(HANDLE hdlg, int32_t first_id, int32_t last_id, int32_t check_id) {
+  return wm::dlg_check_radio_button(wm::handle_to_hwnd(hdlg), first_id, last_id, check_id) ? 1 : 0;
+}
+URN_MS_ABI int32_t u32_ChangeDisplaySettings(void*, DWORD) { return 0; /*DISP_CHANGE_SUCCESSFUL*/ }
+URN_MS_ABI int32_t u32_ChangeDisplaySettingsEx(const void*, void*, HANDLE, DWORD, void*) { return 0; }
+URN_MS_ABI LPSTR u32_CharLowerA(LPSTR s) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(s);
+  if (v < 0x10000ULL) return reinterpret_cast<LPSTR>(static_cast<uintptr_t>(std::tolower(static_cast<unsigned char>(v))));
+  for (char* p = s; *p; ++p) *p = static_cast<char>(std::tolower(static_cast<unsigned char>(*p)));
+  return s;
+}
+URN_MS_ABI LPSTR u32_CharUpperA(LPSTR s) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(s);
+  if (v < 0x10000ULL) return reinterpret_cast<LPSTR>(static_cast<uintptr_t>(std::toupper(static_cast<unsigned char>(v))));
+  for (char* p = s; *p; ++p) *p = static_cast<char>(std::toupper(static_cast<unsigned char>(*p)));
+  return s;
+}
+URN_MS_ABI LPWSTR u32_CharLowerW(LPWSTR s) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(s);
+  if (v < 0x10000ULL) return reinterpret_cast<LPWSTR>((v >= 'A' && v <= 'Z') ? (v + 32) : v);
+  for (char16_t* p = s; *p; ++p) if (*p >= u'A' && *p <= u'Z') *p = static_cast<char16_t>(*p + 32);
+  return s;
+}
+URN_MS_ABI LPWSTR u32_CharUpperW(LPWSTR s) {
+  uintptr_t v = reinterpret_cast<uintptr_t>(s);
+  if (v < 0x10000ULL) return reinterpret_cast<LPWSTR>((v >= 'a' && v <= 'z') ? (v - 32) : v);
+  for (char16_t* p = s; *p; ++p) if (*p >= u'a' && *p <= u'z') *p = static_cast<char16_t>(*p - 32);
+  return s;
+}
+URN_MS_ABI HANDLE u32_BeginPaint(HANDLE hwnd, void* lpPaint) {
+  if (lpPaint) {
+    std::memset(lpPaint, 0, 72);
+    int32_t w = 1280, h = 720;
+    wm::get_client_rect(wm::handle_to_hwnd(hwnd), &w, &h);
+    auto* p = static_cast<uint8_t*>(lpPaint);
+    uint64_t hdc = 0x00DC0001ULL;
+    std::memcpy(p + 0, &hdc, 8);
+    int32_t rc[4] = {0, 0, w, h};
+    std::memcpy(p + 12, rc, 16);
+  }
+  return reinterpret_cast<HANDLE>(0x00DC0001ULL);
+}
+URN_MS_ABI BOOL u32_EndPaint(HANDLE, const void*) { return 1; }
+
 } // namespace
 
 void register_user32_extra(Runtime& rt) {
@@ -334,7 +395,25 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "RegisterWindowMessageW",      &u32_RegisterWindowMessageW);
   rt.register_api("user32.dll",  "SendMessageTimeoutA",        &u32_SendMessageTimeoutA);
   rt.register_api("user32.dll",  "DialogBoxParamW",            &u32_DialogBoxParamW);
+  rt.register_api("user32.dll",  "DialogBoxParamA",            &u32_DialogBoxParamA);
+  rt.register_api("user32.dll",  "DialogBoxIndirectParamW",    &u32_DialogBoxIndirectParamW);
+  rt.register_api("user32.dll",  "DialogBoxIndirectParamA",    &u32_DialogBoxIndirectParamW);
   rt.register_api("user32.dll",  "EndDialog",                  &u32_EndDialog);
+  rt.register_api("user32.dll",  "GetDlgItem",                 &u32_GetDlgItem);
+  rt.register_api("user32.dll",  "GetDlgCtrlID",               &u32_GetDlgCtrlID);
+  rt.register_api("user32.dll",  "CheckDlgButton",             &u32_CheckDlgButton);
+  rt.register_api("user32.dll",  "IsDlgButtonChecked",         &u32_IsDlgButtonChecked);
+  rt.register_api("user32.dll",  "CheckRadioButton",           &u32_CheckRadioButton);
+  rt.register_api("user32.dll",  "ChangeDisplaySettingsA",     &u32_ChangeDisplaySettings);
+  rt.register_api("user32.dll",  "ChangeDisplaySettingsW",     &u32_ChangeDisplaySettings);
+  rt.register_api("user32.dll",  "ChangeDisplaySettingsExA",   &u32_ChangeDisplaySettingsEx);
+  rt.register_api("user32.dll",  "ChangeDisplaySettingsExW",   &u32_ChangeDisplaySettingsEx);
+  rt.register_api("user32.dll",  "CharLowerA",                 &u32_CharLowerA);
+  rt.register_api("user32.dll",  "CharUpperA",                 &u32_CharUpperA);
+  rt.register_api("user32.dll",  "CharLowerW",                 &u32_CharLowerW);
+  rt.register_api("user32.dll",  "CharUpperW",                 &u32_CharUpperW);
+  rt.register_api("user32.dll",  "BeginPaint",                 &u32_BeginPaint);
+  rt.register_api("user32.dll",  "EndPaint",                   &u32_EndPaint);
   rt.register_api("user32.dll",  "SendDlgItemMessageW",        &u32_SendDlgItemMessageW);
   rt.register_api("user32.dll",  "SetDlgItemTextA",            &u32_SetDlgItemTextA);
   rt.register_api("user32.dll",  "SetDlgItemTextW",            &u32_SetDlgItemTextW);

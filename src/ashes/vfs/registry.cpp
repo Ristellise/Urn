@@ -595,6 +595,50 @@ URN_MS_ABI LONG adv_RegGetValueW(HANDLE hKey, LPCWSTR subkey, LPCWSTR valname, D
   return rc;
 }
 
+URN_MS_ABI LONG adv_RegOpenKeyA(HANDLE hKey, LPCSTR subkey, HANDLE* phkResult) {
+  return adv_RegOpenKeyExA(hKey, subkey, 0, 0x20019, phkResult);
+}
+URN_MS_ABI LONG adv_RegCreateKeyA(HANDLE hKey, LPCSTR subkey, HANDLE* phkResult) {
+  return adv_RegCreateKeyExA(hKey, subkey, 0, nullptr, 0, 0xF003F, nullptr, phkResult, nullptr);
+}
+URN_MS_ABI LONG adv_RegFlushKey(HANDLE) { return 0; }
+URN_MS_ABI LONG adv_RegDeleteKeyW(HANDLE hKey, LPCWSTR subkey) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  init_default_registry_keys();
+  std::string base = root_key_name(hKey);
+  if (base.empty() || !subkey) return 2;
+  std::string sub = utf::wstr_to_utf8(subkey);
+  std::string full = sub.empty() ? base : (base + "\\" + sub);
+  std::string low = utf::ascii_lower(full);
+  bool erased = false;
+  for (auto it = g_reg_keys.begin(); it != g_reg_keys.end(); ) {
+    if (it->first == low || (it->first.starts_with(low) && it->first.size() > low.size() && it->first[low.size()] == '\\')) {
+      g_reg_handles.erase(it->second);
+      delete it->second;
+      it = g_reg_keys.erase(it);
+      erased = true;
+    } else {
+      ++it;
+    }
+  }
+  if (erased) save_hkcu_registry();
+  return erased ? 0 : 2;
+}
+URN_MS_ABI LONG adv_RegDeleteKeyA(HANDLE hKey, LPCSTR subkey) {
+  if (!subkey) return 2;
+  std::u16string w = utf::ansi_to_utf16(subkey);
+  return adv_RegDeleteKeyW(hKey, w.c_str());
+}
+URN_MS_ABI LONG adv_RegQueryInfoKeyA(HANDLE hKey, LPSTR lpClass, DWORD* lpcchClass, DWORD* lpReserved,
+                                     DWORD* lpcSubKeys, DWORD* lpcbMaxSubKeyLen, DWORD* lpcbMaxClassLen,
+                                     DWORD* lpcValues, DWORD* lpcbMaxValueNameLen, DWORD* lpcbMaxValueLen,
+                                     DWORD* lpcbSecurityDescriptor, FILETIME* lpftLastWriteTime) {
+  if (lpClass && lpcchClass && *lpcchClass > 0) { lpClass[0] = 0; *lpcchClass = 0; }
+  return adv_RegQueryInfoKeyW(hKey, nullptr, nullptr, lpReserved, lpcSubKeys, lpcbMaxSubKeyLen,
+                              lpcbMaxClassLen, lpcValues, lpcbMaxValueNameLen, lpcbMaxValueLen,
+                              lpcbSecurityDescriptor, lpftLastWriteTime);
+}
+URN_MS_ABI BOOL adv_LookupPrivilegeValueA(LPCSTR, LPCSTR, void*) { return 0; }
 URN_MS_ABI BOOL adv_LookupPrivilegeValueW(LPCWSTR, LPCWSTR, void*) { return 0; }
 URN_MS_ABI BOOL adv_AdjustTokenPrivileges(HANDLE, BOOL, void*, DWORD, void*, DWORD*) { return 1; }
 URN_MS_ABI BOOL adv_RevertToSelf() { return 1; }
@@ -636,7 +680,14 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegEnumKeyExW",       &adv_RegEnumKeyExW);
   rt.register_api("advapi32.dll", "RegEnumKeyExA",       &adv_RegEnumKeyExA);
   rt.register_api("advapi32.dll", "RegOpenKeyExA",       &adv_RegOpenKeyExA);
+  rt.register_api("advapi32.dll", "RegOpenKeyA",         &adv_RegOpenKeyA);
   rt.register_api("advapi32.dll", "RegCreateKeyExA",     &adv_RegCreateKeyExA);
+  rt.register_api("advapi32.dll", "RegCreateKeyA",       &adv_RegCreateKeyA);
+  rt.register_api("advapi32.dll", "RegDeleteKeyW",       &adv_RegDeleteKeyW);
+  rt.register_api("advapi32.dll", "RegDeleteKeyA",       &adv_RegDeleteKeyA);
+  rt.register_api("advapi32.dll", "RegFlushKey",         &adv_RegFlushKey);
+  rt.register_api("advapi32.dll", "RegQueryInfoKeyA",    &adv_RegQueryInfoKeyA);
+  rt.register_api("advapi32.dll", "LookupPrivilegeValueA", &adv_LookupPrivilegeValueA);
   rt.register_api("advapi32.dll", "RegDeleteValueW",     &adv_RegDeleteValueW);
   rt.register_api("advapi32.dll", "RegDeleteValueA",     &adv_RegDeleteValueA);
   rt.register_api("advapi32.dll", "GetUserNameA",        &adv_GetUserNameA);
