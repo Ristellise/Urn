@@ -402,6 +402,147 @@ bool run_selftest_pe32_child(int report_fd) {
     report("[PASS] PE32 [12] Unified Kernel + Per-thread HWND queues + MsgWait(INFINITE)\n");
   }
 
+  // [13] Fast-Slab HeapAlloc/HeapReAlloc/HeapFree/HeapSize Fuzz & Corruption Torture:
+  // Exercises the exact guest x86-32 fast-path HeapAlloc/HeapFree stubs + HeapReAlloc/HeapSize
+  // against shrink-free-reuse-grow, HEAP_ZERO_MEMORY tail-zeroing, size==0 realloc, and 2000+
+  // randomized cross-class allocation/reallocation/free cycles with full byte-level canary checks!
+  {
+    auto res32 = [](const char* fn) -> uint32_t {
+      return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+          win32::resolve_wow32_import("kernel32.dll", fn, 0, false, false)));
+    };
+    uint32_t fn_halloc   = res32("HeapAlloc");
+    uint32_t fn_hrealloc = res32("HeapReAlloc");
+    uint32_t fn_hfree    = res32("HeapFree");
+    uint32_t fn_hsize    = res32("HeapSize");
+    auto g_alloc = [&](uint32_t flags, uint32_t sz) -> uint32_t {
+      uint32_t args[3] = {0x10000u, flags, sz};
+      return be.call_guest32(fn_halloc, args, 3, /*is_cdecl=*/false);
+    };
+    auto g_realloc = [&](uint32_t flags, uint32_t p, uint32_t sz) -> uint32_t {
+      uint32_t args[4] = {0x10000u, flags, p, sz};
+      return be.call_guest32(fn_hrealloc, args, 4, /*is_cdecl=*/false);
+    };
+    auto g_free = [&](uint32_t p) -> uint32_t {
+      uint32_t args[3] = {0x10000u, 0u, p};
+      return be.call_guest32(fn_hfree, args, 3, /*is_cdecl=*/false);
+    };
+    auto g_size = [&](uint32_t p) -> uint32_t {
+      uint32_t args[3] = {0x10000u, 0u, p};
+      return be.call_guest32(fn_hsize, args, 3, /*is_cdecl=*/false);
+    };
+
+    bool fuzz_ok = (fn_halloc && fn_hrealloc && fn_hfree && fn_hsize);
+    const char* fail_why = "resolve";
+    // 13a. Deterministic shrink -> free (TEB32 slab) -> reuse -> grow reproducer:
+    if (fuzz_ok) {
+      uint32_t p1 = g_alloc(0, 28);
+      if (!p1 || g_size(p1) != 28) { fuzz_ok = false; fail_why = "13a-p1"; }
+      uint32_t p2 = fuzz_ok ? g_realloc(0, p1, 8) : 0; // shrinks hdr->size to 8 in-place!
+      if (fuzz_ok && (!p2 || g_size(p2) != 8)) { fuzz_ok = false; fail_why = "13a-p2"; }
+      if (fuzz_ok) g_free(p2); // returns to TEB32 fast slab head!
+      uint32_t p3 = fuzz_ok ? g_alloc(0, 28) : 0; // pops from TEB32 fast slab!
+      if (fuzz_ok && (!p3 || g_size(p3) != 28)) { fuzz_ok = false; fail_why = "13a-p3"; }
+      if (fuzz_ok) {
+        auto* b = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p3));
+        for (uint32_t i = 0; i < 28; ++i) b[i] = static_cast<uint8_t>(0xA0u + i);
+        uint32_t p4 = g_realloc(0x08u /*HEAP_ZERO_MEMORY*/, p3, 48);
+        if (!p4 || g_size(p4) != 48) { fuzz_ok = false; fail_why = "13a-p4"; }
+        if (fuzz_ok) {
+          auto* b4 = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p4));
+          for (uint32_t i = 0; i < 28; ++i) {
+            if (b4[i] != static_cast<uint8_t>(0xA0u + i)) { fuzz_ok = false; fail_why = "13a-data"; }
+          }
+          for (uint32_t i = 28; i < 48; ++i) {
+            if (b4[i] != 0) { fuzz_ok = false; fail_why = "13a-zero"; }
+          }
+          // Win32 HeapReAlloc(ptr, 0) must return non-NULL valid allocation
+          uint32_t p5 = g_realloc(0, p4, 0);
+          if (!p5) { fuzz_ok = false; fail_why = "13a-p5"; }
+          if (p5) g_free(p5);
+        }
+      }
+    }
+
+    // 13b. 2,500-iteration deterministic PRNG fuzz across sizes 0..1024 with byte-for-byte canaries
+    if (fuzz_ok) {
+      struct LiveSlot { uint32_t ptr = 0; uint32_t sz = 0; uint8_t seed = 0; };
+      constexpr size_t kSlots = 96;
+      LiveSlot slots[kSlots]{};
+      uint32_t rng = 0x13579BDFu;
+      auto next_rng = [&]() -> uint32_t {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        return rng;
+      };
+      auto fill_pat = [](uint32_t p, uint32_t sz, uint8_t seed) {
+        auto* b = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(p));
+        for (uint32_t i = 0; i < sz; ++i) b[i] = static_cast<uint8_t>(seed ^ (i * 37u + 13u));
+      };
+      auto check_pat = [](uint32_t p, uint32_t sz, uint8_t seed) -> bool {
+        auto* b = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(p));
+        for (uint32_t i = 0; i < sz; ++i) {
+          if (b[i] != static_cast<uint8_t>(seed ^ (i * 37u + 13u))) return false;
+        }
+        return true;
+      };
+
+      for (uint32_t step = 0; step < 2500 && fuzz_ok; ++step) {
+        size_t idx = next_rng() % kSlots;
+        auto& sl = slots[idx];
+        uint32_t op = next_rng() % 10;
+        // Bias toward fast-slab sizes (0..256) plus larger bins (257..1024)
+        uint32_t sz = (next_rng() % 4 < 3) ? (next_rng() % 257u) : (257u + (next_rng() % 768u));
+        uint32_t flags = (next_rng() & 1u) ? 0x08u : 0u;
+
+        if (!sl.ptr) {
+          uint32_t p = g_alloc(flags, sz);
+          if (!p || p >= 0x80000000u) { fuzz_ok = false; fail_why = "13b-alloc"; break; }
+          if (sz > 0 && g_size(p) < sz) { fuzz_ok = false; fail_why = "13b-alloc-sz"; break; }
+          if ((flags & 0x08u) && sz > 0) {
+            auto* b = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(p));
+            for (uint32_t i = 0; i < sz; ++i) if (b[i] != 0) { fuzz_ok = false; fail_why = "13b-alloc-zero"; }
+          }
+          uint8_t seed = static_cast<uint8_t>(next_rng() & 0xFFu);
+          fill_pat(p, sz, seed);
+          sl = LiveSlot{p, sz, seed};
+        } else if (op < 4) {
+          // Verify intact & free
+          if (!check_pat(sl.ptr, sl.sz, sl.seed)) { fuzz_ok = false; fail_why = "13b-free-pat"; break; }
+          g_free(sl.ptr);
+          sl = LiveSlot{};
+        } else {
+          // Verify intact & realloc (shrink, in-place grow, or cross-class grow!)
+          if (!check_pat(sl.ptr, sl.sz, sl.seed)) { fuzz_ok = false; fail_why = "13b-realloc-pre"; break; }
+          uint32_t old_sz = sl.sz;
+          uint32_t np = g_realloc(flags, sl.ptr, sz);
+          if (!np || np >= 0x80000000u) { fuzz_ok = false; fail_why = "13b-realloc-null"; break; }
+          uint32_t keep = std::min(old_sz, sz);
+          if (!check_pat(np, keep, sl.seed)) { fuzz_ok = false; fail_why = "13b-realloc-data"; break; }
+          if ((flags & 0x08u) && sz > old_sz) {
+            auto* b = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(np));
+            for (uint32_t i = old_sz; i < sz; ++i) if (b[i] != 0) { fuzz_ok = false; fail_why = "13b-realloc-zero"; }
+          }
+          uint8_t new_seed = static_cast<uint8_t>(next_rng() & 0xFFu);
+          fill_pat(np, sz, new_seed);
+          sl = LiveSlot{np, sz, new_seed};
+        }
+      }
+      for (size_t i = 0; i < kSlots; ++i) {
+        if (slots[i].ptr) {
+          if (!check_pat(slots[i].ptr, slots[i].sz, slots[i].seed)) { fuzz_ok = false; fail_why = "13b-final-pat"; }
+          g_free(slots[i].ptr);
+        }
+      }
+    }
+
+    if (!fuzz_ok) {
+      std::string msg = std::string("[FAIL] PE32 [13] Fast-Slab HeapAlloc/HeapReAlloc/HeapFree/HeapSize Fuzz (") + fail_why + ")\n";
+      report(msg.c_str());
+      return false;
+    }
+    report("[PASS] PE32 [13] Fast-Slab HeapAlloc/HeapReAlloc/HeapFree/HeapSize Fuzz & Corruption Torture\n");
+  }
+
   munmap(page, 65536);
   std::filesystem::remove_all(tmp_dir, ec);
   return true;

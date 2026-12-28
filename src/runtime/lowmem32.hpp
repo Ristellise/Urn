@@ -16,7 +16,7 @@ void* alloc_low32_aligned_64k(size_t size, uintptr_t preferred_hint, int prot);
 // (HeapAlloc / LocalAlloc / GlobalAlloc / CoTaskMemAlloc / strings / COM proxies).
 void*  low32_malloc(size_t size);
 void*  low32_calloc(size_t count, size_t elem_size);
-void*  low32_realloc(void* ptr, size_t new_size);
+void*  low32_realloc(void* ptr, size_t new_size, bool keep_zero_nonnull = false);
 void   low32_free(void* ptr);
 size_t low32_msize(void* ptr);
 bool   is_low32_ptr(const void* ptr);

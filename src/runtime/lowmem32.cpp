@@ -24,6 +24,7 @@ struct alignas(16) Low32Header {
   uint32_t pad;
 };
 static_assert(sizeof(Low32Header) == 32);
+static_assert(offsetof(Low32Header, size) == 4);
 static_assert(offsetof(Low32Header, bin_idx) == 16);
 
 // Contiguous 32 MB <2 GB fast-slab arena for guest x86-32 per-TEB32 HeapAlloc/HeapFree (<=256B)
@@ -327,12 +328,26 @@ size_t low32_msize(void* ptr) {
   return hdr->size & ~kLargeFlag;
 }
 
-void* low32_realloc(void* ptr, size_t new_size) {
+void* low32_realloc(void* ptr, size_t new_size, bool keep_zero_nonnull) {
   if (!ptr) return low32_malloc(new_size);
-  if (new_size == 0) { low32_free(ptr); return nullptr; }
+  if (new_size == 0 && !keep_zero_nonnull) { low32_free(ptr); return nullptr; }
   size_t old_sz = low32_msize(ptr);
-  if (old_sz == 0) return low32_malloc(new_size);
   auto* hdr = static_cast<Low32Header*>(ptr) - 1;
+  if (hdr->magic != kAllocMagic) return low32_malloc(new_size);
+  if (is_fast_slab_addr(ptr)) {
+    if (hdr->bin_idx < kFastSlabClasses) {
+      size_t cap = 32ULL << hdr->bin_idx;
+      if (new_size <= cap) {
+        hdr->size = static_cast<uint32_t>(new_size);
+        return ptr;
+      }
+    }
+    void* np = low32_malloc(new_size);
+    if (!np) return nullptr;
+    if (old_sz > 0 && new_size > 0) std::memcpy(np, ptr, std::min(old_sz, new_size));
+    low32_free(ptr);
+    return np;
+  }
   if (!(hdr->size & kLargeFlag) && hdr->bin_idx < kNumBins) {
     size_t cap = 1ULL << (kMinBinShift + hdr->bin_idx);
     if (new_size <= cap) {
@@ -342,7 +357,8 @@ void* low32_realloc(void* ptr, size_t new_size) {
   }
   void* np = low32_malloc(new_size);
   if (!np) return nullptr;
-  std::memcpy(np, ptr, std::min(old_sz, new_size));
+  if (new_size == 0) (static_cast<Low32Header*>(np) - 1)->size = 0;
+  if (old_sz > 0 && new_size > 0) std::memcpy(np, ptr, std::min(old_sz, new_size));
   low32_free(ptr);
   return np;
 }
@@ -377,6 +393,7 @@ void* low32_fast_slab_alloc(size_t bytes, uint32_t teb_heads[4], uint32_t teb_co
     auto* p = reinterpret_cast<void*>(static_cast<uintptr_t>(va));
     teb_heads[cls] = *reinterpret_cast<uint32_t*>(p);
     if (teb_counts && teb_counts[cls] > 0) --teb_counts[cls];
+    (static_cast<Low32Header*>(p) - 1)->size = static_cast<uint32_t>(bytes);
     return p;
   }
 
@@ -403,6 +420,8 @@ void* low32_fast_slab_alloc(size_t bytes, uint32_t teb_heads[4], uint32_t teb_co
 
   uint32_t first = pop_or_carve();
   if (!first) return nullptr;
+  auto* first_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(first));
+  (static_cast<Low32Header*>(first_ptr) - 1)->size = static_cast<uint32_t>(bytes);
 
   if (teb_heads && teb_counts) {
     for (uint32_t i = 1; i < kFastSlabRefillCount && teb_counts[cls] < kFastSlabMaxPerThread; ++i) {
@@ -413,7 +432,7 @@ void* low32_fast_slab_alloc(size_t bytes, uint32_t teb_heads[4], uint32_t teb_co
       ++teb_counts[cls];
     }
   }
-  return reinterpret_cast<void*>(static_cast<uintptr_t>(first));
+  return first_ptr;
 }
 
 void low32_fast_slab_free(void* ptr, uint32_t teb_heads[4], uint32_t teb_counts[4]) {
