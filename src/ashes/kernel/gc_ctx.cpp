@@ -4,6 +4,7 @@
 #include "common/log.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstring>
 #include <ctime>
@@ -42,6 +43,7 @@ static_assert(offsetof(Win64Context, Rip) == 0xF8);
 struct SuspendState {
   std::atomic<uintptr_t> owner_pt{0};
   std::atomic<int> count{0};
+  std::atomic<bool> should_suspend{false};
   std::atomic<bool> in_signal{false};
   std::atomic<bool> sem_ready{false};
   sem_t suspended_ack{};
@@ -81,7 +83,7 @@ SuspendState* get_susp_state(pthread_t pt) {
 
 void gc_suspend_sig_handler(int /*sig*/, siginfo_t* info, void* uctx_raw) {
   auto* st = static_cast<SuspendState*>(info ? info->si_value.sival_ptr : nullptr);
-  if (!st) return;
+  if (!st || !st->should_suspend.load(std::memory_order_acquire)) return;
 
 #if defined(URN_HOST_X86_64)
   auto* uc = static_cast<ucontext_t*>(uctx_raw);
@@ -111,8 +113,8 @@ void gc_suspend_sig_handler(int /*sig*/, siginfo_t* info, void* uctx_raw) {
 
   st->in_signal.store(true, std::memory_order_release);
   sem_post(&st->suspended_ack);
-  while (sem_wait(&st->resume_sem) == -1) {
-    // retry on EINTR
+  while (st->should_suspend.load(std::memory_order_acquire)) {
+    sem_wait(&st->resume_sem);
   }
   st->in_signal.store(false, std::memory_order_release);
 }
@@ -246,24 +248,33 @@ DWORD gc_suspend_thread_handle(HANDLE h) {
     return static_cast<DWORD>(prev);
   }
   auto* st = get_susp_state(pt);
-  int prev = st->count.fetch_add(1);
+  int prev = st->count.fetch_add(1, std::memory_order_acq_rel);
   if (prev == 0) {
+    // Drain any stale semaphore tokens from prior races before arming should_suspend
+    while (sem_trywait(&st->suspended_ack) == 0) {}
+    while (sem_trywait(&st->resume_sem) == 0) {}
+    st->should_suspend.store(true, std::memory_order_release);
     sigval sv{};
     sv.sival_ptr = st;
     if (pthread_sigqueue(pt, gc_suspend_sig(), sv) == 0) {
       struct timespec ts{};
       clock_gettime(CLOCK_REALTIME, &ts);
-      ts.tv_nsec += 50000000L; // 50ms safety timeout
+      ts.tv_nsec += 500000000L; // 500ms timeout (survives Android flash I/O stalls!)
       if (ts.tv_nsec >= 1000000000L) {
         ts.tv_sec += 1;
         ts.tv_nsec -= 1000000000L;
       }
-      if (sem_timedwait(&st->suspended_ack, &ts) != 0) {
+      int rc = -1;
+      while ((rc = sem_timedwait(&st->suspended_ack, &ts)) == -1 && errno == EINTR) {}
+      if (rc != 0) {
         URN_WARN("gc", "SuspendThread timed out waiting for thread ack");
-        st->count.store(0);
+        st->should_suspend.store(false, std::memory_order_release);
+        sem_post(&st->resume_sem);
+        st->count.store(0, std::memory_order_release);
       }
     } else {
-      st->count.store(0);
+      st->should_suspend.store(false, std::memory_order_release);
+      st->count.store(0, std::memory_order_release);
     }
   }
   return static_cast<DWORD>(prev);
@@ -274,10 +285,11 @@ bool gc_resume_thread_handle(HANDLE h, DWORD* out_prev) {
   bool start_susp = false;
   if (!get_thread_pthread(h, &pt, &start_susp) || !pt) return false;
   auto* st = get_susp_state(pt);
-  int cur = st->count.load();
+  int cur = st->count.load(std::memory_order_acquire);
   if (cur <= 0) return false;
-  int prev = st->count.fetch_sub(1);
-  if (prev == 1 && st->in_signal.load(std::memory_order_acquire)) {
+  int prev = st->count.fetch_sub(1, std::memory_order_acq_rel);
+  if (prev == 1) {
+    st->should_suspend.store(false, std::memory_order_release);
     sem_post(&st->resume_sem);
   }
   if (out_prev) *out_prev = static_cast<DWORD>(prev);
