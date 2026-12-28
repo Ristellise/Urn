@@ -1,6 +1,7 @@
 #include "ashes/vfs/vfs.hpp"
 #include "ashes/vfs/font_alias.hpp"
 #include "common/utf.hpp"
+#include "redist/redist_manager.hpp"
 
 #include <algorithm>
 #include <mutex>
@@ -366,6 +367,18 @@ fs::path VirtualFilesystem::to_host_path(std::string_view win_path, bool create_
     } else if (p0 == "windows") {
       std::vector<std::string> sub(parts.begin() + 1, parts.end());
       resolved = resolve_case_insensitive(save_root / "_windows", sub);
+    } else if ((p0 == "program files" || p0 == "program files (x86)") && parts.size() >= 5 &&
+               utf::ascii_lower(parts[1]) == "common files" &&
+               utf::ascii_lower(parts[2]) == "enterbrain") {
+      std::string rgss = utf::ascii_lower(parts[3]);
+      std::string pack = utf::ascii_lower(parts[4]);
+      if (rgss == "rgss2" && pack == "rpgvx") {
+        std::vector<std::string> sub(parts.begin() + 5, parts.end());
+        resolved = resolve_case_insensitive(urn::redist::rtp_dir_for(urn::redist::RtpKind::RpgVx), sub);
+      } else if (rgss == "rgss3" && pack == "rpgvxace") {
+        std::vector<std::string> sub(parts.begin() + 5, parts.end());
+        resolved = resolve_case_insensitive(urn::redist::rtp_dir_for(urn::redist::RtpKind::RpgVxAce), sub);
+      }
     }
   }
 

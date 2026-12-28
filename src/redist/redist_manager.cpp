@@ -13,7 +13,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
+
+extern char** environ;
 
 namespace urn::redist {
 
@@ -305,6 +310,10 @@ bool is_redist_dll(std::string_view dll_name_lower) {
          dll_name_lower == "vccorlib140.dll" ||
          dll_name_lower == "ucrtbase.dll" ||
          dll_name_lower == "d3dcompiler_47.dll" ||
+         dll_name_lower == "rgss202e.dll" ||
+         dll_name_lower == "rgss202j.dll" ||
+         dll_name_lower == "rgss300.dll" ||
+         dll_name_lower == "rgss301.dll" ||
          dll_name_lower.starts_with("api-ms-win-crt-");
 }
 
@@ -482,6 +491,241 @@ bool ensure_fonts(std::string* err_out) {
     }
   }
   return !needs_fonts();
+#endif
+}
+
+fs::path default_rtp_dir() {
+  if (const char* env = std::getenv("URN_RTP_DIR"); env && env[0]) {
+    return fs::path(env);
+  }
+  if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && xdg[0]) {
+    return fs::path(xdg) / "urn" / "rtp";
+  }
+  if (const char* home = std::getenv("HOME"); home && home[0]) {
+    return fs::path(home) / ".local" / "share" / "urn" / "rtp";
+  }
+  return fs::temp_directory_path() / "urn_rtp";
+}
+
+fs::path rtp_dir_for(RtpKind kind) {
+  switch (kind) {
+    case RtpKind::RpgVx:    return default_rtp_dir() / "RPGVX";
+    case RtpKind::RpgVxAce: return default_rtp_dir() / "RPGVXAce";
+  }
+  return default_rtp_dir();
+}
+
+bool is_rtp_installed(RtpKind kind) {
+  std::error_code ec;
+  fs::path dir = rtp_dir_for(kind);
+  return fs::is_directory(dir / "Graphics", ec) && fs::is_directory(dir / "Audio", ec);
+}
+
+#if defined(URN_WITH_REDIST_DOWNLOAD)
+namespace {
+
+size_t curl_file_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+  auto* ofs = static_cast<std::ofstream*>(userdata);
+  size_t total = size * nmemb;
+  ofs->write(ptr, static_cast<std::streamsize>(total));
+  return ofs->good() ? total : 0;
+}
+
+bool download_to_file(const char* url, const fs::path& dst, std::string* err_out) {
+  std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+  if (!ofs) {
+    if (err_out) *err_out = "failed to open output file " + dst.string();
+    return false;
+  }
+  CURL* curl = curl_easy_init();
+  if (!curl) {
+    if (err_out) *err_out = "curl_easy_init failed";
+    return false;
+  }
+  curl_easy_setopt(curl, CURLOPT_URL, url);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, "urn-bootstrap/0.1");
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 300L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curl_file_write_cb);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ofs);
+  CURLcode res = curl_easy_perform(curl);
+  long http_code = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+  curl_easy_cleanup(curl);
+  ofs.close();
+  if (res != CURLE_OK) {
+    if (err_out) *err_out = std::string("curl error: ") + curl_easy_strerror(res);
+    return false;
+  }
+  if (http_code < 200 || http_code >= 300) {
+    if (err_out) *err_out = "HTTP status " + std::to_string(http_code) + " for " + url;
+    return false;
+  }
+  return true;
+}
+
+bool extract_zip_all(const fs::path& zip_path, const fs::path& out_dir, std::string* err_out) {
+  int zerr_code = 0;
+  zip_t* za = zip_open(zip_path.c_str(), ZIP_RDONLY, &zerr_code);
+  if (!za) {
+    zip_error_t ze;
+    zip_error_init_with_code(&ze, zerr_code);
+    if (err_out) *err_out = zip_error_strerror(&ze);
+    zip_error_fini(&ze);
+    return false;
+  }
+  std::error_code ec;
+  fs::create_directories(out_dir, ec);
+  zip_int64_t nentries = zip_get_num_entries(za, 0);
+  for (zip_int64_t i = 0; i < nentries; ++i) {
+    const char* name = zip_get_name(za, i, 0);
+    if (!name || !name[0]) continue;
+    std::string rel(name);
+    if (rel.find("..") != std::string::npos || rel[0] == '/') continue;
+    fs::path dst = out_dir / rel;
+    if (rel.back() == '/') {
+      fs::create_directories(dst, ec);
+      continue;
+    }
+    fs::create_directories(dst.parent_path(), ec);
+    zip_file_t* zf = zip_fopen_index(za, i, 0);
+    if (!zf) continue;
+    std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
+    char buf[65536];
+    zip_int64_t n = 0;
+    while (ofs && (n = zip_fread(zf, buf, sizeof(buf))) > 0) ofs.write(buf, n);
+    zip_fclose(zf);
+  }
+  zip_close(za);
+  return true;
+}
+
+bool run_innoextract(const fs::path& setup_exe, const fs::path& out_dir, std::string* err_out) {
+  std::string cmd = "innoextract";
+  std::string arg_s = "-s";
+  std::string arg_d = "-d";
+  std::string dir_s = out_dir.string();
+  std::string exe_s = setup_exe.string();
+  char* argv[] = {cmd.data(), arg_s.data(), arg_d.data(), dir_s.data(), exe_s.data(), nullptr};
+  pid_t pid = 0;
+  int rc = ::posix_spawnp(&pid, "innoextract", nullptr, nullptr, argv, environ);
+  if (rc != 0) {
+    if (err_out) {
+      *err_out = "failed to run 'innoextract' (install it via your package manager, e.g. pacman -S innoextract / apt install innoextract)";
+    }
+    return false;
+  }
+  int status = 0;
+  ::waitpid(pid, &status, 0);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    if (err_out) *err_out = "innoextract exited with status " + std::to_string(WEXITSTATUS(status));
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+#endif
+
+bool ensure_rtp(RtpKind kind, std::string* err_out) {
+  if (is_rtp_installed(kind)) return true;
+#if !defined(URN_WITH_REDIST_DOWNLOAD)
+  if (err_out) *err_out = "Built without libcurl/libzip downloader (extract RTP into " + rtp_dir_for(kind).string() + ")";
+  return false;
+#else
+  const char* url = (kind == RtpKind::RpgVx)
+      ? "https://assets.rpgmakerweb.com/vx_rtp102e.zip"
+      : "https://assets.rpgmakerweb.com/RPGVXAce_RTP.zip";
+  const char* tag = (kind == RtpKind::RpgVx) ? "rpgvx" : "rpgvxace";
+
+  std::error_code ec;
+  fs::path tmp_root = fs::temp_directory_path() / ("urn_rtp_dl_" + std::string(tag) + "_" + std::to_string(::getpid()));
+  fs::path zip_path = tmp_root / "rtp.zip";
+  fs::path unzip_dir = tmp_root / "unzip";
+  fs::path inno_dir  = tmp_root / "inno";
+  fs::create_directories(tmp_root, ec);
+
+  auto cleanup = [&]() { fs::remove_all(tmp_root, ec); };
+
+  URN_INFO("redist", "Downloading %s from %s ...", tag, url);
+  if (!download_to_file(url, zip_path, err_out)) {
+    cleanup();
+    return false;
+  }
+  if (!extract_zip_all(zip_path, unzip_dir, err_out)) {
+    cleanup();
+    return false;
+  }
+
+  // Locate Setup.exe inside extracted zip
+  fs::path setup_exe;
+  for (const auto& entry : fs::recursive_directory_iterator(unzip_dir, ec)) {
+    if (!entry.is_regular_file(ec)) continue;
+    std::string fn = entry.path().filename().string();
+    for (char& c : fn) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (fn == "setup.exe") {
+      setup_exe = entry.path();
+      break;
+    }
+  }
+  if (setup_exe.empty()) {
+    if (err_out) *err_out = "Setup.exe not found inside RTP zip";
+    cleanup();
+    return false;
+  }
+
+  fs::create_directories(inno_dir, ec);
+  if (!run_innoextract(setup_exe, inno_dir, err_out)) {
+    cleanup();
+    return false;
+  }
+
+  fs::path src_app = fs::is_directory(inno_dir / "app", ec) ? (inno_dir / "app") : inno_dir;
+  fs::path dst_dir = rtp_dir_for(kind);
+  fs::remove_all(dst_dir, ec);
+  fs::create_directories(dst_dir.parent_path(), ec);
+  fs::rename(src_app, dst_dir, ec);
+  if (ec) {
+    ec.clear();
+    fs::create_directories(dst_dir, ec);
+    fs::copy(src_app, dst_dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      if (err_out) *err_out = "failed to copy RTP files to " + dst_dir.string() + ": " + ec.message();
+      cleanup();
+      return false;
+    }
+  }
+
+  // Stage any RGSS*.dll into sys32/x86 and *.ttf fonts into fonts cache automatically!
+  fs::path x86_dir = default_sys32_dir() / "x86";
+  fs::path fnt_dir = default_fonts_dir();
+  fs::create_directories(x86_dir, ec);
+  fs::create_directories(fnt_dir, ec);
+  auto stage_extras = [&](const fs::path& root) {
+    if (!fs::is_directory(root, ec)) return;
+    for (const auto& entry : fs::recursive_directory_iterator(root, ec)) {
+      if (!entry.is_regular_file(ec)) continue;
+      std::string fn = entry.path().filename().string();
+      std::string low = fn;
+      for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (low.starts_with("rgss") && low.ends_with(".dll")) {
+        fs::copy_file(entry.path(), x86_dir / low, fs::copy_options::overwrite_existing, ec);
+      } else if (low.ends_with(".ttf") || low.ends_with(".otf")) {
+        fs::copy_file(entry.path(), fnt_dir / fn, fs::copy_options::skip_existing, ec);
+      }
+    }
+  };
+  stage_extras(inno_dir);
+  stage_extras(dst_dir);
+
+  cleanup();
+  if (!is_rtp_installed(kind)) {
+    if (err_out) *err_out = "extracted RTP is missing expected Graphics/Audio directories";
+    return false;
+  }
+  return true;
 #endif
 }
 

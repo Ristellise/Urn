@@ -121,6 +121,44 @@ const std::vector<BootstrapPackage>& registry() {
         return !ec;
       },
     },
+    {
+      "rpgvx-rtp",
+      "RPG Maker VX RTP (RGSS2)",
+      "RPG Maker VX Runtime Package (36.8 MB: Graphics, Audio, Fonts, RGSS202E.dll)",
+      "Enterbrain / Gotcha Gotcha Games RPG Maker VX RTP EULA",
+      "https://www.rpgmakerweb.com/run-time-package",
+      "Proprietary assets & runtime fetched from assets.rpgmakerweb.com/vx_rtp102e.zip.\n"
+      "    Licensed free of charge solely for playing games created with RPG Maker VX; no redistribution.",
+      true,
+      []() { return urn::redist::rtp_dir_for(urn::redist::RtpKind::RpgVx); },
+      []() { return urn::redist::is_rtp_installed(urn::redist::RtpKind::RpgVx); },
+      [](std::string* err) { return urn::redist::ensure_rtp(urn::redist::RtpKind::RpgVx, err); },
+      [](std::string* err) {
+        std::error_code ec;
+        fs::remove_all(urn::redist::rtp_dir_for(urn::redist::RtpKind::RpgVx), ec);
+        if (ec && err) *err = ec.message();
+        return !ec;
+      },
+    },
+    {
+      "rpgvxace-rtp",
+      "RPG Maker VX Ace RTP (RGSS3)",
+      "RPG Maker VX Ace Runtime Package (194.7 MB: Graphics, Audio, Fonts, RGSS300.dll)",
+      "Enterbrain / Gotcha Gotcha Games RPG Maker VX Ace RTP EULA",
+      "https://www.rpgmakerweb.com/run-time-package",
+      "Proprietary assets & runtime fetched from assets.rpgmakerweb.com/RPGVXAce_RTP.zip.\n"
+      "    Licensed free of charge solely for playing games created with RPG Maker VX Ace; no redistribution.",
+      true,
+      []() { return urn::redist::rtp_dir_for(urn::redist::RtpKind::RpgVxAce); },
+      []() { return urn::redist::is_rtp_installed(urn::redist::RtpKind::RpgVxAce); },
+      [](std::string* err) { return urn::redist::ensure_rtp(urn::redist::RtpKind::RpgVxAce, err); },
+      [](std::string* err) {
+        std::error_code ec;
+        fs::remove_all(urn::redist::rtp_dir_for(urn::redist::RtpKind::RpgVxAce), ec);
+        if (ec && err) *err = ec.message();
+        return !ec;
+      },
+    },
   };
   return kPkgs;
 }
@@ -132,14 +170,22 @@ std::vector<const BootstrapPackage*> resolve_selection(const std::vector<std::st
     out.push_back(p);
   };
   const auto& pkgs = registry();
-  std::vector<std::string> req = names.empty() ? std::vector<std::string>{"all"} : names;
+  std::vector<std::string> req = names.empty() ? std::vector<std::string>{"core"} : names;
 
   for (const auto& name : req) {
     if (name == "all") {
       for (const auto& p : pkgs) add_unique(&p);
+    } else if (name == "core") {
+      for (const auto& p : pkgs) {
+        if (p.id == "vcrun-x64" || p.id == "vcrun-x86" || p.id == "fonts") add_unique(&p);
+      }
     } else if (name == "vcrun") {
       for (const auto& p : pkgs) {
         if (p.id == "vcrun-x64" || p.id == "vcrun-x86") add_unique(&p);
+      }
+    } else if (name == "rtp") {
+      for (const auto& p : pkgs) {
+        if (p.id == "rpgvx-rtp" || p.id == "rpgvxace-rtp") add_unique(&p);
       }
     } else {
       bool found = false;
@@ -185,8 +231,10 @@ int cmd_list() {
                 p.description.c_str());
   }
   std::printf("\nGroups:\n");
-  std::printf("  %-12s              Install/clean vcrun-x64 + vcrun-x86\n", "vcrun");
-  std::printf("  %-12s              Install/clean all packages\n", "all");
+  std::printf("  %-12s              Core runtime packs: vcrun-x64 + vcrun-x86 + fonts (default)\n", "core");
+  std::printf("  %-12s              VC++ redistributables: vcrun-x64 + vcrun-x86\n", "vcrun");
+  std::printf("  %-12s              RPG Maker RTPs: rpgvx-rtp + rpgvxace-rtp\n", "rtp");
+  std::printf("  %-12s              All packages (core + rtp)\n", "all");
   return 0;
 }
 
@@ -308,13 +356,17 @@ int cmd_path(const std::string& target) {
     std::printf("%s\n", urn::redist::default_sys32_dir().c_str());
     return 0;
   }
+  if (target == "rtp") {
+    std::printf("%s\n", urn::redist::default_rtp_dir().c_str());
+    return 0;
+  }
   for (const auto& p : registry()) {
     if (p.id == target) {
       std::printf("%s\n", p.dir().c_str());
       return 0;
     }
   }
-  std::fprintf(stderr, "urn-bootstrap: unknown path target '%s' (expected sys32, vcrun, vcrun-x64, vcrun-x86, or fonts)\n",
+  std::fprintf(stderr, "urn-bootstrap: unknown path target '%s' (expected sys32, vcrun, vcrun-x64, vcrun-x86, fonts, rtp, rpgvx-rtp, or rpgvxace-rtp)\n",
                target.c_str());
   return 1;
 }

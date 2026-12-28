@@ -49,4 +49,20 @@ bool needs_fonts();
 // into `default_fonts_dir()` (non-fatal if offline).
 bool ensure_fonts(std::string* err_out = nullptr);
 
+// RPG Maker Runtime Package (RTP) support:
+enum class RtpKind {
+  RpgVx,
+  RpgVxAce,
+};
+
+// Resolution order for cached RTP packs:
+//   1. $URN_RTP_DIR (if set and non-empty)
+//   2. $XDG_DATA_HOME/urn/rtp (if set and non-empty)
+//   3. $HOME/.local/share/urn/rtp
+//   4. <temp_dir>/urn_rtp
+std::filesystem::path default_rtp_dir();
+std::filesystem::path rtp_dir_for(RtpKind kind);
+bool is_rtp_installed(RtpKind kind);
+bool ensure_rtp(RtpKind kind, std::string* err_out = nullptr);
+
 } // namespace urn::redist

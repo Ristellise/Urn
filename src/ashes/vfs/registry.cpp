@@ -1,6 +1,7 @@
 #include "runtime/win32_types.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
+#include "redist/redist_manager.hpp"
 
 #include <cstring>
 #include <fstream>
@@ -155,6 +156,18 @@ void init_default_registry_keys() {
 
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
   get_or_create_key("HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
+
+  // Auto-seed Enterbrain RPG Maker VX (RGSS2) and VX Ace (RGSS3) RTP paths if installed via urn-bootstrap!
+  if (urn::redist::is_rtp_installed(urn::redist::RtpKind::RpgVx)) {
+    const char* vx_win = "C:\\Program Files\\Common Files\\Enterbrain\\RGSS2\\RPGVX\\";
+    set_reg_sz(get_or_create_key("HKLM\\SOFTWARE\\Enterbrain\\RGSS2\\RTP"), "RPGVX", vx_win);
+    set_reg_sz(get_or_create_key("HKLM\\SOFTWARE\\WOW6432Node\\Enterbrain\\RGSS2\\RTP"), "RPGVX", vx_win);
+  }
+  if (urn::redist::is_rtp_installed(urn::redist::RtpKind::RpgVxAce)) {
+    const char* vxa_win = "C:\\Program Files\\Common Files\\Enterbrain\\RGSS3\\RPGVXAce\\";
+    set_reg_sz(get_or_create_key("HKLM\\SOFTWARE\\Enterbrain\\RGSS3\\RTP"), "RPGVXAce", vxa_win);
+    set_reg_sz(get_or_create_key("HKLM\\SOFTWARE\\WOW6432Node\\Enterbrain\\RGSS3\\RTP"), "RPGVXAce", vxa_win);
+  }
 
   // Auto-seed portable registry entries from standard IHS `Install.ifo` manifests if present
   {
