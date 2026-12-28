@@ -316,6 +316,7 @@ void register_wow32_k32_str_nls() {
   reg32_fwd("kernel32.dll",    "ReadConsoleInputA",          4);
   reg32_fwd("kernel32.dll",    "ReadConsoleInputW",          4);
   reg32_fwd("kernel32.dll",    "PeekConsoleInputA",          4);
+  reg32_fwd("kernel32.dll",    "PeekConsoleInputW",          4);
   reg32_fwd("kernel32.dll",    "ReadConsoleA",               5);
   reg32_fwd("kernel32.dll",    "ReadConsoleW",               5);
   reg32_fwd("kernel32.dll",    "AllocConsole",               0);

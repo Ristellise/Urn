@@ -2,6 +2,7 @@
 #include "runtime/lowmem32.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "ashes/gpu/dxvk_bridge.hpp"
+#include "ashes/gpu/gdi_internal.hpp"
 #include "ashes/gpu/surface_upload.hpp"
 #include "tools/tas_driver.hpp"
 #include "common/log.hpp"
@@ -88,6 +89,8 @@ struct DDSurf7Obj {
   uint8_t* pixels = nullptr;
   uint32_t clipper32 = 0;
   uint32_t backbuf32 = 0;
+  uint32_t gdi_hdc   = 0;
+  uint32_t gdi_hbmp  = 0;
   bool     locked = false;
 };
 
@@ -189,6 +192,7 @@ uint32_t dds_Release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* s = static_cast<DDSurf7Obj*>(p32(a[0]));
   uint32_t r = s->refs.fetch_sub(1) - 1;
   if (r == 0) {
+    if (s->gdi_hdc || s->gdi_hbmp) gdi32_impl::destroy_external_surface_dc(s->gdi_hdc, s->gdi_hbmp);
     if (s->backbuf32) { uint32_t ba[1] = {s->backbuf32}; dds_Release(ba, nullptr); }
     if (s->clipper32) { uint32_t ca[1] = {s->clipper32}; ddc_Release(ca, nullptr); }
     if (s->pixels) low32_free(s->pixels);
@@ -275,10 +279,23 @@ uint32_t dds_Unlock(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t dds_GetDC(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0x80070057u;
   auto* s = static_cast<DDSurf7Obj*>(p32(a[0]));
-  *static_cast<uint32_t*>(p32(a[1])) = s->is_primary ? 0x00DC0001u : 0x00DC0001u;
+  if (s->pixels && s->width > 0 && s->height > 0) {
+    if (!s->gdi_hdc) {
+      s->gdi_hdc = gdi32_impl::create_external_surface_dc(s->pixels, s->width, s->height, s->pitch, &s->gdi_hbmp);
+    }
+    *static_cast<uint32_t*>(p32(a[1])) = s->gdi_hdc;
+    return 0;
+  }
+  *static_cast<uint32_t*>(p32(a[1])) = 0x00DC0001u;
   return 0;
 }
-uint32_t dds_ReleaseDC(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t dds_ReleaseDC(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* s = static_cast<DDSurf7Obj*>(p32(a[0]));
+  if (s && s->is_primary && s->pixels) {
+    present_ddraw_pixels(s->pixels, s->width, s->height, s->pitch, 0, 0, s->width, s->height);
+  }
+  return 0;
+}
 
 uint32_t dds_Blt(const uint32_t* a, cpu::Guest32Regs*) {
   // HRESULT Blt(LPRECT lpDestRect, LPDIRECTDRAWSURFACE7 lpDDSrcSurface, LPRECT lpSrcRect, DWORD dwFlags, LPDDBLTFX lpDDBltFx)

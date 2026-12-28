@@ -89,6 +89,21 @@ URN_MS_ABI BOOL k32_ReadConsoleW(HANDLE /*h*/, void* /*buf*/, DWORD /*n*/, DWORD
   return 0;
 }
 URN_MS_ABI uint32_t k32_GetConsoleCP() { return 65001; }
+
+URN_MS_ABI BOOL k32_GetNumberOfConsoleInputEvents(HANDLE /*h*/, DWORD* out_num) {
+  if (out_num) *out_num = 0;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_PeekConsoleInput(HANDLE /*h*/, void* /*buf*/, DWORD /*len*/, DWORD* out_read) {
+  if (out_read) *out_read = 0;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_ReadConsoleInput(HANDLE /*h*/, void* /*buf*/, DWORD /*len*/, DWORD* out_read) {
+  if (out_read) *out_read = 0;
+  return 1;
+}
 URN_MS_ABI BOOL k32_SetConsoleCtrlHandler(void* /*cb*/, BOOL /*add*/) { return 1; }
 URN_MS_ABI void k32_DebugBreak() { URN_WARN("k32", "DebugBreak() called by guest"); }
 
@@ -566,6 +581,11 @@ void register_k32_atom_ini_io(Runtime& rt) {
   URN_REG_K32(rt, "GetConsoleProcessList",          k32_GetConsoleProcessList);
   URN_REG_K32(rt, "GetConsoleTitleW",               k32_GetConsoleTitleW);
   URN_REG_K32(rt, "GetConsoleTitleA",               k32_GetConsoleTitleA);
+  URN_REG_K32(rt, "GetNumberOfConsoleInputEvents",  k32_GetNumberOfConsoleInputEvents);
+  URN_REG_K32(rt, "PeekConsoleInputA",              k32_PeekConsoleInput);
+  URN_REG_K32(rt, "PeekConsoleInputW",              k32_PeekConsoleInput);
+  URN_REG_K32(rt, "ReadConsoleInputA",              k32_ReadConsoleInput);
+  URN_REG_K32(rt, "ReadConsoleInputW",              k32_ReadConsoleInput);
   URN_REG_K32(rt, "SetConsoleTitleW",               k32_SetConsoleTitleW);
   URN_REG_K32(rt, "SetConsoleTitleA",               k32_SetConsoleTitleA);
   URN_REG_K32(rt, "ReadConsoleW",                   k32_ReadConsoleW);

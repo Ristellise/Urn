@@ -58,6 +58,43 @@ uint32_t gdi_create_compatible_dc_core() {
   return h;
 }
 
+uint32_t create_external_surface_dc(uint8_t* bgra_bits, int32_t width, int32_t height,
+                                    int32_t stride, uint32_t* out_hbmp) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  auto* o = new GdiObj{};
+  o->kind = GdiObjKind::Bitmap;
+  o->bmp.width = width;
+  o->bmp.height = height;
+  o->bmp.stride = stride;
+  o->bmp.bpp = 32;
+  o->bmp.bits = bgra_bits;
+  o->bmp.bottom_up = false;
+  o->bmp.external_bits = true;
+  uint32_t hbmp = alloc_gdi_obj(o);
+  auto* dc = new GdiDC();
+  dc->selected_bmp = hbmp;
+  uint32_t hdc = g_next_dc++;
+  g_dcs[hdc] = dc;
+  if (out_hbmp) *out_hbmp = hbmp;
+  return hdc;
+}
+
+void destroy_external_surface_dc(uint32_t hdc, uint32_t hbmp) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  if (hdc) {
+    if (auto it = g_dcs.find(hdc); it != g_dcs.end()) {
+      delete it->second;
+      g_dcs.erase(it);
+    }
+  }
+  if (hbmp) {
+    if (auto it = g_objs.find(hbmp); it != g_objs.end()) {
+      delete it->second;
+      g_objs.erase(it);
+    }
+  }
+}
+
 bool gdi_delete_dc_core(uint32_t hdc) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
   if (is_screen_or_window_dc_handle(hdc)) return true;
@@ -114,7 +151,7 @@ bool gdi_delete_object_core(uint32_t hobj) {
   auto it = g_objs.find(hobj);
   if (it == g_objs.end()) return true;
   GdiObj* o = it->second;
-  if (o->kind == GdiObjKind::Bitmap && o->bmp.bits) low32_free(o->bmp.bits);
+  if (o->kind == GdiObjKind::Bitmap && o->bmp.bits && !o->bmp.external_bits) low32_free(o->bmp.bits);
   if (o->kind == GdiObjKind::Font && o->font.ft_face) FT_Done_Face(o->font.ft_face);
   delete o;
   g_objs.erase(it);

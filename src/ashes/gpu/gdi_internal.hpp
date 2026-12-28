@@ -28,6 +28,7 @@ struct GdiBitmap {
   uint16_t bpp = 32;
   uint8_t* bits = nullptr;
   bool bottom_up = false;
+  bool external_bits = false;
 };
 
 struct GdiFont {
@@ -101,6 +102,9 @@ std::mutex& gdi_mutex();
 uint32_t    alloc_gdi_obj(GdiObj* obj);
 GdiObj*     find_gdi_obj_locked(uint32_t handle);
 GdiDC*      find_gdi_dc_locked(uint32_t hdc);
+uint32_t    create_external_surface_dc(uint8_t* bgra_bits, int32_t width, int32_t height,
+                                       int32_t stride, uint32_t* out_hbmp);
+void        destroy_external_surface_dc(uint32_t hdc, uint32_t hbmp);
 
 // ABI-neutral GDI32 Host Core APIs (shared by PE64 and PE32 adapters)
 uint32_t gdi_create_compatible_dc_core();

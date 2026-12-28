@@ -462,7 +462,9 @@ void register_wow32_k32_extra() {
   reg32_custom("kernel32.dll", "QueueUserWorkItem",           3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     return queue_user_work_item_32(a[0], a[1]) ? 1u : 0u;
   });
+  reg32_fwd("kernel32.dll",    "CancelIo",                    1);
   reg32_fwd("kernel32.dll",    "CancelIoEx",                  2);
+  reg32_fwd("kernel32.dll",    "SetThreadExecutionState",     1);
   reg32_fwd("kernel32.dll",    "GetOverlappedResult",         4);
 
   reg32_fwd("kernel32.dll", "FlsGetValue2",                1);
