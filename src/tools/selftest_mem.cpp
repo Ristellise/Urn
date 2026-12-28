@@ -37,7 +37,7 @@ bool run_pe64_mem_torture(int report_fd) {
   auto& be = cpu::backend();
 
   auto res64 = [&](const char* fn) -> uint64_t {
-    return reinterpret_cast<uint64_t>(rt.get_host_proc_address("kernel32.dll", fn));
+    return reinterpret_cast<uint64_t>(rt.get_guest_proc_address("kernel32.dll", fn));
   };
   uint64_t fn_halloc   = res64("HeapAlloc");
   uint64_t fn_hrealloc = res64("HeapReAlloc");

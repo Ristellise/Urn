@@ -267,6 +267,17 @@ void* Runtime::get_host_proc_address(std::string_view dll_name, std::string_view
   return nullptr;
 }
 
+void* Runtime::get_guest_proc_address(std::string_view dll_name, std::string_view func_name) {
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  if (auto dit = api_table_.find(key); dit != api_table_.end()) {
+    if (auto fit = dit->second.find(std::string(func_name)); fit != dit->second.end()) {
+      return fit->second;
+    }
+  }
+  return nullptr;
+}
+
 void Runtime::register_soft_stub(std::string_view dll_name,
                                  std::string_view func_name,
                                  StubBehavior behavior) {

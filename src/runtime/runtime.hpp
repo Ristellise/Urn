@@ -178,6 +178,8 @@ public:
 
   // Resolves the raw native host C++ function pointer (safe to call directly from host C++ on ARM64!).
   void* get_host_proc_address(std::string_view dll_name, std::string_view func_name);
+  // Resolves the guest-callable x86_64 thunk/trampoline (safe to pass to call_guest64 on both x86_64 & FEX ARM64!).
+  void* get_guest_proc_address(std::string_view dll_name, std::string_view func_name);
 
   // Allocates & initializes per-thread static `.tls` blocks for all loaded PE modules
   // into `teb->ThreadLocalStoragePointer`.

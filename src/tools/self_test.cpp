@@ -25,6 +25,12 @@ bool run_forked_phase(bool is_pe32, std::string* out) {
   }
   if (pid == 0) {
     close(pipefd[0]);
+#ifdef __ANDROID__
+    // When invoked from UrnLibraryActivity (non-SDLActivity UI process), SDL3 Android JNI
+    // is not initialized; force dummy drivers so CreateWindowEx / WM self-tests run cleanly.
+    setenv("SDL_VIDEODRIVER", "dummy", 1);
+    setenv("SDL_AUDIODRIVER", "dummy", 1);
+#endif
     alarm(15);
     bool ok = is_pe32 ? run_selftest_pe32_child(pipefd[1]) : run_selftest_pe64_child(pipefd[1]);
     close(pipefd[1]);
