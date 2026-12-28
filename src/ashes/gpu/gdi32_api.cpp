@@ -169,7 +169,7 @@ URN_MS_ABI int32_t g64_CombineRgn(HANDLE dst, HANDLE s1, HANDLE s2, int32_t) {
 }
 URN_MS_ABI int32_t g64_GetTextFaceA(HANDLE hdc, int32_t cch, LPSTR out) {
   char16_t tmp[128]{};
-  uint32_t n = gdi32_get_text_face_w_impl(h32(hdc), 128, tmp);
+  (void)gdi32_get_text_face_w_impl(h32(hdc), 128, tmp);
   std::string u8 = utf::wstr_to_utf8(tmp);
   if (!out || cch <= 0) return static_cast<int32_t>(u8.size() + 1);
   size_t copy = std::min<size_t>(u8.size(), static_cast<size_t>(cch - 1));
