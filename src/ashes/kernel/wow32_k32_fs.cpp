@@ -487,7 +487,9 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "GetFullPathNameW",           4, fs_GetFullPathNameW);
   reg32_custom("kernel32.dll", "GetSystemDirectoryW",        2, fs_GetSystemDirectoryW);
   reg32_custom("kernel32.dll", "GetWindowsDirectoryW",       2, fs_GetWindowsDirectoryW);
+  reg32_custom("kernel32.dll", "GetSystemWindowsDirectoryW", 2, fs_GetWindowsDirectoryW);
   reg32_custom("kernel32.dll", "GetWindowsDirectoryA",       2, fs_GetWindowsDirectoryA);
+  reg32_custom("kernel32.dll", "GetSystemWindowsDirectoryA", 2, fs_GetWindowsDirectoryA);
   reg32_fwd("kernel32.dll",    "GetSystemDirectoryA",        2);
   reg32_fwd("kernel32.dll",    "GetComputerNameW",           2);
   reg32_custom("kernel32.dll", "GetComputerNameA",           2, fs_GetComputerNameA);

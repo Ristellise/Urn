@@ -317,6 +317,8 @@ void register_wow32_ws2() {
   reg_ws_c("WSAIsBlocking",         "ord_114", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; });
   reg_ws_c("WSAStartup",    "ord_115", 2, w32_WSAStartup);
   reg_ws("WSACleanup",      "ord_116", 0);
+  reg_ws_c("WSACancelBlockingCall", "ord_113", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; });
+  reg_ws_c("WSAIsBlocking",         "ord_114", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; });
   reg_ws_c("__WSAFDIsSet",  "ord_151", 2, w32_WSAFDIsSet);
   reg_ws("inet_pton",       nullptr,   3);
   reg_ws("inet_ntop",       nullptr,   4);

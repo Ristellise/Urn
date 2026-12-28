@@ -703,6 +703,8 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "wsprintfA",                  0, u32_wsprintfA);  // WINAPIV (__cdecl)
   reg32_custom("user32.dll", "wvsprintfW",                 3, u32_wvsprintfW);
   reg32_custom("user32.dll", "wvsprintfA",                 3, u32_wvsprintfA);
+  reg32_fwd("user32.dll",    "GetUserObjectInformationA",  5);
+  reg32_fwd("user32.dll",    "GetUserObjectInformationW",  5);
 }
 
 } // namespace urn::win32
