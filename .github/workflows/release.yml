@@ -129,7 +129,7 @@ jobs:
         run: |
           STAGE="urn-${{ needs.meta.outputs.tag }}-linux-x86_64"
           mkdir -p "dist/${STAGE}/lib"
-          cp build/urn-run build/urn-inspect "dist/${STAGE}/"
+          cp build/urn-run build/urn-inspect build/urn-bootstrap "dist/${STAGE}/"
           cp -P out/dxvk-native/lib/libdxvk_*.so* "dist/${STAGE}/lib/"
           cp -P out/sdl3-linux/lib/libSDL3.so* "dist/${STAGE}/lib/"
           cp README.md "dist/${STAGE}/"

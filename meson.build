@@ -327,6 +327,12 @@ if get_option('build_tools')
     dependencies : [urn_core_dep],
     install : true,
   )
+  executable('urn-bootstrap',
+    'src/tools/urn_bootstrap.cpp',
+    include_directories : [argparse_inc],
+    dependencies : [urn_core_dep],
+    install : true,
+  )
   executable('urn-run',
     'src/tools/urn_run.cpp',
     include_directories : [argparse_inc],

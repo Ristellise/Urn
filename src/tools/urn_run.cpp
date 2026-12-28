@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
   argparse::ArgumentParser program("urn-run", "0.1.0");
   program.add_description(
       "Run Windows PE32 / PE64 games natively on Linux and Android.\n"
-      "Utility commands: `urn-run self-test`, `urn-run bootstrap`, `urn-run doctor`.\n"
+      "Utility commands: `urn-run self-test`, `urn-run doctor` (see also `urn-inspect`, `urn-bootstrap`).\n"
       "Pass arguments to the Windows executable after `--` (e.g. `urn-run game.exe -- -windowed`).");
 
   program.add_argument("target")
