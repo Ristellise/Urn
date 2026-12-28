@@ -303,15 +303,6 @@ namespace {
 
 using namespace gdi32_impl;
 
-uint32_t gdi32_CreateCompatibleDC(const uint32_t*, cpu::Guest32Regs*) { return gdi_create_compatible_dc_core(); }
-uint32_t gdi32_DeleteDC(const uint32_t* a, cpu::Guest32Regs*)         { return gdi_delete_dc_core(a[0]) ? 1u : 0u; }
-uint32_t gdi32_GetDeviceCaps(const uint32_t* a, cpu::Guest32Regs*)    { return static_cast<uint32_t>(gdi_get_device_caps_core(a[0], static_cast<int32_t>(a[1]))); }
-uint32_t gdi32_GetStockObject(const uint32_t* a, cpu::Guest32Regs*)   { return gdi_get_stock_object_core(static_cast<int32_t>(a[0])); }
-uint32_t gdi32_SelectObject(const uint32_t* a, cpu::Guest32Regs*)     { return gdi_select_object_core(a[0], a[1]); }
-uint32_t gdi32_DeleteObject(const uint32_t* a, cpu::Guest32Regs*)     { return gdi_delete_object_core(a[0]) ? 1u : 0u; }
-uint32_t gdi32_GetCurrentObject(const uint32_t* a, cpu::Guest32Regs*) { return gdi_get_current_object_core(a[0], a[1]); }
-uint32_t gdi32_GetObjectType(const uint32_t* a, cpu::Guest32Regs*)    { return gdi_get_object_type_core(a[0]); }
-
 uint32_t gdi32_CreateDIBSection(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   uint8_t* bits = nullptr;
@@ -320,24 +311,6 @@ uint32_t gdi32_CreateDIBSection(const uint32_t* a, cpu::Guest32Regs*) {
   return h;
 }
 
-uint32_t gdi32_CreateCompatibleBitmap(const uint32_t* a, cpu::Guest32Regs*) {
-  return gdi_create_compatible_bitmap_core(static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]));
-}
-
-uint32_t gdi32_SetBkMode(const uint32_t* a, cpu::Guest32Regs*)      { return static_cast<uint32_t>(gdi_set_bk_mode_core(a[0], static_cast<int32_t>(a[1]))); }
-uint32_t gdi32_GetBkMode(const uint32_t* a, cpu::Guest32Regs*)      { return static_cast<uint32_t>(gdi_get_bk_mode_core(a[0])); }
-uint32_t gdi32_SetTextColor(const uint32_t* a, cpu::Guest32Regs*)   { return gdi_set_text_color_core(a[0], a[1]); }
-uint32_t gdi32_GetTextColor(const uint32_t* a, cpu::Guest32Regs*)   { return gdi_get_text_color_core(a[0]); }
-uint32_t gdi32_SetBkColor(const uint32_t* a, cpu::Guest32Regs*)     { return gdi_set_bk_color_core(a[0], a[1]); }
-uint32_t gdi32_GetBkColor(const uint32_t* a, cpu::Guest32Regs*)     { return gdi_get_bk_color_core(a[0]); }
-uint32_t gdi32_SetTextAlign(const uint32_t* a, cpu::Guest32Regs*)   { return gdi_set_text_align_core(a[0], a[1]); }
-uint32_t gdi32_GetTextAlign(const uint32_t* a, cpu::Guest32Regs*)   { return gdi_get_text_align_core(a[0]); }
-uint32_t gdi32_CreateSolidBrush(const uint32_t* a, cpu::Guest32Regs*) { return gdi_create_solid_brush_core(a ? a[0] : 0x00FFFFFFu); }
-uint32_t gdi32_CreateRectRgn(const uint32_t* a, cpu::Guest32Regs*) {
-  return a ? gdi_create_rect_rgn_core(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1]),
-                                      static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]))
-           : gdi_create_rect_rgn_core(0, 0, 0, 0);
-}
 uint32_t gdi32_CreateRectRgnIndirect(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return gdi_create_rect_rgn_core(0, 0, 0, 0);
   const auto* r = static_cast<const int32_t*>(p32(a[0]));
@@ -755,12 +728,6 @@ void present_bgra32_to_window(uint32_t target_hwnd, const uint8_t* bits, int32_t
   }
 }
 
-uint32_t gdi32_BitBlt(const uint32_t* a, cpu::Guest32Regs*) {
-  return gdi_bitblt_core(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                         static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]),
-                         a[5], static_cast<int32_t>(a[6]), static_cast<int32_t>(a[7])) ? 1u : 0u;
-}
-
 uint32_t gdi32_StretchBlt(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
   auto* sdc = find_gdi_dc_locked(a[5]);
@@ -817,13 +784,6 @@ uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
   return a[8];
 }
 
-uint32_t gdi32_GdiFlush(const uint32_t*, cpu::Guest32Regs*) {
-  uint32_t cur_tid = static_cast<uint32_t>(syscall(SYS_gettid));
-  uint32_t main_tid = wm::get_window_owner_tid(wm::primary_hwnd());
-  if (main_tid == 0 || cur_tid == main_tid) flush_pending_gdi_present_impl();
-  else wm::wake_sdl_event_loop();
-  return 1;
-}
 uint32_t vfw_DrawDibOpen(const uint32_t*, cpu::Guest32Regs*) { return 0x00D1B001u; }
 uint32_t vfw_DrawDibClose(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
@@ -988,7 +948,10 @@ void destroy_gdi_window_surface(uint32_t hwnd) {
 }
 
 void flush_pending_gdi_present() {
-  flush_pending_gdi_present_impl();
+  uint32_t cur_tid = static_cast<uint32_t>(syscall(SYS_gettid));
+  uint32_t main_tid = wm::get_window_owner_tid(wm::primary_hwnd());
+  if (main_tid == 0 || cur_tid == main_tid) flush_pending_gdi_present_impl();
+  else wm::wake_sdl_event_loop();
 }
 
 bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
@@ -1026,59 +989,51 @@ bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
 void register_wow32_gdi32() {
   gdi32_impl::register_wow32_gdi32_font();
   gdi32_impl::register_wow32_gdi32_draw();
-  reg32_custom("gdi32.dll", "CreateCompatibleDC",      1, gdi32_CreateCompatibleDC);
-  reg32_custom("gdi32.dll", "DeleteDC",                1, gdi32_DeleteDC);
-  reg32_custom("gdi32.dll", "GetDeviceCaps",           2, gdi32_GetDeviceCaps);
-  reg32_custom("gdi32.dll", "GetStockObject",          1, gdi32_GetStockObject);
-  reg32_custom("gdi32.dll", "SelectObject",            2, gdi32_SelectObject);
-  reg32_custom("gdi32.dll", "DeleteObject",            1, gdi32_DeleteObject);
-  reg32_custom("gdi32.dll", "GetCurrentObject",        2, gdi32_GetCurrentObject);
-  reg32_custom("gdi32.dll", "GetObjectType",           1, gdi32_GetObjectType);
-  reg32_custom("gdi32.dll", "CreateDIBSection",        6, gdi32_CreateDIBSection);
-  reg32_custom("gdi32.dll", "CreateCompatibleBitmap",  3, gdi32_CreateCompatibleBitmap);
-  reg32_custom("gdi32.dll", "SetBkMode",               2, gdi32_SetBkMode);
-  reg32_custom("gdi32.dll", "GetBkMode",               1, gdi32_GetBkMode);
-  reg32_custom("gdi32.dll", "SetTextColor",            2, gdi32_SetTextColor);
-  reg32_custom("gdi32.dll", "GetTextColor",            1, gdi32_GetTextColor);
-  reg32_custom("gdi32.dll", "SetBkColor",              2, gdi32_SetBkColor);
-  reg32_custom("gdi32.dll", "GetBkColor",              1, gdi32_GetBkColor);
-  reg32_custom("gdi32.dll", "SetTextAlign",            2, gdi32_SetTextAlign);
-  reg32_custom("gdi32.dll", "GetTextAlign",            1, gdi32_GetTextAlign);
-  reg32_custom("gdi32.dll", "CreateSolidBrush",        1, gdi32_CreateSolidBrush);
-  reg32_custom("gdi32.dll", "CreateRectRgn",           4, gdi32_CreateRectRgn);
-  reg32_custom("gdi32.dll", "CreateRectRgnIndirect",   1, gdi32_CreateRectRgnIndirect);
-  reg32_custom("gdi32.dll", "CreateEllipticRgn",       4, gdi32_CreateRectRgn);
-  reg32_custom("gdi32.dll", "CreatePolygonRgn",        3, gdi32_ExtCreateRegion);
-  reg32_custom("gdi32.dll", "SetRectRgn",              5, gdi32_SetRectRgn);
-  reg32_custom("gdi32.dll", "OffsetRgn",               3, gdi32_OffsetRgn);
-  reg32_custom("gdi32.dll", "PtInRegion",              3, gdi32_PtInRegion);
-  reg32_custom("gdi32.dll", "RectInRegion",            2, gdi32_RectInRegion);
-  reg32_custom("gdi32.dll", "EqualRgn",                2, gdi32_EqualRgn);
-  reg32_custom("gdi32.dll", "CombineRgn",              4, gdi32_CombineRgn);
-  reg32_custom("gdi32.dll", "ExtCreateRegion",         3, gdi32_ExtCreateRegion);
-  reg32_custom("gdi32.dll", "SetPixel",                4, gdi32_SetPixel);
-  reg32_custom("gdi32.dll", "GetPixel",                3, gdi32_GetPixel);
-  reg32_custom("gdi32.dll", "CreateBitmap",            5, gdi32_CreateBitmap);
-  reg32_custom("gdi32.dll", "CreateDIBitmap",          6, gdi32_CreateDIBitmap);
-  reg32_custom("gdi32.dll", "GetObjectW",              3, gdi32_GetObjectW);
-  reg32_custom("gdi32.dll", "BitBlt",                  9, gdi32_BitBlt);
-  reg32_custom("gdi32.dll", "StretchBlt",             11, gdi32_StretchBlt);
-  reg32_custom("gdi32.dll", "SetDIBitsToDevice",      12, gdi32_SetDIBitsToDevice);
-  reg32_custom("gdi32.dll", "StretchDIBits",          13, gdi32_StretchDIBits);
-  reg32_custom("gdi32.dll", "GdiFlush",                0, gdi32_GdiFlush);
+  // Scalar/handle-compatible GDI32 + MSIMG32 exports forward directly to the 64-bit native implementations!
+  reg32_fwd("gdi32.dll",       "CreateCompatibleDC",      1);
+  reg32_fwd("gdi32.dll",       "DeleteDC",                1);
+  reg32_fwd("gdi32.dll",       "GetDeviceCaps",           2);
+  reg32_fwd("gdi32.dll",       "GetStockObject",          1);
+  reg32_fwd("gdi32.dll",       "SelectObject",            2);
+  reg32_fwd("gdi32.dll",       "DeleteObject",            1);
+  reg32_fwd("gdi32.dll",       "GetCurrentObject",        2);
+  reg32_fwd("gdi32.dll",       "GetObjectType",           1);
+  reg32_custom("gdi32.dll",    "CreateDIBSection",        6, gdi32_CreateDIBSection);
+  reg32_fwd("gdi32.dll",       "CreateCompatibleBitmap",  3);
+  reg32_fwd("gdi32.dll",       "SetBkMode",               2);
+  reg32_fwd("gdi32.dll",       "GetBkMode",               1);
+  reg32_fwd("gdi32.dll",       "SetTextColor",            2);
+  reg32_fwd("gdi32.dll",       "GetTextColor",            1);
+  reg32_fwd("gdi32.dll",       "SetBkColor",              2);
+  reg32_fwd("gdi32.dll",       "GetBkColor",              1);
+  reg32_fwd("gdi32.dll",       "SetTextAlign",            2);
+  reg32_fwd("gdi32.dll",       "GetTextAlign",            1);
+  reg32_fwd("gdi32.dll",       "CreateSolidBrush",        1);
+  reg32_fwd("gdi32.dll",       "CreateRectRgn",           4);
+  reg32_custom("gdi32.dll",    "CreateRectRgnIndirect",   1, gdi32_CreateRectRgnIndirect);
+  reg32_fwd("gdi32.dll",       "CreateEllipticRgn",       4);
+  reg32_custom("gdi32.dll",    "CreatePolygonRgn",        3, gdi32_ExtCreateRegion);
+  reg32_custom("gdi32.dll",    "SetRectRgn",              5, gdi32_SetRectRgn);
+  reg32_custom("gdi32.dll",    "OffsetRgn",               3, gdi32_OffsetRgn);
+  reg32_custom("gdi32.dll",    "PtInRegion",              3, gdi32_PtInRegion);
+  reg32_custom("gdi32.dll",    "RectInRegion",            2, gdi32_RectInRegion);
+  reg32_custom("gdi32.dll",    "EqualRgn",                2, gdi32_EqualRgn);
+  reg32_custom("gdi32.dll",    "CombineRgn",              4, gdi32_CombineRgn);
+  reg32_custom("gdi32.dll",    "ExtCreateRegion",         3, gdi32_ExtCreateRegion);
+  reg32_custom("gdi32.dll",    "SetPixel",                4, gdi32_SetPixel);
+  reg32_custom("gdi32.dll",    "GetPixel",                3, gdi32_GetPixel);
+  reg32_custom("gdi32.dll",    "CreateBitmap",            5, gdi32_CreateBitmap);
+  reg32_custom("gdi32.dll",    "CreateDIBitmap",          6, gdi32_CreateDIBitmap);
+  reg32_custom("gdi32.dll",    "GetObjectW",              3, gdi32_GetObjectW);
+  reg32_fwd("gdi32.dll",       "BitBlt",                  9);
+  reg32_custom("gdi32.dll",    "StretchBlt",             11, gdi32_StretchBlt);
+  reg32_custom("gdi32.dll",    "SetDIBitsToDevice",      12, gdi32_SetDIBitsToDevice);
+  reg32_custom("gdi32.dll",    "StretchDIBits",          13, gdi32_StretchDIBits);
+  reg32_fwd("gdi32.dll",       "GdiFlush",                0);
 
-  reg32_custom("msimg32.dll", "AlphaBlend",           11, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    return gdi_alpha_blend_core(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                                static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]),
-                                a[5], static_cast<int32_t>(a[6]), static_cast<int32_t>(a[7]),
-                                static_cast<int32_t>(a[8]), static_cast<int32_t>(a[9]), a[10]) ? 1u : 0u;
-  });
-  reg32_custom("msimg32.dll", "TransparentBlt",       11, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    return gdi_bitblt_core(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                           static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4]),
-                           a[5], static_cast<int32_t>(a[6]), static_cast<int32_t>(a[7])) ? 1u : 0u;
-  });
-  reg32_custom("msimg32.dll", "GradientFill",          6, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
+  reg32_fwd("msimg32.dll",     "AlphaBlend",             11);
+  reg32_fwd("msimg32.dll",     "TransparentBlt",         11);
+  reg32_fwd("msimg32.dll",     "GradientFill",            6);
 
   reg32_custom("msvfw32.dll", "DrawDibOpen",           0, vfw_DrawDibOpen);
   reg32_custom("msvfw32.dll", "DrawDibClose",          1, vfw_DrawDibClose);
