@@ -30,6 +30,7 @@ object UrnNative {
     )
 
     @JvmStatic external fun nativeSetDeepProfile(enabled: Boolean)
+    @JvmStatic external fun nativeSetMemDebug(enabled: Boolean)
     @JvmStatic external fun nativeSetFontsDir(fontsDir: String)
 
     @JvmStatic external fun nativeInjectKey(vk: Int, pressed: Boolean)

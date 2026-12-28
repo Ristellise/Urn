@@ -1,6 +1,7 @@
 #ifdef __ANDROID__
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "common/mem_debug.hpp"
 #include "common/perf_stats.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
@@ -142,6 +143,11 @@ JNIEXPORT void JNICALL
 Java_moe_shinon71_urn_UrnNative_nativeSetDeepProfile(JNIEnv*, jclass, jboolean enabled) {
   urn::perf::set_deep_profile(enabled == JNI_TRUE);
   if (enabled == JNI_FALSE) urn::perf::dump_profile_report();
+}
+
+JNIEXPORT void JNICALL
+Java_moe_shinon71_urn_UrnNative_nativeSetMemDebug(JNIEnv*, jclass, jboolean enabled) {
+  urn::memdbg::set_enabled(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -292,6 +298,9 @@ int SDL_main(int argc, char* argv[]) {
            dxvk_log.c_str(), dxvk_cfg.c_str());
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
   urn::perf::set_deep_profile(deep_prof);
+  urn::memdbg::set_output_path((save_dir / "urn_mem.txt").string());
+  std::string prop_mem = get_android_prop("debug.urn.mem");
+  if (prop_mem == "1") urn::memdbg::set_enabled(true);
   urn::perf::start_auto_hitch_watchdog();
   URN_INFO("run", "Launching %s (%s) backend=%s",
            p.product_name.c_str(), p.main_exe.filename().c_str(), urn::cpu::backend().name());

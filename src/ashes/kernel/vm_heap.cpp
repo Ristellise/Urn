@@ -1,5 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "common/log.hpp"
+#include "common/mem_debug.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +77,7 @@ URN_MS_ABI LPVOID k32_HeapAlloc(HANDLE /*hHeap*/, DWORD dwFlags, SIZE_T dwBytes)
   auto* hdr = static_cast<HeapAllocHeader*>(raw);
   hdr->magic = kHeapMagic;
   hdr->size = dwBytes;
+  memdbg::record_heap_alloc(dwBytes);
   return hdr + 1;
 }
 
@@ -88,6 +90,8 @@ URN_MS_ABI LPVOID k32_HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZ
   auto* hdr = static_cast<HeapAllocHeader*>(raw);
   hdr->magic = kHeapMagic;
   hdr->size = dwBytes;
+  if (old_sz > 0) memdbg::record_heap_free(old_sz);
+  memdbg::record_heap_alloc(dwBytes);
   if ((dwFlags & kHeapZeroMemory) && dwBytes > old_sz) {
     std::memset(reinterpret_cast<uint8_t*>(hdr + 1) + old_sz, 0, dwBytes - old_sz);
   }
@@ -98,6 +102,7 @@ URN_MS_ABI BOOL k32_HeapFree(HANDLE /*hHeap*/, DWORD /*dwFlags*/, LPVOID lpMem) 
   if (!lpMem) return 1;
   auto* hdr = static_cast<HeapAllocHeader*>(lpMem) - 1;
   if (hdr->magic == kHeapMagic) {
+    memdbg::record_heap_free(hdr->size);
     hdr->magic = 0;
     std::free(hdr);
   }
@@ -175,6 +180,7 @@ URN_MS_ABI LPVOID k32_VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllo
       reinterpret_cast<uintptr_t>(mem), aligned_sz, flProtect, flProtect,
       (flAllocationType & kMemCommit) ? kMemCommit : kMemReserve,
   };
+  memdbg::record_vm_alloc(aligned_sz);
   return mem;
 }
 
@@ -190,11 +196,17 @@ URN_MS_ABI BOOL k32_VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeTyp
         flush_base = it->second.base;
         flush_sz = it->second.size;
         munmap(reinterpret_cast<void*>(flush_base), flush_sz);
+        memdbg::record_vm_free(flush_sz);
         g_vm_regions.erase(it);
       }
     } else if (dwFreeType & kMemDecommit) {
       const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
       size_t sz = (dwSize + page_sz - 1) & ~(page_sz - 1);
+      if (sz == 0) {
+        if (auto it = g_vm_regions.find(addr); it != g_vm_regions.end()) {
+          sz = it->second.size;
+        }
+      }
       if (sz > 0) {
         flush_base = addr & ~(page_sz - 1);
         flush_sz = sz;

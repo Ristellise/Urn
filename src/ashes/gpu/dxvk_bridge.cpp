@@ -1,5 +1,6 @@
 #include "ashes/gpu/dxvk_bridge.hpp"
 #include "common/log.hpp"
+#include "common/mem_debug.hpp"
 #include "common/win_clock.hpp"
 #include "ashes/wm/user32_win.hpp"
 #include "ashes/wm/wm_core.hpp"
@@ -229,6 +230,7 @@ void* wrap_com_ptr(void* real_obj, uint32_t iface_id) {
   }
   auto* p = new GuestComProxy{get_vtable_for_iface(iface_id), real_obj, kComProxyMagic, iface_id};
   g_proxies[key] = p;
+  memdbg::record_com_alloc(iface_id);
   return p;
 }
 
@@ -251,6 +253,7 @@ void notify_com_released(GuestComProxy* proxy, uint32_t remaining_refs) {
   if (remaining_refs != 0 || !proxy) return;
   std::lock_guard<std::mutex> lock(g_com_mtx);
   g_proxies.erase(ProxyKey{proxy->real, proxy->iface_id});
+  memdbg::record_com_free(proxy->iface_id);
   proxy->magic = 0;
   delete proxy;
 }

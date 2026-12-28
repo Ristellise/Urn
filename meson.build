@@ -169,6 +169,7 @@ urn_core_sources = files(
   # Host Core: Common, CPU Backend, PE Loader, Runtime, Kernel, WM, Input, VFS
   'src/common/crash_report.cpp',
   'src/common/log.cpp',
+  'src/common/mem_debug.cpp',
   'src/common/perf_stats.cpp',
   'src/common/utf.cpp',
   'src/cpu/native_x86_64_backend.cpp',

@@ -1,4 +1,5 @@
 #include "ashes/kernel/object_table.hpp"
+#include "common/mem_debug.hpp"
 #include "common/stall_trace.hpp"
 
 #include <algorithm>
@@ -141,6 +142,7 @@ SyncObject* create_sync_object(SyncKind kind, uint32_t* out_id) {
   obj->kind = kind;
   obj->refs.store(1, std::memory_order_relaxed);
   obj->handle_refs = 1;
+  memdbg::record_sync_alloc(static_cast<uint32_t>(kind));
   std::lock_guard<std::mutex> lk(g_table_mtx);
   uint32_t id = alloc_handle_id_locked(obj, /*add_ref=*/false);
   obj->handle_id = id;
@@ -161,6 +163,7 @@ SyncObject* get_sync_object(const void* handle) {
 void put_sync_object(SyncObject* obj) {
   if (!obj) return;
   if (obj->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    memdbg::record_sync_free(static_cast<uint32_t>(obj->kind));
     delete obj;
   }
 }

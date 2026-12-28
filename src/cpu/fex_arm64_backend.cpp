@@ -5,6 +5,7 @@
 #include "runtime/runtime.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
+#include "common/win_clock.hpp"
 
 #if defined(URN_WITH_FEX)
 
@@ -640,6 +641,68 @@ public:
         0xC3,                               // .done: ret
       };
       emit_fast64(kFast, sizeof(kFast), true);
+    } else if (fn_sv == "QueryPerformanceFrequency") {
+      // Constant 1 GHz frequency matching CLOCK_MONOTONIC / DXVK SyncQPCTime (0 VM exits!)
+      static const uint8_t kFast[] = {
+        0x48, 0x85, 0xC9,                               // test rcx, rcx
+        0x74, 0x07,                                     // jz .done
+        0x48, 0xC7, 0x01, 0x00, 0xCA, 0x9A, 0x3B,       // mov qword [rcx], 1000000000
+        0xB8, 0x01, 0x00, 0x00, 0x00,                   // .done: mov eax, 1
+        0xC3,                                           // ret
+      };
+      emit_fast64(kFast, sizeof(kFast), false);
+    } else if (fn_sv == "QueryPerformanceCounter"
+#if defined(__aarch64__)
+               && true
+#else
+               && false
+#endif
+    ) {
+#if defined(__aarch64__)
+      // Pure-guest x86_64 RDTSC (FEX lowers to single MRS CNTVCT_EL0 << TSCScale) ->
+      // exact 1 GHz monotonic ns calibrated against urn::mono_ns() at startup (0 VM exits!).
+      uint64_t raw_freq = 0, raw_cnt = 0;
+      asm volatile("mrs %0, cntfrq_el0" : "=r"(raw_freq));
+      asm volatile("mrs %0, cntvct_el0" : "=r"(raw_cnt));
+      uint64_t t0_mono = urn::mono_ns();
+      if (raw_freq > 0) {
+        uint64_t tsc_freq = raw_freq;
+        uint32_t tsc_scale = 0;
+        while (tsc_freq < 1000000000ULL) {
+          tsc_freq <<= 1;
+          ++tsc_scale;
+        }
+        uint64_t t0_tsc = raw_cnt << tsc_scale;
+        uint64_t mul_q32 = static_cast<uint64_t>(
+            ((static_cast<unsigned __int128>(1000000000ULL) << 32) + (tsc_freq / 2)) / tsc_freq);
+        uint8_t kFast[] = {
+          0x48, 0x85, 0xC9,                                                 // test rcx, rcx
+          0x74, 0x38,                                                       // jz .done
+          0x0F, 0x31,                                                       // rdtsc
+          0x48, 0xC1, 0xE2, 0x20,                                           // shl rdx, 32
+          0x48, 0x09, 0xD0,                                                 // or rax, rdx
+          0x49, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,                               // movabs r8, t0_tsc
+          0x4C, 0x29, 0xC0,                                                 // sub rax, r8
+          0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0,                               // movabs rdx, mul_q32
+          0x48, 0xF7, 0xE2,                                                 // mul rdx
+          0x48, 0x0F, 0xAC, 0xD0, 0x20,                                     // shrd rax, rdx, 32
+          0x49, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,                               // movabs r8, t0_mono
+          0x4C, 0x01, 0xC0,                                                 // add rax, r8
+          0x48, 0x89, 0x01,                                                 // mov [rcx], rax
+          0xB8, 0x01, 0x00, 0x00, 0x00,                                     // .done: mov eax, 1
+          0xC3,                                                             // ret
+        };
+        std::memcpy(kFast + 0x10, &t0_tsc, 8);
+        std::memcpy(kFast + 0x1D, &mul_q32, 8);
+        std::memcpy(kFast + 0x2F, &t0_mono, 8);
+        emit_fast64(kFast, sizeof(kFast), false);
+      } else {
+        stub_used_ += kFexStubStride;
+        p[0] = 0x49; p[1] = 0x89; p[2] = 0xCA;
+        p[3] = 0xB8; std::memcpy(p + 4, &id, 4);
+        p[8] = 0x0F; p[9] = 0x05; p[10] = 0xC3;
+      }
+#endif
     } else if (fn_sv == "ReleaseSRWLockShared" || fn_sv == "RtlReleaseSRWLockShared") {
       static const uint8_t kFast[] = {
         0x48, 0x85, 0xC9,                   // test rcx, rcx

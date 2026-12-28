@@ -1,5 +1,6 @@
 #include "common/crash_report.hpp"
 #include "common/log.hpp"
+#include "common/mem_debug.hpp"
 #include "common/perf_stats.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
   bool run_self_test = false;
   bool has_tas = false;
   bool enable_profile = (std::getenv("URN_PROFILE") && std::getenv("URN_PROFILE")[0] == '1');
+  bool enable_mem_debug = (std::getenv("URN_MEM_DEBUG") && std::getenv("URN_MEM_DEBUG")[0] == '1');
   for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
     if (arg == "--trace") {
@@ -109,6 +111,8 @@ int main(int argc, char** argv) {
       urn::log::set_trace_all(true);
     } else if (arg == "--profile") {
       enable_profile = true;
+    } else if (arg == "--mem-debug") {
+      enable_mem_debug = true;
     } else if (arg == "--d3d9-gles3") {
       setenv("URN_D3D9_BACKEND", "gles3", 1);
     } else if (arg == "--d3d9-dxvk") {
@@ -204,9 +208,13 @@ int main(int argc, char** argv) {
           : (fs::temp_directory_path() / "urn_saves" / t.product_name));
   urn::log::open_log_file(save_dir / "urn_latest.log");
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
+  urn::memdbg::set_output_path((save_dir / "urn_mem.txt").string());
   if (enable_profile) {
     urn::perf::set_deep_profile(true);
     urn::perf::start_cli_profile_reporter();
+  }
+  if (enable_mem_debug) {
+    urn::memdbg::set_enabled(true);
   }
   URN_INFO("run", "Session log: %s (backend=%s)",
            (save_dir / "urn_latest.log").string().c_str(), urn::cpu::backend().name());

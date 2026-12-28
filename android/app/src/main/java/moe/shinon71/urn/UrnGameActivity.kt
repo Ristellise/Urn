@@ -40,6 +40,7 @@ class UrnGameActivity : SDLActivity() {
 
     private var keepAspect16by9 = true
     private var deepProfileEnabled = false
+    private var memDebugEnabled = false
     private var gameSaveDir: File? = null
     private lateinit var touchProfileFile: File
     private lateinit var touchProfile: TouchProfile
@@ -74,6 +75,7 @@ class UrnGameActivity : SDLActivity() {
         val cfg = SettingsStore.load(this)
         keepAspect16by9 = cfg.keepAspectRatio
         deepProfileEnabled = cfg.deepProfile
+        memDebugEnabled = cfg.memDebug
         perfHudVisible = getSharedPreferences("urn_hud", Context.MODE_PRIVATE)
             .getBoolean("perf_hud_visible", true)
 
@@ -86,6 +88,7 @@ class UrnGameActivity : SDLActivity() {
         touchProfile = TouchDefaults.loadProfile(touchProfileFile, TouchPreset.DIRECT_VN, landW, landH)
 
         UrnNative.ensureLoaded()
+        UrnNative.nativeSetMemDebug(cfg.memDebug)
         val fontsDir = UrnFontPreloader.fontsDir(this)
         UrnNative.nativeSetFontsDir(fontsDir.absolutePath)
         UrnFontPreloader.prefetchAsync(this)
@@ -553,6 +556,13 @@ class UrnGameActivity : SDLActivity() {
             UrnNative.nativeSetDeepProfile(v)
             val cur = SettingsStore.load(this)
             SettingsStore.save(this, cur.copy(deepProfile = v))
+            if (v && !perfHudVisible) togglePerfHud()
+        }
+        addToggleRow("Memory Leak Diagnostics", "Track RSS, Anon, GPU/Dev, VM, Heap, COM & Sync", memDebugEnabled) { v ->
+            memDebugEnabled = v
+            UrnNative.nativeSetMemDebug(v)
+            val cur = SettingsStore.load(this)
+            SettingsStore.save(this, cur.copy(memDebug = v))
             if (v && !perfHudVisible) togglePerfHud()
         }
 

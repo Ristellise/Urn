@@ -1,5 +1,6 @@
 #include "common/perf_stats.hpp"
 #include "common/log.hpp"
+#include "common/mem_debug.hpp"
 #include "common/win_clock.hpp"
 
 #include <algorithm>
@@ -40,24 +41,71 @@ struct APerformanceHintManager;
 struct APerformanceHintSession;
 using FnGetMgr       = APerformanceHintManager* (*)();
 using FnCreateSess   = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
+using FnSetThreads   = int (*)(APerformanceHintSession*, const int32_t*, size_t);
 using FnReportWork   = int (*)(APerformanceHintSession*, int64_t);
 using FnCloseSess    = void (*)(APerformanceHintSession*);
+
+constexpr size_t kMaxAdpfTids = 6;
 
 struct AdpfState {
   bool inited = false;
   FnGetMgr     get_mgr     = nullptr;
   FnCreateSess create_sess = nullptr;
+  FnSetThreads set_threads = nullptr;
   FnReportWork report_work = nullptr;
   FnCloseSess  close_sess  = nullptr;
   APerformanceHintManager* mgr  = nullptr;
   APerformanceHintSession* sess = nullptr;
-  int32_t bound_tid = 0;
+  int32_t bound_tids[kMaxAdpfTids]{};
+  size_t  bound_count = 0;
+  uint32_t scan_countdown = 0;
   int64_t target_ns = 16666667LL;
 };
 
 AdpfState& adpf() {
   static AdpfState s;
   return s;
+}
+
+size_t collect_adpf_pipeline_tids(int32_t present_tid, int32_t out_tids[kMaxAdpfTids]) {
+  size_t n = 0;
+  auto add_tid = [&](int32_t t) {
+    if (t <= 0 || n >= kMaxAdpfTids) return;
+    for (size_t i = 0; i < n; ++i) if (out_tids[i] == t) return;
+    out_tids[n++] = t;
+  };
+  add_tid(present_tid);
+
+  // Include DXVK command-stream / queue threads and active guest graphics worker threads
+  // so Android PowerHAL / EAS boosts ALL frame-critical threads (not only SDLThread!).
+  DIR* dir = opendir("/proc/self/task");
+  if (!dir) return n;
+  while (struct dirent* ent = readdir(dir)) {
+    if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+    int32_t tid = std::atoi(ent->d_name);
+    if (tid <= 0 || tid == present_tid) continue;
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
+    FILE* f = std::fopen(path, "r");
+    if (!f) continue;
+    char comm[32]{};
+    bool ok = (std::fgets(comm, sizeof(comm), f) != nullptr);
+    std::fclose(f);
+    if (!ok) continue;
+    size_t len = std::strlen(comm);
+    while (len > 0 && (comm[len - 1] == '\n' || comm[len - 1] == '\r')) comm[--len] = '\0';
+    if (std::strcmp(comm, "dxvk-cs") == 0 ||
+        std::strcmp(comm, "dxvk-queue") == 0 ||
+        std::strncmp(comm, "UnityGfx", 8) == 0 ||
+        std::strncmp(comm, "GfxDevice", 9) == 0 ||
+        std::strcmp(comm, "RenderThread") == 0) {
+      add_tid(tid);
+      if (n >= kMaxAdpfTids) break;
+    }
+  }
+  closedir(dir);
+  std::sort(out_tids, out_tids + n);
+  return n;
 }
 
 void adpf_report_frame(int tid, uint64_t frame_ns, uint64_t actual_work_ns) {
@@ -68,6 +116,7 @@ void adpf_report_frame(int tid, uint64_t frame_ns, uint64_t actual_work_ns) {
     if (lib) {
       a.get_mgr     = reinterpret_cast<FnGetMgr>(dlsym(lib, "APerformanceHint_getManager"));
       a.create_sess = reinterpret_cast<FnCreateSess>(dlsym(lib, "APerformanceHint_createSession"));
+      a.set_threads = reinterpret_cast<FnSetThreads>(dlsym(lib, "APerformanceHint_setThreads"));
       a.report_work = reinterpret_cast<FnReportWork>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
       a.close_sess  = reinterpret_cast<FnCloseSess>(dlsym(lib, "APerformanceHint_closeSession"));
     }
@@ -78,18 +127,37 @@ void adpf_report_frame(int tid, uint64_t frame_ns, uint64_t actual_work_ns) {
     if (a.get_mgr) a.mgr = a.get_mgr();
   }
   if (!a.mgr || !a.create_sess || !a.report_work) return;
-  if (a.bound_tid != tid) {
-    if (a.sess && a.close_sess) { a.close_sess(a.sess); a.sess = nullptr; }
-    a.bound_tid = tid;
-    int32_t tids[1] = {tid};
-    a.sess = a.create_sess(a.mgr, tids, 1, a.target_ns);
-    if (a.sess) {
-      URN_INFO("perf", "[ADPF] PerformanceHintSession active (tid=%d, target=%.2fms)",
-               tid, static_cast<double>(a.target_ns) * 1e-6);
+
+  // Refresh the pipeline TID list initially and periodically (~every 120 frames) to pick up
+  // dxvk-cs / UnityGfxDeviceW threads spawned after the first Present.
+  bool need_refresh = (!a.sess) || (a.scan_countdown == 0);
+  if (a.scan_countdown > 0) --a.scan_countdown;
+  if (need_refresh) {
+    a.scan_countdown = 120;
+    int32_t tids[kMaxAdpfTids]{};
+    size_t cnt = collect_adpf_pipeline_tids(tid, tids);
+    bool changed = (cnt != a.bound_count) ||
+                   (std::memcmp(tids, a.bound_tids, cnt * sizeof(int32_t)) != 0);
+    if (changed && cnt > 0) {
+      bool updated = false;
+      if (a.sess && a.set_threads) {
+        updated = (a.set_threads(a.sess, tids, cnt) == 0);
+      }
+      if (!updated) {
+        if (a.sess && a.close_sess) { a.close_sess(a.sess); a.sess = nullptr; }
+        a.sess = a.create_sess(a.mgr, tids, cnt, a.target_ns);
+        updated = (a.sess != nullptr);
+      }
+      if (updated) {
+        std::memcpy(a.bound_tids, tids, cnt * sizeof(int32_t));
+        a.bound_count = cnt;
+        URN_INFO("perf", "[ADPF] PerformanceHintSession active (%zu pipeline tids, target=%.2fms)",
+                 cnt, static_cast<double>(a.target_ns) * 1e-6);
+      }
     }
   }
   // Report active work on frames up to 250ms (so 10 FPS idle animations don't drop ADPF
-  // and demote SDLThread onto slow efficiency cores right before the player moves!)
+  // and demote render threads onto slow efficiency cores right before the player moves!)
   if (a.sess && frame_ns > 0 && frame_ns < 250000000ULL && actual_work_ns > 0) {
     int64_t reported = std::clamp<int64_t>(static_cast<int64_t>(actual_work_ns), 100000LL, 100000000LL);
     a.report_work(a.sess, reported);
@@ -773,6 +841,14 @@ std::string sample_hud_text(float battery_temp_c) {
 
     if ((++s_dump_tick % 8) == 0) {
       dump_profile_report();
+    }
+  }
+
+  if (memdbg::enabled()) {
+    std::string mline = memdbg::sample_hud_summary();
+    if (!mline.empty()) {
+      out += "\n";
+      out += mline;
     }
   }
 

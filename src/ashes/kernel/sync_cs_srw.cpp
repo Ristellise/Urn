@@ -371,18 +371,25 @@ URN_MS_ABI BOOL k32_SleepConditionVariableSRW(void* cv, void* srw, DWORD ms, ULO
   return ok ? 1 : 0;
 }
 
-constexpr size_t kWaitBuckets = 1024;
-struct alignas(64) WaitBucket {
-  std::atomic<uint32_t> futex_waiters{0};
+// Hot 32 KB flat futex waiter table (8192 buckets, Fibonacci-hashed) separated from
+// the cold 8-byte CV fallback buckets so WakeByAddressSingle touches a single 4B cacheline
+// with minimal bucket collisions and zero CV table traffic when g_cv_total_waiters == 0!
+constexpr size_t kFutexWaitBuckets = 8192;
+constexpr size_t kCvWaitBuckets    = 256;
+
+std::atomic<uint32_t> g_futex_waiters[kFutexWaitBuckets]{};
+std::atomic<uint32_t> g_cv_total_waiters{0};
+
+struct alignas(64) CvWaitBucket {
   std::atomic<uint32_t> cv_waiters{0};
   std::mutex mtx;
   std::condition_variable cv;
 };
-WaitBucket g_wait_buckets[kWaitBuckets];
+CvWaitBucket g_cv_buckets[kCvWaitBuckets];
 
 inline void cpu_pause_hint() {
 #if defined(__aarch64__) || defined(_M_ARM64)
-  asm volatile("isb" ::: "memory");
+  asm volatile("yield" ::: "memory");
 #elif defined(__x86_64__) || defined(__i386__)
   asm volatile("pause" ::: "memory");
 #endif
@@ -392,9 +399,14 @@ inline uint32_t* futex_word_for(const volatile void* addr) {
   return reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(addr) & ~static_cast<uintptr_t>(3u));
 }
 
-inline WaitBucket& wait_bucket_for(const volatile void* addr) {
-  uintptr_t w = reinterpret_cast<uintptr_t>(addr) >> 2;
-  return g_wait_buckets[(w ^ (w >> 10)) & (kWaitBuckets - 1)];
+inline size_t futex_bucket_idx(const volatile void* addr) {
+  uint64_t w = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(addr) >> 2);
+  return static_cast<size_t>((w * 0x9E3779B97F4A7C15ULL) >> (64 - 13));
+}
+
+inline CvWaitBucket& cv_bucket_for(const volatile void* addr) {
+  uint64_t w = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(addr) >> 3);
+  return g_cv_buckets[(w * 0x9E3779B97F4A7C15ULL) >> (64 - 8)];
 }
 
 URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWORD timeout_ms) {
@@ -403,7 +415,6 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
     return 0;
   }
   const uintptr_t ua = reinterpret_cast<uintptr_t>(addr);
-  auto& b = wait_bucket_for(addr);
 
   // Native Linux futex path for 1, 2 (aligned), and 4-byte (aligned) addresses.
   const bool use_futex = (sz == 4 && (ua & 3u) == 0) ||
@@ -417,10 +428,10 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
     std::memcpy(&expected_part, cmp, sz);
     expected_part &= mask;
 
-    // Short ~1.5us user-space spin (matches Windows ntdll!RtlWaitOnAddress) to absorb
+    // Short ~2us user-space spin (matches Windows ntdll!RtlWaitOnAddress) to absorb
     // Unity ring-buffer & JobQueue handoffs without dropping into kernel FUTEX_WAIT / IPI wakes!
     uint32_t word = 0;
-    for (int spin = 0; spin < 128; ++spin) {
+    for (int spin = 0; spin < 256; ++spin) {
       word = __atomic_load_n(fw, __ATOMIC_ACQUIRE);
       if (((word >> shift) & mask) != expected_part) return 1;
       if (timeout_ms == 0) {
@@ -437,13 +448,14 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
       ts.tv_nsec = static_cast<long>(timeout_ms % 1000u) * 1000000L;
       tsp = &ts;
     }
-    b.futex_waiters.fetch_add(1, std::memory_order_seq_cst);
+    auto& waiters = g_futex_waiters[futex_bucket_idx(fw)];
+    waiters.fetch_add(1, std::memory_order_seq_cst);
     word = __atomic_load_n(fw, __ATOMIC_ACQUIRE);
     long r = 0;
     if (((word >> shift) & mask) == expected_part) {
       r = syscall(SYS_futex, fw, FUTEX_WAIT_PRIVATE, word, tsp, nullptr, 0);
     }
-    b.futex_waiters.fetch_sub(1, std::memory_order_release);
+    waiters.fetch_sub(1, std::memory_order_release);
     if (r == -1 && errno == ETIMEDOUT) {
       cpu::set_last_error(kErrorTimeout);
       return 0;
@@ -453,7 +465,7 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
 
   // Fallback for 8-byte (or unaligned 2/4-byte) addresses: short user-space spin + bucket CV.
   auto equals = [&]() { return std::memcmp(const_cast<const void*>(addr), cmp, sz) == 0; };
-  for (int spin = 0; spin < 128; ++spin) {
+  for (int spin = 0; spin < 256; ++spin) {
     if (!equals()) return 1;
     if (timeout_ms == 0) {
       cpu::set_last_error(kErrorTimeout);
@@ -462,10 +474,13 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
     cpu_pause_hint();
   }
 
+  auto& b = cv_bucket_for(addr);
+  g_cv_total_waiters.fetch_add(1, std::memory_order_seq_cst);
   b.cv_waiters.fetch_add(1, std::memory_order_seq_cst);
   std::unique_lock<std::mutex> lock(b.mtx);
   if (!equals()) {
     b.cv_waiters.fetch_sub(1, std::memory_order_release);
+    g_cv_total_waiters.fetch_sub(1, std::memory_order_release);
     return 1;
   }
   bool timed_out = false;
@@ -476,6 +491,7 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
     timed_out = (st == std::cv_status::timeout && equals());
   }
   b.cv_waiters.fetch_sub(1, std::memory_order_release);
+  g_cv_total_waiters.fetch_sub(1, std::memory_order_release);
   if (timed_out) {
     cpu::set_last_error(kErrorTimeout);
     return 0;
@@ -485,27 +501,33 @@ URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWO
 
 URN_MS_ABI void k32_WakeByAddressSingle(void* addr) {
   if (!addr) return;
-  auto& b = wait_bucket_for(addr);
+  uint32_t* fw = futex_word_for(addr);
   std::atomic_thread_fence(std::memory_order_seq_cst);
-  if (b.futex_waiters.load(std::memory_order_acquire) != 0) {
-    syscall(SYS_futex, futex_word_for(addr), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  if (g_futex_waiters[futex_bucket_idx(fw)].load(std::memory_order_acquire) != 0) {
+    syscall(SYS_futex, fw, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
   }
-  if (b.cv_waiters.load(std::memory_order_acquire) != 0) {
-    std::lock_guard<std::mutex> lock(b.mtx);
-    b.cv.notify_all();
+  if (g_cv_total_waiters.load(std::memory_order_acquire) != 0) [[unlikely]] {
+    auto& b = cv_bucket_for(addr);
+    if (b.cv_waiters.load(std::memory_order_acquire) != 0) {
+      std::lock_guard<std::mutex> lock(b.mtx);
+      b.cv.notify_all();
+    }
   }
 }
 
 URN_MS_ABI void k32_WakeByAddressAll(void* addr) {
   if (!addr) return;
-  auto& b = wait_bucket_for(addr);
+  uint32_t* fw = futex_word_for(addr);
   std::atomic_thread_fence(std::memory_order_seq_cst);
-  if (b.futex_waiters.load(std::memory_order_acquire) != 0) {
-    syscall(SYS_futex, futex_word_for(addr), FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
+  if (g_futex_waiters[futex_bucket_idx(fw)].load(std::memory_order_acquire) != 0) {
+    syscall(SYS_futex, fw, FUTEX_WAKE_PRIVATE, INT32_MAX, nullptr, nullptr, 0);
   }
-  if (b.cv_waiters.load(std::memory_order_acquire) != 0) {
-    std::lock_guard<std::mutex> lock(b.mtx);
-    b.cv.notify_all();
+  if (g_cv_total_waiters.load(std::memory_order_acquire) != 0) [[unlikely]] {
+    auto& b = cv_bucket_for(addr);
+    if (b.cv_waiters.load(std::memory_order_acquire) != 0) {
+      std::lock_guard<std::mutex> lock(b.mtx);
+      b.cv.notify_all();
+    }
   }
 }
 

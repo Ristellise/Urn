@@ -749,6 +749,13 @@ private fun SettingsPage(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 SwitchSettingRow(
+                    title = "Memory Leak Diagnostics",
+                    subtitle = "Log RSS, Anon, GPU/Dev VMAs, Guest VM/Heap, COM & Sync counts to UrnMem & urn_mem.txt",
+                    checked = settings.memDebug,
+                    onCheckedChange = { onSettingsChanged(settings.copy(memDebug = it)) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                SwitchSettingRow(
                     title = "DXVK Vulkan HUD",
                     subtitle = "Overlay Vulkan driver info and live DXVK FPS",
                     checked = settings.dxvkHud,
