@@ -198,6 +198,7 @@ public:
   pe::LoadedModule* main_module() const { return main_module_; }
 
   void set_host_argv(int argc, char** argv);
+  void append_guest_args(const std::vector<std::string>& args);
   void set_dll_directory(const std::filesystem::path& dir);
   void add_dll_directory(const std::filesystem::path& dir);
   void set_main_exe_override(const std::filesystem::path& host_exe, std::string_view win_name);

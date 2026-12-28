@@ -5,10 +5,13 @@
 #include "runtime/runtime.hpp"
 #include "runtime/wow32_bridge.hpp"
 
+#include <argparse/argparse.hpp>
+
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <set>
 #include <string_view>
@@ -89,33 +92,41 @@ void scan_dynamic_dll_strings(const fs::path& pe_path, std::set<std::string>& ou
 } // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::fprintf(stderr, "Usage: %s <game_folder> [--extract-icon <out_path>] [--list-imports] [--check-missing] [--show-soft] [--scan-dynamic]\n", argv[0]);
+  argparse::ArgumentParser program("urn-inspect", "0.1.0");
+  program.add_description("Inspect Windows PE32/PE64 game folders: detect engine, extract icon, and audit Win32 API coverage.");
+
+  program.add_argument("game_folder")
+      .help("Path to Windows game folder");
+  program.add_argument("-o", "--extract-icon")
+      .help("Extract the best executable icon to file")
+      .metavar("OUT_PATH")
+      .default_value(std::string{});
+  program.add_argument("-i", "--list-imports")
+      .help("List imported functions grouped by DLL")
+      .flag();
+  program.add_argument("-c", "--check-missing")
+      .help("Check external Win32 API coverage against Urn")
+      .flag();
+  program.add_argument("-s", "--show-soft")
+      .help("Show soft-stubbed APIs in addition to missing ones (implies --check-missing)")
+      .flag();
+  program.add_argument("-d", "--scan-dynamic")
+      .help("Scan PE binaries for dynamically loaded *.dll string references")
+      .flag();
+
+  try {
+    program.parse_args(argc, argv);
+  } catch (const std::exception& err) {
+    std::cerr << "urn-inspect: " << err.what() << "\n\n" << program.usage() << "\n";
     return 1;
   }
 
-  fs::path game_dir = argv[1];
-  fs::path icon_out;
-  bool list_imports = false;
-  bool check_missing = false;
-  bool show_soft = false;
-  bool scan_dynamic = false;
-
-  for (int i = 2; i < argc; ++i) {
-    std::string_view arg = argv[i];
-    if (arg == "--extract-icon" && i + 1 < argc) {
-      icon_out = argv[++i];
-    } else if (arg == "--list-imports") {
-      list_imports = true;
-    } else if (arg == "--check-missing") {
-      check_missing = true;
-    } else if (arg == "--show-soft") {
-      check_missing = true;
-      show_soft = true;
-    } else if (arg == "--scan-dynamic") {
-      scan_dynamic = true;
-    }
-  }
+  fs::path game_dir(program.get<std::string>("game_folder"));
+  fs::path icon_out(program.get<std::string>("--extract-icon"));
+  bool list_imports  = program.get<bool>("--list-imports");
+  bool show_soft     = program.get<bool>("--show-soft");
+  bool check_missing = program.get<bool>("--check-missing") || show_soft;
+  bool scan_dynamic  = program.get<bool>("--scan-dynamic");
 
   std::string err;
   auto prof_opt = urn::scanner::scan_game_folder(game_dir, &err);

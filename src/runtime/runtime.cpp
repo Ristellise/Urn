@@ -731,6 +731,21 @@ void Runtime::set_host_argv(int argc, char** argv) {
   for (int i = 0; i < argc; ++i) host_argv_.emplace_back(argv[i]);
 }
 
+void Runtime::append_guest_args(const std::vector<std::string>& args) {
+  if (args.empty()) return;
+  for (const auto& a : args) {
+    cmdline_utf8_.push_back(' ');
+    bool need_quote = a.empty() || a.find_first_of(" \t\"") != std::string::npos;
+    if (need_quote) cmdline_utf8_.push_back('"');
+    for (char c : a) {
+      if (c == '"') cmdline_utf8_.push_back('\\');
+      cmdline_utf8_.push_back(c);
+    }
+    if (need_quote) cmdline_utf8_.push_back('"');
+  }
+  cmdline_utf16_ = utf::utf8_to_utf16(cmdline_utf8_);
+}
+
 void Runtime::set_dll_directory(const std::filesystem::path& dir) {
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   dll_dir_ = dir;

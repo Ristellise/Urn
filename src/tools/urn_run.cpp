@@ -13,15 +13,19 @@
 #include "runtime/runtime.hpp"
 #include "ashes/steam/steam_condenser.hpp"
 
+#include <argparse/argparse.hpp>
+
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
+#include <iostream>
 #include <spawn.h>
 #include <string>
 #include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 extern char** environ;
 
@@ -84,93 +88,238 @@ void run_prelaunch_inspect(const char* argv0, const fs::path& root_dir) {
   }
 }
 
+int run_doctor() {
+  std::printf("Urn 0.1.0 Environment Diagnostics\n");
+  std::printf("  CPU Backend   : %s\n", urn::cpu::backend().name());
+
+  const char* dxvk_dirs[] = {"out/dxvk-native/lib", "../out/dxvk-native/lib", "."};
+  fs::path found_dxvk;
+  for (const char* d : dxvk_dirs) {
+    if (fs::exists(fs::path(d) / "libdxvk_d3d11.so")) {
+      std::error_code ec;
+      found_dxvk = fs::canonical(d, ec);
+      if (ec) found_dxvk = d;
+      break;
+    }
+  }
+  std::printf("  DXVK-Native   : %s\n", found_dxvk.empty() ? "NOT FOUND (run ./scripts/build-dxvk.sh)" : found_dxvk.c_str());
+  if (!found_dxvk.empty()) {
+    const char* libs[] = {"libdxvk_dxgi.so", "libdxvk_d3d11.so", "libdxvk_d3d9.so", "libdxvk_d3d8.so"};
+    std::printf("  DXVK Libs     :");
+    for (const char* l : libs) {
+      std::printf(" %s[%s]", l, fs::exists(found_dxvk / l) ? "ok" : "missing");
+    }
+    std::printf("\n");
+  }
+
+  std::printf("  Redist (x64)  : %s (%s)\n",
+              urn::redist::needs_bootstrap(false) ? "not cached (will auto-bootstrap)" : "ready",
+              (urn::redist::default_sys32_dir() / "x64").c_str());
+  std::printf("  Redist (x86)  : %s (%s)\n",
+              urn::redist::needs_bootstrap(true) ? "not cached (will auto-bootstrap)" : "ready",
+              (urn::redist::default_sys32_dir() / "x86").c_str());
+  std::printf("  Core Fonts    : %s (%s)\n",
+              urn::redist::needs_fonts() ? "not cached (will auto-bootstrap)" : "ready",
+              urn::redist::default_fonts_dir().c_str());
+  const char* sdl_v = std::getenv("SDL_VIDEODRIVER");
+  const char* sdl_a = std::getenv("SDL_AUDIODRIVER");
+  std::printf("  SDL Drivers   : video=%s audio=%s\n",
+              (sdl_v && *sdl_v) ? sdl_v : "auto",
+              (sdl_a && *sdl_a) ? sdl_a : "auto");
+  return 0;
+}
+
+int run_bootstrap_only() {
+  std::string berr;
+  bool ok64 = urn::redist::ensure_bootstrapped(false, &berr);
+  bool ok32 = urn::redist::ensure_bootstrapped(true, &berr);
+  if (!ok64 || !ok32) {
+    URN_ERROR("run", "Redist bootstrap failed: %s", berr.c_str());
+    return 1;
+  }
+  urn::redist::ensure_fonts(&berr);
+  URN_INFO("run", "Redistributables ready in %s (fonts: %s)",
+           urn::redist::default_sys32_dir().string().c_str(),
+           urn::redist::default_fonts_dir().string().c_str());
+  return 0;
+}
+
+int run_self_test_cmd() {
+  std::string report;
+  bool ok = urn::tools::run_self_test_suite(&report);
+  std::fputs(report.c_str(), stdout);
+  return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::fprintf(stderr,
-        "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--skip-inspect] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n",
-        argv[0]);
+  // Split `--` so guest CLI arguments are forwarded verbatim into Windows GetCommandLineA/W
+  // without being interpreted by argparse.
+  std::vector<std::string> host_args;
+  std::vector<std::string> guest_args;
+  host_args.reserve(static_cast<size_t>(argc));
+  bool after_dd = false;
+  for (int i = 0; i < argc; ++i) {
+    if (!after_dd && i > 0 && std::string_view(argv[i]) == "--") {
+      after_dd = true;
+      continue;
+    }
+    if (after_dd) guest_args.emplace_back(argv[i]);
+    else          host_args.emplace_back(argv[i]);
+  }
+
+  argparse::ArgumentParser program("urn-run", "0.1.0");
+  program.add_description(
+      "Run Windows PE32 / PE64 games natively on Linux and Android.\n"
+      "Utility commands: `urn-run self-test`, `urn-run bootstrap`, `urn-run doctor`.\n"
+      "Pass arguments to the Windows executable after `--` (e.g. `urn-run game.exe -- -windowed`).");
+
+  program.add_argument("target")
+      .help("Game directory, .exe path, or command (self-test | bootstrap | doctor)")
+      .nargs(argparse::nargs_pattern::optional)
+      .default_value(std::string{});
+
+  program.add_argument("-s", "--save-dir")
+      .help("Writable save, overlay, and log root directory")
+      .metavar("DIR")
+      .default_value(std::string{});
+  program.add_argument("-f", "--fps")
+      .help("Target FPS / VSync cap (0 = uncapped, default: 60)")
+      .metavar("N")
+      .scan<'i', int>();
+  program.add_argument("--d3d9")
+      .help("D3D9 backend: auto, dxvk, or gles3")
+      .metavar("BACKEND")
+      .choices("auto", "dxvk", "gles3");
+  program.add_argument("--d3d9-gles3")
+      .help("Alias for --d3d9 gles3")
+      .flag();
+  program.add_argument("--d3d9-dxvk")
+      .help("Alias for --d3d9 dxvk")
+      .flag();
+  program.add_argument("--dxvk-hud")
+      .help("Enable DXVK Vulkan HUD (e.g. fps,devinfo or full)")
+      .metavar("OPTS")
+      .default_value(std::string{});
+  program.add_argument("--mute")
+      .help("Disable audio output (SDL_AUDIODRIVER=dummy)")
+      .flag();
+  program.add_argument("--skip-inspect")
+      .help("Skip pre-launch urn-inspect scan")
+      .flag();
+  program.add_argument("--bootstrap")
+      .help("Force download/verification of Windows redists and core fonts")
+      .flag();
+  program.add_argument("--no-bootstrap")
+      .help("Skip automatic redistributable and font bootstrapping")
+      .flag();
+  program.add_argument("--no-steam", "--no-steam-condenser")
+      .help("Disable built-in offline Steam Condenser")
+      .flag();
+  program.add_argument("--steam-appid")
+      .help("Override Steam AppID for Steam Condenser")
+      .metavar("ID")
+      .scan<'u', uint32_t>();
+  program.add_argument("--steam-lang")
+      .help("Override Steam language (e.g. english, japanese)")
+      .metavar("LANG")
+      .default_value(std::string{});
+  program.add_argument("-t", "--trace")
+      .help("Enable verbose Win32/VFS API trace logging")
+      .flag();
+  program.add_argument("--trace-all")
+      .help("Log every Win32 API call without deduplication")
+      .flag();
+  program.add_argument("-p", "--profile")
+      .help("Enable deep CPU & Win32/COM API profiler (writes urn_profile.txt)")
+      .flag();
+  program.add_argument("-m", "--mem-debug")
+      .help("Enable Memory Leak Diagnostics (writes urn_mem.txt)")
+      .flag();
+  program.add_argument("--record")
+      .help("Record gameplay video to MP4")
+      .metavar("OUT.MP4")
+      .default_value(std::string{});
+  program.add_argument("--tas")
+      .help("Run TAS automation script file or inline commands")
+      .metavar("SCRIPT")
+      .default_value(std::string{});
+  program.add_argument("--self-test")
+      .help("Run all 15 PE64 & PE32 runtime self-test suites")
+      .flag();
+
+  try {
+    program.parse_args(host_args);
+  } catch (const std::exception& err) {
+    std::cerr << "urn-run: " << err.what() << "\n\n" << program.usage() << "\n";
     return 1;
   }
 
-  fs::path target_path;
-  fs::path cli_save_root;
-  bool skip_inspect = false;
-  bool force_bootstrap = false;
-  bool no_bootstrap = false;
-  bool run_self_test = false;
+  std::string target_str = program.get<std::string>("target");
+  bool run_self_test     = program.get<bool>("--self-test") || (target_str == "self-test");
+  bool force_bootstrap   = program.get<bool>("--bootstrap");
+  bool no_bootstrap      = program.get<bool>("--no-bootstrap");
+  bool skip_inspect      = program.get<bool>("--skip-inspect");
+
+  if (run_self_test) return run_self_test_cmd();
+  if (target_str == "doctor") return run_doctor();
+  if (target_str == "bootstrap" || (force_bootstrap && target_str.empty())) {
+    return run_bootstrap_only();
+  }
+
+  if (target_str.empty()) {
+    std::cerr << program << "\n";
+    return 1;
+  }
+
+  if (program.get<bool>("--trace"))     urn::log::set_level(urn::log::Level::Trace);
+  if (program.get<bool>("--trace-all")) urn::log::set_trace_all(true);
+  if (program.get<bool>("--mute"))      setenv("SDL_AUDIODRIVER", "dummy", 1);
+
+  if (auto d3d9 = program.present<std::string>("--d3d9")) {
+    setenv("URN_D3D9_BACKEND", d3d9->c_str(), 1);
+  } else if (program.get<bool>("--d3d9-gles3")) {
+    setenv("URN_D3D9_BACKEND", "gles3", 1);
+  } else if (program.get<bool>("--d3d9-dxvk")) {
+    setenv("URN_D3D9_BACKEND", "dxvk", 1);
+  }
+
+  if (auto fps = program.present<int>("--fps")) {
+    std::string fps_s = std::to_string(*fps);
+    setenv("URN_FPS", fps_s.c_str(), 1);
+  }
+
+  if (std::string hud = program.get<std::string>("--dxvk-hud"); !hud.empty()) {
+    setenv("DXVK_HUD", hud.c_str(), 1);
+  }
+
+  if (program.get<bool>("--no-steam")) {
+    urn::win32::set_steam_condenser_enabled(false);
+  }
+  if (auto appid = program.present<uint32_t>("--steam-appid")) {
+    urn::win32::set_steam_condenser_appid(*appid);
+  }
+  if (std::string lang = program.get<std::string>("--steam-lang"); !lang.empty()) {
+    urn::win32::set_steam_condenser_language(lang);
+  }
+
+  if (std::string rec = program.get<std::string>("--record"); !rec.empty()) {
+    urn::gpu::start_video_recording(rec, 60);
+  }
   bool has_tas = false;
-  bool enable_profile = (std::getenv("URN_PROFILE") && std::getenv("URN_PROFILE")[0] == '1');
-  bool enable_mem_debug = (std::getenv("URN_MEM_DEBUG") && std::getenv("URN_MEM_DEBUG")[0] == '1');
-  for (int i = 1; i < argc; ++i) {
-    std::string_view arg(argv[i]);
-    if (arg == "--trace") {
-      urn::log::set_level(urn::log::Level::Trace);
-    } else if (arg == "--trace-all") {
-      urn::log::set_trace_all(true);
-    } else if (arg == "--profile") {
-      enable_profile = true;
-    } else if (arg == "--mem-debug") {
-      enable_mem_debug = true;
-    } else if (arg == "--d3d9-gles3") {
-      setenv("URN_D3D9_BACKEND", "gles3", 1);
-    } else if (arg == "--d3d9-dxvk") {
-      setenv("URN_D3D9_BACKEND", "dxvk", 1);
-    } else if (arg == "--skip-inspect") {
-      skip_inspect = true;
-    } else if (arg == "--self-test") {
-      run_self_test = true;
-    } else if (arg == "--save-dir" && i + 1 < argc) {
-      cli_save_root = argv[++i];
-    } else if (arg == "--record" && i + 1 < argc) {
-      urn::gpu::start_video_recording(argv[++i], 60);
-    } else if (arg == "--tas" && i + 1 < argc) {
-      urn::tas::load_script(argv[++i]);
-      has_tas = true;
-    } else if (arg == "--bootstrap") {
-      force_bootstrap = true;
-    } else if (arg == "--no-bootstrap") {
-      no_bootstrap = true;
-    } else if (arg == "--no-steam-condenser") {
-      urn::win32::set_steam_condenser_enabled(false);
-    } else if (arg == "--steam-lang" && i + 1 < argc) {
-      urn::win32::set_steam_condenser_language(argv[++i]);
-    } else if (arg == "--steam-appid" && i + 1 < argc) {
-      urn::win32::set_steam_condenser_appid(static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10)));
-    } else if (target_path.empty() && !arg.starts_with("--")) {
-      target_path = argv[i];
-    }
+  if (std::string tas_s = program.get<std::string>("--tas"); !tas_s.empty()) {
+    urn::tas::load_script(tas_s);
+    has_tas = true;
   }
 
-  if (run_self_test) {
-    std::string report;
-    bool ok = urn::tools::run_self_test_suite(&report);
-    std::fputs(report.c_str(), stdout);
-    return ok ? 0 : 1;
-  }
+  bool enable_profile = program.get<bool>("--profile") ||
+                        (std::getenv("URN_PROFILE") && std::getenv("URN_PROFILE")[0] == '1');
+  bool enable_mem_debug = program.get<bool>("--mem-debug") ||
+                          (std::getenv("URN_MEM_DEBUG") && std::getenv("URN_MEM_DEBUG")[0] == '1');
 
-  if (force_bootstrap && target_path.empty()) {
-    std::string berr;
-    bool ok64 = urn::redist::ensure_bootstrapped(false, &berr);
-    bool ok32 = urn::redist::ensure_bootstrapped(true, &berr);
-    if (!ok64 || !ok32) {
-      URN_ERROR("run", "Redist bootstrap failed: %s", berr.c_str());
-      return 1;
-    }
-    urn::redist::ensure_fonts(&berr);
-    URN_INFO("run", "Redistributables ready in %s (fonts: %s)",
-             urn::redist::default_sys32_dir().string().c_str(),
-             urn::redist::default_fonts_dir().string().c_str());
-    return 0;
-  }
-
-  if (target_path.empty()) {
-    std::fprintf(stderr,
-        "Usage: %s <game_folder_or_exe> [--save-dir <dir>] [--skip-inspect] [--trace] [--record <out.mp4>] [--tas <script_or_inline>] [--bootstrap] [--no-bootstrap]\n",
-        argv[0]);
-    return 1;
-  }
+  fs::path target_path(target_str);
+  fs::path cli_save_root(program.get<std::string>("--save-dir"));
 
   std::string err;
   auto tgt_opt = urn::win32::resolve_launch_target(target_path, &err);
@@ -261,6 +410,7 @@ int main(int argc, char** argv) {
     unsetenv("URN_CHAIN_NAME");
   }
   rt.init(t.root_dir, save_dir, t.company_name, t.product_name, t.main_exe, is_32bit);
+  rt.append_guest_args(guest_args);
 
   std::string exe_win_path = rt.vfs.to_win_path(t.main_exe);
   auto* main_mod = rt.load_module(exe_win_path, /*run_dll_main=*/true);
