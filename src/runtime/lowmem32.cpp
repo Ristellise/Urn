@@ -212,6 +212,7 @@ void* alloc_low32_aligned_64k(size_t size, uintptr_t preferred_hint, int prot) {
 }
 
 void* low32_malloc(size_t size) {
+  if (size > 0x70000000ULL) return nullptr;
   if (size == 0) size = 16;
   int bin = size_to_bin(size);
   if (bin < 0 || size > kMaxBinSize) {
@@ -275,6 +276,7 @@ void* low32_malloc(size_t size) {
 }
 
 void* low32_calloc(size_t count, size_t elem_size) {
+  if (count != 0 && elem_size > (0x70000000ULL / count)) return nullptr;
   size_t total = count * elem_size;
   void* p = low32_malloc(total);
   if (p && total > 0) std::memset(p, 0, total);

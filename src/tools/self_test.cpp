@@ -71,7 +71,7 @@ bool run_self_test_suite(std::string* out_report) {
   bool ok32 = run_forked_phase(/*is_pe32=*/true, &report);
   bool all_ok = ok64 && ok32;
 
-  report += all_ok ? "=== ALL 13 TORTURE SUITES PASSED! ===\n"
+  report += all_ok ? "=== ALL 15 TORTURE SUITES PASSED! ===\n"
                    : "=== SELF-TEST FAILED (see above) ===\n";
   if (out_report) *out_report = std::move(report);
   return all_ok;

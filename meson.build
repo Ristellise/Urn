@@ -290,6 +290,7 @@ urn_core_sources = files(
   # App, Redist & Self-Test Suites
   'src/redist/redist_manager.cpp',
   'src/tools/self_test.cpp',
+  'src/tools/selftest_mem.cpp',
   'src/tools/selftest_pe64.cpp',
   'src/tools/selftest_pe32.cpp',
   'src/tools/tas_driver.cpp',

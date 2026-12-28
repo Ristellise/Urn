@@ -71,6 +71,10 @@ URN_MS_ABI BOOL k32_HeapDestroy(HANDLE /*hHeap*/) {
 }
 
 URN_MS_ABI LPVOID k32_HeapAlloc(HANDLE /*hHeap*/, DWORD dwFlags, SIZE_T dwBytes) {
+  if (dwBytes > (SIZE_MAX - sizeof(HeapAllocHeader))) {
+    cpu::set_last_error(kErrorNotEnoughMemory);
+    return nullptr;
+  }
   size_t total = sizeof(HeapAllocHeader) + dwBytes;
   void* raw = (dwFlags & kHeapZeroMemory) ? std::calloc(1, total) : std::malloc(total);
   if (!raw) return nullptr;
@@ -83,6 +87,10 @@ URN_MS_ABI LPVOID k32_HeapAlloc(HANDLE /*hHeap*/, DWORD dwFlags, SIZE_T dwBytes)
 
 URN_MS_ABI LPVOID k32_HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBytes) {
   if (!lpMem) return k32_HeapAlloc(hHeap, dwFlags, dwBytes);
+  if (dwBytes > (SIZE_MAX - sizeof(HeapAllocHeader))) {
+    cpu::set_last_error(kErrorNotEnoughMemory);
+    return nullptr;
+  }
   auto* old_hdr = static_cast<HeapAllocHeader*>(lpMem) - 1;
   size_t old_sz = (old_hdr->magic == kHeapMagic) ? old_hdr->size : 0;
   if (dwFlags & 0x10u /*HEAP_REALLOC_IN_PLACE_ONLY*/) {
@@ -268,6 +276,7 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
   const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   uintptr_t page = addr & ~(page_sz - 1);
 
+  bool found_reg = false;
   {
     std::lock_guard<std::mutex> lock(g_vm_mtx);
     for (const auto& [base, reg] : g_vm_regions) {
@@ -279,9 +288,14 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
         lpBuffer->State = reg.state;
         lpBuffer->Protect = reg.cur_protect;
         lpBuffer->Type = 0x20000; // MEM_PRIVATE
-        return sizeof(MEMORY_BASIC_INFORMATION);
+        found_reg = true;
+        break;
       }
     }
+  }
+  if (found_reg) {
+    lpBuffer->Protect = query_page_win_protect(page);
+    return sizeof(MEMORY_BASIC_INFORMATION);
   }
 
   // Fallback for thread stack / PE image queries (BoehmGC calls VirtualQuery on stack addresses!)

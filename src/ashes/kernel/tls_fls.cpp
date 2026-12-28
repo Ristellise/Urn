@@ -192,8 +192,12 @@ URN_MS_ABI WORD k32_QueryDepthSList(void* list_head) {
 
 void run_thread_fls_destructors() {
   bool is32 = Runtime::instance().is_32bit_process();
+  auto* teb32 = is32 ? cpu::current_teb32() : nullptr;
   for (uint32_t i = 0; i < kMaxFlsSlots; ++i) {
     void* val = t_fls_vals[i];
+    if (teb32 && i < 128u && teb32->UrnFlsSlots[i] != 0u) {
+      val = reinterpret_cast<void*>(static_cast<uintptr_t>(teb32->UrnFlsSlots[i]));
+    }
     if (!val) continue;
     Win64FlsCbFn cb = nullptr;
     {
@@ -201,6 +205,7 @@ void run_thread_fls_destructors() {
       if (g_fls_used[i]) cb = g_fls_cb[i];
     }
     t_fls_vals[i] = nullptr;
+    if (teb32 && i < 128u) teb32->UrnFlsSlots[i] = 0u;
     if (cb) {
       if (is32) {
         uint32_t arg = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(val));
@@ -223,6 +228,7 @@ void reset_thread_tls_fls_slots() {
   }
   if (auto* teb32 = cpu::current_teb32()) {
     std::memset(teb32->TlsSlots, 0, sizeof(teb32->TlsSlots));
+    std::memset(teb32->UrnFlsSlots, 0, sizeof(teb32->UrnFlsSlots));
     teb32->ExceptionList = 0xFFFFFFFFu;
     teb32->LastErrorValue = 0;
   }

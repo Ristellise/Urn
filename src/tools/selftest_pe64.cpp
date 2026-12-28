@@ -15,6 +15,8 @@
 
 namespace urn::tools {
 
+bool run_pe64_mem_torture(int report_fd);
+
 namespace {
 
 struct SpscRing {
@@ -392,6 +394,12 @@ bool run_selftest_pe64_child(int report_fd) {
         report("[SKIP] PE64 [7] DXVK D3D11 headless device unavailable in current env\n");
       }
     }
+  }
+
+  if (!run_pe64_mem_torture(report_fd)) {
+    munmap(page, 65536);
+    std::filesystem::remove_all(tmp_dir, ec);
+    return false;
   }
 
   munmap(page, 65536);

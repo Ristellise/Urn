@@ -18,6 +18,8 @@
 
 namespace urn::tools {
 
+bool run_pe32_mem_torture(int report_fd);
+
 namespace {
 
 std::filesystem::path pick_temp_root32(const char* leaf) {
@@ -709,6 +711,12 @@ bool run_selftest_pe32_child(int report_fd) {
       return false;
     }
     report("[PASS] PE32 [13] Heap/VM Torture (Flags + 2500x Fuzz + Cross-Thread Ring + Churn + Swiss-Cheese)\n");
+  }
+
+  if (!run_pe32_mem_torture(report_fd)) {
+    munmap(page, 65536);
+    std::filesystem::remove_all(tmp_dir, ec);
+    return false;
   }
 
   munmap(page, 65536);
