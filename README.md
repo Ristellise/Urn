@@ -1,42 +1,58 @@
-# ⚱️ Urn
+<p align="center">
+  <img src="docs/urn-logo.png" alt="Urn logo" width="128" />
+</p>
 
-**Urn** runs Windows games directly on **Linux (`x86_64`)** and **Android (`arm64-v8a`)** without Wine, Proton, or containers.
+<h1 align="center">Urn</h1>
 
-Give it an unmodified Windows game folder and play—similar to JoiPlay, focused on **64-bit Windows games** (Unity IL2CPP/Mono, DirectX 11, OpenGL) and **32-bit Visual Novels**.
+<p align="center">
+  Run Windows games directly on <strong>Linux (x86_64)</strong> and <strong>Android (arm64)</strong> without Wine, Proton, or containers!
+</p>
 
----
+## Features
 
-## Why Urn?
+- Download & Run: No need to drink `wine`, finding / buying the right `bottle` or setting up one full windows environment!
+- Read-only Game folders: Saves, settings, and logs live in a separate folder.
+- Native-backed: Graphics, audio, video, fonts, and controllers are forwarded directly to native Linux and Android libraries.
+- Desktop & mobile friendly: Keyboard, mouse, Japanese text, plug-and-play gamepads (inspired by [InputFusion](https://github.com/xan105/InputFusion)), and a Jetpack Compose launcher with touch controls on Android.
 
-- **Zero setup, no Wine prefixes:** No `wineserver`, bottle setup, or gigabytes of system files. Point Urn at a game folder and launch.
-- **Your game folder stays untouched:** Game files are treated as read-only. Saves, settings, and logs are stored separately so your original folder stays clean.
-- **Native speed:** Graphics, audio, video, fonts, and input go straight to native Linux/Android libraries (**Vulkan / DXVK-Native**, **OpenGL**, **FAudio**, **SDL3**, **FFmpeg**, **FreeType2**, **Cairo**, and **OpenSSL**).
-- **Built-in gamepad, keyboard, mouse & touch support:** Plug-and-play controllers (inspired by [InputFusion](https://github.com/xan105/InputFusion)), Japanese text/titlebar support, and customizable on-screen controls on Android.
+## Compatibility / "Does `<X>` Game work???"
 
----
+Compatibility is hard. Knowing if a game will launch or not depends on a variety of factors:
 
-## Compatibility
+- Are there any unimplemented functions that the game uses?
+- Does it require a 3rd-party dependency that is not included?
+- (Android Specific) does x86-to-ARM64 translation run without hitting some weird quirk?
 
-| Target / Engine | Status | Notes |
-|---|:---:|---|
-| **Unity (64-bit IL2CPP & Mono)** | **◯** | Generally works — DirectX 11 & OpenGL Core graphics, audio, video playback, controllers, keyboard/mouse, saves, and common native plugins (Live2D, CriWare, BepInEx, etc.). |
-| **64-bit DirectX 11 / Native PC Games** | **△** | Growing — DXVK-Native D3D11, FAudio XAudio2/XAPO, DirectInput8/XInput, OpenMP, and offline Steamworks support work across several modern native titles. |
-| **Visual Novels (32-bit KirikiriZ / EAGLS / etc.)** | **△** | Partial — many titles boot and play with audio, Japanese text, and saves, though plugin-heavy games or custom native UI dialogs may hit rough edges. |
-| **Other 32-bit Windows Games** | **△** | Experimental — DirectX 9 (DXVK & GLES 3.0), Direct2D/DirectWrite/WIC, DirectDraw, GDI/GDI+, OpenGL, and bundled single-file executables work in several engines, but mileage varies. |
-| **RPG Maker XP / VX / VX Ace (RGSS)** | **✕** | Out of scope — stock `RGSS` games are better served by dedicated native RPG Maker runners. |
-| **Android (`arm64-v8a`)** | **△** | Experimental — includes a JoiPlay-style Jetpack Compose launcher, touch overlay, dynamic refresh rate, ADPF performance hints, and FEX-Core ARM64 translation; compatibility varies by game and mobile GPU driver. |
+As much as I would like to leave a: "Unity works!", I dislike writing a blanket statement.
 
-*Legend: **◯** Generally works · **△** Partial / varies wildly · **✕** Not supported*
+That being said:
 
----
+- I've personally tested on a small handful of games and generally it works.
+- The more "self-contained" the game's engine is, the higher likelihood of the game working:
+  - Unity for example is reasonably self-contained **on its own.** Though from personal experience, playing Unity games through android might not be a very fun experience.
+  - Don't expect MMO, MOBA, or popular AAA games to work out of the box. Due to Anti-cheat being used as well as... well I don't think it will run very well on android!
+  - A short list of engines which I have tested that works (on both linux and android) are:
+    - KiriKiri, NekoSDK, System4, Nitrosystem (I'm not a horror game fan. So I only booted and played a couple lines)
+  - A short and inconclusive list of engines which I haven't tested are:
+    - BGI / Ethornell, Artemis Engine, SiglusEngine / RealLive, CatSystem2, AdvHD / WillPlus, QLIE, YU-RIS, Softpal / Pal, Majiro, NScripter / ONScripter...
+  - For engines such as Godot, Ren'py or RPG Maker... Please use Joiplay for now.
+  - Unreal Engine is untested as well
 
-## Quick Start (Linux)
+### Android Support
 
-### 1. Install Dependencies
-You need `clang` (C++20), `meson`, `ninja`, `python3`, `pkg-config`, and development packages for:
-`sdl3`, `vulkan`, `ffmpeg`, `openssl`, `freetype2`, and `cairo` (plus optional `libcurl` and `libzip`).
+- GPU Issues: At the moment we are only testing Adreno. Mali-GPUs are not tested. PR's are welcome if there's anything Mali specific.
+- Engine Issues: Some games might experience longer loading times if they do not use Asset Streaming.
+- Performance Issues: Because of the translation of x86 to FEX as well as Android being a funny beast of a OS, expect performance issues.
+- Memory Issues: A game *might* load in all the assets at once, fill up OS memory and cause a crash. This cannot be fixed (generally)
 
-### 2. Build
+## Quick Start
+
+Prebuilt Linux tarballs and Android APKs are published on the **[Releases](https://github.com/Ristellise/Urn/releases)** page.
+
+### Building on Linux
+
+Install `clang`, `meson`, `ninja`, `python3`, `pkg-config`, and dev packages for `sdl3`, `vulkan`, `ffmpeg`, `openssl`, `freetype2`, and `cairo` (plus optional `libcurl` and `libzip`).
+
 ```bash
 git submodule update --init --recursive --depth 1
 ./scripts/build-dxvk.sh
@@ -45,45 +61,36 @@ CC=clang CXX=clang++ meson setup build
 ninja -C build
 ```
 
-### 3. Play a Game
+### Running a Game
+
 ```bash
 ./build/urn-run /path/to/your/game
 ```
 
-By default, saves, configs, and logs are kept under `/tmp/urn_saves/<GameName>/` (override anytime with `--save-dir /path/to/saves`).
-
----
-
-## Useful Options
+Saves and logs go to `/tmp/urn_saves/<GameName>/` by default.
 
 ```bash
-# Override where saves & settings are stored
+# Pick a custom saves folder
 ./build/urn-run /path/to/game --save-dir ~/Games/Saves/MyGame
 
-# Cap frame rate (default is 60; use 0 for uncapped)
+# Change the refresh/FPS cap (default 60; 0 = uncapped)
 URN_FPS=120 ./build/urn-run /path/to/game
 
-# Skip the automatic pre-launch urn-inspect summary in urn_latest.log
-./build/urn-run /path/to/game --skip-inspect
-
-# Record gameplay video to MP4
+# Record gameplay to MP4
 ./build/urn-run /path/to/game --record gameplay.mp4
 
-# Inspect a game folder (detect engine, extract icon, or check API coverage)
+# Inspect a game folder (engine detection, icon extraction, API coverage)
 ./build/urn-inspect /path/to/game
-python3 tools/pe_probe.py -s /path/to/game
 ```
 
 ---
 
-## Documentation
+## More Docs
 
-- **[`tech-mumbo.md`](tech-mumbo.md)** — All the low-level Windows PE, ABI, SEH, DirectX/SDL3/FFmpeg forwarding, and FEX-Core ARM64 details.
-- **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — System design, directory layout, and project roadmap.
-- **[`AGENTS.md`](AGENTS.md)** — Contributor & coding guidelines.
-
----
+- **[`tech-mumbo.md`](tech-mumbo.md)** — Low-level details (PE64/PE32 loader, SEH, DirectX/SDL3/FFmpeg/OpenSSL forwarding, FEX-Core ARM64).
+- **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Architecture overview and roadmap.
+- **[`AGENTS.md`](AGENTS.md)** — Contributor and coding guidelines.
 
 ## License
 
-Urn is released under the **[MIT License](LICENSE)**. Third-party submodules under `third_party/` retain their upstream licenses.
+Released under the **[MIT License](LICENSE)**. Third-party submodules under `third_party/` keep their upstream licenses.
