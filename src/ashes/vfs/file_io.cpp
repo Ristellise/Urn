@@ -157,10 +157,31 @@ URN_MS_ABI BOOL  k32_AttachConsole(DWORD) { cpu::set_last_error(5); return 0; }
 URN_MS_ABI BOOL  k32_AllocConsole()       { return 1; }
 URN_MS_ABI BOOL  k32_FreeConsole()        { return 1; }
 
-URN_MS_ABI BOOL k32_WriteConsoleW(HANDLE /*h*/, LPCWSTR buf, DWORD chars, DWORD* written, void*) {
-  std::string u8 = utf::utf16_to_utf8(std::u16string_view(buf, chars));
-  std::fwrite(u8.data(), 1, u8.size(), stdout);
-  std::fflush(stdout);
+URN_MS_ABI BOOL k32_WriteConsoleW(HANDLE h, LPCWSTR buf, DWORD chars, DWORD* written, void*) {
+  if (h != kStdOutHandle && h != kStdErrHandle) {
+    cpu::set_last_error(kErrorInvalidHandle);
+    return 0;
+  }
+  if (buf && chars > 0) {
+    FILE* out = (h == kStdErrHandle) ? stderr : stdout;
+    std::string u8 = utf::utf16_to_utf8(std::u16string_view(buf, chars));
+    std::fwrite(u8.data(), 1, u8.size(), out);
+    std::fflush(out);
+  }
+  if (written) *written = chars;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_WriteConsoleA(HANDLE h, const char* buf, DWORD chars, DWORD* written, void*) {
+  if (h != kStdOutHandle && h != kStdErrHandle) {
+    cpu::set_last_error(kErrorInvalidHandle);
+    return 0;
+  }
+  if (buf && chars > 0) {
+    FILE* out = (h == kStdErrHandle) ? stderr : stdout;
+    std::fwrite(buf, 1, chars, out);
+    std::fflush(out);
+  }
   if (written) *written = chars;
   return 1;
 }
@@ -944,6 +965,7 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "AllocConsole",          k32_AllocConsole);
   URN_REG_K32(rt, "FreeConsole",           k32_FreeConsole);
   URN_REG_K32(rt, "WriteConsoleW",         k32_WriteConsoleW);
+  URN_REG_K32_BOTH(rt, "WriteConsoleA",    k32_WriteConsoleA);
   URN_REG_K32(rt, "CreateFileW",           k32_CreateFileW);
   URN_REG_K32(rt, "CreateFileA",           k32_CreateFileA);
   URN_REG_K32(rt, "ReadFile",              k32_ReadFile);
