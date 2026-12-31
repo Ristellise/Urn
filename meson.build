@@ -339,4 +339,9 @@ if get_option('build_tools')
     dependencies : [urn_core_dep],
     install : true,
   )
+  install_man(
+    'docs/man/urn-run.1',
+    'docs/man/urn-inspect.1',
+    'docs/man/urn-bootstrap.1',
+  )
 endif

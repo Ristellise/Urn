@@ -1,0 +1,201 @@
+.TH URN-RUN 1 "January 2027" "Urn 0.1.0" "User Commands"
+.SH NAME
+urn-run \- run Windows PE32 and PE64 games natively on Linux
+.SH SYNOPSIS
+.B urn-run
+[\fIOPTIONS\fR] \fITARGET\fR [\fB\-\-\fR \fIGUEST_ARGS\fR...]
+.br
+.B urn-run
+\fBself\-test\fR
+.br
+.B urn-run
+\fBdoctor\fR
+.SH DESCRIPTION
+.B urn-run
+loads and executes 32-bit (x86) and 64-bit (x86_64) Windows PE executables
+directly on Linux without Wine, Proton, or container images.
+Win32, COM, DirectX (D3D11/D3D9/D3D8/DDraw7), OpenGL (WGL), GDI/GDI+,
+Audio (DirectSound/XAudio2/WASAPI/winmm), DirectShow/Media Foundation,
+Input (DirectInput8/XInput/RawInput), Networking, and Crypto APIs are forwarded
+to native Linux libraries (DXVK-Native, SDL3, FAudio, FFmpeg, FreeType2, Cairo,
+and OpenSSL).
+.PP
+Game directories are kept strictly read-only.
+All writes targeting the game folder, saves, registry hives, temporary files,
+logs, and crash reports are redirected into a separate writable save root.
+.PP
+\fITARGET\fR may be a path to a Windows \fI.exe\fR file, a directory containing
+a Windows game (auto-detected via \fBurn-inspect\fR), or one of the built-in
+utility commands:
+.TP
+.B self\-test
+Run all 15 built-in PE64 and PE32 runtime, SEH, allocator, concurrency, and
+DXVK D3D11 self-test suites.
+.TP
+.B doctor
+Print host environment, Vulkan/SDL3/DXVK library status, and bootstrap cache
+diagnostics.
+.PP
+Arguments placed after \fB\-\-\fR are forwarded verbatim to the Windows
+executable's command line (e.g. \fBurn-run game.exe \-\- \-windowed\fR).
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage help and exit.
+.TP
+.BR \-v ", " \-\-version
+Print version information and exit.
+.TP
+.BR \-s ", " \-\-save\-dir " " \fIDIR\fR
+Writable save, overlay, registry, and log root directory.
+Defaults to \fI/tmp/urn_saves/<GameName>\fR (or \fBURN_SAVE_DIR\fR).
+.TP
+.BR \-f ", " \-\-fps " " \fIN\fR
+Target display refresh rate and VSync cap in Hz (\fB0\fR = uncapped; default: \fB60\fR).
+.TP
+.BI \-\-d3d9 " BACKEND"
+Select the Direct3D 9 backend: \fBauto\fR, \fBdxvk\fR, or \fBgles3\fR.
+.TP
+.B \-\-d3d9\-gles3
+Alias for \fB\-\-d3d9 gles3\fR.
+.TP
+.B \-\-d3d9\-dxvk
+Alias for \fB\-\-d3d9 dxvk\fR.
+.TP
+.BI \-\-dxvk\-hud " OPTS"
+Enable the DXVK Vulkan HUD overlay (for example \fBfps,devinfo\fR or \fBfull\fR).
+.TP
+.B \-\-mute
+Disable audio output (sets \fBSDL_AUDIODRIVER=dummy\fR).
+.TP
+.B \-\-skip\-inspect
+Skip the automatic pre-launch \fBurn-inspect \-\-check\-missing\fR scan.
+.TP
+.B \-\-bootstrap
+Force verification/download of core Windows redistributables and replacement fonts.
+.TP
+.B \-\-no\-bootstrap
+Skip automatic core redistributable and font bootstrapping on launch.
+.TP
+.BR \-\-no\-steam ", " \-\-no\-steam\-condenser
+Disable Urn's built-in offline Steam Condenser (\fIsteam_api.dll\fR / \fIsteam_api64.dll\fR).
+.TP
+.BI \-\-steam\-appid " ID"
+Override the Steam AppID reported by Steam Condenser.
+.TP
+.BI \-\-steam\-lang " LANG"
+Override the Steam language reported by Steam Condenser (e.g. \fBenglish\fR, \fBjapanese\fR).
+.TP
+.BR \-t ", " \-\-trace
+Enable verbose Win32, COM, and VFS API trace logging.
+.TP
+.B \-\-trace\-all
+Log every Win32 API call without deduplication (implies \fB\-\-trace\fR).
+.TP
+.BR \-p ", " \-\-profile
+Enable deep CPU and Win32/COM API profiling (writes \fIurn_profile.txt\fR in the save root).
+.TP
+.BR \-m ", " \-\-mem\-debug
+Enable Memory Leak Diagnostics (logs RSS, VMA, guest heap, COM proxy, and sync
+handle counters to \fIurn_mem.txt\fR in the save root).
+.TP
+.BI \-\-record " OUT.MP4"
+Record gameplay frames to an MP4 video file using FFmpeg.
+.TP
+.BI \-\-tas " SCRIPT"
+Run an automated input/screenshot script from a file path or inline
+semicolon-separated commands (e.g. \fB"wait 120; shot /tmp/out.png; quit"\fR).
+.TP
+.B \-\-self\-test
+Alias for the \fBself\-test\fR command.
+.SH ENVIRONMENT
+.TP
+.B URN_SAVE_DIR
+Default save/overlay root directory when \fB\-\-save\-dir\fR is not passed.
+.TP
+.B URN_FPS
+Reported display refresh rate cap in Hz (default \fB60\fR; \fB0\fR = uncapped).
+.TP
+.B URN_D3D9_BACKEND
+Direct3D 9 backend override (\fBauto\fR, \fBdxvk\fR, or \fBgles3\fR).
+.TP
+.B URN_VIRTUAL_HEIGHT
+Virtual desktop height clamp for scaling high-DPI displays.
+.TP
+.B URN_LANG
+Override Windows UI/user locale (e.g. \fBja-JP\fR, \fBen-US\fR).
+.TP
+.B URN_ACP
+Override active ANSI code page (e.g. \fB932\fR for Shift-JIS, \fB1252\fR for Windows-1252).
+.TP
+.B URN_CPU_CORES
+Override logical processor count reported to the guest.
+.TP
+.B URN_OFFLINE
+When set to \fB1\fR, block outbound Winsock/WinHTTP network connections.
+.TP
+.B URN_PROFILE
+When set to \fB1\fR, enable profiler output (equivalent to \fB\-\-profile\fR).
+.TP
+.B URN_MEM_DEBUG
+When set to \fB1\fR, enable memory diagnostics (equivalent to \fB\-\-mem\-debug\fR).
+.TP
+.B URN_SYS32_DIR ", " URN_FONTS_DIR ", " URN_RTP_DIR
+Override the cached directories for VC++ DLLs, replacement fonts, and RPG Maker RTP packs.
+.TP
+.B DXVK_LOG_PATH
+Directory for DXVK-Native log files. Defaults to \fBnone\fR so the current
+working directory stays clean; set to a directory path to capture DXVK logs.
+.TP
+.B SDL_AUDIODRIVER ", " SDL_VIDEODRIVER
+Standard SDL3 driver overrides (e.g. \fBdummy\fR for headless/CI testing).
+.SH FILES
+.TP
+.I <save_root>/_game_overlay/
+Copy-on-write overlay for all guest writes targeting the read-only game directory.
+.TP
+.I <save_root>/registry.bin
+Persistent virtual Windows registry store for the game.
+.TP
+.I <save_root>/urn_latest.log
+Session runtime log (including pre-launch \fBurn-inspect\fR summary).
+.TP
+.I <save_root>/crashes/crash_*.txt
+Automatic crash reports with guest CPU registers, call stacks, loaded modules,
+and trailing runtime log lines.
+.SH EXAMPLES
+.PP
+Launch a game directory with default settings:
+.PP
+.RS
+.nf
+urn-run /path/to/game
+.fi
+.RE
+.PP
+Keep saves in a permanent directory and pass flags to the Windows executable:
+.PP
+.RS
+.nf
+urn-run /path/to/game/Game.exe \-\-save\-dir ~/Games/Saves/MyGame \-\- \-windowed
+.fi
+.RE
+.PP
+Run headless with automated screenshot capture:
+.PP
+.RS
+.nf
+SDL_AUDIODRIVER=dummy urn-run /path/to/game \-\-tas "wait 120; shot /tmp/title.png; quit"
+.fi
+.RE
+.PP
+Run all 15 runtime self-test suites:
+.PP
+.RS
+.nf
+urn-run self-test
+.fi
+.RE
+.SH SEE ALSO
+.BR urn-inspect (1),
+.BR urn-bootstrap (1)

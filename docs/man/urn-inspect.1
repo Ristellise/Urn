@@ -1,0 +1,70 @@
+.TH URN-INSPECT 1 "January 2027" "Urn 0.1.0" "User Commands"
+.SH NAME
+urn-inspect \- inspect Windows PE32/PE64 game folders and audit Win32 API coverage
+.SH SYNOPSIS
+.B urn-inspect
+[\fIOPTIONS\fR] \fIGAME_FOLDER\fR
+.SH DESCRIPTION
+.B urn-inspect
+scans a Windows game directory without executing any guest code.
+It detects the primary executable, PE architecture (x86 32-bit or x86_64 64-bit),
+game engine signature, embedded version metadata, PE icon resources, native DLL
+dependencies, and static/delay-load external Win32 OS DLL imports.
+.PP
+When combined with \fB\-\-check\-missing\fR, \fBurn-inspect\fR audits every
+external Windows OS API imported by the game's PE binaries against Urn's live
+PE64 or PE32 API registry and reports implemented, soft-stubbed, and missing
+exports.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage help and exit.
+.TP
+.BR \-v ", " \-\-version
+Print version information and exit.
+.TP
+.BR \-o ", " \-\-extract\-icon " " \fIOUT_PATH\fR
+Extract the highest-resolution executable icon from the primary PE binary's
+\fI.rsrc\fR resource section to \fIOUT_PATH\fR (PNG or ICO).
+.TP
+.BR \-i ", " \-\-list\-imports
+List all imported external functions grouped by Windows DLL name.
+.TP
+.BR \-c ", " \-\-check\-missing
+Audit all external Win32 OS imports against Urn's PE64 or PE32 implementation
+surface and print per-DLL coverage counts plus any missing functions.
+.TP
+.BR \-s ", " \-\-show\-soft
+Also list soft-stubbed APIs alongside missing ones (implies \fB\-\-check\-missing\fR).
+.TP
+.BR \-d ", " \-\-scan\-dynamic
+Scan PE binary sections for ASCII/UTF-16 strings referencing dynamically loaded
+\fI*.dll\fR modules (e.g. via \fBLoadLibrary\fR).
+.SH EXAMPLES
+.PP
+Inspect a game folder and check Urn API coverage:
+.PP
+.RS
+.nf
+urn-inspect \-\-check\-missing /path/to/game
+.fi
+.RE
+.PP
+Audit missing + soft-stubbed APIs and scan for dynamic DLL references:
+.PP
+.RS
+.nf
+urn-inspect \-s \-d /path/to/game
+.fi
+.RE
+.PP
+Extract the game's icon to a file:
+.PP
+.RS
+.nf
+urn-inspect \-\-extract\-icon /tmp/game.png /path/to/game
+.fi
+.RE
+.SH SEE ALSO
+.BR urn-run (1),
+.BR urn-bootstrap (1)

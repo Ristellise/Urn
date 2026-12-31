@@ -1,0 +1,144 @@
+.TH URN-BOOTSTRAP 1 "January 2027" "Urn 0.1.0" "User Commands"
+.SH NAME
+urn-bootstrap \- manage cached Windows redistributables, core fonts, and RPG Maker RTP packs for Urn
+.SH SYNOPSIS
+.B urn-bootstrap
+\fICOMMAND\fR [\fIOPTIONS\fR] [\fIPACKAGES\fR...]
+.SH DESCRIPTION
+.B urn-bootstrap
+downloads, extracts, verifies, and manages optional third-party runtime packages
+used by \fBurn-run\fR(1), including Microsoft Visual C++ 2015\-2022 runtime DLLs,
+open-source metric-compatible replacement Windows fonts, and Enterbrain RPG Maker
+VX / VX Ace Runtime Packages (RTP).
+.PP
+Proprietary third-party packs (\fBvcrun\-x64\fR, \fBvcrun\-x86\fR,
+\fBrpgvx\-rtp\fR, and \fBrpgvxace\-rtp\fR) display their upstream license/EULA
+notice and require confirmation before downloading unless
+\fB\-y\fR / \fB\-\-accept\-eula\fR is passed.
+.PP
+Installing RPG Maker RTP packages (\fBrpgvx\-rtp\fR or \fBrpgvxace\-rtp\fR)
+requires \fBinnoextract\fR(1) to be installed on the host \fBPATH\fR.
+Once installed, RTP directories and \fIRGSS*.dll\fR files are mounted into Urn's
+virtual filesystem and Windows registry automatically.
+.SH COMMANDS
+.TP
+.B status
+Show installation status, file counts, total sizes, and resolved cache
+directories for all packages.
+.TP
+.B list
+List all available package names and package groups with short descriptions.
+.TP
+.BI license " [PACKAGE...]"
+Display full upstream license and EULA information for the specified packages
+(or all packages if none are given).
+.TP
+.BI install " [\-f] [\-y] [PACKAGE...]"
+Download, extract, and verify the requested packages or groups (defaults to
+\fBcore\fR when no package is given).
+.RS
+.TP
+.BR \-f ", " \-\-force
+Re-download and reinstall even if already cached.
+.TP
+.BR \-y ", " \-\-yes ", " \-\-accept\-eula
+Accept third-party package license/EULA terms non-interactively.
+.RE
+.TP
+.BI clean " [PACKAGE...]"
+Remove cached files for the specified packages or groups (defaults to
+\fBall\fR when no package is given).
+.TP
+.BI path " [PACKAGE]"
+Print the resolved host cache directory for a package (defaults to
+\fBvcrun\-x64\fR).
+.SH PACKAGES AND GROUPS
+.TP
+.B vcrun\-x64
+Microsoft Visual C++ 2015\-2022 64-bit runtime DLLs (\fIvcruntime140.dll\fR,
+\fImsvcp140.dll\fR, \fIconcrt140.dll\fR, etc.).
+.TP
+.B vcrun\-x86
+Microsoft Visual C++ 2015\-2022 32-bit runtime DLLs.
+.TP
+.B fonts
+Open-source metric-compatible Windows replacement fonts (DejaVu, Arimo, Tinos,
+Cousine, Carlito).
+.TP
+.B rpgvx\-rtp
+RPG Maker VX Runtime Package (Graphics, Audio, Fonts, \fIRGSS202E.dll\fR).
+.TP
+.B rpgvxace\-rtp
+RPG Maker VX Ace Runtime Package (Graphics, Audio, Fonts, \fIRGSS300.dll\fR).
+.TP
+.B core
+Group: \fBvcrun\-x64\fR + \fBvcrun\-x86\fR + \fBfonts\fR.
+.TP
+.B vcrun
+Group: \fBvcrun\-x64\fR + \fBvcrun\-x86\fR.
+.TP
+.B rtp
+Group: \fBrpgvx\-rtp\fR + \fBrpgvxace\-rtp\fR.
+.TP
+.B all
+Group: \fBcore\fR + \fBrtp\fR.
+.SH ENVIRONMENT
+.TP
+.B URN_SYS32_DIR
+Override the cache root for \fBvcrun\-x64\fR / \fBvcrun\-x86\fR DLLs
+(default: \fI~/.local/share/urn/sys32\fR).
+.TP
+.B URN_FONTS_DIR
+Override the cache directory for replacement fonts
+(default: \fI~/.local/share/urn/fonts\fR).
+.TP
+.B URN_RTP_DIR
+Override the cache root for RPG Maker RTP packs
+(default: \fI~/.local/share/urn/rtp\fR).
+.SH FILES
+.TP
+.I ~/.local/share/urn/sys32/{x64,x86}/
+Cached VC++ runtime DLLs.
+.TP
+.I ~/.local/share/urn/fonts/
+Cached metric-compatible replacement TrueType fonts.
+.TP
+.I ~/.local/share/urn/rtp/{RPGVX,RPGVXAce}/
+Extracted RPG Maker VX and VX Ace Runtime Packages.
+.SH EXAMPLES
+.PP
+Check what is currently installed:
+.PP
+.RS
+.nf
+urn-bootstrap status
+.fi
+.RE
+.PP
+Install RPG Maker VX Ace RTP interactively:
+.PP
+.RS
+.nf
+urn-bootstrap install rpgvxace-rtp
+.fi
+.RE
+.PP
+Install both RPG Maker VX and VX Ace RTPs non-interactively:
+.PP
+.RS
+.nf
+urn-bootstrap install \-y rtp
+.fi
+.RE
+.PP
+Inspect third-party licenses before installing:
+.PP
+.RS
+.nf
+urn-bootstrap license all
+.fi
+.RE
+.SH SEE ALSO
+.BR urn-run (1),
+.BR urn-inspect (1),
+.BR innoextract (1)

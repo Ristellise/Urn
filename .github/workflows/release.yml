@@ -128,10 +128,11 @@ jobs:
       - name: Package Linux x86_64 release archive
         run: |
           STAGE="urn-${{ needs.meta.outputs.tag }}-linux-x86_64"
-          mkdir -p "dist/${STAGE}/lib"
+          mkdir -p "dist/${STAGE}/lib" "dist/${STAGE}/share/man/man1"
           cp build/urn-run build/urn-inspect build/urn-bootstrap "dist/${STAGE}/"
           cp -P out/dxvk-native/lib/libdxvk_*.so* "dist/${STAGE}/lib/"
           cp -P out/sdl3-linux/lib/libSDL3.so* "dist/${STAGE}/lib/"
+          cp docs/man/*.1 "dist/${STAGE}/share/man/man1/"
           cp README.md "dist/${STAGE}/"
           [ -f LICENSE ] && cp LICENSE "dist/${STAGE}/" || true
           tar -C dist -czf "dist/${STAGE}.tar.gz" "${STAGE}"
