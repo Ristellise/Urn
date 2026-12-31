@@ -40,7 +40,7 @@ That being said:
 
 ### Android Support
 
-- GPU Issues: At the moment we are only testing Adreno. Mali-GPUs are not tested. PR's are welcome if there's anything Mali specific.
+- GPU Issues: At the moment I'm only testing Adreno (Because I only have a Adreno GPU device). Mali-GPUs are not tested. PR's are welcome if there's anything Mali specific.
 - Engine Issues: Some games might experience longer loading times if they do not use Asset Streaming.
 - Performance Issues: Because of the translation of x86 to FEX as well as Android being a funny beast of a OS, expect performance issues.
 - Memory Issues: A game *might* load in all the assets at once, fill up OS memory and cause a crash. This cannot be fixed (generally)
