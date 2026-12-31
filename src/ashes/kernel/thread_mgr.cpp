@@ -63,9 +63,8 @@ void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* ou
     sync->linux_tid = static_cast<int32_t>(::syscall(SYS_gettid));
   }
 
-  win32::Runtime::instance().notify_thread_attach();
-
-  // Wait if created with `CREATE_SUSPENDED`
+  // Wait if created with `CREATE_SUSPENDED` (matches Windows LdrInitializeThunk:
+  // suspended threads run zero guest TLS/DllMain code until ResumeThread is called!)
   for (;;) {
     uint64_t seq = current_wait_seq();
     bool susp = false;
@@ -76,6 +75,8 @@ void run_guest32_job(const GuestThreadSpec& spec, SyncObject* sync, uint32_t* ou
     if (!susp) break;
     wait_on_bus_until(seq, std::chrono::steady_clock::now() + std::chrono::hours(24));
   }
+
+  win32::Runtime::instance().notify_thread_attach();
 
   uint32_t arg32 = static_cast<uint32_t>(spec.param);
   *out_code = cpu::backend().call_guest32(static_cast<uint32_t>(spec.start_va), &arg32, 1);
@@ -193,9 +194,7 @@ void* guest_pthread_entry(void* raw) {
     }
   } guard{0};
 
-  win32::Runtime::instance().notify_thread_attach();
-
-  // Wait if created with `CREATE_SUSPENDED`
+  // Wait if created with `CREATE_SUSPENDED` before running TLS callbacks / DllMain(DLL_THREAD_ATTACH)
   for (;;) {
     uint64_t seq = current_wait_seq();
     bool susp = false;
@@ -206,6 +205,8 @@ void* guest_pthread_entry(void* raw) {
     if (!susp) break;
     wait_on_bus_until(seq, std::chrono::steady_clock::now() + std::chrono::hours(24));
   }
+
+  win32::Runtime::instance().notify_thread_attach();
 
   if (spec.is_32bit) {
     uint32_t arg32 = static_cast<uint32_t>(spec.param);
