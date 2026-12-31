@@ -49,7 +49,16 @@ bool ensure_dxvk11_loaded() {
   namespace fs = std::filesystem;
   std::error_code ec;
   fs::path self_dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
-  for (const auto& d : {self_dir / "../out/dxvk-native/lib", fs::current_path(ec) / "out/dxvk-native/lib", self_dir}) {
+  std::vector<fs::path> dirs;
+  if (const char* env_dir = std::getenv("URN_DXVK_DIR"); env_dir && env_dir[0]) dirs.emplace_back(env_dir);
+  if (!self_dir.empty()) {
+    dirs.push_back(self_dir / "lib");
+    dirs.push_back(self_dir / "../lib");
+    dirs.push_back(self_dir / "../out/dxvk-native/lib");
+    dirs.push_back(self_dir);
+  }
+  dirs.push_back(fs::current_path(ec) / "out/dxvk-native/lib");
+  for (const auto& d : dirs) {
     if (fs::exists(d / "libdxvk_d3d11.so", ec)) {
       g_dx11.dxgi_so  = dlopen((d / "libdxvk_dxgi.so").c_str(), RTLD_NOW | RTLD_GLOBAL);
       g_dx11.d3d11_so = dlopen((d / "libdxvk_d3d11.so").c_str(), RTLD_NOW | RTLD_GLOBAL);

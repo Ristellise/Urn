@@ -45,11 +45,15 @@ bool ensure_dxvk_d3d9_loaded() {
   namespace fs = std::filesystem;
   std::error_code ec;
   fs::path self_dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
-  std::vector<fs::path> dirs = {
-    self_dir / "../out/dxvk-native/lib",
-    fs::current_path(ec) / "out/dxvk-native/lib",
-    self_dir,
-  };
+  std::vector<fs::path> dirs;
+  if (const char* env_dir = std::getenv("URN_DXVK_DIR"); env_dir && env_dir[0]) dirs.emplace_back(env_dir);
+  if (!self_dir.empty()) {
+    dirs.push_back(self_dir / "lib");
+    dirs.push_back(self_dir / "../lib");
+    dirs.push_back(self_dir / "../out/dxvk-native/lib");
+    dirs.push_back(self_dir);
+  }
+  dirs.push_back(fs::current_path(ec) / "out/dxvk-native/lib");
   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
   setenv("DXVK_LOG_PATH", "none", 0);
   for (const auto& d : dirs) {

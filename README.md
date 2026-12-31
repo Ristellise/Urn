@@ -34,7 +34,7 @@ That being said:
 
 ### Tested Engines
 
-- RPG Maker VX Ace (linux; Requires `urn-bootstrap` to be ran first)
+- RPG Maker VX Ace (linux-only ATM; Requires `urn-bootstrap` to be ran first)
 - KiriKiri, NekoSDK, System4, Nitrosystem
 
 ### Untested Engines
@@ -53,57 +53,40 @@ That being said:
 
 ## Quick Start
 
-Prebuilt Linux tarballs and Android APKs are published on the **[Releases](https://github.com/Ristellise/Urn/releases)** page.
+Download the latest Linux tarball or Android APK from the **[Releases](https://github.com/Ristellise/Urn/releases)** page.
 
-### Building on Linux
+### Linux
 
-Install `clang`, `meson`, `ninja`, `python3`, `pkg-config`, and dev packages for `sdl3`, `vulkan`, `ffmpeg`, `openssl`, `freetype2`, and `cairo` (plus optional `libcurl` and `libzip`).
+```bash
+tar xf urn-*-linux-x86_64.tar.gz && cd urn-*-linux-x86_64
+./urn-run /path/to/your/game
+```
+
+Saves, registry, and logs are kept out of the game folder (under `/tmp/urn_saves/<GameName>/` by default, or pass `--save-dir <dir>`).
+
+For **RPG Maker VX / VX Ace** games, install `innoextract` and fetch the RTP once:
+
+```bash
+./urn-bootstrap install rpgvxace-rtp   # or `rpgvx-rtp` / `rtp` for both
+```
+
+See `./urn-run --help`, `./urn-inspect --help`, `./urn-bootstrap --help`, or the bundled man pages (`man share/man/man1/urn-run.1`) for all options and environment variables.
+
+### Android
+
+Install the release APK, add a game folder in the launcher, and tap to play.
+
+## Building from Source (Linux)
+
+Requires `clang`, `meson`, `ninja`, `python3`, `pkg-config`, and dev headers for `sdl3`, `vulkan`, `ffmpeg`, `openssl`, `freetype2`, and `cairo` (plus optional `libcurl` and `libzip` for `urn-bootstrap`).
 
 ```bash
 git submodule update --init --recursive --depth 1
 ./scripts/build-dxvk.sh
-
-CC=clang CXX=clang++ meson setup build
-ninja -C build
+CC=clang CXX=clang++ meson setup build && ninja -C build
 ```
 
-### RPG Maker VX / VX Ace RTP Setup
-
-RPG Maker VX and VX Ace games rely on Enterbrain's Runtime Package (RTP). Install `innoextract`, then fetch the RTP(s) once via `urn-bootstrap` (they are cached under `~/.local/share/urn/rtp/` and mounted automatically):
-
-```bash
-# Install RPG Maker VX Ace RTP
-./build/urn-bootstrap install rpgvxace-rtp
-
-# Install RPG Maker VX RTP (or install both with `rtp`)
-./build/urn-bootstrap install rpgvx-rtp
-./build/urn-bootstrap install rtp
-
-# Check installed bootstrap packages & cache paths
-./build/urn-bootstrap status
-```
-
-### Running a Game
-
-```bash
-./build/urn-run /path/to/your/game
-```
-
-Saves and logs go to `/tmp/urn_saves/<GameName>/` by default.
-
-```bash
-# Pick a custom saves folder
-./build/urn-run /path/to/game --save-dir ~/Games/Saves/MyGame
-
-# Change the refresh/FPS cap (default 60; 0 = uncapped)
-URN_FPS=120 ./build/urn-run /path/to/game
-
-# Record gameplay to MP4
-./build/urn-run /path/to/game --record gameplay.mp4
-
-# Inspect a game folder (engine detection, icon extraction, API coverage)
-./build/urn-inspect /path/to/game
-```
+Binaries land in `build/` (`urn-run`, `urn-inspect`, `urn-bootstrap`). Run `meson install -C build` to install binaries and man pages system-wide.
 
 ---
 

@@ -81,16 +81,28 @@ bool is_d3d11_context_iface(uint32_t iface_id) {
 bool ensure_dxvk_loaded() {
   if (g_dxvk.d3d11_so && g_dxvk.dxgi_so) return true;
 
-  // Locate libdxvk_dxgi.so / libdxvk_d3d11.so relative to cwd or executable
-  const char* search_dirs[] = {
-    "out/dxvk-native/lib",
-    "../out/dxvk-native/lib",
-    ".",
-  };
+  // Locate libdxvk_dxgi.so / libdxvk_d3d11.so relative to executable, URN_DXVK_DIR, or cwd
+  std::error_code ec;
+  std::filesystem::path self_dir = std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
+  std::vector<std::filesystem::path> search_dirs;
+  if (const char* env_dir = std::getenv("URN_DXVK_DIR"); env_dir && env_dir[0]) {
+    search_dirs.emplace_back(env_dir);
+  }
+  if (!self_dir.empty()) {
+    search_dirs.push_back(self_dir / "lib");
+    search_dirs.push_back(self_dir / "../lib");
+    search_dirs.push_back(self_dir / "../out/dxvk-native/lib");
+    search_dirs.push_back(self_dir);
+  }
+  search_dirs.emplace_back("out/dxvk-native/lib");
+  search_dirs.emplace_back("../out/dxvk-native/lib");
+  search_dirs.emplace_back(".");
+
   std::filesystem::path lib_dir;
-  for (const char* d : search_dirs) {
-    if (std::filesystem::exists(std::filesystem::path(d) / "libdxvk_d3d11.so")) {
-      lib_dir = std::filesystem::canonical(d);
+  for (const auto& d : search_dirs) {
+    if (std::filesystem::exists(d / "libdxvk_d3d11.so", ec)) {
+      lib_dir = std::filesystem::canonical(d, ec);
+      if (lib_dir.empty()) lib_dir = d;
       break;
     }
   }

@@ -320,23 +320,30 @@ endif
 
 if get_option('build_tools')
   argparse_inc = include_directories('third_party/argparse/include', is_system : true)
+  tool_rpath = is_android ? '' : '$ORIGIN/lib:$ORIGIN/../lib'
   executable('urn-inspect',
     'src/tools/urn_inspect.cpp',
     'src/scanner/game_scanner.cpp',
     include_directories : [argparse_inc],
     dependencies : [urn_core_dep],
+    build_rpath : tool_rpath,
+    install_rpath : tool_rpath,
     install : true,
   )
   executable('urn-bootstrap',
     'src/tools/urn_bootstrap.cpp',
     include_directories : [argparse_inc],
     dependencies : [urn_core_dep],
+    build_rpath : tool_rpath,
+    install_rpath : tool_rpath,
     install : true,
   )
   executable('urn-run',
     'src/tools/urn_run.cpp',
     include_directories : [argparse_inc],
     dependencies : [urn_core_dep],
+    build_rpath : tool_rpath,
+    install_rpath : tool_rpath,
     install : true,
   )
   install_man(
