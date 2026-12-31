@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <sys/prctl.h>
+#include <thread>
 #include <unordered_map>
 
 namespace urn::kernel {
@@ -341,6 +342,47 @@ bool reset_event(const void* handle) {
   {
     std::lock_guard<std::mutex> lk(ev->mtx);
     ev->signaled = false;
+  }
+  put_sync_object(ev);
+  return true;
+}
+
+bool pulse_event(const void* handle) {
+  SyncObject* ev = get_sync_object(handle);
+  if (!ev) return false;
+  bool mr = false;
+  const uint32_t had_waiters = ev->waiters.load(std::memory_order_acquire)
+                             + g_bus_waiters.load(std::memory_order_acquire);
+  {
+    std::lock_guard<std::mutex> lk(ev->mtx);
+    mr = ev->manual_reset;
+    if (had_waiters > 0) {
+      ev->signaled = true;
+    } else {
+      ev->signaled = false;
+    }
+  }
+  if (had_waiters > 0) {
+    if (ev->waiters.load(std::memory_order_acquire) > 0) {
+      if (mr) ev->cv.notify_all();
+      else    ev->cv.notify_one();
+    }
+    notify_wait_bus();
+    // Give woken waiter(s) a brief window to observe signaled=true before resetting to false.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(250);
+    while (std::chrono::steady_clock::now() < deadline) {
+      {
+        std::lock_guard<std::mutex> lk(ev->mtx);
+        if (!mr && !ev->signaled) break; // auto-reset waiter already consumed it
+        if (mr && ev->waiters.load(std::memory_order_acquire) == 0 &&
+            g_bus_waiters.load(std::memory_order_acquire) == 0) break;
+      }
+      std::this_thread::yield();
+    }
+    {
+      std::lock_guard<std::mutex> lk(ev->mtx);
+      ev->signaled = false;
+    }
   }
   put_sync_object(ev);
   return true;

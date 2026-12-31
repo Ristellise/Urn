@@ -90,6 +90,7 @@ void*    create_event(bool manual_reset, bool initial_state,
 void*    open_event(std::string_view name);
 bool     set_event(const void* handle);
 bool     reset_event(const void* handle);
+bool     pulse_event(const void* handle);
 void*    create_semaphore(int32_t initial_count, int32_t max_count,
                           std::string_view name = {}, bool* out_existed = nullptr);
 void*    open_semaphore(std::string_view name);

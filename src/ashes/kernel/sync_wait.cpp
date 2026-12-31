@@ -62,6 +62,7 @@ URN_MS_ABI HANDLE k32_OpenEventA(DWORD, BOOL, LPCSTR nm) {
 }
 URN_MS_ABI BOOL k32_SetEvent(HANDLE h)   { return kernel::set_event(h) ? 1 : 0; }
 URN_MS_ABI BOOL k32_ResetEvent(HANDLE h) { return kernel::reset_event(h) ? 1 : 0; }
+URN_MS_ABI BOOL k32_PulseEvent(HANDLE h) { return kernel::pulse_event(h) ? 1 : 0; }
 
 URN_MS_ABI HANDLE k32_CreateMutexW(void*, BOOL initial_owner, LPCWSTR nm) {
   bool existed = false;
@@ -254,6 +255,7 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32_BOTH(rt, "CancelWaitableTimer", k32_CancelWaitableTimer);
   URN_REG_K32(rt, "SetEvent",                 k32_SetEvent);
   URN_REG_K32(rt, "ResetEvent",               k32_ResetEvent);
+  URN_REG_K32_BOTH(rt, "PulseEvent",          k32_PulseEvent);
   URN_REG_K32(rt, "WaitForSingleObject",      k32_WaitForSingleObject);
   URN_REG_K32(rt, "WaitForSingleObjectEx",    k32_WaitForSingleObjectEx);
   URN_REG_K32(rt, "WaitForMultipleObjects",   k32_WaitForMultipleObjects);
