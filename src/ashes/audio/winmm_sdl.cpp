@@ -355,6 +355,7 @@ struct MmioObj32 {
   size_t mem_pos = 0;
   uint32_t io_proc = 0;     // Guest 32-bit stdcall LPMMIOPROC
   uint32_t info32_copy = 0; // Persistent <2GB copy of 72-byte 32-bit MMIOINFO for io_proc
+  uint32_t owned_h32 = 0;   // Pre-opened Win32 HANDLE passed via adwInfo[0]; closed by mmioClose unless MMIO_FHOPEN
   ~MmioObj32() {
     if (fd >= 0) ::close(fd);
     if (info32_copy) low32_free(p32(info32_copy));
@@ -425,6 +426,7 @@ uint32_t w32_mmioOpenW(const uint32_t* a, cpu::Guest32Regs*) {
           if (dup_fd >= 0) {
             auto* m = new MmioObj32{};
             m->fd = dup_fd;
+            m->owned_h32 = adw0;
             uint32_t h = g_next_mmio.fetch_add(1);
             std::lock_guard<std::mutex> lock(g_mmio_mtx);
             g_mmio_objs[h] = m;
@@ -477,6 +479,15 @@ uint32_t w32_mmioClose(const uint32_t* a, cpu::Guest32Regs*) {
   if (m && m->io_proc && m->info32_copy) {
     uint32_t cb_args[4] = {m->info32_copy, 4u /*MMIOM_CLOSE*/, a[1], 0u};
     cpu::backend().call_guest32(m->io_proc, cb_args, 4);
+  }
+  // Per Win32 MMIO semantics, mmioClose closes a pre-opened adwInfo[0] HANDLE unless MMIO_FHOPEN (0x0010) is set.
+  if (m && m->owned_h32 != 0 && (a[1] & 0x0010u /*MMIO_FHOPEN*/) == 0) {
+    HANDLE h = unwrap_h32(m->owned_h32);
+    release_h32(m->owned_h32);
+    using CloseFn = BOOL (URN_MS_ABI *)(HANDLE);
+    if (auto fn = reinterpret_cast<CloseFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "CloseHandle"))) {
+      fn(h);
+    }
   }
   delete m;
   return 0;
