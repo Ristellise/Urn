@@ -31,12 +31,18 @@ That being said:
 - The more "self-contained" the game's engine is, the higher likelihood of the game working:
   - Unity for example is reasonably self-contained **on its own.** Though from personal experience, playing Unity games through android might not be a very fun experience.
   - Don't expect MMO, MOBA, or popular AAA games to work out of the box. Due to Anti-cheat being used as well as... well I don't think it will run very well on android!
-  - A short list of engines which I have tested that works (on both linux and android) are:
-    - KiriKiri, NekoSDK, System4, Nitrosystem (I'm not a horror game fan. So I only booted and played a couple lines)
-  - A short and inconclusive list of engines which I haven't tested are:
-    - BGI / Ethornell, Artemis Engine, SiglusEngine / RealLive, CatSystem2, AdvHD / WillPlus, QLIE, YU-RIS, Softpal / Pal, Majiro, NScripter / ONScripter...
-  - For engines such as Godot, Ren'py or RPG Maker... Please use Joiplay for now.
-  - Unreal Engine is untested as well
+
+### Tested Engines
+
+- RPG Maker VX Ace (linux; Requires `urn-bootstrap` to be ran first)
+- KiriKiri, NekoSDK, System4, Nitrosystem
+
+### Untested Engines
+
+- BGI / Ethornell, Artemis Engine, SiglusEngine / RealLive, CatSystem2, AdvHD / WillPlus, QLIE, YU-RIS, Softpal / Pal, Majiro, NScripter / ONScripter
+- Godot, Ren'py or RPG Maker MV/MZ
+  - For Ren'py and RPG Maker MV/MZ use Joiplay
+- Unreal Engine
 
 ### Android Support
 
@@ -59,6 +65,22 @@ git submodule update --init --recursive --depth 1
 
 CC=clang CXX=clang++ meson setup build
 ninja -C build
+```
+
+### RPG Maker VX / VX Ace RTP Setup
+
+RPG Maker VX and VX Ace games rely on Enterbrain's Runtime Package (RTP). Install `innoextract`, then fetch the RTP(s) once via `urn-bootstrap` (they are cached under `~/.local/share/urn/rtp/` and mounted automatically):
+
+```bash
+# Install RPG Maker VX Ace RTP
+./build/urn-bootstrap install rpgvxace-rtp
+
+# Install RPG Maker VX RTP (or install both with `rtp`)
+./build/urn-bootstrap install rpgvx-rtp
+./build/urn-bootstrap install rtp
+
+# Check installed bootstrap packages & cache paths
+./build/urn-bootstrap status
 ```
 
 ### Running a Game
