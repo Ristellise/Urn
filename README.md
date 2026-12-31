@@ -34,6 +34,7 @@ That being said:
 
 ### Tested Engines
 
+- Unity (x64-only, haven't managed to find a 32-bit game yet)
 - RPG Maker VX Ace (linux-only ATM; Requires `urn-bootstrap` to be ran first)
 - KiriKiri, NekoSDK, System4, Nitrosystem
 
@@ -62,7 +63,7 @@ tar xf urn-*-linux-x86_64.tar.gz && cd urn-*-linux-x86_64
 ./urn-run /path/to/your/game
 ```
 
-Saves, registry, and logs are kept out of the game folder (under `/tmp/urn_saves/<GameName>/` by default, or pass `--save-dir <dir>`).
+Saves, registry, and logs are kept out of the game folder (under `~/.urn/saves/<GameName>/` by default, or pass `--save-dir <dir>`).
 
 For **RPG Maker VX / VX Ace** games, install `innoextract` and fetch the RTP once:
 

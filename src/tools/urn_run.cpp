@@ -88,6 +88,16 @@ void run_prelaunch_inspect(const char* argv0, const fs::path& root_dir) {
   }
 }
 
+fs::path default_save_root() {
+  if (const char* env = std::getenv("URN_SAVE_DIR"); env && env[0]) {
+    return fs::path(env);
+  }
+  if (const char* home = std::getenv("HOME"); home && home[0]) {
+    return fs::path(home) / ".urn" / "saves";
+  }
+  return fs::temp_directory_path() / "urn_saves";
+}
+
 int run_doctor() {
   std::printf("Urn 0.1.0 Environment Diagnostics\n");
   std::printf("  CPU Backend   : %s\n", urn::cpu::backend().name());
@@ -121,6 +131,7 @@ int run_doctor() {
   std::printf("  Core Fonts    : %s (%s)\n",
               urn::redist::needs_fonts() ? "not cached (will auto-bootstrap)" : "ready",
               urn::redist::default_fonts_dir().c_str());
+  std::printf("  Save Root     : %s\n", default_save_root().c_str());
   const char* sdl_v = std::getenv("SDL_VIDEODRIVER");
   const char* sdl_a = std::getenv("SDL_AUDIODRIVER");
   std::printf("  SDL Drivers   : video=%s audio=%s\n",
@@ -349,12 +360,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  const char* env_save = std::getenv("URN_SAVE_DIR");
-  fs::path save_dir = !cli_save_root.empty()
-      ? (cli_save_root / t.product_name)
-      : ((env_save && env_save[0])
-          ? (fs::path(env_save) / t.product_name)
-          : (fs::temp_directory_path() / "urn_saves" / t.product_name));
+  fs::path save_dir = (!cli_save_root.empty() ? cli_save_root : default_save_root()) / t.product_name;
   urn::log::open_log_file(save_dir / "urn_latest.log");
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
   urn::memdbg::set_output_path((save_dir / "urn_mem.txt").string());
