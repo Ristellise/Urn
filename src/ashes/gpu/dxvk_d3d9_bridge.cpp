@@ -51,6 +51,7 @@ bool ensure_dxvk_d3d9_loaded() {
     self_dir,
   };
   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+  setenv("DXVK_LOG_PATH", "none", 0);
   for (const auto& d : dirs) {
     fs::path p = d / "libdxvk_d3d9.so";
     if (!fs::exists(p, ec)) continue;

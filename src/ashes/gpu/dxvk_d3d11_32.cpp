@@ -44,6 +44,7 @@ bool ensure_dxvk11_loaded() {
   if (g_dx11.loaded) return g_dx11.D3D11CreateDevice != nullptr;
   g_dx11.loaded = true;
   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+  setenv("DXVK_LOG_PATH", "none", 0);
 
   namespace fs = std::filesystem;
   std::error_code ec;

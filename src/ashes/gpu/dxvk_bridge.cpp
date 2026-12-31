@@ -98,8 +98,9 @@ bool ensure_dxvk_loaded() {
   std::string dxgi_path  = lib_dir.empty() ? "libdxvk_dxgi.so"  : (lib_dir / "libdxvk_dxgi.so").string();
   std::string d3d11_path = lib_dir.empty() ? "libdxvk_d3d11.so" : (lib_dir / "libdxvk_d3d11.so").string();
 
-  // Force DXVK-Native to use SDL3 WSI backend!
+  // Force DXVK-Native to use SDL3 WSI backend and avoid cluttering CWD with *.log unless requested.
   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+  setenv("DXVK_LOG_PATH", "none", 0);
 
   g_dxvk.dxgi_so  = dlopen(dxgi_path.c_str(), RTLD_NOW | RTLD_GLOBAL);
   g_dxvk.d3d11_so = dlopen(d3d11_path.c_str(), RTLD_NOW | RTLD_GLOBAL);

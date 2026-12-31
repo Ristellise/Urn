@@ -103,6 +103,7 @@ bool ensure_dxvk_d3d8_loaded() {
   search_dirs.push_back(fs::current_path() / "out" / "dxvk-native" / "lib");
 
   setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+  setenv("DXVK_LOG_PATH", "none", 0);
   for (const auto& d : search_dirs) {
     fs::path p = d / "libdxvk_d3d8.so";
     if (!fs::is_regular_file(p, ec)) continue;
