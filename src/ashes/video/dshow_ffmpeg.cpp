@@ -216,6 +216,45 @@ uint32_t dsg_qi_common(DShowGraph32* g, const uint32_t* a) {
   return 0x80004002u; // E_NOINTERFACE
 }
 
+// Persistent single SDL3 playback device shared across all DirectShow audio streams.
+// Prevents PipeWire/AAudio device-open/close churn and concurrent SDL_InitSubSystem /
+// SDL_DestroyAudioStream races when games play rapid overlapping voice/SE clips via DirectShow.
+std::mutex g_dshow_audio_mtx;
+SDL_AudioDeviceID g_dshow_audio_dev = 0;
+
+float dshow_mb_to_gain(int32_t vol_mb) {
+  if (vol_mb <= -10000) return 0.0f;
+  if (vol_mb >= 0) return 1.0f;
+  return std::pow(10.0f, static_cast<float>(vol_mb) / 2000.0f);
+}
+
+SDL_AudioStream* create_dshow_audio_stream(int32_t vol_mb) {
+  std::lock_guard<std::mutex> lk(g_dshow_audio_mtx);
+  SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
+  if (g_dshow_audio_dev == 0) {
+    if (!SDL_WasInit(SDL_INIT_AUDIO)) SDL_InitSubSystem(SDL_INIT_AUDIO);
+    g_dshow_audio_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+    if (g_dshow_audio_dev != 0) SDL_ResumeAudioDevice(g_dshow_audio_dev);
+  }
+  if (g_dshow_audio_dev == 0) return nullptr;
+  SDL_AudioStream* s = SDL_CreateAudioStream(&spec, &spec);
+  if (!s) return nullptr;
+  SDL_SetAudioStreamGain(s, dshow_mb_to_gain(vol_mb));
+  if (!SDL_BindAudioStream(g_dshow_audio_dev, s)) {
+    SDL_DestroyAudioStream(s);
+    return nullptr;
+  }
+  return s;
+}
+
+void destroy_dshow_audio_stream(SDL_AudioStream*& s) {
+  std::lock_guard<std::mutex> lk(g_dshow_audio_mtx);
+  if (!s) return;
+  SDL_UnbindAudioStream(s);
+  SDL_DestroyAudioStream(s);
+  s = nullptr;
+}
+
 void destroy_dshow_graph(DShowGraph32* g) {
   g->stop_thread.store(true);
   if (g->decode_thread.joinable()) g->decode_thread.join();
@@ -236,7 +275,7 @@ void destroy_dshow_graph(DShowGraph32* g) {
     low32_free(g->sample32);
     g->sample32 = nullptr;
   }
-  if (g->audio_stream) SDL_DestroyAudioStream(g->audio_stream);
+  destroy_dshow_audio_stream(g->audio_stream);
   if (g->sws) sws_freeContext(g->sws);
   if (g->swr) swr_free(&g->swr);
   if (g->vdec) avcodec_free_context(&g->vdec);
@@ -872,10 +911,7 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
         cpu::backend().init_thread_teb32();
       }
       if (g->adec && !g->audio_stream) {
-        SDL_InitSubSystem(SDL_INIT_AUDIO);
-        SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
-        g->audio_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-        if (g->audio_stream) SDL_ResumeAudioStreamDevice(g->audio_stream);
+        g->audio_stream = create_dshow_audio_stream(g->volume_mb);
         AVChannelLayout out_ch = AV_CHANNEL_LAYOUT_STEREO;
         swr_alloc_set_opts2(&g->swr, &out_ch, AV_SAMPLE_FMT_S16, 48000,
                             &g->adec->ch_layout, g->adec->sample_fmt, g->adec->sample_rate, 0, nullptr);
@@ -1243,7 +1279,11 @@ uint32_t dsg_ev_SetNotifyWindow(const uint32_t* a, cpu::Guest32Regs*) {
 
 // IBasicAudio
 uint32_t dsg_aud_put_Volume(const uint32_t* a, cpu::Guest32Regs*) {
-  if (auto* g = graph_from_any(a[0])) g->volume_mb = static_cast<int32_t>(a[1]);
+  if (auto* g = graph_from_any(a[0])) {
+    g->volume_mb = static_cast<int32_t>(a[1]);
+    std::lock_guard<std::mutex> lk(g_dshow_audio_mtx);
+    if (g->audio_stream) SDL_SetAudioStreamGain(g->audio_stream, dshow_mb_to_gain(g->volume_mb));
+  }
   return 0;
 }
 uint32_t dsg_aud_get_Volume(const uint32_t* a, cpu::Guest32Regs*) {
