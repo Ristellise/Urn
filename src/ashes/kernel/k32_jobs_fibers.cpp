@@ -65,13 +65,19 @@ URN_MS_ABI BOOL k32_TerminateJobObject(HANDLE hJob, DWORD /*exit_code*/) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Win32 Fibers (ConvertThreadToFiber, ConvertFiberToThread, Create/Delete/Switch)
+// 2. Real Cooperative Win32 Fibers (ConvertThreadToFiber, Create/Delete/Switch)
 // ---------------------------------------------------------------------------
 struct FiberObj {
-  void*    param = nullptr;
-  uint64_t start_va = 0;
-  bool     is_thread_fiber = false;
-  bool     is_32bit = false;
+  void*           param = nullptr; // MUST stay at offset 0 for Win32 GetFiberData()!
+  uint64_t        start_va = 0;
+  bool            is_thread_fiber = false;
+  bool            is_32bit = false;
+  void*           stack_mem = nullptr;
+  size_t          stack_size = 0;
+  uint32_t        stack_base32 = 0;
+  uint32_t        stack_limit32 = 0;
+  uint32_t        seh_list32 = 0xFFFFFFFFu;
+  cpu::Guest32Regs regs32{};
 };
 
 void set_current_fiber_slot(void* fib) {
@@ -106,6 +112,13 @@ URN_MS_ABI void* k32_ConvertThreadToFiberEx(void* param, DWORD /*flags*/) {
   f->param = param;
   f->is_thread_fiber = true;
   f->is_32bit = is32;
+  if (is32) {
+    if (auto* t32 = cpu::current_teb32()) {
+      f->stack_base32  = t32->StackBase;
+      f->stack_limit32 = t32->StackLimit;
+      f->seh_list32    = t32->ExceptionList;
+    }
+  }
   set_current_fiber_slot(f);
   return f;
 }
@@ -124,7 +137,7 @@ URN_MS_ABI BOOL k32_ConvertFiberToThread() {
   return 1;
 }
 
-URN_MS_ABI void* k32_CreateFiberEx(SIZE_T /*commit*/, SIZE_T /*reserve*/, DWORD /*flags*/,
+URN_MS_ABI void* k32_CreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD /*flags*/,
                                    void* start_fn, void* param) {
   const bool is32 = Runtime::instance().is_32bit_process();
   auto* f = is32 ? static_cast<FiberObj*>(low32_calloc(1, sizeof(FiberObj)))
@@ -134,6 +147,30 @@ URN_MS_ABI void* k32_CreateFiberEx(SIZE_T /*commit*/, SIZE_T /*reserve*/, DWORD 
   f->start_va = reinterpret_cast<uint64_t>(start_fn);
   f->is_thread_fiber = false;
   f->is_32bit = is32;
+  if (is32) {
+    size_t want = std::max<size_t>(commit, reserve);
+    if (want < 512 * 1024) want = 512 * 1024;
+    if (want > 4 * 1024 * 1024) want = 4 * 1024 * 1024;
+    want = (want + 65535u) & ~size_t(65535u);
+    void* sm = alloc_low32_pages(want, 0, PROT_READ | PROT_WRITE);
+    if (!sm) { low32_free(f); return nullptr; }
+    f->stack_mem = sm;
+    f->stack_size = want;
+    uint32_t limit = to32(sm);
+    uint32_t base  = limit + static_cast<uint32_t>(want);
+    uint32_t sp    = base - 16u;
+    // Initial stdcall frame for `VOID WINAPI FiberStart(LPVOID lpParameter)`:
+    // [sp + 0] = return address, [sp + 4] = lpParameter
+    *static_cast<uint32_t*>(p32(sp + 0)) = 0x77000200u;
+    *static_cast<uint32_t*>(p32(sp + 4)) = to32(param);
+    f->stack_base32  = base;
+    f->stack_limit32 = limit;
+    f->seh_list32    = 0xFFFFFFFFu;
+    f->regs32.esp    = sp;
+    f->regs32.eip    = static_cast<uint32_t>(f->start_va);
+    f->regs32.ebp    = 0;
+    f->regs32.eflags = 0x202u;
+  }
   return f;
 }
 
@@ -145,6 +182,7 @@ URN_MS_ABI void k32_DeleteFiber(void* fib) {
   if (!fib) return;
   auto* f = static_cast<FiberObj*>(fib);
   if (get_current_fiber_slot() == fib) set_current_fiber_slot(nullptr);
+  if (f->stack_mem && f->stack_size) munmap(f->stack_mem, f->stack_size);
   if (f->is_32bit) low32_free(f);
   else delete f;
 }
@@ -157,14 +195,33 @@ URN_MS_ABI void k32_SwitchToFiber(void* fib) {
   if (target->start_va != 0 && !target->is_thread_fiber) {
     uint64_t fn = target->start_va;
     target->start_va = 0;
-    if (target->is_32bit) {
-      uint32_t arg = to32(target->param);
-      cpu::backend().call_guest32(static_cast<uint32_t>(fn), &arg, 1);
-    } else {
-      cpu::backend().call_guest64(fn, reinterpret_cast<uint64_t>(target->param));
-    }
+    cpu::backend().call_guest64(fn, reinterpret_cast<uint64_t>(target->param));
     set_current_fiber_slot(prev);
   }
+}
+
+uint32_t w32_SwitchToFiber(const uint32_t* a, cpu::Guest32Regs* regs) {
+  if (!a[0] || !regs) return 0;
+  auto* target = static_cast<FiberObj*>(p32(a[0]));
+  auto* cur = static_cast<FiberObj*>(get_current_fiber_slot());
+  if (target == cur) return regs->eax;
+  auto* t32 = cpu::current_teb32();
+  if (cur) {
+    cur->regs32 = *regs;
+    if (t32) {
+      cur->seh_list32    = t32->ExceptionList;
+      cur->stack_base32  = t32->StackBase;
+      cur->stack_limit32 = t32->StackLimit;
+    }
+  }
+  set_current_fiber_slot(target);
+  if (t32) {
+    t32->ExceptionList = target->seh_list32;
+    t32->StackBase     = target->stack_base32;
+    t32->StackLimit    = target->stack_limit32;
+  }
+  *regs = target->regs32;
+  return regs->eax;
 }
 
 // ---------------------------------------------------------------------------
@@ -551,7 +608,7 @@ void register_k32_jobs_fibers(Runtime& rt) {
   reg32_fwd("kernel32.dll", "CreateFiber",          3);
   reg32_fwd("kernel32.dll", "CreateFiberEx",        5);
   URN_REG_K32_BOTH(rt, "DeleteFiber",               k32_DeleteFiber);
-  URN_REG_K32_BOTH(rt, "SwitchToFiber",             k32_SwitchToFiber);
+  rt.register_api_with_32("kernel32.dll", "SwitchToFiber", &k32_SwitchToFiber, 1, w32_SwitchToFiber);
 
   // Process / Memory / System Info
   URN_REG_K32(rt,      "WriteProcessMemory",        k32_WriteProcessMemory);

@@ -450,6 +450,13 @@ URN_MS_ABI BOOL u32_ClipCursor(const RECT* rc) {
   wm::clip_cursor(rc ? &rc->left : nullptr);
   return 1;
 }
+URN_MS_ABI BOOL u32_GetClipCursor(RECT* rc) {
+  if (!rc) return 0;
+  auto dm = wm::query_display_metrics();
+  rc->left = dm.mon_x; rc->top = dm.mon_y;
+  rc->right = dm.mon_x + dm.mon_w; rc->bottom = dm.mon_y + dm.mon_h;
+  return 1;
+}
 URN_MS_ABI HANDLE u32_SetCapture(HANDLE h)  { return hw64(wm::set_capture_hwnd(hw32(h))); }
 URN_MS_ABI BOOL u32_ReleaseCapture()        { wm::release_capture_hwnd(); return 1; }
 URN_MS_ABI HANDLE u32_GetParent(HANDLE h)   { return hw64(wm::get_parent(hw32(h))); }
@@ -813,6 +820,7 @@ void register_user32_apis(Runtime& rt) {
   reg("SetTimer",                  &u32_SetTimer);
   reg("KillTimer",                 &u32_KillTimer);
   rt.register_api_both<&u32_ClipCursor>("user32.dll",               "ClipCursor");
+  rt.register_api_both<&u32_GetClipCursor>("user32.dll",            "GetClipCursor");
   reg("SetCapture",                &u32_SetCapture);
   reg("ReleaseCapture",            &u32_ReleaseCapture);
   rt.register_api_both<&u32_SetWindowDisplayAffinity>("user32.dll", "SetWindowDisplayAffinity");

@@ -1,5 +1,7 @@
 #include "cpu/exec_backend.hpp"
 #include "ashes/audio/wasapi_sdl.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "common/log.hpp"
 
 #include <SDL3/SDL.h>
@@ -75,6 +77,10 @@ struct WasapiAudioClient {
   uint32_t frame_bytes = 8; // 2ch * float32
   uint32_t buffer_frames = 2048;
   std::vector<uint8_t> scratch;
+  uint8_t* scratch32 = nullptr;
+  size_t scratch32_cap = 0;
+  float master_vol = 1.0f;
+  BOOL muted = 0;
   HANDLE event_handle = nullptr;
   std::atomic<bool> running{false};
   std::atomic<bool> started{false};
@@ -107,6 +113,19 @@ template <typename T> URN_MS_ABI ULONG com_release(T* self) {
 URN_MS_ABI LONG rc_GetBuffer(WasapiRenderClient* self, DWORD num_frames, BYTE** ppData) {
   auto* ac = self->parent;
   size_t need = static_cast<size_t>(num_frames) * ac->frame_bytes;
+  if (need == 0) need = std::max<size_t>(ac->frame_bytes, 64);
+  if (Runtime::instance().is_32bit_process()) {
+    if (ac->scratch32_cap < need) {
+      size_t cap = std::max(need, static_cast<size_t>(ac->buffer_frames) * ac->frame_bytes);
+      uint8_t* nb = static_cast<uint8_t*>(low32_calloc(1, cap));
+      if (!nb) return static_cast<LONG>(0x8007000Eu);
+      if (ac->scratch32) low32_free(ac->scratch32);
+      ac->scratch32 = nb;
+      ac->scratch32_cap = cap;
+    }
+    if (ppData) *ppData = ac->scratch32;
+    return 0;
+  }
   if (ac->scratch.size() < need) ac->scratch.resize(need, 0);
   if (ppData) *ppData = ac->scratch.data();
   return 0;
@@ -125,11 +144,14 @@ URN_MS_ABI LONG rc_ReleaseBuffer(WasapiRenderClient* self, DWORD num_frames, DWO
               static_cast<double>(ms) / 1000.0);
   }
   if (!ac->stream) return 0;
-  size_t bytes = static_cast<size_t>(num_frames) * ac->frame_bytes;
-  if (flags & 2) { // AUDCLNT_BUFFERFLAGS_SILENT
-    std::memset(ac->scratch.data(), 0, std::min(bytes, ac->scratch.size()));
+  uint8_t* buf = ac->scratch32 ? ac->scratch32 : ac->scratch.data();
+  size_t cap = ac->scratch32 ? ac->scratch32_cap : ac->scratch.size();
+  size_t bytes = std::min(static_cast<size_t>(num_frames) * ac->frame_bytes, cap);
+  if (!buf || bytes == 0) return 0;
+  if ((flags & 2) || ac->muted) { // AUDCLNT_BUFFERFLAGS_SILENT
+    std::memset(buf, 0, bytes);
   }
-  SDL_PutAudioStreamData(ac->stream, ac->scratch.data(), static_cast<int>(bytes));
+  SDL_PutAudioStreamData(ac->stream, buf, static_cast<int>(bytes));
   return 0;
 }
 
@@ -254,7 +276,11 @@ URN_MS_ABI LONG ac_IsFormatSupported(WasapiAudioClient*, DWORD, const WAVEFORMAT
 
 URN_MS_ABI LONG ac_GetMixFormat(WasapiAudioClient*, WAVEFORMATEX** ppFmt) {
   if (!ppFmt) return static_cast<LONG>(0x80004003u);
-  auto* ext = static_cast<WAVEFORMATEXTENSIBLE*>(std::calloc(1, sizeof(WAVEFORMATEXTENSIBLE)));
+  auto* ext = static_cast<WAVEFORMATEXTENSIBLE*>(
+      Runtime::instance().is_32bit_process()
+          ? low32_calloc(1, sizeof(WAVEFORMATEXTENSIBLE))
+          : std::calloc(1, sizeof(WAVEFORMATEXTENSIBLE)));
+  if (!ext) return static_cast<LONG>(0x8007000Eu);
   ext->Format.wFormatTag = 0xFFFE; // WAVE_FORMAT_EXTENSIBLE
   ext->Format.nChannels = 2;
   ext->Format.nSamplesPerSec = 48000;
@@ -573,6 +599,504 @@ bool try_create_wasapi_instance(const void* clsid_guid, const void* /*riid_guid*
     return true;
   }
   return false;
+}
+
+// ===========================================================================
+// 32-bit COM WASAPI Adapters (<2 GB lowmem32) sharing the SDL3 core above
+// ===========================================================================
+namespace {
+
+struct WasapiObj32 {
+  uint32_t vtbl32;
+  uint32_t refs;
+  WasapiAudioClient* ac;
+};
+
+uint32_t w32_com_qi(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+  if (!o || !a[2]) return 0x80004003u;
+  o->refs++;
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+uint32_t w32_com_addref(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+  return o ? ++o->refs : 0;
+}
+uint32_t w32_com_release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+  if (!o) return 0;
+  return (o->refs > 0) ? --o->refs : 0;
+}
+
+uint32_t make_wasapi_obj32(uint32_t vtbl, WasapiAudioClient* ac) {
+  auto* o = static_cast<WasapiObj32*>(low32_calloc(1, sizeof(WasapiObj32)));
+  if (!o) return 0;
+  o->vtbl32 = vtbl;
+  o->refs = 1;
+  o->ac = ac;
+  return to32(o);
+}
+
+using WasapiSlotFn32 = uint32_t (*)(const uint32_t*, cpu::Guest32Regs*);
+uint32_t build_vtbl32(const char* prefix, std::initializer_list<std::pair<uint32_t, WasapiSlotFn32>> slots) {
+  auto* tbl = static_cast<uint32_t*>(low32_calloc(slots.size(), sizeof(uint32_t)));
+  size_t i = 0;
+  for (auto [nargs, fn] : slots) {
+    char nm[96];
+    std::snprintf(nm, sizeof(nm), "__wasapi_%s_%zu", prefix, i);
+    reg32_custom("mmdevapi.dll", nm, nargs, fn);
+    tbl[i++] = to32(resolve_wow32_import("mmdevapi.dll", nm, 0, false, true));
+  }
+  return to32(tbl);
+}
+
+// --- ISimpleAudioVolume (7 slots) ---
+uint32_t get_sav_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("sav", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      float vol = 1.0f; std::memcpy(&vol, &a[1], 4);
+      if (o && o->ac) {
+        o->ac->master_vol = std::clamp(vol, 0.0f, 1.0f);
+        if (o->ac->stream) SDL_SetAudioStreamGain(o->ac->stream, o->ac->muted ? 0.0f : o->ac->master_vol);
+      }
+      return 0;
+    }},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      float vol = (o && o->ac) ? o->ac->master_vol : 1.0f;
+      if (a[1]) std::memcpy(p32(a[1]), &vol, 4);
+      return 0;
+    }},
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (o && o->ac) {
+        o->ac->muted = a[1] ? 1 : 0;
+        if (o->ac->stream) SDL_SetAudioStreamGain(o->ac->stream, o->ac->muted ? 0.0f : o->ac->master_vol);
+      }
+      return 0;
+    }},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = (o && o->ac) ? static_cast<uint32_t>(o->ac->muted) : 0u;
+      return 0;
+    }},
+  });
+  return v;
+}
+
+// --- IAudioStreamVolume (8 slots) ---
+uint32_t get_asv_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("asv", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    // [3] GetChannelCount(this, pdwCount)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = (o && o->ac && o->ac->channels) ? o->ac->channels : 2u;
+      return 0;
+    }},
+    // [4] SetChannelVolume(this, dwIndex, fLevel)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      float vol = 1.0f; std::memcpy(&vol, &a[2], 4);
+      if (o && o->ac && a[1] == 0) {
+        o->ac->master_vol = std::clamp(vol, 0.0f, 1.0f);
+        if (o->ac->stream) SDL_SetAudioStreamGain(o->ac->stream, o->ac->muted ? 0.0f : o->ac->master_vol);
+      }
+      return 0;
+    }},
+    // [5] GetChannelVolume(this, dwIndex, pfLevel)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      float vol = (o && o->ac) ? o->ac->master_vol : 1.0f;
+      if (a[2]) std::memcpy(p32(a[2]), &vol, 4);
+      return 0;
+    }},
+    // [6] SetAllVolumes(this, dwCount, pfVolumes)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (o && o->ac && a[1] > 0 && a[2]) {
+        const auto* vols = static_cast<const float*>(p32(a[2]));
+        float avg = 0.0f;
+        for (uint32_t i = 0; i < a[1]; ++i) avg += vols[i];
+        avg /= static_cast<float>(a[1]);
+        o->ac->master_vol = std::clamp(avg, 0.0f, 1.0f);
+        if (o->ac->stream) SDL_SetAudioStreamGain(o->ac->stream, o->ac->muted ? 0.0f : o->ac->master_vol);
+      }
+      return 0;
+    }},
+    // [7] GetAllVolumes(this, dwCount, pfVolumes)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      float vol = (o && o->ac) ? o->ac->master_vol : 1.0f;
+      if (a[2]) {
+        auto* out = static_cast<float*>(p32(a[2]));
+        for (uint32_t i = 0; i < a[1]; ++i) out[i] = vol;
+      }
+      return 0;
+    }},
+  });
+  return v;
+}
+
+// --- IAudioClock (6 slots) ---
+uint32_t get_clk_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("clk", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    // [3] GetFrequency(this, pu64Frequency)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (!a[1]) return 0x80004003u;
+      uint64_t freq = (o && o->ac) ? static_cast<uint64_t>(o->ac->sample_rate) * o->ac->frame_bytes : 384000ULL;
+      *static_cast<uint64_t*>(p32(a[1])) = freq;
+      return 0;
+    }},
+    // [4] GetPosition(this, pu64Position, pu64QPCPosition)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      uint64_t pos = 0;
+      if (o && o->ac && o->ac->started.load()) {
+        auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - o->ac->start_time).count();
+        if (elapsed_us > 0) {
+          uint64_t frames = static_cast<uint64_t>(elapsed_us) * o->ac->sample_rate / 1000000ULL;
+          pos = frames * o->ac->frame_bytes;
+        }
+      }
+      if (a[1]) *static_cast<uint64_t*>(p32(a[1])) = pos;
+      if (a[2]) {
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
+        *static_cast<uint64_t*>(p32(a[2])) = static_cast<uint64_t>(ns / 100); // 100ns units
+      }
+      return 0;
+    }},
+    // [5] GetCharacteristics(this, pdwCharacteristics)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1u; // AUDIOCLOCK_CHARACTERISTIC_FIXED_FREQ
+      return 0;
+    }},
+  });
+  return v;
+}
+
+// --- IAudioSessionControl (12 slots) ---
+uint32_t get_asc_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("asc", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t { if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1u; return 0; }},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) {
+        auto* s = static_cast<char16_t*>(low32_calloc(4, 2));
+        if (s) std::memcpy(s, u"Urn", 8);
+        *static_cast<uint32_t*>(p32(a[1])) = to32(s);
+      }
+      return 0;
+    }},
+    {3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = to32(low32_calloc(1, 2));
+      return 0;
+    }},
+    {3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t { if (a[1]) std::memset(p32(a[1]), 0, 16); return 0; }},
+    {3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    {2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    {2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+  });
+  return v;
+}
+
+// --- IAudioRenderClient (5 slots) ---
+uint32_t get_rc_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("rc", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (!o || !o->ac || !a[2]) return 0x80004003u;
+      WasapiRenderClient tmp{nullptr, o->ac};
+      BYTE* ptr = nullptr;
+      LONG hr = rc_GetBuffer(&tmp, a[1], &ptr);
+      *static_cast<uint32_t*>(p32(a[2])) = to32(ptr);
+      return static_cast<uint32_t>(hr);
+    }},
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (!o || !o->ac) return 0x80004003u;
+      WasapiRenderClient tmp{nullptr, o->ac};
+      return static_cast<uint32_t>(rc_ReleaseBuffer(&tmp, a[1], a[2]));
+    }},
+  });
+  return v;
+}
+
+// --- IAudioClient (15 slots) ---
+uint32_t get_ac_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("ac", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    // [3] Initialize(this, ShareMode, StreamFlags, hnsBufLo, hnsBufHi, hnsPerLo, hnsPerHi, pFmt, Guid)
+    {9, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (!o || !o->ac) return 0x80004003u;
+      int64_t buf_dur = static_cast<int64_t>((static_cast<uint64_t>(a[4]) << 32) | a[3]);
+      int64_t period  = static_cast<int64_t>((static_cast<uint64_t>(a[6]) << 32) | a[5]);
+      return static_cast<uint32_t>(ac_Initialize(o->ac, a[1], a[2], buf_dur, period,
+          static_cast<const WAVEFORMATEX*>(p32(a[7])), static_cast<const GUID*>(p32(a[8]))));
+    }},
+    // [4] GetBufferSize(this, pNumFrames)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_GetBufferSize(o->ac, static_cast<DWORD*>(p32(a[1])))) : 0x80004003u;
+    }},
+    // [5] GetStreamLatency(this, phnsLatency)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_GetStreamLatency(o->ac, static_cast<int64_t*>(p32(a[1])))) : 0x80004003u;
+    }},
+    // [6] GetCurrentPadding(this, pNumPadding)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_GetCurrentPadding(o->ac, static_cast<DWORD*>(p32(a[1])))) : 0x80004003u;
+    }},
+    // [7] IsFormatSupported(this, ShareMode, pFormat, ppClosest)
+    {4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+      return 0;
+    }},
+    // [8] GetMixFormat(this, ppDeviceFormat)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (!o || !o->ac || !a[1]) return 0x80004003u;
+      WAVEFORMATEX* fmt = nullptr;
+      LONG hr = ac_GetMixFormat(o->ac, &fmt);
+      *static_cast<uint32_t*>(p32(a[1])) = to32(fmt);
+      return static_cast<uint32_t>(hr);
+    }},
+    // [9] GetDevicePeriod(this, phnsDefault, phnsMin)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_GetDevicePeriod(o->ac,
+          static_cast<int64_t*>(p32(a[1])), static_cast<int64_t*>(p32(a[2])))) : 0x80004003u;
+    }},
+    // [10] Start
+    {1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_Start(o->ac)) : 0x80004003u;
+    }},
+    // [11] Stop
+    {1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_Stop(o->ac)) : 0x80004003u;
+    }},
+    // [12] Reset
+    {1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_Reset(o->ac)) : 0x80004003u;
+    }},
+    // [13] SetEventHandle(this, hEvent)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      return o && o->ac ? static_cast<uint32_t>(ac_SetEventHandle(o->ac, unwrap_h32(a[1]))) : 0x80004003u;
+    }},
+    // [14] GetService(this, riid, ppv)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      auto* o = static_cast<WasapiObj32*>(p32(a[0]));
+      if (!o || !o->ac || !a[2]) return 0x80004003u;
+      const auto* g = static_cast<const GUID*>(p32(a[1]));
+      if (!g) return 0x80004003u;
+      // IID_IAudioRenderClient = {F294ACFC-3146-4483-A7BF-ADDCA7C260E2}
+      if (g->Data1 == 0xF294ACFCu) {
+        *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_rc_vtbl32(), o->ac);
+        return 0;
+      }
+      // IID_ISimpleAudioVolume = {87CE5498-68D6-44E5-9215-6DA47EF883D8}
+      if (g->Data1 == 0x87CE5498u) {
+        *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_sav_vtbl32(), o->ac);
+        return 0;
+      }
+      // IID_IAudioStreamVolume = {93014887-242D-4068-8A15-CF5E93B90FE3}
+      if (g->Data1 == 0x93014887u) {
+        *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_asv_vtbl32(), o->ac);
+        return 0;
+      }
+      // IID_IAudioClock = {CD63314F-3FBA-4A1B-812C-EF96358728E7}
+      if (g->Data1 == 0xCD63314Fu) {
+        *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_clk_vtbl32(), o->ac);
+        return 0;
+      }
+      // IID_IAudioSessionControl = {F4B1A599-7266-4319-A8CA-E70ACB11E8CD}
+      if (g->Data1 == 0xF4B1A599u) {
+        *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_asc_vtbl32(), o->ac);
+        return 0;
+      }
+      URN_WARN("audio", "IAudioClient::GetService(32) unknown IID={%08x-%04x-%04x-...}",
+               g->Data1, g->Data2, g->Data3);
+      *static_cast<uint32_t*>(p32(a[2])) = 0;
+      return 0x80004002u; // E_NOINTERFACE
+    }},
+  });
+  return v;
+}
+
+// --- IPropertyStore (8 slots) ---
+uint32_t get_ps_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("ps", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1;
+      return 0;
+    }},
+    {3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[2]) {
+        auto* pv = static_cast<uint8_t*>(p32(a[2]));
+        std::memset(pv, 0, 16);
+        *reinterpret_cast<uint16_t*>(pv) = 31; // VT_LPWSTR
+        static constexpr char16_t kName[] = u"Urn Audio (SDL3)";
+        auto* s = static_cast<char16_t*>(low32_calloc(sizeof(kName) / 2, 2));
+        if (s) std::memcpy(s, kName, sizeof(kName));
+        *reinterpret_cast<uint32_t*>(pv + 8) = to32(s);
+      }
+      return 0;
+    }},
+    {3, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    {1, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+  });
+  return v;
+}
+
+// --- IMMDevice (7 slots) ---
+uint32_t get_dev_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("dev", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    // [3] Activate(this, iid, clsctx, pActivationParams, ppInterface)
+    {5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[4]) return 0x80004003u;
+      auto* ac = new WasapiAudioClient{};
+      ac->vtbl = get_kVtblAudioClient();
+      *static_cast<uint32_t*>(p32(a[4])) = make_wasapi_obj32(get_ac_vtbl32(), ac);
+      return 0;
+    }},
+    // [4] OpenPropertyStore(this, stgm, ppProperties)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[2]) return 0x80004003u;
+      *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_ps_vtbl32(), nullptr);
+      return 0;
+    }},
+    // [5] GetId(this, ppstrId)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[1]) return 0x80004003u;
+      static constexpr char16_t kId[] = u"{0.0.0.00000000}.{urn-sdl3-default}";
+      auto* s = static_cast<char16_t*>(low32_calloc(sizeof(kId) / 2, 2));
+      if (s) std::memcpy(s, kId, sizeof(kId));
+      *static_cast<uint32_t*>(p32(a[1])) = to32(s);
+      return 0;
+    }},
+    // [6] GetState(this, pdwState)
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1u; // DEVICE_STATE_ACTIVE
+      return 0;
+    }},
+  });
+  return v;
+}
+
+// --- IMMDeviceCollection (5 slots) ---
+uint32_t get_col_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("col", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    {2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 1u;
+      return 0;
+    }},
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[2]) return 0x80004003u;
+      *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_dev_vtbl32(), nullptr);
+      return 0;
+    }},
+  });
+  return v;
+}
+
+// --- IMMDeviceEnumerator (8 slots) ---
+uint32_t get_enum_vtbl32() {
+  static uint32_t v = 0;
+  if (v) return v;
+  v = build_vtbl32("enum", {
+    {3, w32_com_qi},
+    {1, w32_com_addref},
+    {1, w32_com_release},
+    // [3] EnumAudioEndpoints(this, dataFlow, dwStateMask, ppDevices)
+    {4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[3]) return 0x80004003u;
+      *static_cast<uint32_t*>(p32(a[3])) = make_wasapi_obj32(get_col_vtbl32(), nullptr);
+      return 0;
+    }},
+    // [4] GetDefaultAudioEndpoint(this, dataFlow, role, ppEndpoint)
+    {4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[3]) return 0x80004003u;
+      *static_cast<uint32_t*>(p32(a[3])) = make_wasapi_obj32(get_dev_vtbl32(), nullptr);
+      return 0;
+    }},
+    // [5] GetDevice(this, pwstrId, ppDevice)
+    {3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+      if (!a[2]) return 0x80004003u;
+      *static_cast<uint32_t*>(p32(a[2])) = make_wasapi_obj32(get_dev_vtbl32(), nullptr);
+      return 0;
+    }},
+    // [6] RegisterEndpointNotificationCallback
+    {2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+    // [7] UnregisterEndpointNotificationCallback
+    {2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; }},
+  });
+  return v;
+}
+
+} // namespace
+
+uint32_t create_wasapi_enumerator32(uint32_t ppv32) {
+  if (!ppv32) return 0x80004003u;
+  *static_cast<uint32_t*>(p32(ppv32)) = make_wasapi_obj32(get_enum_vtbl32(), nullptr);
+  URN_INFO("audio", "CoCreateInstance(32) CLSID_MMDeviceEnumerator -> Urn WASAPI/SDL3");
+  return 0;
 }
 
 } // namespace urn::audio

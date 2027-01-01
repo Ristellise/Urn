@@ -1083,7 +1083,12 @@ public:
         uint32_t ret_esp = regs.esp - 4u;
         *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(ret_esp)) = regs.eip;
         cur_st.gregs[FEXCore::X86State::REG_RAX] = regs.eax;
+        cur_st.gregs[FEXCore::X86State::REG_RBX] = regs.ebx;
+        cur_st.gregs[FEXCore::X86State::REG_RCX] = regs.ecx;
         cur_st.gregs[FEXCore::X86State::REG_RDX] = regs.edx;
+        cur_st.gregs[FEXCore::X86State::REG_RSI] = regs.esi;
+        cur_st.gregs[FEXCore::X86State::REG_RDI] = regs.edi;
+        cur_st.gregs[FEXCore::X86State::REG_RBP] = regs.ebp;
         cur_st.gregs[FEXCore::X86State::REG_RSP] = ret_esp;
         cur_st.rip = cur_st.rip + 2;
         break;

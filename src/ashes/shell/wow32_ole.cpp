@@ -5,6 +5,7 @@
 #include "ashes/script/typelib_msft.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
+#include "ashes/audio/wasapi_sdl.hpp"
 #include "ashes/audio/xaudio2_sdl.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -981,6 +982,10 @@ uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
     }
     if (g[0] == 0xCACAF262u || g[0] == 0x317D06E8u) {
       return create_wic_factory32(a[4]);
+    }
+    // CLSID_MMDeviceEnumerator = {BCDE0395-E52F-467C-8E3D-C4579291692E}
+    if (g[0] == 0xBCDE0395u) {
+      return audio::create_wasapi_enumerator32(a[4]);
     }
     URN_INFO("ole32", "CoCreateInstance(32) CLSID={%08x-%04x-%04x-...} -> REGDB_E_CLASSNOTREG",
              g[0], g[1] & 0xFFFFu, g[1] >> 16);

@@ -596,6 +596,88 @@ uint32_t ctx_ClearDSV(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t ctx_GenMips(const uint32_t* a, cpu::Guest32Regs*) {
   static_cast<ID3D11DeviceContext*>(un11(a[0]))->GenerateMips(static_cast<ID3D11ShaderResourceView*>(un11(a[1]))); return 0;
 }
+uint32_t d11_CreateDeferredCtx(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11DeviceContext* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateDeferredContext(a[1], a[2] ? &out : nullptr);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && out) ? wrap11(out, vtbl_ctx32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d11_CreateTex1D(const uint32_t* a, cpu::Guest32Regs*) {
+  std::vector<D3D11_SUBRESOURCE_DATA> init;
+  const D3D11_SUBRESOURCE_DATA* pinit = nullptr;
+  const auto* desc = static_cast<const D3D11_TEXTURE1D_DESC*>(p32(a[1]));
+  if (a[2] && desc) {
+    uint32_t n = std::max(1u, desc->MipLevels ? desc->MipLevels : 1u) * std::max(1u, desc->ArraySize);
+    init.resize(n);
+    const auto* s32 = static_cast<const uint32_t*>(p32(a[2]));
+    for (uint32_t i = 0; i < n; ++i) { init[i].pSysMem = p32(s32[i * 3]); init[i].SysMemPitch = s32[i * 3 + 1]; init[i].SysMemSlicePitch = s32[i * 3 + 2]; }
+    pinit = init.data();
+  }
+  ID3D11Texture1D* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateTexture1D(desc, pinit, a[3] ? &out : nullptr);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d11_CreateTex3D(const uint32_t* a, cpu::Guest32Regs*) {
+  std::vector<D3D11_SUBRESOURCE_DATA> init;
+  const D3D11_SUBRESOURCE_DATA* pinit = nullptr;
+  const auto* desc = static_cast<const D3D11_TEXTURE3D_DESC*>(p32(a[1]));
+  if (a[2] && desc) {
+    uint32_t n = std::max(1u, desc->MipLevels ? desc->MipLevels : 1u);
+    init.resize(n);
+    const auto* s32 = static_cast<const uint32_t*>(p32(a[2]));
+    for (uint32_t i = 0; i < n; ++i) { init[i].pSysMem = p32(s32[i * 3]); init[i].SysMemPitch = s32[i * 3 + 1]; init[i].SysMemSlicePitch = s32[i * 3 + 2]; }
+    pinit = init.data();
+  }
+  ID3D11Texture3D* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateTexture3D(desc, pinit, a[3] ? &out : nullptr);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d11_CreateUAV(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11UnorderedAccessView* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateUnorderedAccessView(
+      static_cast<ID3D11Resource*>(un11(a[1])),
+      static_cast<const D3D11_UNORDERED_ACCESS_VIEW_DESC*>(p32(a[2])), a[3] ? &out : nullptr);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d11_CreateHS(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11HullShader* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateHullShader(p32(a[1]), a[2], static_cast<ID3D11ClassLinkage*>(un11(a[3])), a[4] ? &out : nullptr);
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d11_CreateDS(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11DomainShader* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateDomainShader(p32(a[1]), a[2], static_cast<ID3D11ClassLinkage*>(un11(a[3])), a[4] ? &out : nullptr);
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t d11_CreatePred(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11Predicate* out = nullptr;
+  HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreatePredicate(static_cast<const D3D11_QUERY_DESC*>(p32(a[1])), a[2] ? &out : nullptr);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+uint32_t ctx_ExecCL(const uint32_t* a, cpu::Guest32Regs*) {
+  static_cast<ID3D11DeviceContext*>(un11(a[0]))->ExecuteCommandList(
+      static_cast<ID3D11CommandList*>(un11(a[1])), static_cast<BOOL>(a[2]));
+  return 0;
+}
+uint32_t ctx_GetType(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(static_cast<ID3D11DeviceContext*>(un11(a[0]))->GetType());
+}
+uint32_t ctx_GetCtxFlags(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<ID3D11DeviceContext*>(un11(a[0]))->GetContextFlags();
+}
+uint32_t ctx_FinishCL(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11CommandList* cl = nullptr;
+  HRESULT hr = static_cast<ID3D11DeviceContext*>(un11(a[0]))->FinishCommandList(static_cast<BOOL>(a[1]), a[2] ? &cl : nullptr);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && cl) ? wrap11(cl, vtbl_child32()) : 0;
+  return static_cast<uint32_t>(hr);
+}
+
 uint32_t ctx_ClearState(const uint32_t* a, cpu::Guest32Regs*) { static_cast<ID3D11DeviceContext*>(un11(a[0]))->ClearState(); return 0; }
 uint32_t ctx_Flush(const uint32_t* a, cpu::Guest32Regs*)      { static_cast<ID3D11DeviceContext*>(un11(a[0]))->Flush(); return 0; }
 uint32_t tex2d11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
@@ -675,12 +757,13 @@ uint32_t vtbl_dxgi_sc32() {
 uint32_t vtbl_dev32() {
   static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11dev", 43, {
     {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}},
-    {3,{4,d11_CreateBuffer}}, {5,{4,d11_CreateTex2D}},
-    {7,{4,d11_CreateSRV}}, {9,{4,d11_CreateRTV}}, {10,{4,d11_CreateDSV}},
+    {3,{4,d11_CreateBuffer}}, {4,{4,d11_CreateTex1D}}, {5,{4,d11_CreateTex2D}}, {6,{4,d11_CreateTex3D}},
+    {7,{4,d11_CreateSRV}}, {8,{4,d11_CreateUAV}}, {9,{4,d11_CreateRTV}}, {10,{4,d11_CreateDSV}},
     {11,{6,d11_CreateIL}}, {12,{5,d11_CreateVS}}, {13,{5,d11_CreateGS}},
-    {15,{5,d11_CreatePS}}, {18,{5,d11_CreateCS}},
+    {15,{5,d11_CreatePS}}, {16,{5,d11_CreateHS}}, {17,{5,d11_CreateDS}}, {18,{5,d11_CreateCS}},
     {20,{3,d11_CreateBlend}}, {21,{3,d11_CreateDSS}}, {22,{3,d11_CreateRS}},
-    {23,{3,d11_CreateSS}}, {24,{3,d11_CreateQuery}},
+    {23,{3,d11_CreateSS}}, {24,{3,d11_CreateQuery}}, {25,{3,d11_CreatePred}},
+    {27,{3,d11_CreateDeferredCtx}},
     {29,{3,d11_CheckFormat}}, {30,{4,d11_CheckMSAA}}, {33,{4,d11_CheckFeat}},
     {34,{4,c11_Ok}}, {35,{4,c11_Ok}}, {36,{3,c11_Ok}},
     {37,{1,d11_GetFL}}, {38,{1,d11_GetFlags}}, {39,{1,d11_GetRem}},
@@ -714,7 +797,7 @@ uint32_t vtbl_ctx32() {
     {43,{2,ctx_RSSetState}}, {44,{3,ctx_RSSetVP}}, {45,{3,ctx_RSSetScissor}},
     {46,{9,ctx_CopySub}}, {47,{3,ctx_CopyRes}}, {48,{7,ctx_UpdateSub}}, {49,{4,c11_Ok}},
     {50,{3,ctx_ClearRTV}}, {51,{3,c11_Ok}}, {52,{3,c11_Ok}}, {53,{5,ctx_ClearDSV}},
-    {54,{2,ctx_GenMips}}, {55,{3,c11_Ok}}, {56,{2,c11_Ok}}, {57,{6,c11_Ok}}, {58,{3,c11_Ok}},
+    {54,{2,ctx_GenMips}}, {55,{3,c11_Ok}}, {56,{2,c11_Ok}}, {57,{6,c11_Ok}}, {58,{3,ctx_ExecCL}},
     {59,{4,c11_Ok}}, {60,{4,c11_Ok}}, {61,{4,c11_Ok}}, {62,{4,c11_Ok}},
     {63,{4,c11_Ok}}, {64,{4,c11_Ok}}, {65,{4,c11_Ok}}, {66,{4,c11_Ok}},
     {67,{4,c11_Ok}}, {68,{5,c11_Ok}}, {69,{4,c11_Ok}}, {70,{4,c11_Ok}}, {71,{4,c11_Ok}},
@@ -727,7 +810,7 @@ uint32_t vtbl_ctx32() {
     {97,{4,ctx_GetArr4}}, {98,{4,ctx_GetShader4}}, {99,{4,ctx_GetArr4}}, {100,{4,ctx_GetArr4}},
     {101,{4,ctx_GetArr4}}, {102,{4,ctx_GetShader4}}, {103,{4,ctx_GetArr4}}, {104,{4,ctx_GetArr4}},
     {105,{4,ctx_GetArr4}}, {106,{4,ctx_GetArr4}}, {107,{4,ctx_GetShader4}}, {108,{4,ctx_GetArr4}}, {109,{4,ctx_GetArr4}},
-    {110,{1,ctx_ClearState}}, {111,{1,ctx_Flush}}, {112,{1,c11_Ok}}, {113,{1,c11_Ok}}, {114,{3,c11_Ok}},
+    {110,{1,ctx_ClearState}}, {111,{1,ctx_Flush}}, {112,{1,ctx_GetType}}, {113,{1,ctx_GetCtxFlags}}, {114,{3,ctx_FinishCL}},
   });
   return v;
 }
