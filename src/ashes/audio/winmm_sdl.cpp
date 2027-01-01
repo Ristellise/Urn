@@ -178,9 +178,12 @@ uint32_t waveout_open_core(uint32_t* out_id, const WAVEFORMATEX_MM* wf,
 }
 
 URN_MS_ABI uint32_t mm_waveOutOpen(HANDLE* phwo, uint32_t, const WAVEFORMATEX_MM* wf,
-                                   uintptr_t cb, uintptr_t inst, DWORD flags) {
+                                   HANDLE cb, HANDLE inst, DWORD flags) {
   uint32_t id = 0;
-  uint32_t rc = waveout_open_core(phwo ? &id : nullptr, wf, cb, inst, flags, false);
+  uint32_t rc = waveout_open_core(phwo ? &id : nullptr, wf,
+                                  reinterpret_cast<uintptr_t>(cb),
+                                  reinterpret_cast<uintptr_t>(inst),
+                                  flags, Runtime::instance().is_32bit_process());
   if (rc == 0 && phwo && !(flags & 0x0001u)) {
     *phwo = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
   }
@@ -272,14 +275,6 @@ URN_MS_ABI uint32_t mm_waveOutGetPosition(HANDLE hwo, MMTIME_MM* mmt, uint32_t) 
   return 0;
 }
 
-uint32_t w32_waveOutOpen(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t id = 0;
-  uint32_t rc = waveout_open_core(a[0] ? &id : nullptr,
-                                  static_cast<const WAVEFORMATEX_MM*>(p32(a[2])),
-                                  a[3], a[4], a[5], true);
-  if (rc == 0 && a[0] && !(a[5] & 0x0001u)) *static_cast<uint32_t*>(p32(a[0])) = id;
-  return rc;
-}
 uint32_t w32_waveOutPrepareHeader(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 11;
   static_cast<WAVEHDR32_MM*>(p32(a[1]))->dwFlags |= 0x00000002u;
@@ -342,17 +337,10 @@ uint32_t wavein_open_core(uint32_t* out_id, const WAVEFORMATEX_MM* wf, DWORD fla
   return 0;
 }
 
-URN_MS_ABI uint32_t mm_waveInOpen(HANDLE* phwi, uint32_t, const WAVEFORMATEX_MM* wf, uintptr_t, uintptr_t, DWORD flags) {
+URN_MS_ABI uint32_t mm_waveInOpen(HANDLE* phwi, uint32_t, const WAVEFORMATEX_MM* wf, HANDLE, HANDLE, DWORD flags) {
   uint32_t id = 0;
   uint32_t rc = wavein_open_core(phwi ? &id : nullptr, wf, flags);
   if (rc == 0 && phwi && !(flags & 0x0001u)) *phwi = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
-  return rc;
-}
-
-uint32_t w32_waveInOpen(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t id = 0;
-  uint32_t rc = wavein_open_core(a[0] ? &id : nullptr, static_cast<const WAVEFORMATEX_MM*>(p32(a[2])), a[5]);
-  if (rc == 0 && a[0] && !(a[5] & 0x0001u)) *static_cast<uint32_t*>(p32(a[0])) = id;
   return rc;
 }
 
@@ -408,31 +396,33 @@ URN_MS_ABI uint32_t mm_waveInReset(HANDLE hwi) {
 }
 
 // ---------------------------------------------------------------------------
-// PE32 winmm.dll multimedia timers: timeSetEvent / timeKillEvent (2 functions)
+// Unified PE64/PE32 winmm.dll multimedia timers: timeSetEvent / timeKillEvent
 // Uses a single persistent multimedia timer worker thread (matching Windows
 // winmm semantics and avoiding per-frame thread/TEB/stack creation storms).
 // ---------------------------------------------------------------------------
-struct MmTimerEntry32 {
-  uint32_t id = 0;
-  uint32_t delay_ms = 1;
-  uint32_t cb = 0;
-  uint32_t user = 0;
-  bool     periodic = false;
-  bool     is_event = false;
+struct MmTimerEntry {
+  uint32_t  id = 0;
+  uint32_t  delay_ms = 1;
+  uintptr_t cb = 0;
+  uintptr_t user = 0;
+  bool      periodic = false;
+  bool      is_event = false;
+  bool      is32 = false;
   std::chrono::steady_clock::time_point next_fire{};
 };
 
 std::mutex g_mmt_mtx;
 std::condition_variable g_mmt_cv;
-std::unordered_map<uint32_t, MmTimerEntry32> g_mm_timers;
+std::unordered_map<uint32_t, MmTimerEntry> g_mm_timers;
 uint32_t g_next_mm_timer = 1;
 bool g_mmt_started = false;
 
 void mmt_worker_loop() {
   urn::ensure_low_timerslack();
-  bool teb_inited = false;
+  bool teb64_inited = false;
+  bool teb32_inited = false;
   while (true) {
-    std::vector<MmTimerEntry32> due;
+    std::vector<MmTimerEntry> due;
     {
       std::unique_lock<std::mutex> lock(g_mmt_mtx);
       if (g_mm_timers.empty()) {
@@ -444,7 +434,6 @@ void mmt_worker_loop() {
         if (it->second.next_fire <= now) {
           due.push_back(it->second);
           if (it->second.periodic) {
-            // Phase-locked periodic advance (prevents cumulative drift from wakeup/callback latency!)
             auto step = std::chrono::milliseconds(it->second.delay_ms);
             it->second.next_fire += step;
             if (it->second.next_fire + step <= now) {
@@ -469,32 +458,40 @@ void mmt_worker_loop() {
     }
     for (const auto& t : due) {
       if (t.is_event) {
-        using SetEvFn = BOOL (URN_MS_ABI*)(HANDLE);
-        if (auto fn = reinterpret_cast<SetEvFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"))) {
-          fn(unwrap_h32(t.cb));
-        }
+        HANDLE evh = t.is32 ? unwrap_h32(static_cast<uint32_t>(t.cb)) : reinterpret_cast<HANDLE>(t.cb);
+        kernel::set_event(evh);
       } else if (t.cb) {
-        if (!teb_inited) {
-          cpu::backend().init_thread_teb64();
-          cpu::backend().init_thread_teb32();
-          teb_inited = true;
+        if (!teb64_inited) {
+          (void)cpu::backend().init_thread_teb64();
+          teb64_inited = true;
         }
-        uint32_t args[5] = {t.id, 0, t.user, 0, 0};
-        cpu::call_guest32(t.cb, args, 5);
+        if (t.is32) {
+          if (!teb32_inited) {
+            (void)cpu::backend().init_thread_teb32();
+            teb32_inited = true;
+          }
+          uint32_t args[5] = {t.id, 0, static_cast<uint32_t>(t.user), 0, 0};
+          cpu::call_guest32(static_cast<uint32_t>(t.cb), args, 5);
+        } else {
+          cpu::backend().call_guest64(static_cast<uint64_t>(t.cb), t.id, 0,
+                                      static_cast<uint64_t>(t.user), 0, 0);
+        }
       }
     }
   }
 }
 
-uint32_t w32_timeSetEvent(const uint32_t* a, cpu::Guest32Regs*) {
-  // MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, LPTIMECALLBACK fptc, DWORD_PTR dwUser, UINT fuEvent)
-  uint32_t delay = std::max<uint32_t>(1, a[0]);
-  MmTimerEntry32 e{};
+URN_MS_ABI uint32_t mm_timeSetEvent(uint32_t delay_ms, uint32_t /*res*/, void* cb,
+                                    HANDLE user, uint32_t flags) {
+  if (!cb) return 0;
+  uint32_t delay = std::max<uint32_t>(1, delay_ms);
+  MmTimerEntry e{};
   e.delay_ms  = delay;
-  e.cb        = a[2];
-  e.user      = a[3];
-  e.periodic  = (a[4] & 1u /*TIME_PERIODIC*/) != 0;
-  e.is_event  = (a[4] & 0x30u /*TIME_CALLBACK_EVENT_SET/PULSE*/) != 0;
+  e.cb        = reinterpret_cast<uintptr_t>(cb);
+  e.user      = reinterpret_cast<uintptr_t>(user);
+  e.periodic  = (flags & 1u /*TIME_PERIODIC*/) != 0;
+  e.is_event  = (flags & 0x30u /*TIME_CALLBACK_EVENT_SET/PULSE*/) != 0;
+  e.is32      = Runtime::instance().is_32bit_process();
   e.next_fire = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay);
   uint32_t id = 0;
   {
@@ -512,9 +509,9 @@ uint32_t w32_timeSetEvent(const uint32_t* a, cpu::Guest32Regs*) {
   return id;
 }
 
-uint32_t w32_timeKillEvent(const uint32_t* a, cpu::Guest32Regs*) {
+URN_MS_ABI uint32_t mm_timeKillEvent(uint32_t id) {
   std::lock_guard<std::mutex> lock(g_mmt_mtx);
-  return g_mm_timers.erase(a[0]) ? 0u : 11u;
+  return g_mm_timers.erase(id) ? 0u : 11u;
 }
 
 // ---------------------------------------------------------------------------
@@ -870,53 +867,6 @@ URN_MS_ABI uint32_t mm_timeGetDevCaps(uint32_t* ptc, uint32_t cbtc) {
   return 0;
 }
 
-std::mutex g_mm64_timer_mtx;
-std::unordered_map<uint32_t, std::shared_ptr<std::atomic<bool>>> g_mm64_timers;
-std::atomic<uint32_t> g_next_mm64_timer{0x4000};
-
-URN_MS_ABI uint32_t mm_timeSetEvent(uint32_t delay_ms, uint32_t /*res*/, void* cb,
-                                    uint64_t user, uint32_t flags) {
-  if (!cb) return 0;
-  uint32_t id = g_next_mm64_timer.fetch_add(1, std::memory_order_relaxed);
-  auto cancel = std::make_shared<std::atomic<bool>>(false);
-  {
-    std::lock_guard<std::mutex> lk(g_mm64_timer_mtx);
-    g_mm64_timers[id] = cancel;
-  }
-  uint32_t period = std::max<uint32_t>(1u, delay_ms);
-  bool periodic = (flags & 0x0001u) != 0;
-  uint32_t cb_type = flags & 0x0030u;
-  std::thread([id, period, periodic, cb_type, cb, user, cancel]() {
-    urn::ensure_low_timerslack();
-    if (cb_type == 0) (void)cpu::backend().init_thread_teb64();
-    auto step = std::chrono::milliseconds(period);
-    auto next_fire = std::chrono::steady_clock::now() + step;
-    do {
-      std::this_thread::sleep_until(next_fire);
-      if (cancel->load(std::memory_order_acquire)) break;
-      if (cb_type == 0) {
-        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb), id, 0, user, 0, 0);
-      } else {
-        kernel::set_event(cb);
-      }
-      if (!periodic) break;
-      auto now = std::chrono::steady_clock::now();
-      next_fire += step;
-      if (next_fire + step <= now) next_fire = now + step;
-    } while (!cancel->load(std::memory_order_acquire));
-  }).detach();
-  return id;
-}
-
-URN_MS_ABI uint32_t mm_timeKillEvent(uint32_t id) {
-  std::lock_guard<std::mutex> lk(g_mm64_timer_mtx);
-  auto it = g_mm64_timers.find(id);
-  if (it == g_mm64_timers.end()) return 11u;
-  it->second->store(true, std::memory_order_release);
-  g_mm64_timers.erase(it);
-  return 0;
-}
-
 URN_MS_ABI HANDLE mm_mmioOpenW(LPCWSTR fname, void* pmmioinfo, DWORD fdw) {
   if (!fname) {
     if (!pmmioinfo) return nullptr;
@@ -1076,13 +1026,13 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api_both("winmm.dll",    "timeGetTime",             &mm_timeGetTime);
   rt.register_api_both("winmm.dll",    "timeBeginPeriod",         &mm_timeBeginPeriod);
   rt.register_api_both("winmm.dll",    "timeEndPeriod",           &mm_timeEndPeriod);
-  rt.register_api_both("winmm.dll",    "timeGetDevCaps",          &mm_timeGetDevCaps);
-  rt.register_api_with_32("winmm.dll", "timeSetEvent",            &mm_timeSetEvent,            5, w32_timeSetEvent);
-  rt.register_api_with_32("winmm.dll", "timeKillEvent",           &mm_timeKillEvent,           1, w32_timeKillEvent);
+  rt.register_api_both<&mm_timeGetDevCaps>("winmm.dll",           "timeGetDevCaps");
+  rt.register_api_both<&mm_timeSetEvent>("winmm.dll",             "timeSetEvent");
+  rt.register_api_both<&mm_timeKillEvent>("winmm.dll",            "timeKillEvent");
   rt.register_api_both("winmm.dll",    "waveOutGetNumDevs",       &mm_waveOutGetNumDevs);
   rt.register_api_both("winmm.dll",    "waveOutGetDevCapsA",      &mm_waveOutGetDevCapsA);
   rt.register_api_both("winmm.dll",    "waveOutGetDevCapsW",      &mm_waveOutGetDevCapsW);
-  rt.register_api_with_32("winmm.dll", "waveOutOpen",             &mm_waveOutOpen,             6, w32_waveOutOpen);
+  rt.register_api_both<&mm_waveOutOpen>("winmm.dll",              "waveOutOpen");
   rt.register_api_both("winmm.dll",    "waveOutClose",            &mm_waveOutClose);
   rt.register_api_both("winmm.dll",    "waveOutPause",            &mm_waveOutPause);
   rt.register_api_both("winmm.dll",    "waveOutRestart",          &mm_waveOutRestart);
@@ -1094,7 +1044,7 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api_both("winmm.dll",    "waveInGetNumDevs",        &mm_waveInGetNumDevs);
   rt.register_api_both("winmm.dll",    "waveInGetDevCapsA",       &mm_waveInGetDevCapsA);
   rt.register_api_both("winmm.dll",    "waveInGetDevCapsW",       &mm_waveInGetDevCapsW);
-  rt.register_api_with_32("winmm.dll", "waveInOpen",              &mm_waveInOpen,              6, w32_waveInOpen);
+  rt.register_api_both<&mm_waveInOpen>("winmm.dll",               "waveInOpen");
   rt.register_api_both("winmm.dll",    "waveInClose",             &mm_waveInClose);
   rt.register_api_with_32("winmm.dll", "waveInPrepareHeader",     &mm_waveInPrepareHeader,     3, w32_waveInPrepareHeader);
   rt.register_api_with_32("winmm.dll", "waveInUnprepareHeader",   &mm_waveInUnprepareHeader,   3, w32_waveInUnprepareHeader);
