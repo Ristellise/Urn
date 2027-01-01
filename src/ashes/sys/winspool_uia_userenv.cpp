@@ -5,6 +5,8 @@
 #include "common/utf.hpp"
 
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
 
 namespace urn::win32 {
 
@@ -139,6 +141,82 @@ uint32_t w32_uia_RaisePropertyChanged(const uint32_t*, cpu::Guest32Regs*) { retu
 URN_MS_ABI int32_t uia_RaiseStructureChangedEvent(void*, int32_t, int32_t*, int32_t) { return 0; }
 URN_MS_ABI HANDLE  uia_ReturnRawElementProvider(HANDLE, HANDLE, HANDLE, void*) { return nullptr; }
 
+// ---------------------------------------------------------------------------
+// 4. wtsapi32.dll (Remote Desktop / Local Console Session Queries)
+// ---------------------------------------------------------------------------
+std::mutex g_wts_mtx;
+std::unordered_set<uintptr_t> g_wts_notified_hwnds;
+
+URN_MS_ABI void wts_WTSFreeMemory(void* p) {
+  if (!p) return;
+  if (is_low32_ptr(p)) low32_free(p);
+  else std::free(p);
+}
+
+URN_MS_ABI BOOL wts_WTSQuerySessionInformationW(HANDLE /*hServer*/, DWORD /*SessionId*/,
+                                                DWORD WTSInfoClass, void** ppBuffer, DWORD* pBytesReturned) {
+  if (!ppBuffer || !pBytesReturned) {
+    cpu::set_last_error(87u);
+    return 0;
+  }
+  *ppBuffer = nullptr;
+  *pBytesReturned = 0;
+
+  auto alloc_str = [&](std::u16string_view s) -> BOOL {
+    size_t bytes = (s.size() + 1) * sizeof(char16_t);
+    auto* buf = static_cast<char16_t*>(low32_calloc(1, bytes));
+    if (!buf) { cpu::set_last_error(8u); return 0; }
+    std::memcpy(buf, s.data(), s.size() * sizeof(char16_t));
+    *ppBuffer = buf;
+    *pBytesReturned = static_cast<DWORD>(bytes);
+    return 1;
+  };
+  auto alloc_u32 = [&](uint32_t v) -> BOOL {
+    auto* buf = static_cast<uint32_t*>(low32_calloc(1, 4));
+    if (!buf) { cpu::set_last_error(8u); return 0; }
+    *buf = v;
+    *ppBuffer = buf;
+    *pBytesReturned = 4;
+    return 1;
+  };
+  auto alloc_u16 = [&](uint16_t v) -> BOOL {
+    auto* buf = static_cast<uint16_t*>(low32_calloc(1, 2));
+    if (!buf) { cpu::set_last_error(8u); return 0; }
+    *buf = v;
+    *ppBuffer = buf;
+    *pBytesReturned = 2;
+    return 1;
+  };
+
+  switch (WTSInfoClass) {
+    case 4:  return alloc_u32(1u);            // WTSSessionId = 1 (interactive console)
+    case 5:  return alloc_str(u"urn");        // WTSUserName
+    case 6:  return alloc_str(u"Console");    // WTSWinStationName
+    case 7:  return alloc_str(u"WORKGROUP");  // WTSDomainName
+    case 8:  return alloc_u32(0u);            // WTSConnectState = WTSActive (0)
+    case 10: return alloc_str(u"");           // WTSClientName (local console)
+    case 16: return alloc_u16(0u);            // WTSClientProtocolType = 0 (Console)
+    case 29: return alloc_u32(0u);            // WTSIsRemoteSession = FALSE
+    default:
+      cpu::set_last_error(50u /*ERROR_NOT_SUPPORTED*/);
+      return 0;
+  }
+}
+
+URN_MS_ABI BOOL wts_WTSRegisterSessionNotification(HANDLE hWnd, DWORD /*dwFlags*/) {
+  if (!hWnd) { cpu::set_last_error(1400u /*ERROR_INVALID_WINDOW_HANDLE*/); return 0; }
+  std::lock_guard<std::mutex> lk(g_wts_mtx);
+  g_wts_notified_hwnds.insert(reinterpret_cast<uintptr_t>(hWnd));
+  return 1;
+}
+
+URN_MS_ABI BOOL wts_WTSUnRegisterSessionNotification(HANDLE hWnd) {
+  if (!hWnd) { cpu::set_last_error(1400u); return 0; }
+  std::lock_guard<std::mutex> lk(g_wts_mtx);
+  g_wts_notified_hwnds.erase(reinterpret_cast<uintptr_t>(hWnd));
+  return 1;
+}
+
 } // namespace
 
 void register_winspool_uia_userenv_apis(Runtime& rt) {
@@ -179,6 +257,12 @@ void register_winspool_uia_userenv_apis(Runtime& rt) {
   reg32_custom("uiautomationcore.dll",         "UiaRaiseAutomationPropertyChangedEvent", 10, w32_uia_RaisePropertyChanged);
   rt.register_api_both("uiautomationcore.dll", "UiaRaiseStructureChangedEvent",        &uia_RaiseStructureChangedEvent);
   rt.register_api_both("uiautomationcore.dll", "UiaReturnRawElementProvider",          &uia_ReturnRawElementProvider);
+
+  // wtsapi32.dll
+  rt.register_api_both<&wts_WTSFreeMemory>("wtsapi32.dll",                     "WTSFreeMemory");
+  rt.register_api_both<&wts_WTSQuerySessionInformationW>("wtsapi32.dll",       "WTSQuerySessionInformationW");
+  rt.register_api_both<&wts_WTSRegisterSessionNotification>("wtsapi32.dll",    "WTSRegisterSessionNotification");
+  rt.register_api_both<&wts_WTSUnRegisterSessionNotification>("wtsapi32.dll",  "WTSUnRegisterSessionNotification");
 }
 
 } // namespace urn::win32

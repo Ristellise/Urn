@@ -381,6 +381,11 @@ URN_MS_ABI HANDLE g_CreateBitmapIndirect(const int32_t* bm) {
   return gdi_to_h(gdi_create_compatible_bitmap_core(std::max(1, bm[1]), std::max(1, bm[2])));
 }
 URN_MS_ABI HANDLE g_CreateHatchBrush(int32_t, uint32_t color) { return gdi_to_h(gdi_create_solid_brush_core(color)); }
+URN_MS_ABI BOOL g_GetICMProfileW(HANDLE /*hdc*/, DWORD* lpcbName, LPWSTR /*lpszFilename*/) {
+  if (lpcbName) *lpcbName = 0;
+  cpu::set_last_error(2u /*ERROR_FILE_NOT_FOUND*/);
+  return 0;
+}
 URN_MS_ABI HANDLE g_CreatePatternBrush(HANDLE) { return gdi_to_h(gdi_create_solid_brush_core(0x00FFFFFFu)); }
 URN_MS_ABI HANDLE g_CreateDIBPatternBrushPt(const void*, uint32_t) { return gdi_to_h(gdi_create_solid_brush_core(0x00FFFFFFu)); }
 URN_MS_ABI HANDLE g_ExtCreatePen(DWORD style, DWORD width, const void*, DWORD, const void*) {
@@ -492,6 +497,7 @@ void register_gdi32_draw(Runtime& rt) {
   rt.register_api_both<&g_r2_5>("gdi32.dll",                        "IntersectClipRect");
   rt.register_api_both<&g_r2_5>("gdi32.dll",                        "ExcludeClipRect");
   rt.register_api_both<&g_GetClipBox>("gdi32.dll",                  "GetClipBox");
+  rt.register_api_both<&g_GetICMProfileW>("gdi32.dll",              "GetICMProfileW");
   rt.register_api_both<&g_r1_2>("gdi32.dll",                        "RectVisible");
   rt.register_api_both<&g_PatBlt>("gdi32.dll",                      "PatBlt");
   rt.register_api_both<&g_r1_12>("gdi32.dll",                       "MaskBlt");

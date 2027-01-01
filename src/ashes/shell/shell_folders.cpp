@@ -629,6 +629,79 @@ URN_MS_ABI LPCSTR shlw_PathFindFileNameA(LPCSTR path) {
   return last;
 }
 
+URN_MS_ABI LPCWSTR shlw_PathFindExtensionW(LPCWSTR path) {
+  if (!path) return nullptr;
+  LPCWSTR dot = nullptr;
+  LPCWSTR p = path;
+  for (; *p; ++p) {
+    if (*p == u'.') dot = p;
+    else if (*p == u'\\' || *p == u'/' || *p == u' ') dot = nullptr;
+  }
+  return dot ? dot : p;
+}
+
+URN_MS_ABI LPCSTR shlw_PathFindExtensionA(LPCSTR path) {
+  if (!path) return nullptr;
+  LPCSTR dot = nullptr;
+  LPCSTR p = path;
+  for (; *p; ++p) {
+    if (*p == '.') dot = p;
+    else if (*p == '\\' || *p == '/' || *p == ' ') dot = nullptr;
+  }
+  return dot ? dot : p;
+}
+
+URN_MS_ABI void shlw_PathRemoveExtensionW(LPWSTR path) {
+  if (!path) return;
+  auto* ext = const_cast<LPWSTR>(shlw_PathFindExtensionW(path));
+  if (ext && *ext) *ext = 0;
+}
+
+URN_MS_ABI void shlw_PathRemoveExtensionA(LPSTR path) {
+  if (!path) return;
+  auto* ext = const_cast<LPSTR>(shlw_PathFindExtensionA(path));
+  if (ext && *ext) *ext = 0;
+}
+
+// shlwapi!IsOS (ord_437): faithful Windows 10 Workstation feature table
+URN_MS_ABI BOOL shlw_IsOS(DWORD dwOS) {
+  switch (dwOS) {
+    case 0:  return 1; // OS_WINDOWS
+    case 1:  return 1; // OS_NT
+    case 2:  return 0; // OS_WIN95ORGREATER
+    case 3:  return 0; // OS_NT4ORGREATER
+    case 5:  return 1; // OS_WIN98ORGREATER
+    case 7:  return 1; // OS_WIN2000ORGREATER
+    case 8:  return 1; // OS_WIN2000PRO
+    case 11: return 1; // OS_WIN2000TERMINAL
+    case 12: return 1; // OS_WINXPORGREATER (Wait: OS_WINXP = 12)
+    case 13: return 1; // OS_WINXPPRO
+    case 15: return 1; // OS_WHISTLERORGREATER
+    case 19: return 1; // OS_PERSONAL
+    case 20: return 1; // OS_PROFESSIONAL
+    case 21: return 0; // OS_DATACENTER
+    case 22: return 0; // OS_ADVSERVER
+    case 23: return 0; // OS_SERVER
+    case 24: return 0; // OS_TERMINALSERVER
+    case 25: return 0; // OS_PERSONALTERMINALSERVER
+    case 26: return 0; // OS_FASTUSERSWITCHING
+    case 27: return 0; // OS_WELCOMELOGONUI
+    case 28: return 0; // OS_DOMAINMEMBER
+    case 29: return 0; // OS_ANYSERVER
+    case 30: return Runtime::instance().is_32bit_process() ? 1 : 0; // OS_WOW6432
+    case 31: return 0; // OS_WEBSERVER
+    case 32: return 0; // OS_SMALLBUSINESSSERVER
+    case 33: return 0; // OS_TABLETPC
+    case 34: return 0; // OS_SERVERADMINUI
+    case 35: return 0; // OS_MEDIACENTER
+    case 36: return 0; // OS_APPLIANCE
+    case 37: return 1; // OS_VISTAORGREATER
+    case 38: return 1; // OS_WIN7ORGREATER
+    case 39: return 1; // OS_WIN8ORGREATER
+    default: return 0;
+  }
+}
+
 URN_MS_ABI int32_t shell_SetCurrentProcessExplicitAppUserModelID(LPCWSTR /*app_id*/) {
   return 0; // S_OK
 }
@@ -862,6 +935,12 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api_both("shlwapi.dll", "PathIsDirectoryA",          &shlw_PathIsDirectoryA);
   rt.register_api_both("shlwapi.dll", "PathFindFileNameW",         &shlw_PathFindFileNameW);
   rt.register_api_both("shlwapi.dll", "PathFindFileNameA",         &shlw_PathFindFileNameA);
+  rt.register_api_both<&shlw_PathFindExtensionW>("shlwapi.dll",    "PathFindExtensionW");
+  rt.register_api_both<&shlw_PathFindExtensionA>("shlwapi.dll",    "PathFindExtensionA");
+  rt.register_api_both<&shlw_PathRemoveExtensionW>("shlwapi.dll",  "PathRemoveExtensionW");
+  rt.register_api_both<&shlw_PathRemoveExtensionA>("shlwapi.dll",  "PathRemoveExtensionA");
+  rt.register_api_both<&shlw_IsOS>("shlwapi.dll",                  "IsOS");
+  rt.register_api_both<&shlw_IsOS>("shlwapi.dll",                  "ord_437");
   rt.register_api_both("shcore.dll",  "GetDpiForMonitor",          &shcore_GetDpiForMonitor);
   rt.register_api_both("shcore.dll",  "SetProcessDpiAwareness",    &shcore_SetProcessDpiAwareness);
   rt.register_api_both("shcore.dll",  "GetProcessDpiAwareness",    &shcore_GetProcessDpiAwareness);

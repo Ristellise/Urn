@@ -144,9 +144,31 @@ URN_MS_ABI HANDLE k32_CreateFileMappingW(HANDLE hFile, void* /*sa*/, DWORD flPro
   int fd = -1;
   if (raw_fd >= 0) {
     fd = ::dup(raw_fd);
-    if (fd >= 0 && max_sz == 0) {
+    if (fd >= 0) {
       struct stat st{};
-      if (::fstat(fd, &st) == 0) max_sz = static_cast<uint64_t>(st.st_size);
+      if (::fstat(fd, &st) == 0) {
+        uint64_t cur_sz = static_cast<uint64_t>(std::max<off_t>(0, st.st_size));
+        if (max_sz == 0) {
+          max_sz = cur_sz;
+          if (max_sz == 0) {
+            ::close(fd);
+            cpu::set_last_error(1006u /*ERROR_FILE_INVALID*/);
+            return nullptr;
+          }
+        } else if (max_sz > cur_sz) {
+          // Per Win32 CreateFileMapping semantics, a writable file mapping larger than
+          // the backing file automatically extends the file to max_sz.
+          DWORD base_prot = flProtect & 0xFFu;
+          bool writable = (base_prot == 0x04u || base_prot == 0x40u || base_prot == 0x08u || base_prot == 0x80u);
+          if (writable) {
+            if (::ftruncate(fd, static_cast<off_t>(max_sz)) != 0) {
+              ::close(fd);
+              cpu::set_last_error(112u /*ERROR_DISK_FULL*/);
+              return nullptr;
+            }
+          }
+        }
+      }
     }
   } else {
     // Back anonymous (pagefile) mappings with memfd so multiple MapViewOfFile views

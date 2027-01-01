@@ -665,11 +665,25 @@ uint32_t dwfac_CreateGdiTextLayout(const uint32_t* a, cpu::Guest32Regs*) {
   return dwfac_CreateTextLayout(fwd, nullptr);
 }
 
+uint32_t dwfac_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return kEPointer;
+  if (a[1]) {
+    const auto* g = static_cast<const uint32_t*>(p32(a[1]));
+    // Accept IUnknown {00000000-...} and IDWriteFactory {b859ee5a-d838-4b5b-a2e8-1adc7d93db48} only;
+    // reject IDWriteFactory1/2/3+ with E_NOINTERFACE so callers don't index past slot 23!
+    if (g[0] != 0x00000000u && g[0] != 0xb859ee5au) {
+      *static_cast<uint32_t*>(p32(a[2])) = 0;
+      return 0x80004002u; // E_NOINTERFACE
+    }
+  }
+  return com_QI_self(a, nullptr);
+}
+
 uint32_t get_vtbl_dw_factory32() {
   static uint32_t s_v = 0;
   if (!s_v) {
     s_v = build_com_vtbl32("dwrite.dll", "IDWriteFactory", 24, {
-      {0,  {3, com_QI_self}},
+      {0,  {3, dwfac_QI}},
       {1,  {1, com_AddRef}},
       {2,  {1, dw_release<DWFactory32>}},
       {3,  {3, dwfac_GetSystemFontCollection}},

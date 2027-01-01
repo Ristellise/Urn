@@ -398,6 +398,102 @@ URN_MS_ABI BOOL adv_EnumServicesStatusW(HANDLE, DWORD, DWORD, void*, DWORD, DWOR
 }
 URN_MS_ABI BOOL adv_CloseServiceHandle(HANDLE) { return 1; }
 
+// ETW Trace GUIDs (real provider registration state; no active ETW consumer attached)
+struct TraceRegEntry {
+  void* control_cb = nullptr;
+  void* req_ctx = nullptr;
+  ULONG enable_flags = 0;
+  uint8_t enable_level = 0;
+};
+std::mutex g_trace_reg_mtx;
+std::unordered_map<uint64_t, TraceRegEntry> g_trace_regs;
+std::atomic<uint64_t> g_next_trace_reg{0x77001000ULL};
+
+URN_MS_ABI ULONG adv_RegisterTraceGuidsW(void* RequestAddress, void* RequestContext, const void* ControlGuid,
+                                         ULONG GuidCount, void* TraceGuidReg, LPCWSTR, LPCWSTR, uint64_t* RegistrationHandle) {
+  if (!RequestAddress || !ControlGuid || !RegistrationHandle) return 87u; // ERROR_INVALID_PARAMETER
+  if (GuidCount > 0 && !TraceGuidReg) return 87u;
+  uint64_t h = g_next_trace_reg.fetch_add(1);
+  {
+    std::lock_guard<std::mutex> lk(g_trace_reg_mtx);
+    g_trace_regs[h] = TraceRegEntry{RequestAddress, RequestContext, 0, 0};
+  }
+  *RegistrationHandle = h;
+  return 0u; // ERROR_SUCCESS
+}
+URN_MS_ABI ULONG adv_UnregisterTraceGuids(uint64_t RegistrationHandle) {
+  std::lock_guard<std::mutex> lk(g_trace_reg_mtx);
+  auto it = g_trace_regs.find(RegistrationHandle);
+  if (it == g_trace_regs.end()) return 6u; // ERROR_INVALID_HANDLE
+  g_trace_regs.erase(it);
+  return 0u;
+}
+URN_MS_ABI ULONG adv_TraceEvent(uint64_t TraceHandle, const void* EventTrace) {
+  if (!EventTrace) return 87u;
+  if (TraceHandle == 0 || TraceHandle == ~0ULL) return 6u;
+  return 0u;
+}
+URN_MS_ABI ULONG adv_GetTraceEnableFlags(uint64_t TraceHandle) {
+  std::lock_guard<std::mutex> lk(g_trace_reg_mtx);
+  auto it = g_trace_regs.find(TraceHandle);
+  return (it != g_trace_regs.end()) ? it->second.enable_flags : 0u;
+}
+URN_MS_ABI uint8_t adv_GetTraceEnableLevel(uint64_t TraceHandle) {
+  std::lock_guard<std::mutex> lk(g_trace_reg_mtx);
+  auto it = g_trace_regs.find(TraceHandle);
+  return (it != g_trace_regs.end()) ? it->second.enable_level : 0u;
+}
+URN_MS_ABI uint64_t adv_GetTraceLoggerHandle(void* Buffer) {
+  if (!Buffer) return ~0ULL; // INVALID_PROCESSTRACE_HANDLE
+  uint64_t h = 0;
+  std::memcpy(&h, static_cast<const uint8_t*>(Buffer) + 8, sizeof(h)); // WNODE_HEADER::HistoricalContext
+  return h;
+}
+URN_MS_ABI BOOL adv_AllocateLocallyUniqueId(uint64_t* luid) {
+  static std::atomic<uint64_t> s_luid{0x1000ULL};
+  if (!luid) { cpu::set_last_error(87u); return 0; }
+  *luid = s_luid.fetch_add(1);
+  return 1;
+}
+URN_MS_ABI BOOL adv_InitializeAcl(void* acl, DWORD len, DWORD rev) {
+  if (!acl || (rev != 2u /*ACL_REVISION*/ && rev != 4u /*ACL_REVISION_DS*/)) {
+    cpu::set_last_error(87u);
+    return 0;
+  }
+  if (len < 8u) { cpu::set_last_error(122u /*ERROR_INSUFFICIENT_BUFFER*/); return 0; }
+  if (len > 0xFFFFu) { cpu::set_last_error(87u); return 0; }
+  uint16_t aligned = static_cast<uint16_t>(len & ~3u);
+  std::memset(acl, 0, aligned);
+  auto* p = static_cast<uint8_t*>(acl);
+  p[0] = static_cast<uint8_t>(rev);
+  std::memcpy(p + 2, &aligned, 2);
+  return 1;
+}
+URN_MS_ABI ULONG adv_LsaNtStatusToWinError(LONG status) {
+  switch (static_cast<uint32_t>(status)) {
+    case 0x00000000u: return 0u;    // STATUS_SUCCESS
+    case 0xC0000002u: return 120u;  // STATUS_NOT_IMPLEMENTED -> ERROR_CALL_NOT_IMPLEMENTED
+    case 0xC0000005u: return 998u;  // STATUS_ACCESS_VIOLATION -> ERROR_NOACCESS
+    case 0xC0000008u: return 6u;    // STATUS_INVALID_HANDLE
+    case 0xC000000Du: return 87u;   // STATUS_INVALID_PARAMETER
+    case 0xC000000Fu: return 2u;    // STATUS_NO_SUCH_FILE
+    case 0xC0000017u: return 8u;    // STATUS_NO_MEMORY -> ERROR_NOT_ENOUGH_MEMORY
+    case 0xC0000022u: return 5u;    // STATUS_ACCESS_DENIED
+    case 0xC0000023u: return 122u;  // STATUS_BUFFER_TOO_SMALL
+    case 0x80000005u: return 234u;  // STATUS_BUFFER_OVERFLOW -> ERROR_MORE_DATA
+    case 0xC0000034u: return 2u;    // STATUS_OBJECT_NAME_NOT_FOUND
+    case 0xC000003Au: return 3u;    // STATUS_OBJECT_PATH_NOT_FOUND
+    case 0xC0000061u: return 1314u; // STATUS_PRIVILEGE_NOT_HELD
+    case 0xC0000064u: return 1317u; // STATUS_NO_SUCH_USER
+    case 0xC000006Au: return 86u;   // STATUS_WRONG_PASSWORD
+    case 0xC000006Du: return 1326u; // STATUS_LOGON_FAILURE
+    case 0xC0000072u: return 1331u; // STATUS_ACCOUNT_DISABLED
+    case 0xC0000073u: return 1332u; // STATUS_NONE_MAPPED
+    case 0x00000107u: return 1301u; // STATUS_SOME_NOT_MAPPED
+    default:          return 317u;  // ERROR_MR_MID_NOT_FOUND
+  }
+}
+
 } // namespace
 
 void register_advapi_security_apis(Runtime& rt) {
@@ -466,6 +562,31 @@ void register_advapi_security_apis(Runtime& rt) {
   rt.register_api_both("advapi32.dll",    "OpenSCManagerA",            &adv_OpenSCManagerA);
   rt.register_api_both("advapi32.dll",    "EnumServicesStatusW",       &adv_EnumServicesStatusW);
   rt.register_api_both("advapi32.dll",    "CloseServiceHandle",        &adv_CloseServiceHandle);
+  rt.register_api_both<&adv_RegisterTraceGuidsW>("advapi32.dll",       "RegisterTraceGuidsW");
+  rt.register_api_with_32("advapi32.dll", "UnregisterTraceGuids",      &adv_UnregisterTraceGuids, 2,
+      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
+        return adv_UnregisterTraceGuids(h);
+      });
+  rt.register_api_with_32("advapi32.dll", "TraceEvent",                &adv_TraceEvent, 3,
+      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
+        return adv_TraceEvent(h, p32(a[2]));
+      });
+  rt.register_api_with_32("advapi32.dll", "GetTraceEnableFlags",       &adv_GetTraceEnableFlags, 2,
+      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
+        return adv_GetTraceEnableFlags(h);
+      });
+  rt.register_api_with_32("advapi32.dll", "GetTraceEnableLevel",       &adv_GetTraceEnableLevel, 2,
+      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
+        return adv_GetTraceEnableLevel(h);
+      });
+  rt.register_api_both<&adv_GetTraceLoggerHandle>("advapi32.dll",      "GetTraceLoggerHandle");
+  rt.register_api_both<&adv_AllocateLocallyUniqueId>("advapi32.dll",   "AllocateLocallyUniqueId");
+  rt.register_api_both<&adv_InitializeAcl>("advapi32.dll",             "InitializeAcl");
+  rt.register_api_both<&adv_LsaNtStatusToWinError>("advapi32.dll",     "LsaNtStatusToWinError");
 }
 
 } // namespace urn::win32

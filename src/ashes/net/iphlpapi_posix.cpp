@@ -421,6 +421,55 @@ uint32_t w32_DhcpRequestParams(const uint32_t* a, cpu::Guest32Regs*) {
   return 2;
 }
 
+// netapi32.dll
+URN_MS_ABI DWORD net_NetApiBufferFree(void* buf) {
+  if (!buf) return 0;
+  if (is_low32_ptr(buf)) low32_free(buf);
+  else std::free(buf);
+  return 0; // NERR_Success
+}
+URN_MS_ABI DWORD net_NetGetJoinInformation(LPCWSTR /*server*/, char16_t** name_buf, DWORD* buf_type) {
+  if (!name_buf || !buf_type) return 87u; // ERROR_INVALID_PARAMETER
+  static constexpr char16_t kWorkgroup[] = u"WORKGROUP";
+  auto* s = static_cast<char16_t*>(low32_calloc(sizeof(kWorkgroup) / 2, sizeof(char16_t)));
+  if (!s) return 8u; // ERROR_NOT_ENOUGH_MEMORY
+  std::memcpy(s, kWorkgroup, sizeof(kWorkgroup));
+  *name_buf = s;
+  *buf_type = 2u; // NetSetupWorkgroupName
+  return 0u; // NERR_Success
+}
+URN_MS_ABI DWORD net_NetUserGetInfo(LPCWSTR /*server*/, LPCWSTR username, DWORD level, uint8_t** buf_out) {
+  if (!buf_out) return 87u;
+  *buf_out = nullptr;
+  std::u16string u = (username && *username) ? std::u16string(username) : std::u16string(u"urn");
+  if (level == 0 || level == 1 || level == 10 || level == 11) {
+    // USER_INFO_0/1/10/11: first field is LPWSTR usri*_name; allocate struct + trailing string in lowmem32
+    size_t hdr_sz = 64;
+    size_t str_bytes = (u.size() + 1) * sizeof(char16_t);
+    auto* mem = static_cast<uint8_t*>(low32_calloc(1, hdr_sz + str_bytes));
+    if (!mem) return 8u;
+    auto* wstr = reinterpret_cast<char16_t*>(mem + hdr_sz);
+    std::memcpy(wstr, u.data(), str_bytes);
+    if (Runtime::instance().is_32bit_process()) {
+      uint32_t p = to32(wstr);
+      std::memcpy(mem, &p, 4);
+      if (level == 1) {
+        uint32_t priv = 1u; // USER_PRIV_USER
+        std::memcpy(mem + 12, &priv, 4);
+      }
+    } else {
+      std::memcpy(mem, &wstr, sizeof(wstr));
+      if (level == 1) {
+        uint32_t priv = 1u;
+        std::memcpy(mem + 20, &priv, 4);
+      }
+    }
+    *buf_out = mem;
+    return 0u;
+  }
+  return 124u; // ERROR_INVALID_LEVEL
+}
+
 } // namespace
 
 void register_iphlpapi_apis(Runtime& rt) {
@@ -444,6 +493,10 @@ void register_iphlpapi_apis(Runtime& rt) {
   rt.register_api_both("dhcpcsvc.dll", "DhcpCApiInitialize",          &dhcp_CApiInitialize);
   rt.register_api("dhcpcsvc.dll",      "DhcpRequestParams",           &dhcp_RequestParams);
   reg32_custom("dhcpcsvc.dll",         "DhcpRequestParams",           11, w32_DhcpRequestParams);
+
+  rt.register_api_both<&net_NetApiBufferFree>("netapi32.dll",         "NetApiBufferFree");
+  rt.register_api_both<&net_NetGetJoinInformation>("netapi32.dll",    "NetGetJoinInformation");
+  rt.register_api_both<&net_NetUserGetInfo>("netapi32.dll",           "NetUserGetInfo");
 }
 
 } // namespace urn::win32

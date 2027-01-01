@@ -2,6 +2,7 @@
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/wow32_bridge.hpp"
+#include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -26,26 +27,15 @@ namespace urn::win32 {
 namespace {
 
 // ---------------------------------------------------------------------------
-// ws2_32.dll WSAEvent + legacy Winsock ordinals (12 functions)
+// ws2_32.dll WSAEvent (real kernel manual-reset events, interchangeable with WaitFor*!)
 // ---------------------------------------------------------------------------
-struct WsaEventObj {
-  std::mutex mtx;
-  std::condition_variable cv;
-  bool signaled = false;
+struct WsaEventWatch {
   int watched_fd = -1;
   int32_t watched_events = 0;
 };
 
 std::mutex g_wsa_ev_mtx;
-std::unordered_map<uint32_t, WsaEventObj*> g_wsa_events;
-std::atomic<uint32_t> g_next_wsa_ev{0x05AE0001u};
-
-WsaEventObj* lookup_wsa_event(HANDLE h) {
-  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
-  std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
-  auto it = g_wsa_events.find(id);
-  return (it != g_wsa_events.end()) ? it->second : nullptr;
-}
+std::unordered_map<uint32_t, WsaEventWatch> g_wsa_watches;
 
 struct WSANETWORKEVENTS_W {
   int32_t lNetworkEvents;
@@ -53,51 +43,47 @@ struct WSANETWORKEVENTS_W {
 };
 
 URN_MS_ABI HANDLE ws_WSACreateEvent() {
-  uint32_t id = g_next_wsa_ev.fetch_add(1);
-  auto* ev = new WsaEventObj{};
-  std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
-  g_wsa_events[id] = ev;
-  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
+  return kernel::create_event(/*manual_reset=*/true, /*initial_state=*/false);
 }
 
 URN_MS_ABI BOOL ws_WSACloseEvent(HANDLE h) {
-  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
-  WsaEventObj* ev = nullptr;
-  {
+  uint32_t id = kernel::handle_to_id(h);
+  if (id != 0) {
     std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
-    auto it = g_wsa_events.find(id);
-    if (it != g_wsa_events.end()) { ev = it->second; g_wsa_events.erase(it); }
+    g_wsa_watches.erase(id);
   }
-  if (!ev) return 0;
-  delete ev;
-  return 1;
+  return kernel::close_object_handle(h) ? 1 : 0;
 }
 
 URN_MS_ABI BOOL ws_WSASetEvent(HANDLE h) {
-  auto* ev = lookup_wsa_event(h);
-  if (!ev) return 0;
-  {
-    std::lock_guard<std::mutex> lock(ev->mtx);
-    ev->signaled = true;
-  }
-  ev->cv.notify_all();
-  return 1;
+  return kernel::set_event(h) ? 1 : 0;
 }
 
 URN_MS_ABI BOOL ws_WSAResetEvent(HANDLE h) {
-  auto* ev = lookup_wsa_event(h);
-  if (!ev) return 0;
-  std::lock_guard<std::mutex> lock(ev->mtx);
-  ev->signaled = false;
-  return 1;
+  return kernel::reset_event(h) ? 1 : 0;
 }
 
 URN_MS_ABI int32_t ws_WSAEventSelect(HANDLE sock, HANDLE hEvent, int32_t events) {
-  auto* ev = lookup_wsa_event(hEvent);
-  if (!ev) return -1;
-  std::lock_guard<std::mutex> lock(ev->mtx);
-  ev->watched_fd = static_cast<int>(reinterpret_cast<uintptr_t>(sock));
-  ev->watched_events = events;
+  uint32_t id = kernel::handle_to_id(hEvent);
+  if (id == 0) return -1;
+  int fd = static_cast<int>(reinterpret_cast<uintptr_t>(sock));
+  {
+    std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
+    if (events == 0) g_wsa_watches.erase(id);
+    else g_wsa_watches[id] = WsaEventWatch{fd, events};
+  }
+  // If the socket already satisfies a requested condition (e.g. FD_WRITE on a non-blocking
+  // connected socket or FD_READ with queued bytes), signal the event immediately per Win32 semantics.
+  if (fd >= 0 && events != 0) {
+    short mask = 0;
+    if (events & (0x01 | 0x08)) mask |= POLLIN;
+    if (events & (0x02 | 0x10)) mask |= POLLOUT;
+    if (events & 0x20)          mask |= POLLHUP;
+    struct pollfd pfd{fd, mask, 0};
+    if (::poll(&pfd, 1, 0) > 0 && pfd.revents != 0) {
+      kernel::set_event(hEvent);
+    }
+  }
   return 0;
 }
 
@@ -115,40 +101,47 @@ URN_MS_ABI int32_t ws_WSAEnumNetworkEvents(HANDLE sock, HANDLE hEvent, WSANETWOR
   return 0;
 }
 
-URN_MS_ABI DWORD ws_WSAWaitForMultipleEvents(DWORD count, const HANDLE* events, BOOL /*wait_all*/,
+URN_MS_ABI DWORD ws_WSAWaitForMultipleEvents(DWORD count, const HANDLE* events, BOOL wait_all,
                                              DWORD timeout_ms, BOOL /*alertable*/) {
   if (count == 0 || !events) return 0xFFFFFFFFu;
   std::vector<struct pollfd> pfds;
   std::vector<DWORD> pfd_idx;
-  WsaEventObj* first_ev = nullptr;
-  for (DWORD i = 0; i < count; ++i) {
-    auto* ev = lookup_wsa_event(events[i]);
-    if (!ev) continue;
-    if (!first_ev) first_ev = ev;
-    std::lock_guard<std::mutex> lock(ev->mtx);
-    if (ev->signaled) return i;
-    if (ev->watched_fd >= 0) {
-      short mask = 0;
-      if (ev->watched_events & (0x01 | 0x08)) mask |= POLLIN;
-      if (ev->watched_events & (0x02 | 0x10)) mask |= POLLOUT;
-      if (ev->watched_events & 0x20)          mask |= POLLHUP;
-      pfds.push_back(pollfd{ev->watched_fd, mask, 0});
-      pfd_idx.push_back(i);
+  {
+    std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
+    for (DWORD i = 0; i < count; ++i) {
+      uint32_t id = kernel::handle_to_id(events[i]);
+      if (auto it = g_wsa_watches.find(id); it != g_wsa_watches.end() && it->second.watched_fd >= 0) {
+        short mask = 0;
+        if (it->second.watched_events & (0x01 | 0x08)) mask |= POLLIN;
+        if (it->second.watched_events & (0x02 | 0x10)) mask |= POLLOUT;
+        if (it->second.watched_events & 0x20)          mask |= POLLHUP;
+        pfds.push_back(pollfd{it->second.watched_fd, mask, 0});
+        pfd_idx.push_back(i);
+      }
     }
   }
   if (!pfds.empty()) {
-    int t = (timeout_ms == 0xFFFFFFFFu) ? 50 : static_cast<int>(std::min<DWORD>(timeout_ms, 50u));
-    if (::poll(pfds.data(), pfds.size(), t) > 0) {
+    if (::poll(pfds.data(), pfds.size(), 0) > 0) {
       for (size_t k = 0; k < pfds.size(); ++k) {
-        if (pfds[k].revents != 0) return pfd_idx[k];
+        if (pfds[k].revents != 0) {
+          kernel::set_event(events[pfd_idx[k]]);
+          return pfd_idx[k];
+        }
       }
     }
-  } else if (timeout_ms > 0 && first_ev) {
-    std::unique_lock<std::mutex> lock(first_ev->mtx);
-    auto dur = std::chrono::milliseconds(std::min<DWORD>(timeout_ms, 50u));
-    if (first_ev->cv.wait_for(lock, dur, [&] { return first_ev->signaled; })) return 0;
   }
-  return 0x00000102u; // WSA_WAIT_TIMEOUT
+  uint32_t r = kernel::wait_multiple(count, events, wait_all != 0, pfds.empty() ? timeout_ms : 0u);
+  if (r != 0x00000102u || pfds.empty() || timeout_ms == 0) return r;
+  int t = (timeout_ms == 0xFFFFFFFFu) ? 50 : static_cast<int>(std::min<DWORD>(timeout_ms, 50u));
+  if (::poll(pfds.data(), pfds.size(), t) > 0) {
+    for (size_t k = 0; k < pfds.size(); ++k) {
+      if (pfds[k].revents != 0) {
+        kernel::set_event(events[pfd_idx[k]]);
+        return pfd_idx[k];
+      }
+    }
+  }
+  return kernel::wait_multiple(count, events, wait_all != 0, 0u);
 }
 
 uint32_t w32_WSAWaitForMultipleEvents(const uint32_t* a, cpu::Guest32Regs*) {

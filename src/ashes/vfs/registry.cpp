@@ -1,5 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "runtime/wow32_bridge.hpp"
+#include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 #include "redist/redist_manager.hpp"
@@ -748,6 +749,7 @@ URN_MS_ABI LONG adv_RegCreateKeyA(HANDLE hKey, LPCSTR subkey, HANDLE* phkResult)
   return adv_RegCreateKeyExA(hKey, subkey, 0, nullptr, 0, 0xF003F, nullptr, phkResult, nullptr);
 }
 URN_MS_ABI LONG adv_RegFlushKey(HANDLE) { return 0; }
+void notify_reg_watchers_locked(const std::string& changed_low);
 URN_MS_ABI LONG adv_RegDeleteKeyW(HANDLE hKey, LPCWSTR subkey) {
   std::lock_guard<std::mutex> lock(g_reg_mtx);
   init_default_registry_keys();
@@ -767,13 +769,59 @@ URN_MS_ABI LONG adv_RegDeleteKeyW(HANDLE hKey, LPCWSTR subkey) {
       ++it;
     }
   }
-  if (erased) save_hkcu_registry();
+  if (erased) {
+    notify_reg_watchers_locked(low);
+    save_hkcu_registry();
+  }
   return erased ? 0 : 2;
 }
 URN_MS_ABI LONG adv_RegDeleteKeyA(HANDLE hKey, LPCSTR subkey) {
   if (!subkey) return 2;
   std::u16string w = utf::ansi_to_utf16(subkey);
   return adv_RegDeleteKeyW(hKey, w.c_str());
+}
+URN_MS_ABI LONG adv_RegDeleteKeyExW(HANDLE hKey, LPCWSTR subkey, DWORD /*samDesired*/, DWORD reserved) {
+  if (reserved != 0) return kErrorInvalidParameter;
+  return adv_RegDeleteKeyW(hKey, subkey);
+}
+URN_MS_ABI LONG adv_RegDeleteKeyExA(HANDLE hKey, LPCSTR subkey, DWORD /*samDesired*/, DWORD reserved) {
+  if (reserved != 0) return kErrorInvalidParameter;
+  return adv_RegDeleteKeyA(hKey, subkey);
+}
+
+struct RegWatcher {
+  std::string key_low;
+  bool watch_subtree = false;
+  HANDLE event_handle = nullptr;
+};
+std::vector<RegWatcher> g_reg_watchers;
+
+void notify_reg_watchers_locked(const std::string& changed_low) {
+  for (auto it = g_reg_watchers.begin(); it != g_reg_watchers.end(); ) {
+    bool match = (changed_low == it->key_low) ||
+                 (it->watch_subtree && changed_low.size() > it->key_low.size() &&
+                  changed_low.starts_with(it->key_low) && changed_low[it->key_low.size()] == '\\');
+    if (match) {
+      if (it->event_handle) kernel::set_event(it->event_handle);
+      it = g_reg_watchers.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+URN_MS_ABI LONG adv_RegNotifyChangeKeyValue(HANDLE hKey, BOOL bWatchSubtree, DWORD /*dwNotifyFilter*/,
+                                            HANDLE hEvent, BOOL fAsynchronous) {
+  if (fAsynchronous && !hEvent) return kErrorInvalidParameter;
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  init_default_registry_keys();
+  std::string base = root_key_name(hKey);
+  if (base.empty()) return 6; // ERROR_INVALID_HANDLE
+  if (fAsynchronous) {
+    g_reg_watchers.push_back(RegWatcher{utf::ascii_lower(base), bWatchSubtree != 0, hEvent});
+    return kErrorSuccess;
+  }
+  return kErrorSuccess;
 }
 URN_MS_ABI LONG adv_RegQueryInfoKeyA(HANDLE hKey, LPSTR lpClass, DWORD* lpcchClass, DWORD* lpReserved,
                                      DWORD* lpcSubKeys, DWORD* lpcbMaxSubKeyLen, DWORD* lpcbMaxClassLen,
@@ -1097,6 +1145,9 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegCreateKeyA",       &adv_RegCreateKeyA);
   rt.register_api("advapi32.dll", "RegDeleteKeyW",       &adv_RegDeleteKeyW);
   rt.register_api("advapi32.dll", "RegDeleteKeyA",       &adv_RegDeleteKeyA);
+  rt.register_api_both<&adv_RegDeleteKeyExW>("advapi32.dll", "RegDeleteKeyExW");
+  rt.register_api_both<&adv_RegDeleteKeyExA>("advapi32.dll", "RegDeleteKeyExA");
+  rt.register_api_both<&adv_RegNotifyChangeKeyValue>("advapi32.dll", "RegNotifyChangeKeyValue");
   rt.register_api("advapi32.dll", "RegFlushKey",         &adv_RegFlushKey);
   rt.register_api("advapi32.dll", "RegQueryInfoKeyA",    &adv_RegQueryInfoKeyA);
   rt.register_api("advapi32.dll", "LookupPrivilegeValueA", &adv_LookupPrivilegeValueA);
