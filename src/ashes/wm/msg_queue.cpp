@@ -282,7 +282,9 @@ bool get_message(UnifiedMsg* out_msg, uint32_t filter_hwnd, uint32_t filter_min,
 }
 
 int64_t dispatch_message(const UnifiedMsg& msg, bool is_32bit_caller) {
-  if (msg.message == 0x0113u /*WM_TIMER*/ && msg.lParam != 0 && !get_window_long_ptr(msg.hwnd, -4)) {
+  // Per Win32 DispatchMessage semantics: when WM_TIMER has a non-null lParam (TIMERPROC),
+  // invoke TIMERPROC(hwnd, WM_TIMER, idEvent, dwTime) instead of the window procedure.
+  if (msg.message == 0x0113u /*WM_TIMER*/ && msg.lParam != 0) {
     uint64_t cb = static_cast<uint64_t>(msg.lParam);
     if (is_32bit_caller) {
       uint32_t a[4] = {msg.hwnd, msg.message, static_cast<uint32_t>(msg.wParam), msg.time};
