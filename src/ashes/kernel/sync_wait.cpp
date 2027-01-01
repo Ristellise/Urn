@@ -195,6 +195,7 @@ URN_MS_ABI BOOL k32_DuplicateHandle(HANDLE, HANDLE src, HANDLE, HANDLE* dst, DWO
 
 URN_MS_ABI LONG k32_SetThreadDescription(HANDLE h, LPCWSTR desc) {
   if (!desc) return 0;
+  if (reinterpret_cast<uintptr_t>(h) == 0xFFFFFFFEULL) h = kCurrentThreadPseudo;
   kernel::set_guest_thread_name(h, utf::wstr_to_utf8(desc));
   return 0;
 }
@@ -264,7 +265,7 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32(rt, "ResumeThread",             k32_ResumeThread);
   URN_REG_K32(rt, "SuspendThread",            k32_SuspendThread);
   URN_REG_K32(rt, "GetThreadId",              k32_GetThreadId);
-  URN_REG_K32(rt, "SetThreadDescription",     k32_SetThreadDescription);
+  URN_REG_K32_BOTH(rt, "SetThreadDescription",k32_SetThreadDescription);
   URN_REG_K32(rt, "GetThreadDescription",     k32_GetThreadDescription);
   URN_REG_K32(rt, "DuplicateHandle",          k32_DuplicateHandle);
   URN_REG_K32(rt, "GetExitCodeThread",        k32_GetExitCodeThread);

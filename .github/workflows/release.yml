@@ -119,6 +119,11 @@ jobs:
       - name: Verify 32-bit Win32/COM ABIs against Win32Metadata
         run: python3 tools/verify_abi_winmd.py
 
+      - name: Enforce 64-bit <-> 32-bit Win32 API parity ratchet
+        run: |
+          LD_LIBRARY_PATH="$PWD/out/sdl3-linux/lib:$PWD/out/dxvk-native/lib:${LD_LIBRARY_PATH:-}" \
+            ./build/urn-inspect --audit-parity --max-64-only 347 --max-32-only 657
+
       - name: Run 12-Suite PE64 + PE32 Self-Tests
         run: |
           LD_LIBRARY_PATH="$PWD/out/sdl3-linux/lib:$PWD/out/dxvk-native/lib:${LD_LIBRARY_PATH:-}" \

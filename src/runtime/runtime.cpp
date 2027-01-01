@@ -178,6 +178,16 @@ bool Runtime::has_dll_handler(std::string_view dll_name) const {
   return api_table_.contains(key) || soft_stubs_.contains(key);
 }
 
+std::vector<std::pair<std::string, std::string>> Runtime::list_registered_apis() const {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const auto& [dll, funcs] : api_table_) {
+    for (const auto& [fn, _] : funcs) {
+      out.emplace_back(dll, fn);
+    }
+  }
+  return out;
+}
+
 std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   std::string s(raw_name);
   for (char& c : s) {

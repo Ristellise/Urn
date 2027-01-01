@@ -17,10 +17,14 @@
 #include <unordered_set>
 #include <vector>
 
+namespace urn::cpu { struct Guest32Regs; }
+
 namespace urn::win32 {
 
-// Defined in wow32_bridge.cpp; registers a 32-bit stdcall -> 64-bit ms_abi forwarder safely.
+// Defined in wow32_bridge.cpp; registers a 32-bit stdcall -> 64-bit ms_abi forwarder or custom adapter safely.
 void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64);
+void reg32_custom_from_both(std::string_view dll, std::string_view fn, uint32_t nargs,
+                            uint32_t (*impl)(const uint32_t*, cpu::Guest32Regs*));
 
 namespace detail {
 
@@ -140,13 +144,28 @@ public:
                          Ret (URN_MS_ABI *fn)(Args...)) {
     static_assert((detail::IsSafeFwd32Arg<Args>::value && ...),
                   "register_api_both: parameter type is not 1-dword Win32 stdcall safe "
-                  "(avoid T** out-params, 64-bit ints, or floats; use register_api + reg32_custom)");
+                  "(avoid T** out-params, 64-bit ints, or floats; use register_api_with_32)");
     static_assert(detail::IsSafeFwd32Ret<Ret>::value,
                   "register_api_both: return type is not Win32 stdcall safe");
     register_api(dll_name, func_name, fn);
     reg32_fwd_from_both(dll_name, func_name, static_cast<uint32_t>(sizeof...(Args)),
                         detail::IsSafeFwd32Ret<Ret>::ret64);
   }
+
+  // Registers BOTH Win64 (URN_MS_ABI) AND a custom 32-bit stdcall adapter in one atomic call
+  // for APIs with T** out-params, 64-bit arguments, or differing 32/64-bit struct layouts.
+  template <typename Ret, typename... Args>
+  void register_api_with_32(std::string_view dll_name,
+                            std::string_view func_name,
+                            Ret (URN_MS_ABI *fn64)(Args...),
+                            uint32_t nargs32,
+                            uint32_t (*fn32)(const uint32_t*, cpu::Guest32Regs*)) {
+    register_api(dll_name, func_name, fn64);
+    reg32_custom_from_both(dll_name, func_name, nargs32, fn32);
+  }
+
+  // Enumerates all live registered 64-bit Win32 APIs (dll_lower, func_name) for parity audits.
+  std::vector<std::pair<std::string, std::string>> list_registered_apis() const;
 
   // Registers a safe non-fatal stub policy for harmless telemetry/desktop-only APIs.
   void register_soft_stub(std::string_view dll_name,

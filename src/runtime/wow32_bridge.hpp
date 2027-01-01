@@ -85,4 +85,7 @@ void* resolve_wow32_import(std::string_view dll_lower,
 // Runs static `.tls` callbacks and `DllMain(DLL_PROCESS_ATTACH)` for a loaded 32-bit PE32 module.
 bool run_pe32_module_entry(uint8_t* base, bool is_dll, uint32_t entry_rva, uint32_t tls_callbacks_va);
 
+// Enumerates all live registered 32-bit Win32 APIs (dll_lower, func_name) for parity audits.
+std::vector<std::pair<std::string, std::string>> list_wow32_apis();
+
 } // namespace urn::win32

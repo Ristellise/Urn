@@ -802,6 +802,11 @@ void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nar
   g_specs[std::move(key)] = Reg32Spec{nargs, ret64, nullptr, 0};
 }
 
+void reg32_custom_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, Custom32Fn impl) {
+  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  g_specs[make_key(utf::ascii_lower(dll), fn)] = Reg32Spec{nargs, false, impl, 0};
+}
+
 void reg32_data(std::string_view dll, std::string_view fn, uint32_t data_va32) {
   g_specs[make_key(dll, fn)] = Reg32Spec{0, false, nullptr, data_va32};
 }
@@ -1282,6 +1287,18 @@ bool has_wow32_dll(std::string_view dll) {
     if (k.starts_with(prefix)) return true;
   }
   return false;
+}
+
+std::vector<std::pair<std::string, std::string>> list_wow32_apis() {
+  std::vector<std::pair<std::string, std::string>> out;
+  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  out.reserve(g_specs.size());
+  for (const auto& [k, _] : g_specs) {
+    auto bang = k.find('!');
+    if (bang == std::string::npos) continue;
+    out.emplace_back(k.substr(0, bang), k.substr(bang + 1));
+  }
+  return out;
 }
 
 void wow32_cs_enter(void* cs32_raw) {

@@ -97,7 +97,19 @@ int main(int argc, char** argv) {
   program.add_description("Inspect Windows PE32/PE64 game folders: detect engine, extract icon, and audit Win32 API coverage.");
 
   program.add_argument("game_folder")
-      .help("Path to Windows game folder");
+      .help("Path to Windows game folder (optional with --audit-parity)")
+      .default_value(std::string{});
+  program.add_argument("--audit-parity")
+      .help("Audit live 64-bit vs 32-bit Win32 API registration parity across Urn")
+      .flag();
+  program.add_argument("--max-64-only")
+      .help("Fail with exit code 1 if non-exempt 64-bit-only exports exceed N (-1 = disabled)")
+      .scan<'i', int>()
+      .default_value(-1);
+  program.add_argument("--max-32-only")
+      .help("Fail with exit code 1 if non-exempt 32-bit-only exports exceed N (-1 = disabled)")
+      .scan<'i', int>()
+      .default_value(-1);
   program.add_argument("-o", "--extract-icon")
       .help("Extract the best executable icon to file")
       .metavar("OUT_PATH")
@@ -122,7 +134,75 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  fs::path game_dir(program.get<std::string>("game_folder"));
+  bool audit_parity = program.get<bool>("--audit-parity");
+  int  max_64_only  = program.get<int>("--max-64-only");
+  int  max_32_only  = program.get<int>("--max-32-only");
+  if (audit_parity) {
+    auto& rt = urn::win32::Runtime::instance();
+    rt.init_for_audit();
+    urn::win32::init_wow32_for_audit();
+
+    auto is_exempt_dll_64 = [](const std::string& d) {
+      // Generated GL/D3D11/Steam64 or 64-bit-only CRT/SEH libraries
+      return d == "opengl32.dll" || d == "steam_api64.dll" || d == "vcomp140.dll" ||
+             d == "ucrtbase.dll" || d == "msvcrt.dll" || d.starts_with("api-ms-win-crt-");
+    };
+    auto is_exempt_dll_32 = [](const std::string& d) {
+      // Legacy 32-bit-only DLLs & 32-bit-named Steam/CRT/D3DX9 libraries
+      return d == "ddraw.dll" || d == "d3d8.dll" || d == "msvfw32.dll" || d == "steam_api.dll" ||
+             d == "dsound.dll" || d.starts_with("d3dx9_") || d == "msvcrt.dll" ||
+             d == "ucrtbase.dll" || d.starts_with("msvcr") || d.starts_with("msvcp") ||
+             d.starts_with("vcruntime");
+    };
+    auto is_internal = [](const std::string& fn) {
+      return fn.starts_with("__") || fn.starts_with("ord_");
+    };
+
+    std::set<std::pair<std::string, std::string>> s64, s32;
+    for (const auto& [d, f] : rt.list_registered_apis()) {
+      if (!is_internal(f)) s64.emplace(d, f);
+    }
+    for (const auto& [d, f] : urn::win32::list_wow32_apis()) {
+      if (!is_internal(f)) s32.emplace(d, f);
+    }
+
+    std::map<std::string, std::vector<std::string>> only64, only32;
+    size_t n_both = 0, n_only64 = 0, n_only32 = 0;
+    for (const auto& k : s64) {
+      if (s32.contains(k)) { ++n_both; }
+      else if (!is_exempt_dll_64(k.first)) { only64[k.first].push_back(k.second); ++n_only64; }
+    }
+    for (const auto& k : s32) {
+      if (!s64.contains(k) && !is_exempt_dll_32(k.first)) { only32[k.first].push_back(k.second); ++n_only32; }
+    }
+
+    std::printf("=== Urn Live 64-bit <-> 32-bit Win32 API Parity Audit ===\n");
+    std::printf("  Dual-ABI (both 64 & 32) : %zu\n", n_both);
+    std::printf("  64-bit ONLY (non-exempt): %zu\n", n_only64);
+    for (const auto& [d, v] : only64) std::printf("    - %-22s: %zu\n", d.c_str(), v.size());
+    std::printf("  32-bit ONLY (non-exempt): %zu\n", n_only32);
+    for (const auto& [d, v] : only32) std::printf("    - %-22s: %zu\n", d.c_str(), v.size());
+
+    bool ok = true;
+    if (max_64_only >= 0 && static_cast<int>(n_only64) > max_64_only) {
+      std::fprintf(stderr, "PARITY GATE FAILED: 64-bit-only exports (%zu) exceeded ceiling (%d)!\n",
+                   n_only64, max_64_only);
+      ok = false;
+    }
+    if (max_32_only >= 0 && static_cast<int>(n_only32) > max_32_only) {
+      std::fprintf(stderr, "PARITY GATE FAILED: 32-bit-only exports (%zu) exceeded ceiling (%d)!\n",
+                   n_only32, max_32_only);
+      ok = false;
+    }
+    return ok ? 0 : 1;
+  }
+
+  std::string folder_arg = program.get<std::string>("game_folder");
+  if (folder_arg.empty()) {
+    std::cerr << "urn-inspect: game_folder is required unless --audit-parity is passed.\n\n" << program.usage() << "\n";
+    return 1;
+  }
+  fs::path game_dir(folder_arg);
   fs::path icon_out(program.get<std::string>("--extract-icon"));
   bool list_imports  = program.get<bool>("--list-imports");
   bool show_soft     = program.get<bool>("--show-soft");

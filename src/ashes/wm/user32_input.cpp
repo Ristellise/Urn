@@ -108,22 +108,39 @@ URN_MS_ABI BOOL u32_EnumDisplayDevicesW(LPCWSTR lpDevice, DWORD iDevNum, DISPLAY
 
 URN_MS_ABI BOOL u32_RegisterRawInputDevices(const void*, DWORD, DWORD) { return 1; }
 
-URN_MS_ABI DWORD u32_GetRawInputDeviceList(RAWINPUTDEVICELIST* list, DWORD* pNum, DWORD cbSize) {
+URN_MS_ABI DWORD u32_GetRawInputDeviceList(void* list_raw, DWORD* pNum, DWORD cbSize) {
   if (!pNum) return 0xFFFFFFFFu;
   uint32_t pad_mask = xinput_connected_gamepad_mask();
   DWORD total = 2;
   for (uint32_t i = 0; i < 4; ++i) {
     if (pad_mask & (1u << i)) ++total;
   }
-  if (!list) {
+  if (!list_raw) {
     *pNum = total;
     return 0;
   }
-  if (*pNum < total || cbSize < sizeof(RAWINPUTDEVICELIST)) {
+  const DWORD want_cb = Runtime::instance().is_32bit_process() ? 8u : static_cast<DWORD>(sizeof(RAWINPUTDEVICELIST));
+  if (*pNum < total || cbSize < want_cb) {
     *pNum = total;
     cpu::set_last_error(kErrorInsufficientBuffer);
     return 0xFFFFFFFFu;
   }
+  if (cbSize == 8u) {
+    auto* list32 = static_cast<uint32_t*>(list_raw);
+    list32[0] = 0x7001u; list32[1] = 0u;
+    list32[2] = 0x7002u; list32[3] = 1u;
+    DWORD out_i = 2;
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (pad_mask & (1u << i)) {
+        list32[out_i * 2 + 0] = static_cast<uint32_t>(kRawGamepadBase + i);
+        list32[out_i * 2 + 1] = 2u;
+        ++out_i;
+      }
+    }
+    *pNum = out_i;
+    return out_i;
+  }
+  auto* list = static_cast<RAWINPUTDEVICELIST*>(list_raw);
   list[0] = {kRawMouseDev, 0};    // RIM_TYPEMOUSE
   list[1] = {kRawKeyboardDev, 1}; // RIM_TYPEKEYBOARD
   DWORD out_i = 2;
@@ -427,11 +444,11 @@ void register_user32_input_apis(Runtime& rt) {
   reg("EnumDisplayDevicesA",        &u32_EnumDisplayDevicesA);
   reg("EnumDisplayDevicesW",        &u32_EnumDisplayDevicesW);
   reg("GetGuiResources",            &u32_GetGuiResources);
-  reg("RegisterRawInputDevices",    &u32_RegisterRawInputDevices);
-  reg("GetRawInputDeviceList",      &u32_GetRawInputDeviceList);
-  reg("GetRawInputDeviceInfoW",     &u32_GetRawInputDeviceInfoW);
-  reg("GetRawInputDeviceInfoA",     &u32_GetRawInputDeviceInfoW);
-  reg("GetRawInputData",            &u32_GetRawInputData);
+  rt.register_api_both("user32.dll", "RegisterRawInputDevices",    &u32_RegisterRawInputDevices);
+  rt.register_api_both("user32.dll", "GetRawInputDeviceList",      &u32_GetRawInputDeviceList);
+  rt.register_api_both("user32.dll", "GetRawInputDeviceInfoW",     &u32_GetRawInputDeviceInfoW);
+  rt.register_api_both("user32.dll", "GetRawInputDeviceInfoA",     &u32_GetRawInputDeviceInfoW);
+  rt.register_api_both("user32.dll", "GetRawInputData",            &u32_GetRawInputData);
   reg("GetRawInputBuffer",          &u32_GetRawInputBuffer);
   reg("RegisterDeviceNotificationW",&u32_RegisterDeviceNotificationW);
   reg("UnregisterDeviceNotification",&u32_UnregisterDeviceNotification);
@@ -448,24 +465,24 @@ void register_user32_input_apis(Runtime& rt) {
   reg("ToAscii",                    &u32_ToAscii);
   reg("GetDoubleClickTime",         &u32_GetDoubleClickTime);
   reg("TrackMouseEvent",            &u32_TrackMouseEvent);
-  reg("GetDisplayConfigBufferSizes",&u32_GetDisplayConfigBufferSizes);
-  reg("QueryDisplayConfig",         &u32_QueryDisplayConfig);
-  reg("DisplayConfigGetDeviceInfo", &u32_DisplayConfigGetDeviceInfo);
+  rt.register_api_both("user32.dll", "GetDisplayConfigBufferSizes",&u32_GetDisplayConfigBufferSizes);
+  rt.register_api_both("user32.dll", "QueryDisplayConfig",         &u32_QueryDisplayConfig);
+  rt.register_api_both("user32.dll", "DisplayConfigGetDeviceInfo", &u32_DisplayConfigGetDeviceInfo);
 
-  rt.register_api("imm32.dll",  "ImmGetContext",          &imm_GetContext);
-  rt.register_api("imm32.dll",  "ImmReleaseContext",      &imm_ReleaseContext);
-  rt.register_api("imm32.dll",  "ImmAssociateContext",    &imm_AssociateContext);
-  rt.register_api("imm32.dll",  "ImmSetOpenStatus",       &imm_SetOpenStatus);
-  rt.register_api("imm32.dll",  "ImmGetOpenStatus",       &imm_GetOpenStatus);
-  rt.register_api("imm32.dll",  "ImmGetCompositionStringW",&imm_GetCompositionStringW);
-  rt.register_api("imm32.dll",  "ImmSetCompositionWindow", &imm_SetCompositionWindow);
-  rt.register_api("imm32.dll",  "ImmSetCandidateWindow",   &imm_SetCandidateWindow);
-  rt.register_api("imm32.dll",  "ImmDisableIME",           &imm_DisableIME);
-  rt.register_api("dwmapi.dll", "DwmIsCompositionEnabled",&dwm_DwmIsCompositionEnabled);
-  rt.register_api("dwmapi.dll", "DwmFlush",               &dwm_DwmFlush);
-  rt.register_api("dwmapi.dll", "DwmGetWindowAttribute",  &dwm_DwmGetWindowAttribute);
-  rt.register_api("dwmapi.dll", "DwmSetWindowAttribute",  &dwm_DwmSetWindowAttribute);
-  rt.register_api("dwmapi.dll", "DwmGetCompositionTimingInfo", &dwm_DwmGetCompositionTimingInfo);
+  rt.register_api("imm32.dll",      "ImmGetContext",          &imm_GetContext);
+  rt.register_api("imm32.dll",      "ImmReleaseContext",      &imm_ReleaseContext);
+  rt.register_api("imm32.dll",      "ImmAssociateContext",    &imm_AssociateContext);
+  rt.register_api("imm32.dll",      "ImmSetOpenStatus",       &imm_SetOpenStatus);
+  rt.register_api("imm32.dll",      "ImmGetOpenStatus",       &imm_GetOpenStatus);
+  rt.register_api("imm32.dll",      "ImmGetCompositionStringW",&imm_GetCompositionStringW);
+  rt.register_api("imm32.dll",      "ImmSetCompositionWindow", &imm_SetCompositionWindow);
+  rt.register_api_both("imm32.dll", "ImmSetCandidateWindow",   &imm_SetCandidateWindow);
+  rt.register_api("imm32.dll",      "ImmDisableIME",           &imm_DisableIME);
+  rt.register_api("dwmapi.dll",     "DwmIsCompositionEnabled", &dwm_DwmIsCompositionEnabled);
+  rt.register_api("dwmapi.dll",     "DwmFlush",                &dwm_DwmFlush);
+  rt.register_api("dwmapi.dll",     "DwmGetWindowAttribute",   &dwm_DwmGetWindowAttribute);
+  rt.register_api("dwmapi.dll",     "DwmSetWindowAttribute",   &dwm_DwmSetWindowAttribute);
+  rt.register_api_both("dwmapi.dll","DwmGetCompositionTimingInfo", &dwm_DwmGetCompositionTimingInfo);
 }
 
 } // namespace urn::win32
