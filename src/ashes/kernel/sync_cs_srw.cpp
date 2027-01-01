@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
 
@@ -263,6 +264,110 @@ URN_MS_ABI BYTE k32_TryAcquireSRWLockShared(void* srw)    { return (srw && srw_t
 
 std::mutex g_init_once_mtx;
 std::condition_variable g_init_once_cv;
+
+template <typename Word>
+BOOL init_once_begin_core(Word* init_once, DWORD flags, BOOL* pending, Word* ctx_out) {
+  if (!init_once || !pending) return 0;
+  std::atomic_ref<Word> state(*init_once);
+  const bool check_only = (flags & 0x00000001u /*INIT_ONCE_CHECK_ONLY*/) != 0;
+  const bool async      = (flags & 0x00000002u /*INIT_ONCE_ASYNC*/) != 0;
+
+  Word cur = state.load(std::memory_order_acquire);
+  if ((cur & Word(3)) == Word(2)) {
+    *pending = 0;
+    if (ctx_out) *ctx_out = cur & ~Word(3);
+    return 1;
+  }
+  if (check_only) {
+    *pending = 0;
+    return 0;
+  }
+  if (async) {
+    *pending = 1;
+    return 1;
+  }
+  std::unique_lock<std::mutex> lock(g_init_once_mtx);
+  for (;;) {
+    cur = state.load(std::memory_order_acquire);
+    if ((cur & Word(3)) == Word(2)) {
+      *pending = 0;
+      if (ctx_out) *ctx_out = cur & ~Word(3);
+      return 1;
+    }
+    if ((cur & Word(3)) == Word(0)) {
+      state.store(Word(1), std::memory_order_release);
+      *pending = 1;
+      return 1;
+    }
+    g_init_once_cv.wait(lock);
+  }
+}
+
+template <typename Word>
+BOOL init_once_complete_core(Word* init_once, DWORD flags, Word ctx_val) {
+  if (!init_once) return 0;
+  std::atomic_ref<Word> state(*init_once);
+  const bool failed = (flags & 0x00000004u /*INIT_ONCE_INIT_FAILED*/) != 0;
+  {
+    std::lock_guard<std::mutex> lock(g_init_once_mtx);
+    if (failed) {
+      if ((state.load(std::memory_order_acquire) & Word(3)) != Word(2)) {
+        state.store(Word(0), std::memory_order_release);
+      }
+    } else {
+      state.store((ctx_val & ~Word(3)) | Word(2), std::memory_order_release);
+    }
+  }
+  g_init_once_cv.notify_all();
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_InitOnceBeginInitialize(uint64_t* init_once, DWORD flags, BOOL* pending, void** ctx) {
+  uint64_t out = 0;
+  BOOL ok = init_once_begin_core<uint64_t>(init_once, flags, pending, ctx ? &out : nullptr);
+  if (ok && ctx && pending && *pending == 0) *ctx = reinterpret_cast<void*>(out);
+  return ok;
+}
+
+URN_MS_ABI BOOL k32_InitOnceComplete(uint64_t* init_once, DWORD flags, void* ctx) {
+  return init_once_complete_core<uint64_t>(init_once, flags, reinterpret_cast<uint64_t>(ctx));
+}
+
+uint32_t w32_InitOnceBeginInitialize(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* io = static_cast<uint32_t*>(p32(a[0]));
+  auto* pend = static_cast<BOOL*>(p32(a[2]));
+  auto* ctx = static_cast<uint32_t*>(p32(a[3]));
+  return static_cast<uint32_t>(init_once_begin_core<uint32_t>(io, a[1], pend, ctx));
+}
+
+uint32_t w32_InitOnceComplete(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* io = static_cast<uint32_t*>(p32(a[0]));
+  return static_cast<uint32_t>(init_once_complete_core<uint32_t>(io, a[1], a[2]));
+}
+
+uint32_t w32_InitOnceExecuteOnce(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* io = static_cast<uint32_t*>(p32(a[0]));
+  if (!io) return 0;
+  BOOL pending = 0;
+  uint32_t existing = 0;
+  if (!init_once_begin_core<uint32_t>(io, 0, &pending, &existing)) return 0;
+  if (!pending) {
+    if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = existing;
+    return 1;
+  }
+  auto* ctx_slot = static_cast<uint32_t*>(low32_calloc(1, 4));
+  uint32_t ctx_va = ctx_slot ? to32(ctx_slot) : 0;
+  uint32_t ok = 1;
+  if (a[1]) {
+    uint32_t cb_args[3] = {a[0], a[2], ctx_va};
+    ok = cpu::backend().call_guest32(a[1], cb_args, 3);
+  }
+  uint32_t out_val = ctx_slot ? *ctx_slot : 0;
+  if (ctx_slot) low32_free(ctx_slot);
+  init_once_complete_core<uint32_t>(io, ok ? 0u : 0x00000004u, out_val);
+  if (ok && a[3]) *static_cast<uint32_t*>(p32(a[3])) = out_val;
+  return ok ? 1u : 0u;
+}
 
 URN_MS_ABI BOOL k32_InitOnceExecuteOnce(uint64_t* init_once, void* init_fn, void* param, void** ctx) {
   if (!init_once) return 0;
@@ -572,8 +677,13 @@ void register_k32_cs_srw(Runtime& rt) {
   URN_REG_K32(rt, "AcquireSRWLockShared",                  k32_AcquireSRWLockShared);
   URN_REG_K32(rt, "ReleaseSRWLockShared",                  k32_ReleaseSRWLockShared);
   URN_REG_K32(rt, "TryAcquireSRWLockExclusive",            k32_TryAcquireSRWLockExclusive);
-  URN_REG_K32(rt, "TryAcquireSRWLockShared",               k32_TryAcquireSRWLockShared);
+  URN_REG_K32_BOTH(rt, "TryAcquireSRWLockShared",          k32_TryAcquireSRWLockShared);
   URN_REG_K32(rt, "InitOnceExecuteOnce",                   k32_InitOnceExecuteOnce);
+  URN_REG_K32(rt, "InitOnceBeginInitialize",               k32_InitOnceBeginInitialize);
+  URN_REG_K32(rt, "InitOnceComplete",                      k32_InitOnceComplete);
+  reg32_custom("kernel32.dll", "InitOnceExecuteOnce",      4, w32_InitOnceExecuteOnce);
+  reg32_custom("kernel32.dll", "InitOnceBeginInitialize",  4, w32_InitOnceBeginInitialize);
+  reg32_custom("kernel32.dll", "InitOnceComplete",         3, w32_InitOnceComplete);
   URN_REG_K32(rt, "InitializeConditionVariable",           k32_InitializeConditionVariable);
   URN_REG_K32(rt, "WakeConditionVariable",                 k32_WakeConditionVariable);
   URN_REG_K32(rt, "WakeAllConditionVariable",              k32_WakeAllConditionVariable);

@@ -650,6 +650,21 @@ URN_MS_ABI BOOL k32_SystemTimeToTzSpecificLocalTime(const void* /*tz*/, const SY
   return k32_FileTimeToSystemTime(&lft, local);
 }
 
+URN_MS_ABI BOOL k32_TzSpecificLocalTimeToSystemTime(const void* /*tz*/, const SYSTEMTIME* local, SYSTEMTIME* utc) {
+  if (!local || !utc) return 0;
+  FILETIME ft{};
+  k32_SystemTimeToFileTime(local, &ft);
+  uint64_t t100 = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+  time_t now = std::time(nullptr);
+  struct tm lt{};
+  localtime_r(&now, &lt);
+  int64_t adj = static_cast<int64_t>(t100) - static_cast<int64_t>(lt.tm_gmtoff) * 10000000LL;
+  if (adj < 0) adj = 0;
+  FILETIME uft{static_cast<DWORD>(static_cast<uint64_t>(adj) & 0xFFFFFFFFULL),
+               static_cast<DWORD>(static_cast<uint64_t>(adj) >> 32)};
+  return k32_FileTimeToSystemTime(&uft, utc);
+}
+
 URN_MS_ABI BOOL k32_AreFileApisANSI() { return 1; }
 URN_MS_ABI void k32_FlushProcessWriteBuffers() { __sync_synchronize(); }
 URN_MS_ABI DWORD k32_GetCurrentProcessorNumber() {
@@ -869,8 +884,9 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "GetProcessTimes",            k32_GetProcessTimes);
   URN_REG_K32(rt, "GetSystemTimes",             k32_GetSystemTimes);
   URN_REG_K32(rt, "GetTimeZoneInformation",     k32_GetTimeZoneInformation);
-  URN_REG_K32(rt, "GetDynamicTimeZoneInformation", k32_GetDynamicTimeZoneInformation);
-  URN_REG_K32(rt, "SystemTimeToTzSpecificLocalTime", k32_SystemTimeToTzSpecificLocalTime);
+  URN_REG_K32_BOTH(rt, "GetDynamicTimeZoneInformation", k32_GetDynamicTimeZoneInformation);
+  URN_REG_K32_BOTH(rt, "SystemTimeToTzSpecificLocalTime", k32_SystemTimeToTzSpecificLocalTime);
+  URN_REG_K32_BOTH(rt, "TzSpecificLocalTimeToSystemTime", k32_TzSpecificLocalTimeToSystemTime);
   URN_REG_K32(rt, "AreFileApisANSI",            k32_AreFileApisANSI);
   URN_REG_K32(rt, "FlushProcessWriteBuffers",   k32_FlushProcessWriteBuffers);
   URN_REG_K32(rt, "GetCurrentProcessorNumber",  k32_GetCurrentProcessorNumber);

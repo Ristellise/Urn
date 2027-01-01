@@ -5,6 +5,7 @@
 // Works cleanly on both PE64 (via `call_guest64`) and PE32 (via `call_guest32`), initializing real
 // guest TEB state on every pooled worker pthread so callbacks can freely use TLS, SEH, and Win32 APIs.
 #include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "common/log.hpp"
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
@@ -731,6 +732,80 @@ URN_MS_ABI BOOL k32_GetQueuedCompletionStatusEx(HANDLE port, WinOverlappedEntry*
 
 URN_MS_ABI BOOL k32_SetFileCompletionNotificationModes(HANDLE, uint8_t) { return 1; }
 
+// Thin 32-bit handle-wrapping adapters for Vista Threadpool & IOCP
+uint32_t w32_CreateThreadpool(const uint32_t* a, cpu::Guest32Regs*) {
+  return wrap_h32(k32_CreateThreadpool(p32(a[0])));
+}
+uint32_t w32_CloseThreadpool(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE h = unwrap_h32(a[0]);
+  release_h32(a[0]);
+  k32_CloseThreadpool(h);
+  return 0;
+}
+uint32_t w32_SetThreadpoolThreadMaximum(const uint32_t* a, cpu::Guest32Regs*) {
+  k32_SetThreadpoolThreadMaximum(unwrap_h32(a[0]), a[1]);
+  return 0;
+}
+uint32_t w32_SetThreadpoolThreadMinimum(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(k32_SetThreadpoolThreadMinimum(unwrap_h32(a[0]), a[1]));
+}
+uint32_t w32_CreateThreadpoolWork(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* w = new TpWorkObj();
+  w->cb = a[0];
+  w->ctx = a[1];
+  w->is32 = true;
+  return wrap_h32(w);
+}
+uint32_t w32_SubmitThreadpoolWork(const uint32_t* a, cpu::Guest32Regs*) {
+  k32_SubmitThreadpoolWork(unwrap_h32(a[0]));
+  return 0;
+}
+uint32_t w32_WaitForThreadpoolWorkCallbacks(const uint32_t* a, cpu::Guest32Regs*) {
+  k32_WaitForThreadpoolWorkCallbacks(unwrap_h32(a[0]), static_cast<BOOL>(a[1]));
+  return 0;
+}
+uint32_t w32_CloseThreadpoolWork(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE h = unwrap_h32(a[0]);
+  release_h32(a[0]);
+  k32_CloseThreadpoolWork(h);
+  return 0;
+}
+uint32_t w32_CreateIoCompletionPort(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE fh = (a[0] == 0xFFFFFFFFu) ? kInvalidHandle : unwrap_h32(a[0]);
+  HANDLE ep = a[1] ? unwrap_h32(a[1]) : nullptr;
+  HANDLE res = k32_CreateIoCompletionPort(fh, ep, static_cast<uintptr_t>(a[2]), a[3]);
+  if (ep && res == ep) return a[1];
+  return wrap_h32(res);
+}
+uint32_t w32_GetQueuedCompletionStatus(const uint32_t* a, cpu::Guest32Regs*) {
+  DWORD bytes = 0;
+  uintptr_t key = 0;
+  void* ov = nullptr;
+  BOOL ok = k32_GetQueuedCompletionStatus(unwrap_h32(a[0]), &bytes, &key, &ov, a[4]);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = bytes;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = static_cast<uint32_t>(key);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ov));
+  return static_cast<uint32_t>(ok);
+}
+uint32_t w32_GetQueuedCompletionStatusEx(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1] || a[2] == 0 || !a[3]) return 0;
+  DWORD bytes = 0;
+  uintptr_t key = 0;
+  void* ov = nullptr;
+  BOOL ok = k32_GetQueuedCompletionStatus(unwrap_h32(a[0]), &bytes, &key, &ov, a[4]);
+  if (!ok) {
+    *static_cast<uint32_t*>(p32(a[3])) = 0;
+    return 0;
+  }
+  auto* ent = static_cast<uint32_t*>(p32(a[1]));
+  ent[0] = static_cast<uint32_t>(key);
+  ent[1] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ov));
+  ent[2] = 0;
+  ent[3] = bytes;
+  *static_cast<uint32_t*>(p32(a[3])) = 1;
+  return 1;
+}
+
 } // namespace
 
 void register_k32_threadpool(Runtime& rt) {
@@ -771,6 +846,20 @@ void register_k32_threadpool(Runtime& rt) {
   URN_REG_K32(rt, "SetFileCompletionNotificationModes",k32_SetFileCompletionNotificationModes);
   URN_REG_K32(rt, "SetThreadExecutionState",           k32_SetThreadExecutionState);
   URN_REG_K32(rt, "QueueUserAPC",                      k32_QueueUserAPC);
+
+  reg32_custom("kernel32.dll", "CreateThreadpool",               1, w32_CreateThreadpool);
+  reg32_custom("kernel32.dll", "CloseThreadpool",                1, w32_CloseThreadpool);
+  reg32_custom("kernel32.dll", "SetThreadpoolThreadMaximum",     2, w32_SetThreadpoolThreadMaximum);
+  reg32_custom("kernel32.dll", "SetThreadpoolThreadMinimum",     2, w32_SetThreadpoolThreadMinimum);
+  reg32_custom("kernel32.dll", "CreateThreadpoolWork",           3, w32_CreateThreadpoolWork);
+  reg32_custom("kernel32.dll", "SubmitThreadpoolWork",           1, w32_SubmitThreadpoolWork);
+  reg32_custom("kernel32.dll", "WaitForThreadpoolWorkCallbacks", 2, w32_WaitForThreadpoolWorkCallbacks);
+  reg32_custom("kernel32.dll", "CloseThreadpoolWork",            1, w32_CloseThreadpoolWork);
+  reg32_fwd("kernel32.dll",    "CallbackMayRunLong",             1);
+  reg32_custom("kernel32.dll", "CreateIoCompletionPort",         4, w32_CreateIoCompletionPort);
+  reg32_custom("kernel32.dll", "GetQueuedCompletionStatus",      5, w32_GetQueuedCompletionStatus);
+  reg32_custom("kernel32.dll", "GetQueuedCompletionStatusEx",    6, w32_GetQueuedCompletionStatusEx);
+  reg32_fwd("kernel32.dll",    "SetFileCompletionNotificationModes", 2);
 }
 
 } // namespace urn::win32

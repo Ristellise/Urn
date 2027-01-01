@@ -1,4 +1,6 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
@@ -655,6 +657,61 @@ URN_MS_ABI BOOL k32_IsDBCSLeadByte(DWORD test_char) {
   return is_dbcs_lead_byte_for_cp(active_code_page(), static_cast<uint8_t>(test_char & 0xFFu)) ? 1 : 0;
 }
 
+URN_MS_ABI int32_t k32_GetNumberFormatEx(LPCWSTR /*loc*/, DWORD /*flags*/, LPCWSTR val,
+                                         const void* /*fmt*/, LPWSTR out, int32_t cch) {
+  if (!val) return 0;
+  int32_t len = static_cast<int32_t>(w16len(val));
+  if (!out || cch == 0) return len + 1;
+  if (cch <= len) { cpu::set_last_error(122); return 0; }
+  std::memcpy(out, val, static_cast<size_t>(len + 1) * sizeof(char16_t));
+  return len + 1;
+}
+
+URN_MS_ABI int32_t k32_GetCurrencyFormatEx(LPCWSTR loc, DWORD flags, LPCWSTR val,
+                                           const void* fmt, LPWSTR out, int32_t cch) {
+  return k32_GetNumberFormatEx(loc, flags, val, fmt, out, cch);
+}
+
+URN_MS_ABI int32_t k32_ResolveLocaleName(LPCWSTR name, LPWSTR out, int32_t cch) {
+  const char16_t* src = (name && name[0]) ? name : u"en-US";
+  int32_t len = static_cast<int32_t>(w16len(src));
+  if (!out || cch == 0) return len + 1;
+  if (cch <= len) { cpu::set_last_error(122); return 0; }
+  std::memcpy(out, src, static_cast<size_t>(len + 1) * sizeof(char16_t));
+  return len + 1;
+}
+
+URN_MS_ABI BOOL k32_GetThreadPreferredUILanguages(DWORD /*flags*/, DWORD* num_langs,
+                                                  LPWSTR buf, DWORD* buf_len) {
+  const char16_t kLang[] = u"en-US\0"; // double-NUL terminated
+  constexpr DWORD kNeed = 7;
+  if (num_langs) *num_langs = 1;
+  if (!buf_len) return 0;
+  if (!buf || *buf_len < kNeed) {
+    *buf_len = kNeed;
+    return buf ? 0 : 1;
+  }
+  std::memcpy(buf, kLang, kNeed * sizeof(char16_t));
+  *buf_len = kNeed;
+  return 1;
+}
+
+uint32_t w32_EnumSystemLocalesEx(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  static const char16_t* kNames[] = {u"en-US", u"ja-JP", u"zh-CN"};
+  auto* tmp = static_cast<char16_t*>(low32_calloc(16, sizeof(char16_t)));
+  if (!tmp) return 1;
+  uint32_t tmp32 = to32(tmp);
+  for (const char16_t* nm : kNames) {
+    size_t n = w16len(nm);
+    std::memcpy(tmp, nm, (n + 1) * sizeof(char16_t));
+    uint32_t cb_args[3] = {tmp32, 0x00000001u, a[2]};
+    if (!cpu::backend().call_guest32(a[0], cb_args, 3)) break;
+  }
+  low32_free(tmp);
+  return 1;
+}
+
 void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetACP",              k32_GetACP);
   URN_REG_K32(rt, "GetOEMCP",            k32_GetOEMCP);
@@ -678,8 +735,8 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "SetThreadLocale",     k32_SetThreadLocale);
   URN_REG_K32(rt, "GetUserDefaultUILanguage", k32_GetUserDefaultUILanguage);
   URN_REG_K32(rt, "GetSystemDefaultUILanguage", k32_GetSystemDefaultUILanguage);
-  URN_REG_K32(rt, "GetUserGeoID",        k32_GetUserGeoID);
-  URN_REG_K32(rt, "GetGeoInfoW",         k32_GetGeoInfoW);
+  URN_REG_K32_BOTH(rt, "GetUserGeoID",   k32_GetUserGeoID);
+  URN_REG_K32_BOTH(rt, "GetGeoInfoW",    k32_GetGeoInfoW);
   URN_REG_K32(rt, "GetLocaleInfoA",      k32_GetLocaleInfoA);
   URN_REG_K32(rt, "GetUserDefaultLocaleName",   k32_GetUserDefaultLocaleName);
   URN_REG_K32(rt, "GetSystemDefaultLocaleName", k32_GetUserDefaultLocaleName);
@@ -687,13 +744,18 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetLocaleInfoEx",     k32_GetLocaleInfoEx);
   URN_REG_K32(rt, "IsValidLocaleName",   k32_IsValidLocaleName);
   URN_REG_K32(rt, "IsValidLocale",       k32_IsValidLocale);
-  URN_REG_K32(rt, "LCIDToLocaleName",    k32_LCIDToLocaleName);
-  URN_REG_K32(rt, "LocaleNameToLCID",    k32_LocaleNameToLCID);
+  URN_REG_K32_BOTH(rt, "LCIDToLocaleName",    k32_LCIDToLocaleName);
+  URN_REG_K32_BOTH(rt, "LocaleNameToLCID",    k32_LocaleNameToLCID);
+  URN_REG_K32_BOTH(rt, "ResolveLocaleName",   k32_ResolveLocaleName);
+  URN_REG_K32_BOTH(rt, "GetNumberFormatEx",   k32_GetNumberFormatEx);
+  URN_REG_K32_BOTH(rt, "GetCurrencyFormatEx", k32_GetCurrencyFormatEx);
+  URN_REG_K32_BOTH(rt, "GetThreadPreferredUILanguages", k32_GetThreadPreferredUILanguages);
   URN_REG_K32(rt, "GetDateFormatW",      k32_GetDateFormatW);
   URN_REG_K32(rt, "GetDateFormatEx",     k32_GetDateFormatEx);
   URN_REG_K32(rt, "GetTimeFormatW",      k32_GetTimeFormatW);
   URN_REG_K32(rt, "GetTimeFormatEx",     k32_GetTimeFormatEx);
   URN_REG_K32(rt, "EnumSystemLocalesEx", k32_EnumSystemLocalesEx);
+  reg32_custom("kernel32.dll", "EnumSystemLocalesEx", 4, w32_EnumSystemLocalesEx);
   URN_REG_K32(rt, "FormatMessageW",      k32_FormatMessageW);
   URN_REG_K32(rt, "FormatMessageA",      k32_FormatMessageA);
   URN_REG_K32(rt, "IsBadStringPtrA",     k32_IsBadStringPtrA);

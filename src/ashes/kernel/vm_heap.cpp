@@ -446,12 +446,26 @@ URN_MS_ABI HANDLE k32_LocalFree(HANDLE hMem) {
   return hMem;
 }
 
+URN_MS_ABI LPVOID k32_VirtualAllocEx(HANDLE, LPVOID addr, SIZE_T size, DWORD alloc_type, DWORD protect) {
+  return k32_VirtualAlloc(addr, size, alloc_type, protect);
+}
+
+URN_MS_ABI BOOL k32_VirtualFreeEx(HANDLE, LPVOID addr, SIZE_T size, DWORD free_type) {
+  return k32_VirtualFree(addr, size, free_type);
+}
+
+URN_MS_ABI BOOL k32_VirtualProtectEx(HANDLE, LPVOID addr, SIZE_T size, DWORD new_prot, DWORD* old_prot) {
+  return k32_VirtualProtect(addr, size, new_prot, old_prot);
+}
+
 URN_MS_ABI LPVOID k32_VirtualAllocExNuma(HANDLE, LPVOID addr, SIZE_T size, DWORD alloc_type,
                                          DWORD protect, DWORD /*nndPreferred*/) {
   return k32_VirtualAlloc(addr, size, alloc_type, protect);
 }
 
 URN_MS_ABI BOOL k32_VirtualUnlock(LPVOID, SIZE_T) { return 1; }
+URN_MS_ABI BOOL k32_HeapLock(HANDLE)   { return 1; }
+URN_MS_ABI BOOL k32_HeapUnlock(HANDLE) { return 1; }
 
 } // namespace
 
@@ -464,11 +478,16 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "HeapFree",           k32_HeapFree);
   URN_REG_K32(rt, "HeapSize",           k32_HeapSize);
   URN_REG_K32(rt, "HeapSetInformation", k32_HeapSetInformation);
+  URN_REG_K32_BOTH(rt, "HeapLock",      k32_HeapLock);
+  URN_REG_K32_BOTH(rt, "HeapUnlock",    k32_HeapUnlock);
   URN_REG_K32(rt, "VirtualAlloc",       k32_VirtualAlloc);
+  URN_REG_K32(rt, "VirtualAllocEx",     k32_VirtualAllocEx);
   URN_REG_K32(rt, "VirtualAllocExNuma", k32_VirtualAllocExNuma);
   URN_REG_K32(rt, "VirtualFree",        k32_VirtualFree);
+  URN_REG_K32(rt, "VirtualFreeEx",      k32_VirtualFreeEx);
   URN_REG_K32(rt, "VirtualUnlock",      k32_VirtualUnlock);
   URN_REG_K32(rt, "VirtualProtect",     k32_VirtualProtect);
+  URN_REG_K32(rt, "VirtualProtectEx",   k32_VirtualProtectEx);
   URN_REG_K32(rt, "VirtualQuery",       k32_VirtualQuery);
   URN_REG_K32(rt, "VirtualQueryEx",     k32_VirtualQueryEx);
   URN_REG_K32(rt, "FlushInstructionCache", k32_FlushInstructionCache);
