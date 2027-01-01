@@ -212,19 +212,131 @@ void init_default_registry_keys() {
   load_hkcu_registry();
 }
 
+struct WinOsVersion {
+  DWORD major;
+  DWORD minor;
+  DWORD build;
+};
+
+// Scans the main PE module's embedded RT_MANIFEST (type 24) for Microsoft <supportedOS> GUIDs.
+// Matches real Windows 10/11 behavior: unmanifested apps see Windows 8 (6.2.9200) from
+// GetVersion/GetVersionEx* while RtlGetVersion always reports Windows 10 (10.0.19045).
+static WinOsVersion query_reported_win_version(bool bypass_manifest_shim) {
+  if (const char* env = std::getenv("URN_WINVER"); env && *env) {
+    std::string v = utf::ascii_lower(env);
+    if (v == "win7" || v == "7")     return {6, 1, 7601};
+    if (v == "win8" || v == "8")     return {6, 2, 9200};
+    if (v == "win81" || v == "8.1")  return {6, 3, 9600};
+    if (v == "win11" || v == "11")   return {10, 0, 22631};
+    if (v == "win10" || v == "10")   return {10, 0, 19045};
+  }
+  if (bypass_manifest_shim) return {10, 0, 19045};
+
+  auto* mod = Runtime::instance().main_module();
+  if (mod && mod->base && mod->mapped_size >= 0x100 && mod->base[0] == 'M' && mod->base[1] == 'Z') {
+    const uint8_t* base = mod->base;
+    uint32_t pe = 0;
+    std::memcpy(&pe, base + 0x3C, 4);
+    if (pe + 0x108 <= mod->mapped_size) {
+      uint16_t magic = 0;
+      std::memcpy(&magic, base + pe + 24, 2);
+      uint32_t dd = pe + 24 + ((magic == 0x20Bu) ? 112u : 96u);
+      uint32_t rsrc_rva = 0, rsrc_sz = 0;
+      if (dd + 24 <= mod->mapped_size) {
+        std::memcpy(&rsrc_rva, base + dd + 16, 4);
+        std::memcpy(&rsrc_sz,  base + dd + 20, 4);
+      }
+      if (rsrc_rva && rsrc_rva + 16 <= mod->mapped_size) {
+        uint16_t n_named = 0, n_id = 0;
+        std::memcpy(&n_named, base + rsrc_rva + 12, 2);
+        std::memcpy(&n_id,    base + rsrc_rva + 14, 2);
+        for (uint32_t i = 0; i < static_cast<uint32_t>(n_named) + n_id; ++i) {
+          uint32_t eo = rsrc_rva + 16 + i * 8;
+          if (eo + 8 > mod->mapped_size) break;
+          uint32_t eid = 0, eptr = 0;
+          std::memcpy(&eid, base + eo, 4);
+          std::memcpy(&eptr, base + eo + 4, 4);
+          if (eid == 24u /*RT_MANIFEST*/ && (eptr & 0x80000000u)) {
+            uint32_t l2 = rsrc_rva + (eptr & 0x7FFFFFFFu);
+            if (l2 + 24 <= mod->mapped_size) {
+              uint32_t p2 = 0; std::memcpy(&p2, base + l2 + 20, 4);
+              if (p2 & 0x80000000u) {
+                uint32_t l3 = rsrc_rva + (p2 & 0x7FFFFFFFu);
+                if (l3 + 24 <= mod->mapped_size) {
+                  uint32_t p3 = 0; std::memcpy(&p3, base + l3 + 20, 4);
+                  uint32_t d_off = rsrc_rva + (p3 & 0x7FFFFFFFu);
+                  if (!(p3 & 0x80000000u) && d_off + 16 <= mod->mapped_size) {
+                    uint32_t mrva = 0, msz = 0;
+                    std::memcpy(&mrva, base + d_off, 4);
+                    std::memcpy(&msz,  base + d_off + 4, 4);
+                    if (mrva && msz > 0 && mrva + msz <= mod->mapped_size) {
+                      std::string xml = utf::ascii_lower(
+                          std::string_view(reinterpret_cast<const char*>(base + mrva), msz));
+                      if (xml.find("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a") != std::string::npos) {
+                        return {10, 0, 19045};
+                      }
+                      if (xml.find("1f676c76-80e1-4239-95bb-83d0f6d0da78") != std::string::npos) {
+                        return {6, 3, 9600};
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  return {6, 2, 9200}; // Windows 8 compatibility shim for unmanifested executables
+}
+
 URN_MS_ABI LONG ntdll_RtlGetVersion(OSVERSIONINFOEXW* info) {
   if (!info) return static_cast<LONG>(0xC000000Du);
+  WinOsVersion ver = query_reported_win_version(/*bypass_manifest_shim=*/true);
   DWORD sz = info->dwOSVersionInfoSize;
   std::memset(info, 0, sz >= sizeof(OSVERSIONINFOEXW) ? sizeof(OSVERSIONINFOEXW) : 276);
   info->dwOSVersionInfoSize = sz;
-  info->dwMajorVersion = 10;
-  info->dwMinorVersion = 0;
-  info->dwBuildNumber  = 19045; // Windows 10 22H2
-  info->dwPlatformId   = 2;     // VER_PLATFORM_WIN32_NT
+  info->dwMajorVersion = ver.major;
+  info->dwMinorVersion = ver.minor;
+  info->dwBuildNumber  = ver.build;
+  info->dwPlatformId   = 2; // VER_PLATFORM_WIN32_NT
   if (sz >= sizeof(OSVERSIONINFOEXW)) {
     info->wProductType = 1; // VER_NT_WORKSTATION
   }
   return 0; // STATUS_SUCCESS
+}
+
+URN_MS_ABI DWORD k32_GetVersion_unified() {
+  WinOsVersion ver = query_reported_win_version(/*bypass_manifest_shim=*/false);
+  return (ver.build << 16) | ((ver.minor & 0xFFu) << 8) | (ver.major & 0xFFu);
+}
+
+URN_MS_ABI BOOL k32_GetVersionExW_unified(OSVERSIONINFOEXW* info) {
+  if (!info || info->dwOSVersionInfoSize < 276) return 0;
+  WinOsVersion ver = query_reported_win_version(/*bypass_manifest_shim=*/false);
+  DWORD sz = info->dwOSVersionInfoSize;
+  std::memset(info, 0, sz >= sizeof(OSVERSIONINFOEXW) ? sizeof(OSVERSIONINFOEXW) : 276);
+  info->dwOSVersionInfoSize = sz;
+  info->dwMajorVersion = ver.major;
+  info->dwMinorVersion = ver.minor;
+  info->dwBuildNumber  = ver.build;
+  info->dwPlatformId   = 2;
+  if (sz >= sizeof(OSVERSIONINFOEXW)) info->wProductType = 1;
+  return 1;
+}
+
+URN_MS_ABI BOOL k32_GetVersionExA_unified(void* vi) {
+  if (!vi) return 0;
+  auto* d = static_cast<DWORD*>(vi);
+  DWORD sz = d[0];
+  if (sz < 148) return 0;
+  WinOsVersion ver = query_reported_win_version(/*bypass_manifest_shim=*/false);
+  std::memset(d + 1, 0, (sz >= 156 ? 156u : 148u) - 4u);
+  d[1] = ver.major; d[2] = ver.minor; d[3] = ver.build; d[4] = 2;
+  if (sz >= 156) static_cast<uint8_t*>(vi)[154] = 1; // wProductType = VER_NT_WORKSTATION
+  return 1;
 }
 
 URN_MS_ABI ULONGLONG k32_VerSetConditionMask(ULONGLONG mask, DWORD /*type_mask*/, BYTE /*cond*/) {
@@ -924,7 +1036,10 @@ uint32_t w32_NtSetValueKey(const uint32_t* a, cpu::Guest32Regs*) {
 } // namespace
 
 void register_advapi_ntdll_apis(Runtime& rt) {
-  rt.register_api("ntdll.dll",    "RtlGetVersion",       &ntdll_RtlGetVersion);
+  rt.register_api_both<&ntdll_RtlGetVersion>("ntdll.dll",        "RtlGetVersion");
+  rt.register_api_both<&k32_GetVersion_unified>("kernel32.dll",  "GetVersion");
+  rt.register_api_both<&k32_GetVersionExW_unified>("kernel32.dll","GetVersionExW");
+  rt.register_api_both<&k32_GetVersionExA_unified>("kernel32.dll","GetVersionExA");
   rt.register_api_with_32("ntdll.dll", "RtlVerifyVersionInfo", &ntdll_RtlVerifyVersionInfo, 4,
       [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
         uint64_t cond = static_cast<uint64_t>(a[2]) | (static_cast<uint64_t>(a[3]) << 32);

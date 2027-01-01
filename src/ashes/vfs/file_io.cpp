@@ -911,26 +911,6 @@ URN_MS_ABI BOOL k32_CheckRemoteDebuggerPresent(HANDLE, BOOL* pb) {
   return 1;
 }
 
-URN_MS_ABI DWORD k32_GetVersion() { return 0x4A65000Au; /*Win10 10.0.19045*/ }
-
-URN_MS_ABI BOOL k32_GetVersionExA(void* lpVersionInfo) {
-  if (!lpVersionInfo) return 0;
-  auto* v = static_cast<uint32_t*>(lpVersionInfo);
-  uint32_t sz = v[0];
-  if (sz < 148) return 0;
-  std::memset(v + 1, 0, sz - 4);
-  v[1] = 10; v[2] = 0; v[3] = 19045; v[4] = 2; // VER_PLATFORM_WIN32_NT
-  if (sz >= 156) {
-    auto* p = static_cast<uint8_t*>(lpVersionInfo);
-    uint16_t sp_maj = 0, sp_min = 0, suite = 0x100;
-    std::memcpy(p + 148, &sp_maj, 2);
-    std::memcpy(p + 150, &sp_min, 2);
-    std::memcpy(p + 152, &suite,  2);
-    p[154] = 1; // VER_NT_WORKSTATION
-  }
-  return 1;
-}
-
 URN_MS_ABI BOOL k32_DeviceIoControl(HANDLE, DWORD, void*, DWORD, void*, DWORD, DWORD* lpBytesReturned, void*) {
   if (lpBytesReturned) *lpBytesReturned = 0;
   cpu::set_last_error(1u /*ERROR_INVALID_FUNCTION*/);
@@ -1143,8 +1123,6 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetDriveTypeA",         k32_GetDriveTypeA);
   URN_REG_K32(rt, "GetDiskFreeSpaceA",     k32_GetDiskFreeSpaceA);
   URN_REG_K32(rt, "CheckRemoteDebuggerPresent", k32_CheckRemoteDebuggerPresent);
-  URN_REG_K32(rt, "GetVersion",            k32_GetVersion);
-  URN_REG_K32(rt, "GetVersionExA",         k32_GetVersionExA);
   URN_REG_K32(rt, "DeviceIoControl",       k32_DeviceIoControl);
   URN_REG_K32(rt, "FileTimeToDosDateTime", k32_FileTimeToDosDateTime);
   URN_REG_K32_BOTH(rt, "DosDateTimeToFileTime", k32_DosDateTimeToFileTime);

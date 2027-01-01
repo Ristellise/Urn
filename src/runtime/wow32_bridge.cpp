@@ -423,24 +423,6 @@ uint32_t w32_GetStartupInfoW(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t w32_GetVersion(const uint32_t*, cpu::Guest32Regs*) {
-  // Windows 10 (major 10, minor 0, build 19045)
-  return (19045u << 16) | 10u;
-}
-
-uint32_t w32_GetVersionExW(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* info = static_cast<uint32_t*>(p32(a[0]));
-  if (!info) return 0;
-  uint32_t sz = info[0];
-  std::memset(info, 0, sz);
-  info[0] = sz;
-  info[1] = 10;    // dwMajorVersion
-  info[2] = 0;     // dwMinorVersion
-  info[3] = 19045; // dwBuildNumber
-  info[4] = 2;     // VER_PLATFORM_WIN32_NT
-  return 1;
-}
-
 uint32_t w32_GetSystemInfo(const uint32_t* a, cpu::Guest32Regs*) {
   struct SYSTEM_INFO32 {
     uint16_t wProcessorArchitecture;
@@ -1030,9 +1012,6 @@ void init_wow32_bridge(Runtime& rt) {
   reg32_custom("kernel32.dll", "FreeEnvironmentStringsW",1, w32_FreeEnvironmentStringsW);
   reg32_custom("kernel32.dll", "GetStartupInfoW",        1, w32_GetStartupInfoW);
   reg32_custom("kernel32.dll", "GetStartupInfoA",        1, w32_GetStartupInfoW);
-  reg32_custom("kernel32.dll", "GetVersion",             0, w32_GetVersion);
-  reg32_custom("kernel32.dll", "GetVersionExW",          1, w32_GetVersionExW);
-  reg32_custom("kernel32.dll", "GetVersionExA",          1, w32_GetVersionExW);
   reg32_custom("kernel32.dll", "GetSystemInfo",          1, w32_GetSystemInfo);
   reg32_custom("kernel32.dll", "GetNativeSystemInfo",    1, w32_GetSystemInfo);
   reg32_custom("kernel32.dll", "GetProcAddress",         2, w32_GetProcAddress);

@@ -503,7 +503,6 @@ void register_wow32_k32_extra() {
   reg32_fwd("kernel32.dll", "GetMaximumProcessorCount",    1);
   reg32_fwd("kernel32.dll", "GetProcessTimes",             5);
   reg32_fwd("kernel32.dll", "SwitchToThread",              0);
-  reg32_fwd("ntdll.dll",    "RtlGetVersion",               1);
 }
 
 } // namespace urn::win32

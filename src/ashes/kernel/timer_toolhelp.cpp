@@ -672,30 +672,6 @@ URN_MS_ABI BOOL k32_EnumSystemLocalesW(void* cb_ptr, DWORD /*flags*/) {
   return 1;
 }
 
-URN_MS_ABI BOOL k32_GetVersionExW(void* vi) {
-  if (!vi) return 0;
-  auto* d = static_cast<DWORD*>(vi);
-  DWORD sz = d[0];
-  if (sz < 20) return 0;
-  d[1] = 10; d[2] = 0; d[3] = 19045; d[4] = 2; // Windows 10 22H2
-  return 1;
-}
-
-URN_MS_ABI DWORD k32_GetVersion() {
-  // Win32 GetVersion: LOBYTE = major(10), HIBYTE(LOWORD) = minor(0), HIWORD = build(19045)
-  return (19045u << 16) | (0u << 8) | 10u;
-}
-
-URN_MS_ABI BOOL k32_GetVersionExA(void* vi) {
-  if (!vi) return 0;
-  auto* d = static_cast<DWORD*>(vi);
-  DWORD sz = d[0];
-  if (sz < 148) return 0; // sizeof(OSVERSIONINFOA)
-  d[1] = 10; d[2] = 0; d[3] = 19045; d[4] = 2; // Windows 10 22H2
-  reinterpret_cast<char*>(d + 5)[0] = 0;
-  return 1;
-}
-
 URN_MS_ABI BOOL k32_HeapQueryInformation(HANDLE /*h*/, int cls, void* info, size_t len, size_t* ret_len) {
   if (cls == 0 /*HeapCompatibilityInformation*/ && info && len >= 4) {
     *static_cast<ULONG*>(info) = 2; // LFH
@@ -812,9 +788,6 @@ void register_k32_timer_toolhelp(Runtime& rt) {
   URN_REG_K32(rt, "SetFileTime",                    k32_SetFileTime);
   URN_REG_K32(rt, "GetTempFileNameW",               k32_GetTempFileNameW);
   URN_REG_K32(rt, "EnumSystemLocalesW",             k32_EnumSystemLocalesW);
-  URN_REG_K32(rt, "GetVersionExW",                  k32_GetVersionExW);
-  URN_REG_K32(rt, "GetVersionExA",                  k32_GetVersionExA);
-  URN_REG_K32(rt, "GetVersion",                     k32_GetVersion);
   URN_REG_K32(rt, "HeapQueryInformation",           k32_HeapQueryInformation);
   URN_REG_K32(rt, "GlobalLock",                     k32_GlobalLock);
   URN_REG_K32(rt, "GlobalUnlock",                   k32_GlobalUnlock);

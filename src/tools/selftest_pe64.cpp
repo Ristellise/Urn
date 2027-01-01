@@ -429,7 +429,11 @@ bool run_selftest_pe64_child(int report_fd) {
     auto fn_dbcs = reinterpret_cast<DbcsFn>(rt.get_host_proc_address("kernel32.dll", "IsDBCSLeadByteEx"));
     auto fn_lf   = reinterpret_cast<LocFreeFn>(rt.get_host_proc_address("kernel32.dll", "LocalFree"));
     auto fn_vqex = reinterpret_cast<VqExFn>(rt.get_host_proc_address("kernel32.dll", "VirtualQueryEx"));
-    if (!fn_ver || (fn_ver() & 0xFFFFu) != 10u || !fn_dbcs || !fn_dbcs(932, 0x82) || fn_dbcs(932, 'A')) {
+    auto fn_rtlver = reinterpret_cast<int32_t (URN_MS_ABI *)(void*)>(rt.get_host_proc_address("ntdll.dll", "RtlGetVersion"));
+    uint32_t rtl_vi[72]{}; rtl_vi[0] = 284;
+    if (!fn_ver || (fn_ver() & 0xFFFFu) != 0x0206u ||
+        !fn_rtlver || fn_rtlver(rtl_vi) != 0 || rtl_vi[1] != 10u ||
+        !fn_dbcs || !fn_dbcs(932, 0x82) || fn_dbcs(932, 'A')) {
       report("[FAIL] PE64 [8b] GetVersion / IsDBCSLeadByteEx mismatch\n");
       return false;
     }
