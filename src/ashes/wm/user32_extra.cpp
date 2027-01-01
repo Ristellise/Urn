@@ -376,8 +376,8 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "OffsetRect",                 &u32_OffsetRect);
   rt.register_api("user32.dll",  "PtInRect",                   &u32_PtInRect);
   rt.register_api("user32.dll",  "ValidateRect",               &u32_ValidateRect);
-  rt.register_api("user32.dll",  "DestroyCursor",              &u32_DestroyCursor);
-  rt.register_api("user32.dll",  "DestroyIcon",                &u32_DestroyIcon);
+  rt.register_api_both("user32.dll", "DestroyCursor",          &u32_DestroyCursor);
+  rt.register_api_both("user32.dll", "DestroyIcon",            &u32_DestroyIcon);
   rt.register_api("user32.dll",  "AllowSetForegroundWindow",   &u32_AllowSetForegroundWindow);
   rt.register_api("user32.dll",  "DragDetect",                 &u32_DragDetect);
   rt.register_api("user32.dll",  "EnumWindows",                &u32_EnumWindows);

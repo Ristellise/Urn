@@ -6,11 +6,14 @@
 #include "common/utf.hpp"
 
 #include <SDL3/SDL.h>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sys/random.h>
+#include <unordered_map>
 #include <vector>
 
 namespace urn::win32 {
@@ -583,14 +586,59 @@ URN_MS_ABI LPCSTR shlw_PathFindFileNameA(LPCSTR path) {
   return last;
 }
 
+URN_MS_ABI int32_t shell_SetCurrentProcessExplicitAppUserModelID(LPCWSTR /*app_id*/) {
+  return 0; // S_OK
+}
+
+URN_MS_ABI int32_t shell_SHGetPropertyStoreForWindow(void* /*hwnd*/, const void* /*iid*/, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(0x80004003u); // E_POINTER
+  *ppv = nullptr;
+  return static_cast<int32_t>(0x80004001u); // E_NOTIMPL
+}
+
+URN_MS_ABI void shell_DragAcceptFiles(HANDLE /*hwnd*/, BOOL /*accept*/) {}
+
+URN_MS_ABI uint32_t shell_DragQueryFileW(HANDLE /*drop*/, uint32_t /*index*/, LPWSTR buf, uint32_t size) {
+  if (buf && size > 0) buf[0] = 0;
+  return 0;
+}
+
+std::mutex g_drag_drop_mtx;
+std::unordered_map<HANDLE, void*> g_drag_drop_targets;
+
+URN_MS_ABI int32_t ole_RegisterDragDrop(HANDLE hwnd, void* target) {
+  if (!hwnd) return static_cast<int32_t>(0x80070057u); // E_INVALIDARG
+  std::lock_guard<std::mutex> lk(g_drag_drop_mtx);
+  if (g_drag_drop_targets.contains(hwnd)) return static_cast<int32_t>(0x80040100u); // DRAGDROP_E_ALREADYREGISTERED
+  g_drag_drop_targets[hwnd] = target;
+  return 0; // S_OK
+}
+
+URN_MS_ABI int32_t ole_RevokeDragDrop(HANDLE hwnd) {
+  if (!hwnd) return static_cast<int32_t>(0x80070057u);
+  std::lock_guard<std::mutex> lk(g_drag_drop_mtx);
+  g_drag_drop_targets.erase(hwnd);
+  return 0; // S_OK
+}
+
+URN_MS_ABI int32_t shell_Shell_NotifyIconGetRect(const void* /*identifier*/, void* rect) {
+  if (rect) std::memset(rect, 0, 16);
+  return 0; // S_OK
+}
+
 URN_MS_ABI LONG shcore_GetDpiForMonitor(HANDLE, int32_t, uint32_t* dpi_x, uint32_t* dpi_y) {
   if (dpi_x) *dpi_x = 96;
   if (dpi_y) *dpi_y = 96;
   return 0;
 }
-URN_MS_ABI LONG shcore_SetProcessDpiAwareness(int32_t) { return 0; }
+std::atomic<int32_t> g_dpi_awareness{2}; // PROCESS_PER_MONITOR_DPI_AWARE
+URN_MS_ABI LONG shcore_SetProcessDpiAwareness(int32_t val) {
+  if (val < 0 || val > 2) return static_cast<LONG>(0x80070057u); // E_INVALIDARG
+  g_dpi_awareness.store(val);
+  return 0;
+}
 URN_MS_ABI LONG shcore_GetProcessDpiAwareness(HANDLE, int32_t* val) {
-  if (val) *val = 2; // PROCESS_PER_MONITOR_DPI_AWARE
+  if (val) *val = g_dpi_awareness.load();
   return 0;
 }
 URN_MS_ABI LONG shcore_GetScaleFactorForMonitor(HANDLE, int32_t* scale) {
@@ -620,10 +668,19 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "ShellExecuteA",        &shell_ShellExecuteA);
   rt.register_api("shell32.dll", "ShellExecuteExW",      &shell_ShellExecuteExW);
   rt.register_api("shell32.dll", "ShellExecuteExA",      &shell_ShellExecuteExA);
+  rt.register_api_both("shell32.dll", "SetCurrentProcessExplicitAppUserModelID", &shell_SetCurrentProcessExplicitAppUserModelID);
+  rt.register_api("shell32.dll",      "SHGetPropertyStoreForWindow",             &shell_SHGetPropertyStoreForWindow);
+  rt.register_api_both("shell32.dll", "DragAcceptFiles",                         &shell_DragAcceptFiles);
+  rt.register_api_both("shell32.dll", "DragQueryFileW",                          &shell_DragQueryFileW);
+  rt.register_api_both("shell32.dll", "Shell_NotifyIconGetRect",                 &shell_Shell_NotifyIconGetRect);
 
-  rt.register_api("ole32.dll",   "CoInitializeEx",       &ole_CoInitializeEx);
-  rt.register_api("ole32.dll",   "CoInitialize",         &ole_CoInitialize);
-  rt.register_api("ole32.dll",   "CoUninitialize",       &ole_CoUninitialize);
+  rt.register_api("ole32.dll",        "CoInitializeEx",   &ole_CoInitializeEx);
+  rt.register_api("ole32.dll",        "CoInitialize",     &ole_CoInitialize);
+  rt.register_api_both("ole32.dll",   "OleInitialize",    &ole_CoInitialize);
+  rt.register_api_both("ole32.dll",   "OleUninitialize",  &ole_CoUninitialize);
+  rt.register_api_both("ole32.dll",   "RegisterDragDrop", &ole_RegisterDragDrop);
+  rt.register_api_both("ole32.dll",   "RevokeDragDrop",   &ole_RevokeDragDrop);
+  rt.register_api("ole32.dll",        "CoUninitialize",   &ole_CoUninitialize);
   rt.register_api("ole32.dll",   "CoTaskMemAlloc",       &ole_CoTaskMemAlloc);
   rt.register_api("ole32.dll",   "CoTaskMemRealloc",     &ole_CoTaskMemRealloc);
   rt.register_api("ole32.dll",   "CoTaskMemFree",        &ole_CoTaskMemFree);
@@ -650,12 +707,12 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("combase.dll", "RoUninitialize",       &ole_CoUninitialize);
   rt.register_api("shlwapi.dll", "PathCanonicalizeW",    &shlw_PathCanonicalizeW);
   rt.register_api("shlwapi.dll", "SHDeleteKeyW",         &shlw_SHDeleteKeyW);
-  rt.register_api("shlwapi.dll", "PathFileExistsW",      &shlw_PathFileExistsW);
-  rt.register_api("shlwapi.dll", "PathFileExistsA",      &shlw_PathFileExistsA);
-  rt.register_api("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
-  rt.register_api("shlwapi.dll", "PathIsDirectoryA",     &shlw_PathIsDirectoryA);
-  rt.register_api("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
-  rt.register_api("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
+  rt.register_api_both("shlwapi.dll", "PathFileExistsW",      &shlw_PathFileExistsW);
+  rt.register_api_both("shlwapi.dll", "PathFileExistsA",      &shlw_PathFileExistsA);
+  rt.register_api_both("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
+  rt.register_api_both("shlwapi.dll", "PathIsDirectoryA",     &shlw_PathIsDirectoryA);
+  rt.register_api_both("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
+  rt.register_api_both("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
   rt.register_api_both("shcore.dll",  "GetDpiForMonitor",         &shcore_GetDpiForMonitor);
   rt.register_api_both("shcore.dll",  "SetProcessDpiAwareness",   &shcore_SetProcessDpiAwareness);
   rt.register_api_both("shcore.dll",  "GetProcessDpiAwareness",   &shcore_GetProcessDpiAwareness);

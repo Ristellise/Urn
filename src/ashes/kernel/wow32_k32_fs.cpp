@@ -217,51 +217,6 @@ uint32_t fs_GetDiskFreeSpaceExA(const uint32_t* a, cpu::Guest32Regs* r) {
   return rc;
 }
 
-uint32_t fs_PathFileExistsW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::error_code ec;
-  return std::filesystem::exists(Runtime::instance().vfs.to_host_path(
-      utf::wstr_to_utf8(ws)), ec) ? 1u : 0u;
-}
-uint32_t fs_PathFileExistsA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  std::error_code ec;
-  return std::filesystem::exists(Runtime::instance().vfs.to_host_path(
-      utf::ansi_to_utf8(static_cast<const char*>(p32(a[0])))), ec) ? 1u : 0u;
-}
-uint32_t fs_PathIsDirectoryW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::error_code ec;
-  return std::filesystem::is_directory(Runtime::instance().vfs.to_host_path(
-      utf::wstr_to_utf8(ws)), ec) ? 16u : 0u;
-}
-uint32_t fs_PathIsDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  std::error_code ec;
-  return std::filesystem::is_directory(Runtime::instance().vfs.to_host_path(
-      utf::ansi_to_utf8(static_cast<const char*>(p32(a[0])))), ec) ? 16u : 0u;
-}
-uint32_t fs_PathFindFileNameW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  size_t len = w16len(ws), pos = 0;
-  for (size_t i = 0; i < len; ++i) {
-    if (ws[i] == u'\\' || ws[i] == u'/') pos = i + 1;
-  }
-  return a[0] + static_cast<uint32_t>(pos * 2);
-}
-uint32_t fs_PathFindFileNameA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  const char* s = static_cast<const char*>(p32(a[0]));
-  size_t len = std::strlen(s), pos = 0;
-  for (size_t i = 0; i < len; ++i) {
-    if (s[i] == '\\' || s[i] == '/') pos = i + 1;
-  }
-  return a[0] + static_cast<uint32_t>(pos);
-}
-
 void write_win10_vs_version_info(uint8_t* dst, uint32_t cap) {
   uint8_t blk[92]{};
   uint16_t wlen = 92, wval = 52, wtype = 0;
@@ -535,7 +490,6 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "MapViewOfFile",              5, fs_MapViewOfFile);
   reg32_custom("kernel32.dll", "UnmapViewOfFile",            1, fs_UnmapViewOfFile);
   reg32_custom("kernel32.dll", "SetHandleInformation",       3, fs_Ret1);
-  reg32_custom("kernel32.dll", "SetHandleCount",             1, fs_SetHandleCount);
   reg32_custom("kernel32.dll", "SetStdHandle",               2, fs_Ret1);
 
   reg32_fwd("kernel32.dll", "CreateSymbolicLinkW",           3);
@@ -548,12 +502,6 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "LockFile",                   5, fs_Ret1);
   reg32_custom("kernel32.dll", "UnlockFile",                 5, fs_Ret1);
 
-  reg32_custom("shlwapi.dll", "PathFileExistsW",             1, fs_PathFileExistsW);
-  reg32_custom("shlwapi.dll", "PathFileExistsA",             1, fs_PathFileExistsA);
-  reg32_custom("shlwapi.dll", "PathIsDirectoryW",            1, fs_PathIsDirectoryW);
-  reg32_custom("shlwapi.dll", "PathIsDirectoryA",            1, fs_PathIsDirectoryA);
-  reg32_custom("shlwapi.dll", "PathFindFileNameW",           1, fs_PathFindFileNameW);
-  reg32_custom("shlwapi.dll", "PathFindFileNameA",           1, fs_PathFindFileNameA);
   reg32_custom("shlwapi.dll", "PathMatchSpecW",              2, fs_PathMatchSpecW);
   reg32_custom("shlwapi.dll", "StrToIntExW",                 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     if (!a[0] || !a[2]) return 0;

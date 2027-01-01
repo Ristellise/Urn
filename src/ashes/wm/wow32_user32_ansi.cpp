@@ -86,13 +86,6 @@ uint32_t ua_GetClassInfoA(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 1;
 }
-uint32_t ua_RegisterClipboardFormatA(const uint32_t* a, cpu::Guest32Regs* r) {
-  uint32_t w = alloc_w16_from_a(a[0]);
-  uint32_t wa[1] = {w};
-  uint32_t res = invoke_wow32_user32_w("RegisterClipboardFormatW", wa, r);
-  if (w >= 0x10000u) low32_free(p32(w));
-  return res;
-}
 uint32_t ua_RemovePropA(const uint32_t* a, cpu::Guest32Regs* r) {
   uint32_t w = alloc_w16_from_a(a[1]);
   uint32_t wa[2] = {a[0], w};
@@ -247,12 +240,6 @@ void register_wow32_user32_ansi() {
   reg32_custom("user32.dll", "DrawIcon",                 4, ua_Ret1);
   reg32_custom("user32.dll", "DrawIconEx",               9, ua_Ret1);
   reg32_custom("user32.dll", "CreateIcon",               7, ua_NextHandle);
-  reg32_custom("user32.dll", "DestroyCursor",            1, ua_Ret1);
-  reg32_custom("user32.dll", "SetWindowsHookExA",        4, ua_NextHandle);
-  reg32_custom("user32.dll", "SetWindowsHookExW",        4, ua_NextHandle);
-  reg32_custom("user32.dll", "UnhookWindowsHookEx",      1, ua_Ret1);
-  reg32_custom("user32.dll", "CallNextHookEx",           4, ua_Ret0);
-  reg32_custom("user32.dll", "RegisterClipboardFormatA", 1, ua_RegisterClipboardFormatA);
   reg32_custom("user32.dll", "RemovePropA",              2, ua_RemovePropA);
   reg32_custom("user32.dll", "TrackPopupMenu",           7, ua_Ret0);
   reg32_custom("user32.dll", "GetMenuItemInfoA",         4, ua_Ret0);

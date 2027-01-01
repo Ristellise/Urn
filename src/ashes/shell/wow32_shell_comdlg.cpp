@@ -272,7 +272,6 @@ void register_wow32_shell_comdlg() {
   reg32_custom("shell32.dll",  "SHGetPathFromIDListA",       2, sh32_SHGetPathFromIDListA);
   reg32_custom("shell32.dll",  "SHChangeNotify",             4, sh32_Ret0);
   reg32_fwd("shell32.dll",     "SHCreateDirectoryExW",       3);
-  reg32_custom("shell32.dll",  "DragAcceptFiles",            2, sh32_Ret0);
   reg32_fwd("shell32.dll",     "SHGetFolderPathW",           5);
   reg32_fwd("shell32.dll",     "SHGetFolderPathA",           5);
   reg32_fwd("shell32.dll",     "ShellExecuteW",              6);
@@ -285,7 +284,6 @@ void register_wow32_shell_comdlg() {
   reg32_custom("shell32.dll",  "Shell_NotifyIconW",       2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
   reg32_custom("shell32.dll",  "ExtractAssociatedIconW",  3, sh32_DupIcon);
   reg32_custom("shell32.dll",  "ExtractAssociatedIconA",  3, sh32_DupIcon);
-  reg32_custom("shell32.dll",  "DragQueryFileW",       4, sh32_Ret0);
   reg32_custom("shell32.dll",  "DragQueryFileA",       4, sh32_Ret0);
   reg32_custom("shell32.dll",  "DragFinish",           1, sh32_Ret0);
   reg32_custom("shell32.dll",  "ExtractIconW",         3, sh32_Ret0);

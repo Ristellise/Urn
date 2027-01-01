@@ -23,8 +23,6 @@ namespace {
 
 std::mutex g_w32u_mtx;
 std::unordered_map<uint32_t, std::vector<uint8_t>> g_clip32;
-std::unordered_map<std::string, uint32_t> g_clip_fmts;
-uint32_t g_next_clip_fmt = 0xC001u;
 std::unordered_map<uint64_t, std::u16string> g_dlg32_text;
 std::unordered_map<uint64_t, int32_t> g_dlg32_int;
 std::unordered_map<uint64_t, std::vector<uint32_t>> g_scroll32;
@@ -97,15 +95,6 @@ uint32_t u32_GetPriorityClipboardFormat(const uint32_t* a, cpu::Guest32Regs*) {
     if (u32_IsClipboardFormatAvailable(args, nullptr)) return fmts[i];
   }
   return 0xFFFFFFFFu;
-}
-uint32_t u32_RegisterClipboardFormatW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  auto* ws = static_cast<LPCWSTR>(p32(a[0]));
-  std::string nm = utf::wstr_to_utf8(ws);
-  std::lock_guard<std::mutex> lock(g_w32u_mtx);
-  auto [it, ins] = g_clip_fmts.emplace(nm, g_next_clip_fmt);
-  if (ins) ++g_next_clip_fmt;
-  return it->second;
 }
 
 uint32_t u32_ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
@@ -371,10 +360,6 @@ uint32_t u32_EnumDisplaySettingsExW(const uint32_t* a, cpu::Guest32Regs*) {
   std::memcpy(dm + 112, &h, 4);   std::memcpy(dm + 120, &hz, 4);
   return 1;
 }
-uint32_t u32_CreateIconIndirect(const uint32_t*, cpu::Guest32Regs*) {
-  static std::atomic<uint32_t> s_ic{0x001C0001u};
-  return s_ic.fetch_add(1);
-}
 uint32_t u32_GetCursor(const uint32_t*, cpu::Guest32Regs*)                   { return 0x00010001u; }
 uint32_t u32_RegisterDeviceNotificationW(const uint32_t*, cpu::Guest32Regs*) { return 0x00D00001u; }
 uint32_t u32_GetWindowTextLengthW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -590,7 +575,6 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "GetClipboardData",           1, u32_GetClipboardData);
   reg32_custom("user32.dll", "SetClipboardData",           2, u32_SetClipboardData);
   reg32_custom("user32.dll", "GetPriorityClipboardFormat", 2, u32_GetPriorityClipboardFormat);
-  reg32_custom("user32.dll", "RegisterClipboardFormatW",   1, u32_RegisterClipboardFormatW);
 
   reg32_custom("user32.dll", "RegisterClassExA",           1, u32_RegisterClassExA);
   reg32_custom("user32.dll", "UnregisterClassA",           2, u32_UnregisterClassA);
@@ -649,8 +633,6 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "UnregisterDeviceNotification",1, u32_ret1);
   reg32_custom("user32.dll", "RegisterHotKey",             4, u32_ret1);
   reg32_custom("user32.dll", "UnregisterHotKey",           2, u32_ret1);
-  reg32_custom("user32.dll", "CreateIconIndirect",         1, u32_CreateIconIndirect);
-  reg32_custom("user32.dll", "DestroyIcon",                1, u32_ret1);
   reg32_custom("user32.dll", "GetCursor",                  0, u32_GetCursor);
   reg32_custom("user32.dll", "LoadCursorFromFileW",        1, u32_GetCursor);
   reg32_custom("user32.dll", "CreateCaret",                4, u32_ret1);

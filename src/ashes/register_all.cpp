@@ -31,10 +31,12 @@ void register_user32_extra(Runtime& rt);
 void register_gdi32_apis(Runtime& rt);
 void register_gdiplus_apis(Runtime& rt);
 void register_wic64_apis(Runtime& rt);
+void register_dwrite64_apis(Runtime& rt);
 void register_wgl_opengl(Runtime& rt);
 void register_shell_ole_apis(Runtime& rt);
 void register_oleaut_com(Runtime& rt);
 void register_winmm_sdl(Runtime& rt);
+void register_msacm_apis(Runtime& rt);
 void register_dxvk_d3d9_apis(Runtime& rt);
 void register_ws2_apis(Runtime& rt);
 void register_iphlpapi_apis(Runtime& rt);
@@ -96,6 +98,7 @@ void register_misc_apis(Runtime& rt) {
   register_gdi32_apis(rt);
   register_gdiplus_apis(rt);
   register_wic64_apis(rt);
+  register_dwrite64_apis(rt);
   register_wgl_opengl(rt);
   register_shell_ole_apis(rt);
   register_oleaut_com(rt);
@@ -103,6 +106,7 @@ void register_misc_apis(Runtime& rt) {
   register_xinput_apis(rt);
   register_hid_setupapi(rt);
   register_winmm_sdl(rt);
+  register_msacm_apis(rt);
   audio::register_xaudio2_apis(rt);
   video::register_mf_apis(rt);
   gpu::register_dxvk_apis(rt);

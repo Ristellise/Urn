@@ -635,10 +635,32 @@ URN_MS_ABI BOOL k32_GetStringTypeExW(DWORD /*locale*/, DWORD info_type, LPCWSTR 
   return k32_GetStringTypeW(info_type, src, count, char_type);
 }
 
+bool is_dbcs_lead_byte_for_cp(DWORD cp, uint8_t c) {
+  DWORD real_cp = (cp == 0 || cp == 1 || cp == 3) ? active_code_page() : cp;
+  switch (real_cp) {
+    case 932: case 51932:
+      return (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC);
+    case 936: case 949: case 950: case 51936: case 51949: case 51950:
+      return c >= 0x81 && c <= 0xFE;
+    default:
+      return false;
+  }
+}
+
+URN_MS_ABI BOOL k32_IsDBCSLeadByteEx(DWORD code_page, DWORD test_char) {
+  return is_dbcs_lead_byte_for_cp(code_page, static_cast<uint8_t>(test_char & 0xFFu)) ? 1 : 0;
+}
+
+URN_MS_ABI BOOL k32_IsDBCSLeadByte(DWORD test_char) {
+  return is_dbcs_lead_byte_for_cp(active_code_page(), static_cast<uint8_t>(test_char & 0xFFu)) ? 1 : 0;
+}
+
 void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "GetACP",              k32_GetACP);
   URN_REG_K32(rt, "GetOEMCP",            k32_GetOEMCP);
   URN_REG_K32(rt, "IsValidCodePage",     k32_IsValidCodePage);
+  URN_REG_K32_BOTH(rt, "IsDBCSLeadByteEx", k32_IsDBCSLeadByteEx);
+  URN_REG_K32_BOTH(rt, "IsDBCSLeadByte",   k32_IsDBCSLeadByte);
   URN_REG_K32(rt, "GetCPInfo",           k32_GetCPInfo);
   URN_REG_K32(rt, "MultiByteToWideChar", k32_MultiByteToWideChar);
   URN_REG_K32(rt, "WideCharToMultiByte", k32_WideCharToMultiByte);

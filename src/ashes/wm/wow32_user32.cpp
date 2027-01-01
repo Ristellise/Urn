@@ -473,7 +473,6 @@ uint32_t u32_32_SetWindowPlacement(const uint32_t* a, cpu::Guest32Regs*) {
   return wm::set_window_placement(a[0], static_cast<const uint32_t*>(p32(a[1]))) ? 1u : 0u;
 }
 uint32_t u32_32_Ret0(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t u32_32_Ret1(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 
 } // namespace
 
@@ -580,7 +579,6 @@ void register_wow32_user32() {
   reg32_custom("user32.dll", "RegisterWindowMessageW",     1, u32_32_RegisterWindowMessageW);
   reg32_custom("user32.dll", "GetWindowPlacement",         2, u32_32_GetWindowPlacement);
   reg32_custom("user32.dll", "SetWindowPlacement",         2, u32_32_SetWindowPlacement);
-  reg32_custom("user32.dll", "SetWindowRgn",               3, u32_32_Ret1);
 }
 
 } // namespace urn::win32

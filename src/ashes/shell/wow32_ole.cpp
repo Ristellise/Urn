@@ -708,8 +708,6 @@ void register_wow32_ole() {
   reg32_fwd("ole32.dll",    "IsEqualGUID",           2);
   reg32_custom("ole32.dll", "CreateStreamOnHGlobal", 3, w32_CreateStreamOnHGlobal);
   reg32_custom("ole32.dll", "GetHGlobalFromStream",  2, w32_GetHGlobalFromStream);
-  reg32_custom("ole32.dll", "OleInitialize",         1, w32_ole_ok0);
-  reg32_custom("ole32.dll", "OleUninitialize",       0, w32_ole_ok0);
   reg32_custom("ole32.dll", "OleLockRunning",        3, w32_ole_ok0);
   reg32_custom("ole32.dll", "CoFreeUnusedLibraries", 0, w32_ole_ok0);
   reg32_custom("ole32.dll", "CoGetClassObject",      5, w32_CoGetClassObject);

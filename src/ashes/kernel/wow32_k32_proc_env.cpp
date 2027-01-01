@@ -520,7 +520,6 @@ uint32_t w32_TryAcquireSRWLockExclusive(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t w32_SetProcessAffinityMask(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t w32_SetThreadIdealProcessor(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t w32_SetConsoleTitleW(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t w32_GenerateConsoleCtrlEvent(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 
 uint32_t w32_lstrlenW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -679,7 +678,6 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "GetLogicalProcessorInformationEx", 3, w32_GetLogicalProcessorInformationEx);
   reg32_custom("kernel32.dll", "SetProcessAffinityMask",        2, w32_SetProcessAffinityMask);
   reg32_custom("kernel32.dll", "SetThreadIdealProcessor",       2, w32_SetThreadIdealProcessor);
-  reg32_custom("kernel32.dll", "SetConsoleTitleW",              1, w32_SetConsoleTitleW);
   reg32_custom("kernel32.dll", "GenerateConsoleCtrlEvent",      2, w32_GenerateConsoleCtrlEvent);
   reg32_custom("kernel32.dll", "lstrlenA",                      1, w32_lstrlenA);
   reg32_custom("kernel32.dll", "lstrcpyA",                      2, w32_lstrcpyA);
