@@ -228,6 +228,12 @@ URN_MS_ABI LONG di64_CreateDevice(DI8Obj64* self, const uint32_t* rguid, void** 
   return 0;
 }
 
+void* g_di7_vt64[16]{};
+
+URN_MS_ABI LONG di64_CreateDeviceEx(DI8Obj64* self, const uint32_t* rguid, const uint32_t* /*riid*/, void** ppDev, void* outer) {
+  return di64_CreateDevice(self, rguid, ppDev, outer);
+}
+
 URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const uint32_t* riid, void** ppvOut, void*) {
   if (!g_di8_vt64_inited) {
     g_di8_vt64_inited = true;
@@ -238,6 +244,8 @@ URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const uint
     g_di8_vt64[2] = cpu::wrap_com64_slot(&di64_Release);
     g_di8_vt64[3] = cpu::wrap_com64_slot(&di64_CreateDevice);
     g_di8_vt64[4] = cpu::wrap_com64_slot(&di64_EnumDevices);
+    for (size_t i = 0; i < 16; ++i) g_di7_vt64[i] = g_di8_vt64[i];
+    g_di7_vt64[9] = cpu::wrap_com64_slot(&di64_CreateDeviceEx);
     for (auto& s : g_di8_dev_vt64) s = ok_thunk;
     g_di8_dev_vt64[0]  = g_di8_vt64[0];
     g_di8_dev_vt64[1]  = g_di8_vt64[1];
@@ -251,13 +259,23 @@ URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const uint
     g_di8_dev_vt64[10] = cpu::wrap_com64_slot(&di64_GetDeviceData);
   }
   if (!ppvOut) return static_cast<LONG>(0x80070057u);
-  auto* obj = new DI8Obj64{g_di8_vt64};
-  // IID_IDirectInput8A = 0xBF798030, IID_IDirectInput8W = 0xBF798031
-  obj->is_wide = (riid && riid[0] == 0xBF798031u);
+  bool is_di7 = (dwVersion < 0x0800u) || (riid && riid[0] != 0xBF798030u && riid[0] != 0xBF798031u);
+  auto* obj = new DI8Obj64{is_di7 ? g_di7_vt64 : g_di8_vt64};
+  // All DirectInput Wide IIDs end in an odd Data1 (89521361, 5944E663, 9A4CB685, BF798031)
+  obj->is_wide = riid ? ((riid[0] & 1u) != 0) : true;
   *ppvOut = obj;
-  URN_INFO("dinput8", "DirectInput8Create(ver=0x%x, wide=%d) -> %p",
-           dwVersion, obj->is_wide ? 1 : 0, static_cast<void*>(obj));
+  URN_INFO("dinput8", "DirectInputCreate(ver=0x%x, di7=%d, wide=%d) -> %p",
+           dwVersion, is_di7 ? 1 : 0, obj->is_wide ? 1 : 0, static_cast<void*>(obj));
   return 0;
+}
+
+URN_MS_ABI LONG dinput_DirectInputCreateA64(HANDLE hinst, DWORD ver, void** ppDI, void* outer) {
+  static constexpr uint32_t kIidDi1A[4] = {0x89521360u, 0, 0, 0};
+  return dinput8_DirectInput8Create64(hinst, ver, kIidDi1A, ppDI, outer);
+}
+URN_MS_ABI LONG dinput_DirectInputCreateW64(HANDLE hinst, DWORD ver, void** ppDI, void* outer) {
+  static constexpr uint32_t kIidDi1W[4] = {0x89521361u, 0, 0, 0};
+  return dinput8_DirectInput8Create64(hinst, ver, kIidDi1W, ppDI, outer);
 }
 
 // ===========================================================================
@@ -500,30 +518,81 @@ uint32_t get_di8_vtable32() {
   return s_vtbl32;
 }
 
+uint32_t di7_CreateDeviceEx(const uint32_t* a, cpu::Guest32Regs* r) {
+  uint32_t fwd[4] = {a[0], a[1], a[3], a[4]};
+  return di8_CreateDevice(fwd, r);
+}
+
+uint32_t get_di7_vtable32() {
+  static uint32_t s_vtbl32 = 0;
+  if (!s_vtbl32) {
+    auto* v = static_cast<uint32_t*>(low32_calloc(10, sizeof(uint32_t)));
+    auto slot = [&](int idx, const char* nm) {
+      v[idx] = to32(resolve_wow32_import("dinput8.dll", nm, 0, false, true));
+    };
+    slot(0, "__di8_QueryInterface");
+    slot(1, "__di8_AddRef");
+    slot(2, "__di8_Release");
+    slot(3, "__di8_CreateDevice");
+    slot(4, "__di8_EnumDevices");
+    slot(5, "__di8_GetDeviceStatus");
+    slot(6, "__di8_RunControlPanel");
+    slot(7, "__di8_Initialize");
+    slot(8, "__di8_FindDevice");
+    slot(9, "__di7_CreateDeviceEx");
+    s_vtbl32 = to32(v);
+  }
+  return s_vtbl32;
+}
+
 uint32_t w32_DirectInput8Create(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[3]) return 0x80004003u;
   auto* obj = static_cast<DirectInput8Com32*>(low32_calloc(1, sizeof(DirectInput8Com32)));
-  obj->vtbl32 = get_di8_vtable32();
+  uint32_t d1 = a[2] ? *static_cast<const uint32_t*>(p32(a[2])) : 0xBF798031u;
+  bool is_di7 = (a[1] < 0x0800u) || (d1 != 0xBF798030u && d1 != 0xBF798031u);
+  obj->vtbl32 = is_di7 ? get_di7_vtable32() : get_di8_vtable32();
   obj->refs.store(1);
-  if (a[2]) {
-    uint32_t d1 = *static_cast<const uint32_t*>(p32(a[2]));
-    obj->is_wide = (d1 != 0xBF798030u); // IID_IDirectInput8A = 0xBF798030
-  } else {
-    obj->is_wide = true;
-  }
+  obj->is_wide = (d1 & 1u) != 0;
   *static_cast<uint32_t*>(p32(a[3])) = to32(obj);
-  URN_INFO("dinput8", "DirectInput8Create(ver=0x%x, wide=%d) -> 0x%08x", a[1], obj->is_wide ? 1 : 0, to32(obj));
+  URN_INFO("dinput8", "DirectInputCreate(ver=0x%x, di7=%d, wide=%d) -> 0x%08x",
+           a[1], is_di7 ? 1 : 0, obj->is_wide ? 1 : 0, to32(obj));
+  return 0;
+}
+
+uint32_t w32_DirectInputCreateA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  auto* obj = static_cast<DirectInput8Com32*>(low32_calloc(1, sizeof(DirectInput8Com32)));
+  obj->vtbl32 = get_di7_vtable32();
+  obj->refs.store(1);
+  obj->is_wide = false;
+  *static_cast<uint32_t*>(p32(a[2])) = to32(obj);
+  URN_INFO("dinput8", "DirectInputCreateA(ver=0x%x) -> 0x%08x", a[1], to32(obj));
+  return 0;
+}
+
+uint32_t w32_DirectInputCreateW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  auto* obj = static_cast<DirectInput8Com32*>(low32_calloc(1, sizeof(DirectInput8Com32)));
+  obj->vtbl32 = get_di7_vtable32();
+  obj->refs.store(1);
+  obj->is_wide = true;
+  *static_cast<uint32_t*>(p32(a[2])) = to32(obj);
+  URN_INFO("dinput8", "DirectInputCreateW(ver=0x%x) -> 0x%08x", a[1], to32(obj));
   return 0;
 }
 
 } // namespace
 
 void register_dinput8_apis(Runtime& rt) {
-  rt.register_api("dinput8.dll", "DirectInput8Create", &dinput8_DirectInput8Create64);
+  rt.register_api_with_32("dinput8.dll", "DirectInput8Create",  &dinput8_DirectInput8Create64, 5, w32_DirectInput8Create);
+  // DirectInput 1–7 (dinput.dll) shares the exact same SDL3 device state & vtable prefix (slots 0..8)!
+  rt.register_api_with_32("dinput.dll",  "DirectInputCreateA",  &dinput_DirectInputCreateA64,  4, w32_DirectInputCreateA);
+  rt.register_api_with_32("dinput.dll",  "DirectInputCreateW",  &dinput_DirectInputCreateW64,  4, w32_DirectInputCreateW);
+  rt.register_api_with_32("dinput.dll",  "DirectInputCreateEx", &dinput8_DirectInput8Create64, 5, w32_DirectInput8Create);
 }
 
 void register_wow32_dinput() {
-  reg32_custom("dinput8.dll", "DirectInput8Create",              5, w32_DirectInput8Create);
+  reg32_custom("dinput8.dll", "__di7_CreateDeviceEx",            5, di7_CreateDeviceEx);
   reg32_custom("dinput8.dll", "__di8_QueryInterface",            3, di8_QueryInterface);
   reg32_custom("dinput8.dll", "__di8_AddRef",                    1, di8_AddRef);
   reg32_custom("dinput8.dll", "__di8_Release",                   1, di8_Release);
