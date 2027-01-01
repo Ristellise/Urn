@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/runtime.hpp"
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
@@ -134,8 +135,12 @@ bool     gdi_bitblt_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t w, in
 bool     gdi_alpha_blend_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                               uint32_t hdc_src, int32_t sx, int32_t sy, int32_t sw, int32_t sh, uint32_t blend_fn);
 
-void register_wow32_gdi32_font();
-void register_wow32_gdi32_draw();
+inline uint32_t gdi_h32(HANDLE h) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)); }
+inline HANDLE   gdi_to_h(uint32_t id) { return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id)); }
+
+void register_gdi32_font(Runtime& rt);
+void register_gdi32_draw(Runtime& rt);
+void register_gdi32_core_extra(Runtime& rt);
 uint32_t gdi32_create_font_indirect_w_impl(const LOGFONTW32* lf);
 uint32_t gdi32_get_text_metrics_w_impl(uint32_t hdc, TEXTMETRICW32* tm);
 uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t count, int32_t* out_wh);

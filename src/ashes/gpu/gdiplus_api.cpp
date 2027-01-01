@@ -12,9 +12,6 @@ namespace {
 
 using namespace gp;
 
-inline uint32_t h32(const void* h) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)); }
-inline void*    to_h(uint32_t id)  { return reinterpret_cast<void*>(static_cast<uintptr_t>(id)); }
-
 struct GpRectF64 { float x, y, w, h; };
 struct GpRectI64 { int32_t x, y, w, h; };
 struct GpBitmapData64 {
@@ -34,7 +31,9 @@ URN_MS_ABI uint32_t gp64_GdiplusStartup(uintptr_t* token, const void*, void*) {
 URN_MS_ABI void  gp64_GdiplusShutdown(uintptr_t) {}
 URN_MS_ABI void* gp64_GdipAlloc(size_t n) { return std::calloc(1, n ? n : 1); }
 URN_MS_ABI void  gp64_GdipFree(void* p) { std::free(p); }
-URN_MS_ABI uint32_t gp64_Ok() { return kGdipOk; }
+URN_MS_ABI uint32_t gp64_Ok1(void*) { return kGdipOk; }
+URN_MS_ABI uint32_t gp64_Ok2(void*, int32_t) { return kGdipOk; }
+URN_MS_ABI uint32_t gp64_Ok6(void*, int32_t, BOOL, const void*, const void*, int32_t) { return kGdipOk; }
 
 // Bitmap / Image
 URN_MS_ABI uint32_t gp64_CreateBitmapFromScan0(int32_t w, int32_t h, int32_t stride,
@@ -798,6 +797,38 @@ URN_MS_ABI uint32_t gp64_CreateImageAttributes(void** out_a) {
   if (out_a) *out_a = to_h(0x00650001u);
   return kGdipOk;
 }
+URN_MS_ABI uint32_t gp64_CreateMatrix2(float m11, float m12, float m21, float m22, float dx, float dy, void** out) {
+  if (!out) return 2;
+  auto& st = state(); std::lock_guard<std::mutex> lk(st.mtx);
+  auto* m = new GpMatrixObj{};
+  cairo_matrix_init(&m->m, m11, m12, m21, m22, dx, dy);
+  uint32_t id = st.next_id++;
+  st.matrices[id] = m;
+  *out = to_h(id);
+  return kGdipOk;
+}
+URN_MS_ABI uint32_t gp64_NewPrivateFontCollection(void** out) {
+  if (!out) return 2;
+  auto& st = state(); std::lock_guard<std::mutex> lk(st.mtx);
+  uint32_t id = st.next_id++;
+  st.fcolls[id] = new GpFontCollectionObj{};
+  *out = to_h(id);
+  return kGdipOk;
+}
+URN_MS_ABI uint32_t gp64_DeletePrivateFontCollection(void** pfc) {
+  if (!pfc || !*pfc) return kGdipOk;
+  auto& st = state(); std::lock_guard<std::mutex> lk(st.mtx);
+  if (auto it = st.fcolls.find(h32(*pfc)); it != st.fcolls.end()) { delete it->second; st.fcolls.erase(it); }
+  *pfc = nullptr;
+  return kGdipOk;
+}
+URN_MS_ABI uint32_t gp64_SetWorldTransform(void* hG, void* hMat) {
+  auto& st = state(); std::lock_guard<std::mutex> lk(st.mtx);
+  auto git = st.graphics.find(h32(hG));
+  auto mit = st.matrices.find(h32(hMat));
+  if (git != st.graphics.end() && mit != st.matrices.end()) cairo_set_matrix(git->second->cr, &mit->second->m);
+  return kGdipOk;
+}
 
 } // namespace
 
@@ -812,7 +843,7 @@ void register_gdiplus_apis(Runtime& rt) {
   reg("GdipCloneImage",                  &gp64_CloneImage);
   reg("GdipGetImageWidth",               &gp64_GetImageWidth);
   reg("GdipGetImageHeight",              &gp64_GetImageHeight);
-  reg("GdipGetImageDimension",           &gp64_GetImageDimension);
+  rt.register_api_both<&gp64_GetImageDimension>("gdiplus.dll",        "GdipGetImageDimension");
   reg("GdipGetImagePixelFormat",         &gp64_GetImagePixelFormat);
   reg("GdipBitmapGetPixel",              &gp64_BitmapGetPixel);
   reg("GdipBitmapSetPixel",              &gp64_BitmapSetPixel);
@@ -822,29 +853,30 @@ void register_gdiplus_apis(Runtime& rt) {
   reg("GdipCreateFromHDC",               &gp64_CreateFromHDC);
   reg("GdipDeleteGraphics",              &gp64_DeleteGraphics);
   reg("GdipGraphicsClear",               &gp64_GraphicsClear);
-  reg("GdipFlush",                       &gp64_Ok);
-  reg("GdipSetSmoothingMode",            &gp64_Ok);
-  reg("GdipSetPixelOffsetMode",          &gp64_Ok);
-  reg("GdipSetCompositingQuality",       &gp64_Ok);
+  rt.register_api_both<&gp64_Ok2>("gdiplus.dll",                      "GdipFlush");
+  reg("GdipSetSmoothingMode",            &gp64_Ok2);
+  rt.register_api_both<&gp64_Ok2>("gdiplus.dll",                      "GdipSetPixelOffsetMode");
+  rt.register_api_both<&gp64_Ok2>("gdiplus.dll",                      "GdipSetCompositingQuality");
   reg("GdipSetInterpolationMode",        &gp64_SetInterpolationMode);
   reg("GdipSetTextRenderingHint",        &gp64_SetTextRenderingHint);
   reg("GdipSetCompositingMode",          &gp64_SetCompositingMode);
   reg("GdipResetWorldTransform",         &gp64_ResetWorldTransform);
-  reg("GdipTranslateWorldTransform",     &gp64_TranslateWorldTransform);
-  reg("GdipScaleWorldTransform",         &gp64_ScaleWorldTransform);
-  reg("GdipRotateWorldTransform",        &gp64_RotateWorldTransform);
-  reg("GdipSaveGraphics",                &gp64_SaveGraphics);
-  reg("GdipRestoreGraphics",             &gp64_RestoreGraphics);
-  reg("GdipResetClip",                   &gp64_ResetClip);
-  reg("GdipSetClipRect",                 &gp64_SetClipRect);
-  reg("GdipSetClipRectI",                &gp64_SetClipRectI);
+  rt.register_api_both<&gp64_TranslateWorldTransform>("gdiplus.dll",  "GdipTranslateWorldTransform");
+  rt.register_api_both<&gp64_ScaleWorldTransform>("gdiplus.dll",      "GdipScaleWorldTransform");
+  rt.register_api_both<&gp64_RotateWorldTransform>("gdiplus.dll",     "GdipRotateWorldTransform");
+  rt.register_api_both<&gp64_SetWorldTransform>("gdiplus.dll",        "GdipSetWorldTransform");
+  rt.register_api_both<&gp64_SaveGraphics>("gdiplus.dll",             "GdipSaveGraphics");
+  rt.register_api_both<&gp64_RestoreGraphics>("gdiplus.dll",          "GdipRestoreGraphics");
+  rt.register_api_both<&gp64_ResetClip>("gdiplus.dll",                "GdipResetClip");
+  rt.register_api_both<&gp64_SetClipRect>("gdiplus.dll",              "GdipSetClipRect");
+  rt.register_api_both<&gp64_SetClipRectI>("gdiplus.dll",             "GdipSetClipRectI");
   reg("GdipCreateSolidFill",             &gp64_CreateSolidFill);
-  reg("GdipSetSolidFillColor",           &gp64_SetSolidFillColor);
-  reg("GdipGetSolidFillColor",           &gp64_GetSolidFillColor);
+  rt.register_api_both<&gp64_SetSolidFillColor>("gdiplus.dll",        "GdipSetSolidFillColor");
+  rt.register_api_both<&gp64_GetSolidFillColor>("gdiplus.dll",        "GdipGetSolidFillColor");
   reg("GdipDeleteBrush",                 &gp64_DeleteBrush);
   reg("GdipCreatePen1",                  &gp64_CreatePen1);
   reg("GdipCreatePen2",                  &gp64_CreatePen2);
-  reg("GdipSetPenColor",                 &gp64_SetPenColor);
+  rt.register_api_both<&gp64_SetPenColor>("gdiplus.dll",              "GdipSetPenColor");
   reg("GdipSetPenWidth",                 &gp64_SetPenWidth);
   reg("GdipSetPenLineJoin",              &gp64_SetPenLineJoin);
   reg("GdipDeletePen",                   &gp64_DeletePen);
@@ -855,18 +887,18 @@ void register_gdiplus_apis(Runtime& rt) {
   reg("GdipFillRectangle",               &gp64_FillRectangle);
   reg("GdipFillRectangleI",              &gp64_FillRectangleI);
   reg("GdipDrawEllipse",                 &gp64_DrawEllipse);
-  reg("GdipDrawEllipseI",                &gp64_DrawEllipseI);
+  rt.register_api_both<&gp64_DrawEllipseI>("gdiplus.dll",             "GdipDrawEllipseI");
   reg("GdipFillEllipse",                 &gp64_FillEllipse);
-  reg("GdipFillEllipseI",                &gp64_FillEllipseI);
-  reg("GdipDrawImage",                   &gp64_DrawImage);
+  rt.register_api_both<&gp64_FillEllipseI>("gdiplus.dll",             "GdipFillEllipseI");
+  rt.register_api_both<&gp64_DrawImage>("gdiplus.dll",                "GdipDrawImage");
   reg("GdipDrawImageI",                  &gp64_DrawImageI);
   reg("GdipDrawImageRect",               &gp64_DrawImageRect);
   reg("GdipDrawImageRectI",              &gp64_DrawImageRectI);
   reg("GdipDrawImageRectRect",           &gp64_DrawImageRectRect);
-  reg("GdipDrawImageRectRectI",          &gp64_DrawImageRectRectI);
+  rt.register_api_both<&gp64_DrawImageRectRectI>("gdiplus.dll",       "GdipDrawImageRectRectI");
   reg("GdipCreatePath",                  &gp64_CreatePath);
   reg("GdipDeletePath",                  &gp64_DeletePath);
-  reg("GdipResetPath",                   &gp64_ResetPath);
+  rt.register_api_both<&gp64_ResetPath>("gdiplus.dll",                "GdipResetPath");
   reg("GdipClosePathFigure",             &gp64_ClosePathFigure);
   reg("GdipAddPathLine",                 &gp64_AddPathLine);
   reg("GdipAddPathRectangle",            &gp64_AddPathRectangle);
@@ -880,16 +912,23 @@ void register_gdiplus_apis(Runtime& rt) {
   reg("GdipCreateStringFormat",          &gp64_CreateStringFormat);
   reg("GdipDeleteStringFormat",          &gp64_DeleteStringFormat);
   reg("GdipSetStringFormatAlign",        &gp64_SetStringFormatAlign);
-  reg("GdipSetStringFormatLineAlign",    &gp64_SetStringFormatLineAlign);
+  rt.register_api_both<&gp64_SetStringFormatLineAlign>("gdiplus.dll", "GdipSetStringFormatLineAlign");
   reg("GdipDrawString",                  &gp64_DrawString);
   reg("GdipMeasureString",               &gp64_MeasureString);
   reg("GdipCreateMatrix",                &gp64_CreateMatrix);
+  rt.register_api_both<&gp64_CreateMatrix2>("gdiplus.dll",            "GdipCreateMatrix2");
   reg("GdipDeleteMatrix",                &gp64_DeleteMatrix);
   reg("GdipCreateRegion",                &gp64_CreateRegion);
   reg("GdipDeleteRegion",                &gp64_DeleteRegion);
-  reg("GdipCreateImageAttributes",       &gp64_CreateImageAttributes);
-  reg("GdipDisposeImageAttributes",      &gp64_Ok);
-  reg("GdipSetImageAttributesColorMatrix", &gp64_Ok);
+  rt.register_api_both<&gp64_NewPrivateFontCollection>("gdiplus.dll",    "GdipNewPrivateFontCollection");
+  rt.register_api_both<&gp64_DeletePrivateFontCollection>("gdiplus.dll", "GdipDeletePrivateFontCollection");
+  rt.register_api_both<&gp64_CreateImageAttributes>("gdiplus.dll",       "GdipCreateImageAttributes");
+  rt.register_api_both<&gp64_Ok1>("gdiplus.dll",                         "GdipDisposeImageAttributes");
+  rt.register_api_both<&gp64_Ok6>("gdiplus.dll",                         "GdipSetImageAttributesColorMatrix");
+
+  gp::register_gdiplus_paths(rt);
+  gp::register_gdiplus_brushes(rt);
+  gp::register_gdiplus_text_img(rt);
 }
 
 } // namespace urn::win32

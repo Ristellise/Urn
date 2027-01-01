@@ -1,5 +1,6 @@
 #pragma once
 
+#include "runtime/runtime.hpp"
 #include "runtime/wow32_bridge.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
@@ -165,8 +166,17 @@ void apply_font(cairo_t* cr, const GpFontObj& font);
 std::string read_u16(uint32_t str32, int32_t len);
 bool gdiplus_trace_enabled();
 
-void register_gdiplus_paths();
-void register_gdiplus_brushes();
-void register_gdiplus_text_img();
+inline uint32_t h32(const void* h) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)); }
+inline void*    to_h(uint32_t id)  { return reinterpret_cast<void*>(static_cast<uintptr_t>(id)); }
+inline std::string read_u16_ptr(LPCWSTR ws, int32_t len) {
+  if (!ws) return {};
+  if (len < 0) return utf::wstr_to_utf8(ws);
+  std::u16string tmp(ws, ws + len);
+  return utf::wstr_to_utf8(tmp.c_str());
+}
+
+void register_gdiplus_paths(Runtime& rt);
+void register_gdiplus_brushes(Runtime& rt);
+void register_gdiplus_text_img(Runtime& rt);
 
 } // namespace urn::win32::gp

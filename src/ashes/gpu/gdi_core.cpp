@@ -364,13 +364,6 @@ uint32_t gdi32_RectInRegion(const uint32_t* a, cpu::Guest32Regs*) {
   }
   return 0u;
 }
-uint32_t gdi32_EqualRgn(const uint32_t* a, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lock(g_gdi_mtx);
-  auto* o1 = find_gdi_obj_locked(a[0]);
-  auto* o2 = find_gdi_obj_locked(a[1]);
-  if (!o1 || !o2 || o1->kind != GdiObjKind::Region || o2->kind != GdiObjKind::Region) return 0u;
-  return std::memcmp(o1->rgn_rect, o2->rgn_rect, 16) == 0 ? 1u : 0u;
-}
 uint32_t gdi32_CombineRgn(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(g_gdi_mtx);
   auto* dst = find_gdi_obj_locked(a[0]);
@@ -379,53 +372,6 @@ uint32_t gdi32_CombineRgn(const uint32_t* a, cpu::Guest32Regs*) {
     std::memcpy(dst->rgn_rect, s1->rgn_rect, 16);
   }
   return 2u;
-}
-uint32_t gdi32_ExtCreateRegion(const uint32_t*, cpu::Guest32Regs*) {
-  return gdi_create_rect_rgn_core(0, 0, 0, 0);
-}
-
-uint32_t gdi32_SetPixel(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t hdc = a[0];
-  int32_t x = static_cast<int32_t>(a[1]), y = static_cast<int32_t>(a[2]);
-  uint32_t color = a[3];
-  std::lock_guard<std::mutex> lock(g_gdi_mtx);
-  if (auto* dc = find_gdi_dc_locked(hdc); dc && dc->selected_bmp) {
-    if (auto* o = find_gdi_obj_locked(dc->selected_bmp); o && o->kind == GdiObjKind::Bitmap) {
-      const auto& b = o->bmp;
-      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height && b.bpp == 32) {
-        uint8_t* px = b.bits + y * b.stride + x * 4;
-        px[0] = static_cast<uint8_t>((color >> 16) & 0xFF);
-        px[1] = static_cast<uint8_t>((color >> 8) & 0xFF);
-        px[2] = static_cast<uint8_t>(color & 0xFF);
-        px[3] = 0xFF;
-      }
-    }
-  }
-  return color;
-}
-
-uint32_t gdi32_GetPixel(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t hdc = a[0];
-  int32_t x = static_cast<int32_t>(a[1]), y = static_cast<int32_t>(a[2]);
-  std::lock_guard<std::mutex> lock(g_gdi_mtx);
-  if (auto* dc = find_gdi_dc_locked(hdc); dc && dc->selected_bmp) {
-    if (auto* o = find_gdi_obj_locked(dc->selected_bmp); o && o->kind == GdiObjKind::Bitmap) {
-      const auto& b = o->bmp;
-      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height && b.bpp == 32) {
-        const uint8_t* px = b.bits + y * b.stride + x * 4;
-        return static_cast<uint32_t>(px[2]) |
-               (static_cast<uint32_t>(px[1]) << 8) |
-               (static_cast<uint32_t>(px[0]) << 16);
-      }
-    }
-  }
-  return 0;
-}
-
-uint32_t gdi32_CreateDIBitmap(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 0;
-  uint32_t args[6] = {a[0], a[1], 0, 0, 0, 0};
-  return gdi32_CreateDIBSection(args, nullptr);
 }
 
 uint32_t gdi32_GetObjectW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -745,45 +691,6 @@ uint32_t gdi32_StretchBlt(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
-uint32_t gdi32_SetDIBitsToDevice(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t dst_hwnd = 0;
-  if (is_window_dc32(a[0], &dst_hwnd) && a[9] && a[10]) {
-    const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
-    int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
-    uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
-    if (!bpp) bpp = 32;
-    int32_t stride = ((bw * bpp + 31) / 32) * 4;
-    int32_t h = static_cast<int32_t>(a[4]);
-    int32_t src_y = static_cast<int32_t>(a[6]);
-    int32_t top_src_y = (raw_h > 0) ? (bh - src_y - h) : src_y;
-    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(p32(a[9])), bw, bh, stride,
-                             static_cast<int32_t>(a[5]), top_src_y,
-                             static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                             static_cast<int32_t>(a[3]), h,
-                             raw_h > 0, static_cast<int32_t>(a[7]), static_cast<int32_t>(a[8]), bpp);
-  }
-  return a[8];
-}
-
-uint32_t gdi32_StretchDIBits(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t dst_hwnd = 0;
-  if (is_window_dc32(a[0], &dst_hwnd) && a[9] && a[10]) {
-    const auto* bmi = static_cast<const uint32_t*>(p32(a[10]));
-    int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
-    uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
-    if (!bpp) bpp = 32;
-    int32_t stride = ((bw * bpp + 31) / 32) * 4;
-    int32_t sh = static_cast<int32_t>(a[8]);
-    int32_t src_y = static_cast<int32_t>(a[6]);
-    int32_t top_src_y = (raw_h > 0) ? (bh - src_y - sh) : src_y;
-    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(p32(a[9])), bw, bh, stride,
-                             static_cast<int32_t>(a[5]), top_src_y,
-                             static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                             static_cast<int32_t>(a[7]), sh, raw_h > 0, 0, 0, bpp);
-  }
-  return a[8];
-}
-
 uint32_t vfw_DrawDibOpen(const uint32_t*, cpu::Guest32Regs*) { return 0x00D1B001u; }
 uint32_t vfw_DrawDibClose(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
@@ -839,9 +746,133 @@ uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+URN_MS_ABI HANDLE g64_CreatePolygonRgn(const void*, int32_t, int32_t) {
+  return gdi_to_h(gdi_create_rect_rgn_core(0, 0, 0, 0));
+}
+URN_MS_ABI HANDLE g64_ExtCreateRegion(const void*, DWORD, const void*) {
+  return gdi_to_h(gdi_create_rect_rgn_core(0, 0, 0, 0));
+}
+URN_MS_ABI BOOL g64_EqualRgn(HANDLE h1, HANDLE h2) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  auto* o1 = find_gdi_obj_locked(gdi_h32(h1));
+  auto* o2 = find_gdi_obj_locked(gdi_h32(h2));
+  if (!o1 || !o2 || o1->kind != GdiObjKind::Region || o2->kind != GdiObjKind::Region) return 0;
+  return std::memcmp(o1->rgn_rect, o2->rgn_rect, 16) == 0 ? 1 : 0;
+}
+URN_MS_ABI uint32_t g64_SetPixel(HANDLE hdc, int32_t x, int32_t y, uint32_t color) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  if (auto* dc = find_gdi_dc_locked(gdi_h32(hdc)); dc && dc->selected_bmp) {
+    if (auto* o = find_gdi_obj_locked(dc->selected_bmp); o && o->kind == GdiObjKind::Bitmap) {
+      const auto& b = o->bmp;
+      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height && b.bpp == 32) {
+        uint8_t* px = b.bits + y * b.stride + x * 4;
+        px[0] = static_cast<uint8_t>((color >> 16) & 0xFF);
+        px[1] = static_cast<uint8_t>((color >> 8) & 0xFF);
+        px[2] = static_cast<uint8_t>(color & 0xFF);
+        px[3] = 0xFF;
+      }
+    }
+  }
+  return color;
+}
+URN_MS_ABI uint32_t g64_GetPixel(HANDLE hdc, int32_t x, int32_t y) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  if (auto* dc = find_gdi_dc_locked(gdi_h32(hdc)); dc && dc->selected_bmp) {
+    if (auto* o = find_gdi_obj_locked(dc->selected_bmp); o && o->kind == GdiObjKind::Bitmap) {
+      const auto& b = o->bmp;
+      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height && b.bpp == 32) {
+        const uint8_t* px = b.bits + y * b.stride + x * 4;
+        return static_cast<uint32_t>(px[2]) | (static_cast<uint32_t>(px[1]) << 8) | (static_cast<uint32_t>(px[0]) << 16);
+      }
+    }
+  }
+  return 0;
+}
+URN_MS_ABI HANDLE g64_CreateDIBitmap(HANDLE, const uint32_t* bmi, DWORD, const void*, const void*, uint32_t) {
+  if (!bmi) return nullptr;
+  uint8_t* bits = nullptr;
+  return gdi_to_h(gdi_create_dib_section_core(bmi, &bits));
+}
+URN_MS_ABI int32_t g64_GetObjectW(HANDLE h, int32_t cb, void* dst) {
+  std::lock_guard<std::mutex> lock(g_gdi_mtx);
+  auto* o = find_gdi_obj_locked(gdi_h32(h));
+  if (!o) return 0;
+  if (o->kind == GdiObjKind::Bitmap) {
+    struct BITMAP64 { int32_t bmType, bmWidth, bmHeight, bmWidthBytes; uint16_t bmPlanes, bmBitsPixel; uint32_t pad; void* bmBits; };
+    if (!dst) return sizeof(BITMAP64);
+    BITMAP64 bm{0, o->bmp.width, o->bmp.height, o->bmp.stride, 1, o->bmp.bpp, 0, o->bmp.bits};
+    uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(cb), sizeof(bm));
+    std::memcpy(dst, &bm, n);
+    return static_cast<int32_t>(n);
+  }
+  if (o->kind == GdiObjKind::Font) {
+    if (!dst) return sizeof(LOGFONTW32);
+    LOGFONTW32 lf{};
+    lf.lfHeight = -o->font.height; lf.lfWeight = o->font.weight;
+    lf.lfItalic = o->font.italic ? 1 : 0; lf.lfCharSet = 128;
+    std::u16string w = utf::utf8_to_utf16(o->font.face_name);
+    size_t c = std::min<size_t>(31, w.size());
+    std::memcpy(lf.lfFaceName, w.data(), c * 2);
+    uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(cb), sizeof(lf));
+    std::memcpy(dst, &lf, n);
+    return static_cast<int32_t>(n);
+  }
+  if (o->kind == GdiObjKind::Brush || o->kind == GdiObjKind::Pen) {
+    uint32_t lb[3] = {0, o->brush_color, 0};
+    if (!dst) return 12;
+    uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(cb), 12u);
+    std::memcpy(dst, lb, n);
+    return static_cast<int32_t>(n);
+  }
+  return 0;
+}
+URN_MS_ABI int32_t g64_SetDIBitsToDevice(HANDLE hdc, int32_t xDest, int32_t yDest, DWORD w, DWORD h,
+                                         int32_t xSrc, int32_t ySrc, uint32_t startScan, uint32_t cLines,
+                                         const void* bits, const uint32_t* bmi, uint32_t) {
+  uint32_t dst_hwnd = 0;
+  if (is_window_dc32(gdi_h32(hdc), &dst_hwnd) && bits && bmi) {
+    int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+    uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
+    if (!bpp) bpp = 32;
+    int32_t stride = ((bw * bpp + 31) / 32) * 4;
+    int32_t top_src_y = (raw_h > 0) ? (bh - ySrc - static_cast<int32_t>(h)) : ySrc;
+    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(bits), bw, bh, stride,
+                             xSrc, top_src_y, xDest, yDest, static_cast<int32_t>(w), static_cast<int32_t>(h),
+                             raw_h > 0, static_cast<int32_t>(startScan), static_cast<int32_t>(cLines), bpp);
+  }
+  return static_cast<int32_t>(cLines);
+}
+URN_MS_ABI int32_t g64_StretchDIBits(HANDLE hdc, int32_t xDest, int32_t yDest, int32_t /*dw*/, int32_t /*dh*/,
+                                     int32_t xSrc, int32_t ySrc, int32_t sw, int32_t sh,
+                                     const void* bits, const uint32_t* bmi, uint32_t, DWORD) {
+  uint32_t dst_hwnd = 0;
+  if (is_window_dc32(gdi_h32(hdc), &dst_hwnd) && bits && bmi) {
+    int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
+    uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
+    if (!bpp) bpp = 32;
+    int32_t stride = ((bw * bpp + 31) / 32) * 4;
+    int32_t top_src_y = (raw_h > 0) ? (bh - ySrc - sh) : ySrc;
+    present_bgra32_to_window(dst_hwnd, static_cast<const uint8_t*>(bits), bw, bh, stride,
+                             xSrc, top_src_y, xDest, yDest, sw, sh, raw_h > 0, 0, 0, bpp);
+  }
+  return sh;
+}
+
 } // namespace
 
 namespace gdi32_impl {
+
+void register_gdi32_core_extra(Runtime& rt) {
+  rt.register_api_both<&g64_CreatePolygonRgn>("gdi32.dll",  "CreatePolygonRgn");
+  rt.register_api_both<&g64_EqualRgn>("gdi32.dll",          "EqualRgn");
+  rt.register_api_both<&g64_ExtCreateRegion>("gdi32.dll",   "ExtCreateRegion");
+  rt.register_api_both<&g64_SetPixel>("gdi32.dll",          "SetPixel");
+  rt.register_api_both<&g64_GetPixel>("gdi32.dll",          "GetPixel");
+  rt.register_api_both<&g64_CreateDIBitmap>("gdi32.dll",    "CreateDIBitmap");
+  rt.register_api_with_32("gdi32.dll", "GetObjectW",        &g64_GetObjectW, 3, gdi32_GetObjectW);
+  rt.register_api_both<&g64_SetDIBitsToDevice>("gdi32.dll", "SetDIBitsToDevice");
+  rt.register_api_both<&g64_StretchDIBits>("gdi32.dll",     "StretchDIBits");
+}
 
 bool gdi_bitblt_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t w, int32_t h,
                      uint32_t hdc_src, int32_t sx, int32_t sy) {
@@ -987,8 +1018,6 @@ bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
 }
 
 void register_wow32_gdi32() {
-  gdi32_impl::register_wow32_gdi32_font();
-  gdi32_impl::register_wow32_gdi32_draw();
   // Scalar/handle-compatible GDI32 + MSIMG32 exports forward directly to the 64-bit native implementations!
   reg32_fwd("gdi32.dll",       "CreateCompatibleDC",      1);
   reg32_fwd("gdi32.dll",       "DeleteDC",                1);
@@ -1012,23 +1041,14 @@ void register_wow32_gdi32() {
   reg32_fwd("gdi32.dll",       "CreateRectRgn",           4);
   reg32_custom("gdi32.dll",    "CreateRectRgnIndirect",   1, gdi32_CreateRectRgnIndirect);
   reg32_fwd("gdi32.dll",       "CreateEllipticRgn",       4);
-  reg32_custom("gdi32.dll",    "CreatePolygonRgn",        3, gdi32_ExtCreateRegion);
   reg32_custom("gdi32.dll",    "SetRectRgn",              5, gdi32_SetRectRgn);
   reg32_custom("gdi32.dll",    "OffsetRgn",               3, gdi32_OffsetRgn);
   reg32_custom("gdi32.dll",    "PtInRegion",              3, gdi32_PtInRegion);
   reg32_custom("gdi32.dll",    "RectInRegion",            2, gdi32_RectInRegion);
-  reg32_custom("gdi32.dll",    "EqualRgn",                2, gdi32_EqualRgn);
   reg32_custom("gdi32.dll",    "CombineRgn",              4, gdi32_CombineRgn);
-  reg32_custom("gdi32.dll",    "ExtCreateRegion",         3, gdi32_ExtCreateRegion);
-  reg32_custom("gdi32.dll",    "SetPixel",                4, gdi32_SetPixel);
-  reg32_custom("gdi32.dll",    "GetPixel",                3, gdi32_GetPixel);
   reg32_fwd("gdi32.dll",       "CreateBitmap",            5);
-  reg32_custom("gdi32.dll",    "CreateDIBitmap",          6, gdi32_CreateDIBitmap);
-  reg32_custom("gdi32.dll",    "GetObjectW",              3, gdi32_GetObjectW);
   reg32_fwd("gdi32.dll",       "BitBlt",                  9);
   reg32_custom("gdi32.dll",    "StretchBlt",             11, gdi32_StretchBlt);
-  reg32_custom("gdi32.dll",    "SetDIBitsToDevice",      12, gdi32_SetDIBitsToDevice);
-  reg32_custom("gdi32.dll",    "StretchDIBits",          13, gdi32_StretchDIBits);
   reg32_fwd("gdi32.dll",       "GdiFlush",                0);
 
   reg32_fwd("msimg32.dll",     "AlphaBlend",             11);

@@ -901,10 +901,6 @@ void register_wow32_gdiplus() {
   reg32_custom("gdiplus.dll", "GdipSetCompositingMode",       2, gp_SetCompositingMode);
   reg32_custom("gdiplus.dll", "GdipSetInterpolationMode",     2, gp_SetInterpolationMode);
   reg32_custom("gdiplus.dll", "GdipSetWorldTransform",        2, gp_SetWorldTransform);
-
-  gp::register_gdiplus_paths();
-  gp::register_gdiplus_brushes();
-  gp::register_gdiplus_text_img();
 }
 
 } // namespace urn::win32

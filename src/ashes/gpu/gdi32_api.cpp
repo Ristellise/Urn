@@ -311,6 +311,10 @@ void register_gdi32_apis(Runtime& rt) {
   rt.register_api("msimg32.dll", "AlphaBlend",     &g64_AlphaBlend);
   rt.register_api("msimg32.dll", "TransparentBlt", &g64_BitBlt);
   rt.register_api("msimg32.dll", "GradientFill",   &g64_Ret1);
+
+  gdi32_impl::register_gdi32_font(rt);
+  gdi32_impl::register_gdi32_draw(rt);
+  gdi32_impl::register_gdi32_core_extra(rt);
 }
 
 } // namespace urn::win32

@@ -669,85 +669,6 @@ uint32_t gdi32_GetTextExtentPoint32W(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
-uint32_t gdi32_GetGlyphOutlineW(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t hdc = a[0], uChar = a[1], uFormat = a[2], gm32 = a[3], cbBuf = a[4], lpBuf = a[5];
-  std::lock_guard<std::mutex> lock(gdi_mutex());
-  GdiFont* gf = get_dc_font_locked(hdc);
-  FT_Face face = get_dc_ft_face_locked(hdc);
-  if (!face) return 0xFFFFFFFFu;
-  if (gf && gf->synth_bold) {
-    if (FT_Load_Char(face, uChar, FT_LOAD_DEFAULT) != 0) return 0xFFFFFFFFu;
-    FT_GlyphSlot_Embolden(face->glyph);
-    if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) return 0xFFFFFFFFu;
-  } else {
-    if (FT_Load_Char(face, uChar, FT_LOAD_RENDER) != 0) return 0xFFFFFFFFu;
-  }
-
-  FT_GlyphSlot g = face->glyph;
-  const FT_Bitmap& bm = g->bitmap;
-  if (gm32) {
-    auto* gm = static_cast<GLYPHMETRICS32*>(p32(gm32));
-    gm->gmBlackBoxX = bm.width;
-    gm->gmBlackBoxY = bm.rows;
-    gm->gmptGlyphOriginX = g->bitmap_left;
-    gm->gmptGlyphOriginY = g->bitmap_top;
-    gm->gmCellIncX = static_cast<int16_t>(g->advance.x >> 6);
-    gm->gmCellIncY = static_cast<int16_t>(g->advance.y >> 6);
-  }
-
-  uint32_t fmt = uFormat & 0xFFu;
-  if (fmt == 0) return 0;
-
-  uint32_t pitch = (bm.width + 3u) & ~3u;
-  uint32_t needed = pitch * bm.rows;
-  if (!lpBuf || cbBuf == 0) return needed;
-  if (cbBuf < needed) return 0xFFFFFFFFu;
-
-  auto* dst = static_cast<uint8_t*>(p32(lpBuf));
-  std::memset(dst, 0, needed);
-  uint32_t max_lvl = (fmt == 6) ? 64u : (fmt == 5) ? 16u : (fmt == 4) ? 4u : 64u;
-  for (uint32_t y = 0; y < bm.rows; ++y) {
-    const uint8_t* src_row = bm.buffer + y * static_cast<uint32_t>(std::abs(bm.pitch));
-    uint8_t* dst_row = dst + y * pitch;
-    for (uint32_t x = 0; x < bm.width; ++x) {
-      dst_row[x] = static_cast<uint8_t>((static_cast<uint32_t>(src_row[x]) * max_lvl + 127u) / 255u);
-    }
-  }
-  return needed;
-}
-
-uint32_t gdi32_AddFontMemResourceEx(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || a[1] == 0) return 0;
-  std::lock_guard<std::mutex> lock(gdi_mutex());
-  ensure_ft_init();
-  std::vector<uint8_t> bytes(a[1]);
-  std::memcpy(bytes.data(), p32(a[0]), a[1]);
-  std::string fam_orig, fam;
-  std::vector<std::string> aliases;
-  int32_t weight = 400;
-  if (g_ft_lib) {
-    FT_Face probe = nullptr;
-    if (FT_New_Memory_Face(g_ft_lib, bytes.data(), static_cast<FT_Long>(bytes.size()), 0, &probe) == 0) {
-      if (probe->family_name) {
-        fam_orig = probe->family_name;
-        fam = utf::ascii_lower(fam_orig);
-      }
-      if (const auto* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(probe, FT_SFNT_OS2))) {
-        if (os2->usWeightClass > 0) weight = os2->usWeightClass;
-      }
-      collect_sfnt_aliases(probe, aliases);
-      FT_Done_Face(probe);
-    }
-  }
-  uint32_t h = static_cast<uint32_t>(0x00F00001u + g_mem_fonts.size());
-  g_mem_fonts.push_back(MemFontEntry{h, fam_orig, fam, std::move(aliases), weight, std::move(bytes)});
-  clear_ft_face_cache_locked();
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 1;
-  URN_INFO("gdi32", "AddFontMemResourceEx registered family='%s' w=%d aliases=%zu (%u bytes, handle=0x%x)",
-           fam.c_str(), weight, g_mem_fonts.back().aliases_lower.size(), a[1], h);
-  return h;
-}
-
 uint32_t gdi32_AddFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* ws = static_cast<LPCWSTR>(p32(a[0]));
@@ -779,12 +700,6 @@ uint32_t gdi32_RemoveFontResourceExW(const uint32_t* a, cpu::Guest32Regs*) {
   std::lock_guard<std::mutex> lock(gdi_mutex());
   std::erase_if(g_disk_fonts, [&](const auto& p) { return p.second == hp; });
   clear_ft_face_cache_locked();
-  return 1;
-}
-uint32_t gdi32_RemoveFontMemResourceEx(const uint32_t* a, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lock(gdi_mutex());
-  clear_ft_face_cache_locked();
-  std::erase_if(g_mem_fonts, [&](const auto& e) { return e.handle == a[0]; });
   return 1;
 }
 
@@ -832,26 +747,6 @@ uint32_t gdi32_GetOutlineTextMetricsW(const uint32_t* a, cpu::Guest32Regs*) {
   uint32_t sz = std::min<uint32_t>(a[1], kOtmSize);
   std::memcpy(p32(a[2]), &otm, sz);
   return sz;
-}
-
-uint32_t gdi32_GetFontData(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t hdc = a[0], dwTable = a[1], dwOffset = a[2], lpvBuf = a[3], cbData = a[4];
-  std::lock_guard<std::mutex> lock(gdi_mutex());
-  FT_Face face = get_dc_ft_face_locked(hdc);
-  if (!face) return 0xFFFFFFFFu;
-  FT_ULong tag = 0;
-  if (dwTable != 0) {
-    tag = ((dwTable & 0xFFu) << 24) | (((dwTable >> 8) & 0xFFu) << 16) |
-          (((dwTable >> 16) & 0xFFu) << 8) | ((dwTable >> 24) & 0xFFu);
-  }
-  FT_ULong len = 0;
-  if (FT_Load_Sfnt_Table(face, tag, dwOffset, nullptr, &len) != 0) return 0xFFFFFFFFu;
-  if (!lpvBuf || cbData == 0) return static_cast<uint32_t>(len);
-  FT_ULong read_len = std::min<FT_ULong>(len, cbData);
-  if (FT_Load_Sfnt_Table(face, tag, dwOffset, static_cast<FT_Byte*>(p32(lpvBuf)), &read_len) != 0) {
-    return 0xFFFFFFFFu;
-  }
-  return static_cast<uint32_t>(read_len);
 }
 
 uint32_t gdi32_EnumFontFamiliesExW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -1170,70 +1065,6 @@ void draw_w16_on_dc_locked(uint32_t hdc, int32_t x, int32_t y, const char16_t* s
   }
 }
 
-uint32_t gdi32_ExtTextOutW(const uint32_t* a, cpu::Guest32Regs*) {
-  // BOOL ExtTextOutW(HDC hdc, int x, int y, UINT options, const RECT* lprect, LPCWSTR lpString, UINT c, const INT* lpDx)
-  if ((a[3] & 2u /*ETO_OPAQUE*/) && a[4]) {
-    std::lock_guard<std::mutex> lock(gdi_mutex());
-    if (auto* dc = find_gdi_dc_locked(a[0]); dc && dc->selected_bmp) {
-      if (auto* bo = find_gdi_obj_locked(dc->selected_bmp); bo && bo->kind == GdiObjKind::Bitmap && bo->bmp.bits && bo->bmp.bpp == 32) {
-        const auto* rc = static_cast<const int32_t*>(p32(a[4]));
-        int32_t x0 = std::clamp(rc[0], 0, bo->bmp.width),  y0 = std::clamp(rc[1], 0, bo->bmp.height);
-        int32_t x1 = std::clamp(rc[2], 0, bo->bmp.width),  y1 = std::clamp(rc[3], 0, bo->bmp.height);
-        uint8_t br = static_cast<uint8_t>(dc->bk_color & 0xFFu);
-        uint8_t bg = static_cast<uint8_t>((dc->bk_color >> 8) & 0xFFu);
-        uint8_t bb = static_cast<uint8_t>((dc->bk_color >> 16) & 0xFFu);
-        for (int32_t y = y0; y < y1; ++y) {
-          int32_t r = bo->bmp.bottom_up ? (bo->bmp.height - 1 - y) : y;
-          uint8_t* p = bo->bmp.bits + r * bo->bmp.stride + x0 * 4;
-          for (int32_t x = x0; x < x1; ++x, p += 4) { p[0] = bb; p[1] = bg; p[2] = br; p[3] = 0xFFu; }
-        }
-      }
-    }
-  }
-  if (a[5] && static_cast<int32_t>(a[6]) > 0) {
-    std::lock_guard<std::mutex> lock(gdi_mutex());
-    draw_w16_on_dc_locked(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                          static_cast<LPCWSTR>(p32(a[5])), static_cast<int32_t>(a[6]));
-  }
-  return 1;
-}
-
-uint32_t gdi32_TextOutW(const uint32_t* a, cpu::Guest32Regs*) {
-  // BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR lpString, int c)
-  if (a[3] && static_cast<int32_t>(a[4]) > 0) {
-    std::lock_guard<std::mutex> lock(gdi_mutex());
-    draw_w16_on_dc_locked(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                          static_cast<LPCWSTR>(p32(a[3])), static_cast<int32_t>(a[4]));
-  }
-  return 1;
-}
-
-uint32_t gdi32_TextOutA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[3] && static_cast<int32_t>(a[4]) > 0) {
-    std::string raw(static_cast<const char*>(p32(a[3])), static_cast<size_t>(a[4]));
-    std::u16string w = utf::ansi_to_utf16(raw);
-    std::lock_guard<std::mutex> lock(gdi_mutex());
-    draw_w16_on_dc_locked(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-                          w.data(), static_cast<int32_t>(w.size()));
-  }
-  return 1;
-}
-
-uint32_t gdi32_ExtTextOutA(const uint32_t* a, cpu::Guest32Regs* r) {
-  uint32_t w_va = 0, w_len = 0;
-  if (a[5] && static_cast<int32_t>(a[6]) > 0) {
-    std::string raw(static_cast<const char*>(p32(a[5])), static_cast<size_t>(a[6]));
-    std::u16string w = utf::ansi_to_utf16(raw);
-    w_len = static_cast<uint32_t>(w.size());
-    void* m = low32_malloc((w.size() + 1) * 2);
-    if (m) { std::memcpy(m, w.data(), (w.size() + 1) * 2); w_va = to32(m); }
-  }
-  uint32_t wa[8] = {a[0], a[1], a[2], a[3], a[4], w_va, w_len, a[7]};
-  uint32_t res = gdi32_ExtTextOutW(wa, r);
-  if (w_va) low32_free(p32(w_va));
-  return res;
-}
-
 } // namespace
 
 uint32_t gdi32_create_font_indirect_w_impl(const LOGFONTW32* lf) {
@@ -1268,12 +1099,6 @@ uint32_t gdi32_get_text_extent_w_impl(uint32_t hdc, const char16_t* s, int32_t c
   low32_free(tmp_s);
   low32_free(tmp_o);
   return r;
-}
-
-uint32_t gdi32_GetGlyphOutlineA(const uint32_t* a, cpu::Guest32Regs* r) {
-  uint32_t u16 = utf::cp932_char_to_u16(a[1]);
-  uint32_t wa[7] = {a[0], u16, a[2], a[3], a[4], a[5], a[6]};
-  return gdi32_GetGlyphOutlineW(wa, r);
 }
 
 uint32_t gdi32_get_text_face_w_impl(uint32_t hdc, int32_t cch, char16_t* out) {
@@ -1389,55 +1214,238 @@ uint32_t gdi32_GetTextFaceA(const uint32_t* a, cpu::Guest32Regs*) {
   static_cast<char*>(p32(a[2]))[copy] = '\0';
   return static_cast<uint32_t>(copy + 1);
 }
-uint32_t gdi32_GetCharWidth32W(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t first = a[1], last = a[2];
-  auto* out = static_cast<int32_t*>(p32(a[3]));
+URN_MS_ABI BOOL g64_GetCharWidth32W(HANDLE hdc, uint32_t first, uint32_t last, int32_t* out) {
   if (!out || last < first || (last - first) > 65535u) return 0;
   for (uint32_t c = first; c <= last; ++c) {
     char16_t ch = static_cast<char16_t>(c);
     int32_t wh[2]{};
-    gdi32_get_text_extent_w_impl(a[0], &ch, 1, wh);
+    gdi32_get_text_extent_w_impl(gdi_h32(hdc), &ch, 1, wh);
     out[c - first] = std::max(1, wh[0]);
   }
   return 1;
 }
-uint32_t gdi32_GetCharABCWidthsW(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t first = a[1], last = a[2];
-  auto* out = static_cast<int32_t*>(p32(a[3]));
+URN_MS_ABI BOOL g64_GetCharABCWidthsW(HANDLE hdc, uint32_t first, uint32_t last, int32_t* out) {
   if (!out || last < first || (last - first) > 65535u) return 0;
   for (uint32_t c = first; c <= last; ++c) {
     char16_t ch = static_cast<char16_t>(c);
     int32_t wh[2]{};
-    gdi32_get_text_extent_w_impl(a[0], &ch, 1, wh);
+    gdi32_get_text_extent_w_impl(gdi_h32(hdc), &ch, 1, wh);
     size_t idx = (c - first) * 3;
-    out[idx + 0] = 0;
-    out[idx + 1] = std::max(1, wh[0]);
-    out[idx + 2] = 0;
+    out[idx + 0] = 0; out[idx + 1] = std::max(1, wh[0]); out[idx + 2] = 0;
   }
   return 1;
 }
-uint32_t gdi32_GetCharABCWidthsFloatW(const uint32_t* a, cpu::Guest32Regs*) {
-  uint32_t first = a[1], last = a[2];
-  auto* out = static_cast<float*>(p32(a[3]));
+URN_MS_ABI BOOL g64_GetCharABCWidthsFloatW(HANDLE hdc, uint32_t first, uint32_t last, float* out) {
   if (!out || last < first || (last - first) > 65535u) return 0;
   for (uint32_t c = first; c <= last; ++c) {
     char16_t ch = static_cast<char16_t>(c);
     int32_t wh[2]{};
-    gdi32_get_text_extent_w_impl(a[0], &ch, 1, wh);
+    gdi32_get_text_extent_w_impl(gdi_h32(hdc), &ch, 1, wh);
     size_t idx = (c - first) * 3;
-    out[idx + 0] = 0.0f;
-    out[idx + 1] = static_cast<float>(std::max(1, wh[0]));
-    out[idx + 2] = 0.0f;
+    out[idx + 0] = 0.0f; out[idx + 1] = static_cast<float>(std::max(1, wh[0])); out[idx + 2] = 0.0f;
   }
   return 1;
 }
-uint32_t gdi32_GetTextCharset(const uint32_t*, cpu::Guest32Regs*) { return 128u; /*SHIFTJIS_CHARSET*/ }
-uint32_t gdi32_GetTextCharsetInfo(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) std::memset(p32(a[1]), 0, 24);
-  return 128u;
+URN_MS_ABI int32_t g64_GetTextCharset(HANDLE) { return 128; /*SHIFTJIS_CHARSET*/ }
+URN_MS_ABI int32_t g64_GetTextCharsetInfo(HANDLE, void* lpSig, DWORD) {
+  if (lpSig) std::memset(lpSig, 0, 24);
+  return 128;
+}
+URN_MS_ABI BOOL g64_ExtTextOutW(HANDLE hdc, int32_t x, int32_t y, uint32_t opts, const int32_t* rc,
+                                LPCWSTR str, uint32_t c, const int32_t*) {
+  uint32_t hd = gdi_h32(hdc);
+  if ((opts & 2u /*ETO_OPAQUE*/) && rc) {
+    std::lock_guard<std::mutex> lock(gdi_mutex());
+    if (auto* dc = find_gdi_dc_locked(hd); dc && dc->selected_bmp) {
+      if (auto* bo = find_gdi_obj_locked(dc->selected_bmp); bo && bo->kind == GdiObjKind::Bitmap && bo->bmp.bits && bo->bmp.bpp == 32) {
+        int32_t x0 = std::clamp(rc[0], 0, bo->bmp.width),  y0 = std::clamp(rc[1], 0, bo->bmp.height);
+        int32_t x1 = std::clamp(rc[2], 0, bo->bmp.width),  y1 = std::clamp(rc[3], 0, bo->bmp.height);
+        uint8_t br = static_cast<uint8_t>(dc->bk_color & 0xFFu);
+        uint8_t bg = static_cast<uint8_t>((dc->bk_color >> 8) & 0xFFu);
+        uint8_t bb = static_cast<uint8_t>((dc->bk_color >> 16) & 0xFFu);
+        for (int32_t yy = y0; yy < y1; ++yy) {
+          int32_t r = bo->bmp.bottom_up ? (bo->bmp.height - 1 - yy) : yy;
+          uint8_t* p = bo->bmp.bits + r * bo->bmp.stride + x0 * 4;
+          for (int32_t xx = x0; xx < x1; ++xx, p += 4) { p[0] = bb; p[1] = bg; p[2] = br; p[3] = 0xFFu; }
+        }
+      }
+    }
+  }
+  if (str && static_cast<int32_t>(c) > 0) {
+    std::lock_guard<std::mutex> lock(gdi_mutex());
+    draw_w16_on_dc_locked(hd, x, y, str, static_cast<int32_t>(c));
+  }
+  return 1;
+}
+URN_MS_ABI BOOL g64_ExtTextOutA(HANDLE hdc, int32_t x, int32_t y, uint32_t opts, const int32_t* rc,
+                                LPCSTR str, uint32_t c, const int32_t* dx) {
+  std::u16string w;
+  if (str && static_cast<int32_t>(c) > 0) w = utf::ansi_to_utf16(std::string_view(str, c));
+  return g64_ExtTextOutW(hdc, x, y, opts, rc, w.empty() ? nullptr : w.data(), static_cast<uint32_t>(w.size()), dx);
+}
+URN_MS_ABI BOOL g64_TextOutW(HANDLE hdc, int32_t x, int32_t y, LPCWSTR str, int32_t c) {
+  if (str && c > 0) {
+    std::lock_guard<std::mutex> lock(gdi_mutex());
+    draw_w16_on_dc_locked(gdi_h32(hdc), x, y, str, c);
+  }
+  return 1;
+}
+URN_MS_ABI BOOL g64_TextOutA(HANDLE hdc, int32_t x, int32_t y, LPCSTR str, int32_t c) {
+  if (str && c > 0) {
+    std::u16string w = utf::ansi_to_utf16(std::string_view(str, static_cast<size_t>(c)));
+    std::lock_guard<std::mutex> lock(gdi_mutex());
+    draw_w16_on_dc_locked(gdi_h32(hdc), x, y, w.data(), static_cast<int32_t>(w.size()));
+  }
+  return 1;
+}
+URN_MS_ABI DWORD g64_GetGlyphOutlineW(HANDLE hdc, uint32_t uChar, uint32_t uFormat,
+                                      GLYPHMETRICS32* gm, DWORD cbBuf, void* lpBuf, const void*) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  GdiFont* gf = get_dc_font_locked(gdi_h32(hdc));
+  FT_Face face = get_dc_ft_face_locked(gdi_h32(hdc));
+  if (!face) return 0xFFFFFFFFu;
+  if (gf && gf->synth_bold) {
+    if (FT_Load_Char(face, uChar, FT_LOAD_DEFAULT) != 0) return 0xFFFFFFFFu;
+    FT_GlyphSlot_Embolden(face->glyph);
+    if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) return 0xFFFFFFFFu;
+  } else {
+    if (FT_Load_Char(face, uChar, FT_LOAD_RENDER) != 0) return 0xFFFFFFFFu;
+  }
+  FT_GlyphSlot g = face->glyph;
+  const FT_Bitmap& bm = g->bitmap;
+  if (gm) {
+    gm->gmBlackBoxX = bm.width; gm->gmBlackBoxY = bm.rows;
+    gm->gmptGlyphOriginX = g->bitmap_left; gm->gmptGlyphOriginY = g->bitmap_top;
+    gm->gmCellIncX = static_cast<int16_t>(g->advance.x >> 6);
+    gm->gmCellIncY = static_cast<int16_t>(g->advance.y >> 6);
+  }
+  uint32_t fmt = uFormat & 0xFFu;
+  if (fmt == 0) return 0;
+  uint32_t pitch = (bm.width + 3u) & ~3u;
+  uint32_t needed = pitch * bm.rows;
+  if (!lpBuf || cbBuf == 0) return needed;
+  if (cbBuf < needed) return 0xFFFFFFFFu;
+  auto* dst = static_cast<uint8_t*>(lpBuf);
+  std::memset(dst, 0, needed);
+  uint32_t max_lvl = (fmt == 6) ? 64u : (fmt == 5) ? 16u : (fmt == 4) ? 4u : 64u;
+  for (uint32_t row = 0; row < bm.rows; ++row) {
+    const uint8_t* sr = bm.buffer + row * static_cast<uint32_t>(std::abs(bm.pitch));
+    uint8_t* dr = dst + row * pitch;
+    for (uint32_t col = 0; col < bm.width; ++col) {
+      dr[col] = static_cast<uint8_t>((static_cast<uint32_t>(sr[col]) * max_lvl + 127u) / 255u);
+    }
+  }
+  return needed;
+}
+URN_MS_ABI DWORD g64_GetGlyphOutlineA(HANDLE hdc, uint32_t uChar, uint32_t uFormat,
+                                      GLYPHMETRICS32* gm, DWORD cbBuf, void* lpBuf, const void* mat) {
+  return g64_GetGlyphOutlineW(hdc, utf::cp932_char_to_u16(uChar), uFormat, gm, cbBuf, lpBuf, mat);
+}
+URN_MS_ABI HANDLE g64_AddFontMemResourceEx(const void* pFileView, DWORD cjSize, void*, DWORD* pNumFonts) {
+  if (!pFileView || cjSize == 0) return nullptr;
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  ensure_ft_init();
+  std::vector<uint8_t> bytes(cjSize);
+  std::memcpy(bytes.data(), pFileView, cjSize);
+  std::string fam_orig, fam;
+  std::vector<std::string> aliases;
+  int32_t weight = 400;
+  if (g_ft_lib) {
+    FT_Face probe = nullptr;
+    if (FT_New_Memory_Face(g_ft_lib, bytes.data(), static_cast<FT_Long>(bytes.size()), 0, &probe) == 0) {
+      if (probe->family_name) { fam_orig = probe->family_name; fam = utf::ascii_lower(fam_orig); }
+      if (const auto* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(probe, FT_SFNT_OS2))) {
+        if (os2->usWeightClass > 0) weight = os2->usWeightClass;
+      }
+      collect_sfnt_aliases(probe, aliases);
+      FT_Done_Face(probe);
+    }
+  }
+  uint32_t h = static_cast<uint32_t>(0x00F00001u + g_mem_fonts.size());
+  g_mem_fonts.push_back(MemFontEntry{h, fam_orig, fam, std::move(aliases), weight, std::move(bytes)});
+  clear_ft_face_cache_locked();
+  if (pNumFonts) *pNumFonts = 1;
+  return gdi_to_h(h);
+}
+URN_MS_ABI BOOL g64_RemoveFontMemResourceEx(HANDLE fh) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  clear_ft_face_cache_locked();
+  std::erase_if(g_mem_fonts, [&](const auto& e) { return e.handle == gdi_h32(fh); });
+  return 1;
+}
+URN_MS_ABI DWORD g64_GetFontData(HANDLE hdc, DWORD dwTable, DWORD dwOffset, void* lpvBuf, DWORD cbData) {
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  FT_Face face = get_dc_ft_face_locked(gdi_h32(hdc));
+  if (!face) return 0xFFFFFFFFu;
+  FT_ULong tag = 0;
+  if (dwTable != 0) {
+    tag = ((dwTable & 0xFFu) << 24) | (((dwTable >> 8) & 0xFFu) << 16) |
+          (((dwTable >> 16) & 0xFFu) << 8) | ((dwTable >> 24) & 0xFFu);
+  }
+  FT_ULong len = 0;
+  if (FT_Load_Sfnt_Table(face, tag, dwOffset, nullptr, &len) != 0) return 0xFFFFFFFFu;
+  if (!lpvBuf || cbData == 0) return static_cast<DWORD>(len);
+  FT_ULong read_len = std::min<FT_ULong>(len, cbData);
+  if (FT_Load_Sfnt_Table(face, tag, dwOffset, static_cast<FT_Byte*>(lpvBuf), &read_len) != 0) return 0xFFFFFFFFu;
+  return static_cast<DWORD>(read_len);
+}
+URN_MS_ABI uint32_t g64_GetOutlineTextMetricsW(HANDLE hdc, uint32_t cb, void* out) {
+  uint32_t a[3] = {gdi_h32(hdc), cb, 0};
+  if (!out || cb == 0) return gdi32_GetOutlineTextMetricsW(a, nullptr);
+  OUTLINETEXTMETRICW32 otm{};
+  void* tmp = low32_calloc(1, sizeof(otm));
+  a[1] = sizeof(otm); a[2] = to32(tmp);
+  uint32_t sz = gdi32_GetOutlineTextMetricsW(a, nullptr);
+  uint32_t copy = std::min<uint32_t>(cb, sz);
+  if (tmp && copy > 0) std::memcpy(out, tmp, copy);
+  low32_free(tmp);
+  return copy;
+}
+URN_MS_ABI uint32_t g64_GetOutlineTextMetricsA(HANDLE hdc, uint32_t cb, void* out) {
+  uint32_t a[3] = {gdi_h32(hdc), cb, 0};
+  if (!out || cb == 0) return gdi32_GetOutlineTextMetricsA(a, nullptr);
+  void* tmp = low32_calloc(1, std::max<uint32_t>(cb, 256));
+  a[2] = to32(tmp);
+  uint32_t sz = gdi32_GetOutlineTextMetricsA(a, nullptr);
+  uint32_t copy = std::min<uint32_t>(cb, sz);
+  if (tmp && copy > 0) std::memcpy(out, tmp, copy);
+  low32_free(tmp);
+  return copy;
+}
+URN_MS_ABI int32_t g64_EnumFontFamiliesExW(HANDLE, const LOGFONTW32*, void* cb, uint64_t lparam, DWORD) {
+  if (!cb) return 1;
+  LOGFONTW32 lf{};
+  lf.lfHeight = -16; lf.lfWeight = 400; lf.lfCharSet = 128;
+  const char16_t kDef[] = u"MS Gothic";
+  std::memcpy(lf.lfFaceName, kDef, sizeof(kDef));
+  TEXTMETRICW32 tm{};
+  tm.tmHeight = 16; tm.tmAscent = 13; tm.tmDescent = 3; tm.tmAveCharWidth = 8; tm.tmMaxCharWidth = 16;
+  tm.tmWeight = 400; tm.tmCharSet = 128;
+  return static_cast<int32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(cb), reinterpret_cast<uint64_t>(&lf),
+      reinterpret_cast<uint64_t>(&tm), 4ULL /*TRUETYPE_FONTTYPE*/, lparam, 0ULL));
+}
+URN_MS_ABI int32_t g64_EnumFontFamiliesExA(HANDLE, const void*, void* cb, uint64_t lparam, DWORD) {
+  if (!cb) return 1;
+  uint8_t lf[60]{};
+  int32_t h = -16, wt = 400;
+  std::memcpy(lf + 0, &h, 4); std::memcpy(lf + 16, &wt, 4); lf[23] = 128;
+  std::strcpy(reinterpret_cast<char*>(lf + 28), "MS Gothic");
+  uint8_t tm[56]{};
+  int32_t th = 16, ta = 13, td = 3;
+  std::memcpy(tm + 0, &th, 4); std::memcpy(tm + 4, &ta, 4); std::memcpy(tm + 8, &td, 4);
+  return static_cast<int32_t>(cpu::backend().call_guest64(
+      reinterpret_cast<uint64_t>(cb), reinterpret_cast<uint64_t>(lf),
+      reinterpret_cast<uint64_t>(tm), 4ULL, lparam, 0ULL));
+}
+URN_MS_ABI int32_t g64_EnumFontsW(HANDLE hdc, LPCWSTR, void* cb, uint64_t lparam) {
+  return g64_EnumFontFamiliesExW(hdc, nullptr, cb, lparam, 0);
+}
+URN_MS_ABI int32_t g64_EnumFontsA(HANDLE hdc, LPCSTR, void* cb, uint64_t lparam) {
+  return g64_EnumFontFamiliesExA(hdc, nullptr, cb, lparam, 0);
 }
 
-void register_wow32_gdi32_font() {
+void register_gdi32_font(Runtime& rt) {
   reg32_custom("gdi32.dll", "CreateFontW",            14, gdi32_CreateFontW);
   reg32_custom("gdi32.dll", "CreateFontIndirectW",     1, gdi32_CreateFontIndirectW);
   reg32_custom("gdi32.dll", "GetTextMetricsW",         2, gdi32_GetTextMetricsW);
@@ -1445,23 +1453,23 @@ void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "GetTextExtentPointW",     4, gdi32_GetTextExtentPoint32W);
   reg32_custom("gdi32.dll", "GetTextFaceW",            3, gdi32_GetTextFaceW);
   reg32_custom("gdi32.dll", "GetTextFaceA",            3, gdi32_GetTextFaceA);
-  reg32_custom("gdi32.dll", "GetCharWidth32W",         4, gdi32_GetCharWidth32W);
-  reg32_custom("gdi32.dll", "GetCharWidth32A",         4, gdi32_GetCharWidth32W);
-  reg32_custom("gdi32.dll", "GetCharWidthW",           4, gdi32_GetCharWidth32W);
-  reg32_custom("gdi32.dll", "GetCharWidthA",           4, gdi32_GetCharWidth32W);
-  reg32_custom("gdi32.dll", "GetCharABCWidthsW",       4, gdi32_GetCharABCWidthsW);
-  reg32_custom("gdi32.dll", "GetCharABCWidthsA",       4, gdi32_GetCharABCWidthsW);
-  reg32_custom("gdi32.dll", "GetCharABCWidthsFloatW",  4, gdi32_GetCharABCWidthsFloatW);
-  reg32_custom("gdi32.dll", "GetCharABCWidthsFloatA",  4, gdi32_GetCharABCWidthsFloatW);
-  reg32_custom("gdi32.dll", "GetTextCharset",          1, gdi32_GetTextCharset);
-  reg32_custom("gdi32.dll", "GetTextCharsetInfo",      3, gdi32_GetTextCharsetInfo);
-  reg32_custom("gdi32.dll", "TextOutW",                5, gdi32_TextOutW);
-  reg32_custom("gdi32.dll", "TextOutA",                5, gdi32_TextOutA);
-  reg32_custom("gdi32.dll", "ExtTextOutW",             8, gdi32_ExtTextOutW);
-  reg32_custom("gdi32.dll", "ExtTextOutA",             8, gdi32_ExtTextOutA);
-  reg32_custom("gdi32.dll", "GetGlyphOutlineW",        7, gdi32_GetGlyphOutlineW);
-  reg32_custom("gdi32.dll", "GetGlyphOutlineA",        7, gdi32_GetGlyphOutlineA);
-  reg32_custom("gdi32.dll", "AddFontMemResourceEx",    4, gdi32_AddFontMemResourceEx);
+  rt.register_api_both<&g64_GetCharWidth32W>("gdi32.dll",         "GetCharWidth32W");
+  rt.register_api_both<&g64_GetCharWidth32W>("gdi32.dll",         "GetCharWidth32A");
+  rt.register_api_both<&g64_GetCharWidth32W>("gdi32.dll",         "GetCharWidthW");
+  rt.register_api_both<&g64_GetCharWidth32W>("gdi32.dll",         "GetCharWidthA");
+  rt.register_api_both<&g64_GetCharABCWidthsW>("gdi32.dll",       "GetCharABCWidthsW");
+  rt.register_api_both<&g64_GetCharABCWidthsW>("gdi32.dll",       "GetCharABCWidthsA");
+  rt.register_api_both<&g64_GetCharABCWidthsFloatW>("gdi32.dll",  "GetCharABCWidthsFloatW");
+  rt.register_api_both<&g64_GetCharABCWidthsFloatW>("gdi32.dll",  "GetCharABCWidthsFloatA");
+  rt.register_api_both<&g64_GetTextCharset>("gdi32.dll",          "GetTextCharset");
+  rt.register_api_both<&g64_GetTextCharsetInfo>("gdi32.dll",      "GetTextCharsetInfo");
+  rt.register_api_both<&g64_TextOutW>("gdi32.dll",                "TextOutW");
+  rt.register_api_both<&g64_TextOutA>("gdi32.dll",                "TextOutA");
+  rt.register_api_both<&g64_ExtTextOutW>("gdi32.dll",             "ExtTextOutW");
+  rt.register_api_both<&g64_ExtTextOutA>("gdi32.dll",             "ExtTextOutA");
+  rt.register_api_both<&g64_GetGlyphOutlineW>("gdi32.dll",        "GetGlyphOutlineW");
+  rt.register_api_both<&g64_GetGlyphOutlineA>("gdi32.dll",        "GetGlyphOutlineA");
+  rt.register_api_both<&g64_AddFontMemResourceEx>("gdi32.dll",    "AddFontMemResourceEx");
   reg32_custom("gdi32.dll", "AddFontResourceW",        1, gdi32_AddFontResourceW);
   reg32_custom("gdi32.dll", "AddFontResourceA",        1, gdi32_AddFontResourceA);
   reg32_custom("gdi32.dll", "AddFontResourceExW",      3, gdi32_AddFontResourceExW);
@@ -1470,16 +1478,16 @@ void register_wow32_gdi32_font() {
   reg32_custom("gdi32.dll", "RemoveFontResourceA",     1, gdi32_RemoveFontResourceExW);
   reg32_custom("gdi32.dll", "RemoveFontResourceExW",   3, gdi32_RemoveFontResourceExW);
   reg32_custom("gdi32.dll", "RemoveFontResourceExA",   3, gdi32_RemoveFontResourceExW);
-  reg32_custom("gdi32.dll", "RemoveFontMemResourceEx", 1, gdi32_RemoveFontMemResourceEx);
-  reg32_custom("gdi32.dll", "GetOutlineTextMetricsW",  3, gdi32_GetOutlineTextMetricsW);
-  reg32_custom("gdi32.dll", "GetOutlineTextMetricsA",  3, gdi32_GetOutlineTextMetricsA);
-  reg32_custom("gdi32.dll", "GetFontData",             5, gdi32_GetFontData);
-  reg32_custom("gdi32.dll", "EnumFontFamiliesExW",     5, gdi32_EnumFontFamiliesExW);
-  reg32_custom("gdi32.dll", "EnumFontFamiliesExA",     5, gdi32_EnumFontFamiliesExA);
-  reg32_custom("gdi32.dll", "EnumFontFamiliesW",       4, gdi32_EnumFontsW);
-  reg32_custom("gdi32.dll", "EnumFontFamiliesA",       4, gdi32_EnumFontsA);
-  reg32_custom("gdi32.dll", "EnumFontsW",              4, gdi32_EnumFontsW);
-  reg32_custom("gdi32.dll", "EnumFontsA",              4, gdi32_EnumFontsA);
+  rt.register_api_both<&g64_RemoveFontMemResourceEx>("gdi32.dll", "RemoveFontMemResourceEx");
+  rt.register_api_with_32("gdi32.dll", "GetOutlineTextMetricsW",  &g64_GetOutlineTextMetricsW, 3, gdi32_GetOutlineTextMetricsW);
+  rt.register_api_with_32("gdi32.dll", "GetOutlineTextMetricsA",  &g64_GetOutlineTextMetricsA, 3, gdi32_GetOutlineTextMetricsA);
+  rt.register_api_both<&g64_GetFontData>("gdi32.dll",             "GetFontData");
+  rt.register_api_with_32("gdi32.dll", "EnumFontFamiliesExW",     &g64_EnumFontFamiliesExW,    5, gdi32_EnumFontFamiliesExW);
+  rt.register_api_with_32("gdi32.dll", "EnumFontFamiliesExA",     &g64_EnumFontFamiliesExA,    5, gdi32_EnumFontFamiliesExA);
+  rt.register_api_with_32("gdi32.dll", "EnumFontFamiliesW",       &g64_EnumFontsW,             4, gdi32_EnumFontsW);
+  rt.register_api_with_32("gdi32.dll", "EnumFontFamiliesA",       &g64_EnumFontsA,             4, gdi32_EnumFontsA);
+  rt.register_api_with_32("gdi32.dll", "EnumFontsW",              &g64_EnumFontsW,             4, gdi32_EnumFontsW);
+  rt.register_api_with_32("gdi32.dll", "EnumFontsA",              &g64_EnumFontsA,             4, gdi32_EnumFontsA);
 }
 
 } // namespace urn::win32::gdi32_impl
