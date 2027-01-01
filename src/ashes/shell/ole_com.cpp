@@ -557,9 +557,9 @@ void register_oleaut_com(Runtime& rt) {
   rt.register_api_both("oleaut32.dll", "VarUI4FromStr", &oa_VarUI4FromStr);
   rt.register_api_both("oleaut32.dll", "ord_277",       &oa_VarUI4FromStr);
   reg_oa("SafeArrayCreateVector", "ord_411",reinterpret_cast<void*>(&oa_SafeArrayCreateVector));
+  reg_oa("OleLoadPicture",        "ord_418",reinterpret_cast<void*>(&oa_OleLoadPicture));
   rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "OleCreatePictureIndirect");
-  rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "ord_418");
-  reg_oa("OleLoadPicture",        "ord_420",reinterpret_cast<void*>(&oa_OleLoadPicture));
+  rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "ord_419");
 }
 
 } // namespace urn::win32

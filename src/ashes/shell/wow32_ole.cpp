@@ -1,6 +1,7 @@
 #include "runtime/wow32_bridge.hpp"
 #include "ashes/script/jscript_qjs.hpp"
 #include "ashes/gpu/wow32_wic.hpp"
+#include "ashes/gpu/gdi_internal.hpp"
 #include "ashes/script/typelib_msft.hpp"
 #include "runtime/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
@@ -10,11 +11,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libswscale/swscale.h>
+}
 
 namespace urn::win32 {
 
@@ -684,9 +692,258 @@ uint32_t w32_CoLoadLibrary(const uint32_t* a, cpu::Guest32Regs*) {
   return (fn && a[0]) ? to32(fn(static_cast<LPCWSTR>(p32(a[0])))) : 0u;
 }
 
+// ---------------------------------------------------------------------------
+// Real FFmpeg-backed COM IPicture (oleaut32!OleLoadPicture / ord_418)
+// Used by HSP3 (`picload`) and VB/Win32 apps to decode JPEG/PNG/GIF/BMP streams.
+// ---------------------------------------------------------------------------
+struct OlePicture32 {
+  uint32_t vtbl32 = 0;
+  std::atomic<uint32_t> refs{1};
+  int32_t  w = 0;
+  int32_t  h = 0;
+  uint32_t hbm = 0;
+  std::vector<uint8_t> bgra; // top-down w * h * 4
+};
+
+uint32_t ipic_QI(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0x80004003u;
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  pic->refs.fetch_add(1);
+  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+  return 0;
+}
+uint32_t ipic_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<OlePicture32*>(p32(a[0]))->refs.fetch_add(1) + 1;
+}
+uint32_t ipic_Release(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  uint32_t r = pic->refs.fetch_sub(1) - 1;
+  if (r == 0) {
+    if (pic->hbm) gdi32_impl::gdi_delete_object_core(pic->hbm);
+    pic->~OlePicture32();
+    low32_free(pic);
+  }
+  return r;
+}
+uint32_t ipic_get_Handle(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = pic->hbm;
+  return 0;
+}
+uint32_t ipic_get_hPal(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 0;
+}
+uint32_t ipic_get_Type(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<int16_t*>(p32(a[1])) = 1; // PICTYPE_BITMAP
+  return 0;
+}
+uint32_t ipic_get_Width(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  // HIMETRIC at 96 DPI: MulDiv(px, 2540, 96)
+  if (a[1]) *static_cast<int32_t*>(p32(a[1])) = static_cast<int32_t>((static_cast<int64_t>(pic->w) * 2540 + 48) / 96);
+  return 0;
+}
+uint32_t ipic_get_Height(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  if (a[1]) *static_cast<int32_t*>(p32(a[1])) = static_cast<int32_t>((static_cast<int64_t>(pic->h) * 2540 + 48) / 96);
+  return 0;
+}
+uint32_t ipic_Render(const uint32_t* a, cpu::Guest32Regs*) {
+  // HRESULT Render(HDC hdc, long x, long y, long cx, long cy, OLE_XPOS_HIMETRIC xSrc, OLE_YPOS_HIMETRIC ySrc,
+  //                OLE_XSIZE_HIMETRIC cxSrc, OLE_YSIZE_HIMETRIC cySrc, LPCRECT prcWBounds)
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  if (!pic || pic->bgra.empty() || pic->w <= 0 || pic->h <= 0) return 0;
+  uint32_t hdc = a[1];
+  int32_t dx = static_cast<int32_t>(a[2]);
+  int32_t dy = static_cast<int32_t>(a[3]);
+  int32_t dw = static_cast<int32_t>(a[4]);
+  int32_t dh = static_cast<int32_t>(a[5]);
+  if (dw == 0 || dh == 0) return 0;
+
+  std::lock_guard<std::mutex> glock(gdi32_impl::gdi_mutex());
+  auto* dc = gdi32_impl::find_gdi_dc_locked(hdc);
+  if (!dc || !dc->selected_bmp) return 0;
+  auto* bo = gdi32_impl::find_gdi_obj_locked(dc->selected_bmp);
+  if (!bo || bo->kind != gdi32_impl::GdiObjKind::Bitmap || !bo->bmp.bits) return 0;
+  const auto& dst = bo->bmp;
+  int32_t abs_dw = std::abs(dw), abs_dh = std::abs(dh);
+  for (int32_t py = 0; py < abs_dh; ++py) {
+    int32_t ty = dy + py;
+    if (ty < 0 || ty >= dst.height) continue;
+    int32_t sy = static_cast<int32_t>((static_cast<int64_t>(py) * pic->h) / abs_dh);
+    sy = std::clamp(sy, 0, pic->h - 1);
+    int32_t dst_row_idx = dst.bottom_up ? (dst.height - 1 - ty) : ty;
+    uint8_t* drow = dst.bits + static_cast<size_t>(dst_row_idx) * dst.stride;
+    const uint8_t* srow = pic->bgra.data() + static_cast<size_t>(sy) * pic->w * 4;
+    for (int32_t px = 0; px < abs_dw; ++px) {
+      int32_t tx = dx + px;
+      if (tx < 0 || tx >= dst.width) continue;
+      int32_t sx = static_cast<int32_t>((static_cast<int64_t>(px) * pic->w) / abs_dw);
+      sx = std::clamp(sx, 0, pic->w - 1);
+      const uint8_t* sp = srow + sx * 4;
+      if (dst.bpp == 32) {
+        std::memcpy(drow + tx * 4, sp, 4);
+      } else if (dst.bpp == 24) {
+        drow[tx * 3 + 0] = sp[0];
+        drow[tx * 3 + 1] = sp[1];
+        drow[tx * 3 + 2] = sp[2];
+      }
+    }
+  }
+  return 0;
+}
+uint32_t ipic_SelectPicture(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pic = static_cast<OlePicture32*>(p32(a[0]));
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = a[1];
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = pic->hbm;
+  return 0;
+}
+uint32_t ipic_get_Zero(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 0;
+}
+
+uint32_t get_ipicture_vtbl32() {
+  static uint32_t s_vt = 0;
+  if (s_vt) return s_vt;
+  auto* v = static_cast<uint32_t*>(low32_calloc(17, sizeof(uint32_t)));
+  auto set_slot = [&](int slot, uint32_t nargs, Custom32Fn fn) {
+    std::string nm = "__ipic_s" + std::to_string(slot);
+    reg32_custom("oleaut32.dll", nm, nargs, fn);
+    v[slot] = to32(resolve_wow32_import("oleaut32.dll", nm, 0, false, true));
+  };
+  set_slot(0,  3, ipic_QI);
+  set_slot(1,  1, ipic_AddRef);
+  set_slot(2,  1, ipic_Release);
+  set_slot(3,  2, ipic_get_Handle);
+  set_slot(4,  2, ipic_get_hPal);
+  set_slot(5,  2, ipic_get_Type);
+  set_slot(6,  2, ipic_get_Width);
+  set_slot(7,  2, ipic_get_Height);
+  set_slot(8, 11, ipic_Render);
+  set_slot(9,  2, w32_ole_ok0);
+  set_slot(10, 2, ipic_get_Zero);
+  set_slot(11, 4, ipic_SelectPicture);
+  set_slot(12, 2, ipic_get_Zero);
+  set_slot(13, 2, w32_ole_ok0);
+  set_slot(14, 1, w32_ole_ok0);
+  set_slot(15, 4, w32_ole_notimpl);
+  set_slot(16, 2, ipic_get_Zero);
+  s_vt = to32(v);
+  return s_vt;
+}
+
 uint32_t w32_OleLoadPicture(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
-  return 0x80004001u;
+  // HRESULT OleLoadPicture(LPSTREAM lpstream, LONG lSize, BOOL fRunmode, REFIID riid, LPVOID* lplpvObj)
+  if (!a[4]) return 0x80004003u;
+  *static_cast<uint32_t*>(p32(a[4])) = 0;
+  uint32_t stm = a[0];
+  if (!stm) return 0x80070057u;
+  uint32_t want_sz = a[1];
+
+  // Read bytes from guest COM IStream (slot 3 = Read)
+  uint32_t vtbl = *static_cast<uint32_t*>(p32(stm));
+  uint32_t read_fn = static_cast<uint32_t*>(p32(vtbl))[3];
+  std::vector<uint8_t> raw;
+  void* chunk = low32_malloc(32768);
+  auto* got = static_cast<uint32_t*>(low32_calloc(1, 4));
+  while (chunk && got) {
+    uint32_t req = 32768u;
+    if (want_sz > 0) {
+      if (raw.size() >= want_sz) break;
+      req = std::min<uint32_t>(req, static_cast<uint32_t>(want_sz - raw.size()));
+    }
+    *got = 0;
+    uint32_t rargs[4] = {stm, to32(chunk), req, to32(got)};
+    cpu::backend().call_guest32(read_fn, rargs, 4);
+    if (*got == 0) break;
+    const auto* p = static_cast<const uint8_t*>(chunk);
+    raw.insert(raw.end(), p, p + *got);
+    if (*got < req || raw.size() > 64 * 1024 * 1024) break;
+  }
+  low32_free(got);
+  low32_free(chunk);
+  if (raw.empty()) return 0x800A01E1u; // CTL_E_INVALIDPICTURE
+
+  // Decode via FFmpeg into BGRA32
+  struct MemBuf { const uint8_t* ptr; size_t size; size_t pos; };
+  MemBuf mb{raw.data(), raw.size(), 0};
+  auto* av_buf = static_cast<uint8_t*>(av_malloc(32768));
+  if (!av_buf) return 0x8007000Eu;
+  AVIOContext* avio = avio_alloc_context(av_buf, 32768, 0, &mb,
+    [](void* opq, uint8_t* dst, int sz) -> int {
+      auto* m = static_cast<MemBuf*>(opq);
+      if (m->pos >= m->size) return AVERROR_EOF;
+      size_t n = std::min<size_t>(static_cast<size_t>(sz), m->size - m->pos);
+      std::memcpy(dst, m->ptr + m->pos, n);
+      m->pos += n;
+      return static_cast<int>(n);
+    }, nullptr,
+    [](void* opq, int64_t off, int whence) -> int64_t {
+      auto* m = static_cast<MemBuf*>(opq);
+      if (whence == AVSEEK_SIZE) return static_cast<int64_t>(m->size);
+      int64_t np = (whence == SEEK_CUR) ? static_cast<int64_t>(m->pos) + off
+                 : (whence == SEEK_END) ? static_cast<int64_t>(m->size) + off : off;
+      if (np < 0 || static_cast<size_t>(np) > m->size) return -1;
+      m->pos = static_cast<size_t>(np);
+      return np;
+    });
+  AVFormatContext* fmt = avformat_alloc_context();
+  fmt->pb = avio;
+  if (avformat_open_input(&fmt, nullptr, nullptr, nullptr) < 0) {
+    avformat_free_context(fmt); av_free(avio->buffer); avio_context_free(&avio);
+    return 0x800A01E1u;
+  }
+  avformat_find_stream_info(fmt, nullptr);
+  int vidx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  if (vidx < 0) { avformat_close_input(&fmt); avio_context_free(&avio); return 0x800A01E1u; }
+  const AVCodec* codec = avcodec_find_decoder(fmt->streams[vidx]->codecpar->codec_id);
+  AVCodecContext* cc = codec ? avcodec_alloc_context3(codec) : nullptr;
+  if (!cc || avcodec_parameters_to_context(cc, fmt->streams[vidx]->codecpar) < 0 || avcodec_open2(cc, codec, nullptr) < 0) {
+    if (cc) avcodec_free_context(&cc);
+    avformat_close_input(&fmt); avio_context_free(&avio);
+    return 0x800A01E1u;
+  }
+  AVPacket* pkt = av_packet_alloc();
+  AVFrame* frm = av_frame_alloc();
+  bool decoded = false;
+  while (av_read_frame(fmt, pkt) >= 0) {
+    if (pkt->stream_index == vidx && avcodec_send_packet(cc, pkt) >= 0 && avcodec_receive_frame(cc, frm) >= 0) {
+      decoded = true; av_packet_unref(pkt); break;
+    }
+    av_packet_unref(pkt);
+  }
+  if (!decoded) { avcodec_send_packet(cc, nullptr); decoded = (avcodec_receive_frame(cc, frm) >= 0); }
+
+  uint32_t hr = 0x800A01E1u;
+  if (decoded && frm->width > 0 && frm->height > 0) {
+    auto* pic = new (low32_calloc(1, sizeof(OlePicture32))) OlePicture32();
+    pic->vtbl32 = get_ipicture_vtbl32();
+    pic->w = frm->width;
+    pic->h = frm->height;
+    pic->bgra.resize(static_cast<size_t>(pic->w) * pic->h * 4);
+    SwsContext* sws = sws_getContext(pic->w, pic->h, static_cast<AVPixelFormat>(frm->format),
+                                     pic->w, pic->h, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    uint8_t* dst_s[4] = {pic->bgra.data(), nullptr, nullptr, nullptr};
+    int dst_l[4] = {pic->w * 4, 0, 0, 0};
+    sws_scale(sws, frm->data, frm->linesize, 0, pic->h, dst_s, dst_l);
+    sws_freeContext(sws);
+
+    // Also create a real GDI DIB HBITMAP for callers using IPicture::get_Handle
+    uint32_t bmi[10]{};
+    bmi[0] = 40; bmi[1] = static_cast<uint32_t>(pic->w); bmi[2] = static_cast<uint32_t>(-pic->h);
+    bmi[3] = (32u << 16) | 1u;
+    uint8_t* dib_bits = nullptr;
+    pic->hbm = gdi32_impl::gdi_create_dib_section_core(bmi, &dib_bits);
+    if (dib_bits) std::memcpy(dib_bits, pic->bgra.data(), pic->bgra.size());
+
+    *static_cast<uint32_t*>(p32(a[4])) = to32(pic);
+    hr = 0;
+  }
+  av_frame_free(&frm); av_packet_free(&pkt);
+  avcodec_free_context(&cc); avformat_close_input(&fmt); avio_context_free(&avio);
+  return hr;
 }
 
 uint32_t w32_CoCreateInstance(const uint32_t* a, cpu::Guest32Regs*) {
@@ -803,7 +1060,7 @@ void register_wow32_ole() {
   reg_oa32("VarCmp",                "ord_176", 4, w32_VarCmp);
   reg_oa32("VariantTimeToSystemTime","ord_185",3, w32_VariantTimeToSystemTime);
   reg_oa32("SafeArrayCreateVector", "ord_411", 3, w32_SafeArrayCreateVector);
-  reg_oa32("OleLoadPicture",        "ord_420", 5, w32_OleLoadPicture);
+  reg_oa32("OleLoadPicture",        "ord_418", 5, w32_OleLoadPicture);
 
 }
 
