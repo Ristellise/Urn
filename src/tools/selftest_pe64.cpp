@@ -403,8 +403,10 @@ bool run_selftest_pe64_child(int report_fd) {
     return false;
   }
 
-  // [8b] PE64 CRT / MSACM32 / DirectWrite / Win32 parity & R10G10B10A2 regressions
+  // [8b] PE64 Regression Torture: BoehmGC Suspend/Resume storm, CREATE_SUSPENDED + OpenThread,
+  //      PulseEvent, WriteConsole disk rejection, LocalFree unmapped-prev-page, CRT64/MSACM/DWrite/R10G10B10A2
   {
+    // 1. DXGI_FORMAT_R10G10B10A2_UNORM: R=[0..9], G=[10..19], B=[20..29]
     uint8_t rgba[4]{};
     urn::gpu::unpack_r10g10b10a2_pixel(0x000003FFu, rgba);
     if (rgba[0] != 255 || rgba[1] != 0 || rgba[2] != 0 || rgba[3] != 255) {
@@ -416,28 +418,170 @@ bool run_selftest_pe64_child(int report_fd) {
       report("[FAIL] PE64 [8b] R10G10B10A2 blue channel mismatch\n");
       return false;
     }
-    using GetVerFn = uint32_t (URN_MS_ABI *)();
-    using DbcsFn   = int32_t (URN_MS_ABI *)(uint32_t, uint32_t);
-    using LocFreeFn = void* (URN_MS_ABI *)(void*);
+
+    // 2. GetVersion (LOBYTE=major 10), IsDBCSLeadByteEx, VirtualQueryEx /proc/self/maps,
+    //    and LocalFree with a GUARANTEED unmapped preceding page (munmap page0 of a 2-page map)
+    using GetVerFn   = uint32_t (URN_MS_ABI *)();
+    using DbcsFn     = int32_t (URN_MS_ABI *)(uint32_t, uint32_t);
+    using LocFreeFn  = void* (URN_MS_ABI *)(void*);
+    using VqExFn     = size_t (URN_MS_ABI *)(void*, const void*, void*, size_t);
     auto fn_ver  = reinterpret_cast<GetVerFn>(rt.get_host_proc_address("kernel32.dll", "GetVersion"));
     auto fn_dbcs = reinterpret_cast<DbcsFn>(rt.get_host_proc_address("kernel32.dll", "IsDBCSLeadByteEx"));
     auto fn_lf   = reinterpret_cast<LocFreeFn>(rt.get_host_proc_address("kernel32.dll", "LocalFree"));
+    auto fn_vqex = reinterpret_cast<VqExFn>(rt.get_host_proc_address("kernel32.dll", "VirtualQueryEx"));
     if (!fn_ver || (fn_ver() & 0xFFFFu) != 10u || !fn_dbcs || !fn_dbcs(932, 0x82) || fn_dbcs(932, 'A')) {
       report("[FAIL] PE64 [8b] GetVersion / IsDBCSLeadByteEx mismatch\n");
       return false;
     }
-    if (!fn_lf || fn_lf(page) != page) {
-      report("[FAIL] PE64 [8b] LocalFree failed to reject non-heap VirtualAlloc pointer safely\n");
-      return false;
-    }
-    using VqExFn = size_t (URN_MS_ABI *)(void*, const void*, void*, size_t);
-    auto fn_vqex = reinterpret_cast<VqExFn>(rt.get_host_proc_address("kernel32.dll", "VirtualQueryEx"));
+    const size_t pgsz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    auto* two_pg = static_cast<uint8_t*>(mmap(nullptr, pgsz * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (two_pg == MAP_FAILED) { report("[FAIL] PE64 [8b] mmap 2 pages failed\n"); return false; }
+    munmap(two_pg, pgsz); // guarantee two_pg + pgsz - 16 is UNMAPPED!
+    void* guard_ptr = two_pg + pgsz;
+    bool lf_ok = (fn_lf && fn_lf(guard_ptr) == guard_ptr);
     struct Mbi64 { void* Base; void* AllocBase; uint32_t AllocProt; uint32_t P1; size_t Size; uint32_t State, Prot, Type, P2; } mbi{};
-    if (!fn_vqex || fn_vqex(reinterpret_cast<void*>(-1LL), page, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != 0x1000u) {
-      report("[FAIL] PE64 [8b] VirtualQueryEx /proc/self/maps fallback failed\n");
+    bool vq_ok = (fn_vqex && fn_vqex(reinterpret_cast<void*>(-1LL), guard_ptr, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.State == 0x1000u);
+    munmap(guard_ptr, pgsz);
+    if (!lf_ok || !vq_ok) {
+      report("[FAIL] PE64 [8b] LocalFree unmapped-prev-page or VirtualQueryEx failed\n");
       return false;
     }
-    using AcmVerFn = uint32_t (URN_MS_ABI *)();
+
+    // 3. WriteConsoleW/A MUST fail with ERROR_INVALID_HANDLE on disk files (Ruby/RGSS3 0-byte save guard)
+    using CreateFileWFn = void* (URN_MS_ABI *)(const char16_t*, uint32_t, uint32_t, void*, uint32_t, uint32_t, void*);
+    using WriteFileFn   = int32_t (URN_MS_ABI *)(void*, const void*, uint32_t, uint32_t*, void*);
+    using ReadFileFn    = int32_t (URN_MS_ABI *)(void*, void*, uint32_t, uint32_t*, void*);
+    using SetPtrFn      = uint32_t (URN_MS_ABI *)(void*, int32_t, int32_t*, uint32_t);
+    using WriteConWFn   = int32_t (URN_MS_ABI *)(void*, const char16_t*, uint32_t, uint32_t*, void*);
+    using WriteConAFn   = int32_t (URN_MS_ABI *)(void*, const char*, uint32_t, uint32_t*, void*);
+    using CloseFn       = int32_t (URN_MS_ABI *)(void*);
+    using LastErrFn     = uint32_t (URN_MS_ABI *)();
+    auto fn_cfw  = reinterpret_cast<CreateFileWFn>(rt.get_host_proc_address("kernel32.dll", "CreateFileW"));
+    auto fn_wf   = reinterpret_cast<WriteFileFn>(rt.get_host_proc_address("kernel32.dll", "WriteFile"));
+    auto fn_rf   = reinterpret_cast<ReadFileFn>(rt.get_host_proc_address("kernel32.dll", "ReadFile"));
+    auto fn_sfp  = reinterpret_cast<SetPtrFn>(rt.get_host_proc_address("kernel32.dll", "SetFilePointer"));
+    auto fn_wcw  = reinterpret_cast<WriteConWFn>(rt.get_host_proc_address("kernel32.dll", "WriteConsoleW"));
+    auto fn_wca  = reinterpret_cast<WriteConAFn>(rt.get_host_proc_address("kernel32.dll", "WriteConsoleA"));
+    auto fn_cls  = reinterpret_cast<CloseFn>(rt.get_host_proc_address("kernel32.dll", "CloseHandle"));
+    auto fn_gle  = reinterpret_cast<LastErrFn>(rt.get_host_proc_address("kernel32.dll", "GetLastError"));
+    const char16_t* probe_path = u"C:\\Game\\console_probe_test.bin";
+    void* hf = fn_cfw ? fn_cfw(probe_path, 0xC0000000u, 3u, nullptr, 2u /*CREATE_ALWAYS*/, 0x80u, nullptr) : reinterpret_cast<void*>(-1LL);
+    if (hf == reinterpret_cast<void*>(-1LL) || !hf) {
+      report("[FAIL] PE64 [8b] CreateFileW probe failed\n");
+      return false;
+    }
+    uint32_t written = 0, nread = 0;
+    const char16_t empty_w[1] = {0};
+    if (!fn_wcw || fn_wcw(hf, empty_w, 0, &written, nullptr) != 0 || fn_gle() != 6u ||
+        !fn_wca || fn_wca(hf, "", 0, &written, nullptr) != 0 || fn_gle() != 6u) {
+      fn_cls(hf);
+      report("[FAIL] PE64 [8b] WriteConsoleW/A did not reject disk file handle with ERROR_INVALID_HANDLE\n");
+      return false;
+    }
+    const uint8_t payload[8] = {0x04, 0x08, 0x7B, 0x06, 0x69, 0x00, 0x69, 0x00};
+    uint8_t readback[8]{};
+    fn_wf(hf, payload, 8, &written, nullptr);
+    fn_sfp(hf, 0, nullptr, 0);
+    fn_rf(hf, readback, 8, &nread, nullptr);
+    fn_cls(hf);
+    if (written != 8 || nread != 8 || std::memcmp(payload, readback, 8) != 0) {
+      report("[FAIL] PE64 [8b] Disk file WriteFile/ReadFile round-trip mismatch\n");
+      return false;
+    }
+
+    // 4. CREATE_SUSPENDED gate + OpenThread(TID) after parent CloseHandle + PulseEvent wakeup + 40x BoehmGC Suspend/Resume storm
+    using CreateEvFn  = void* (URN_MS_ABI *)(void*, int32_t, int32_t, const char16_t*);
+    using PulseEvFn   = int32_t (URN_MS_ABI *)(void*);
+    using WaitFn      = uint32_t (URN_MS_ABI *)(void*, uint32_t);
+    using CreateThrFn = void* (URN_MS_ABI *)(void*, size_t, uint64_t, void*, uint32_t, uint32_t*);
+    using OpenThrFn   = void* (URN_MS_ABI *)(uint32_t, int32_t, uint32_t);
+    using SuspFn      = uint32_t (URN_MS_ABI *)(void*);
+    using ResFn       = uint32_t (URN_MS_ABI *)(void*);
+    using GetCtxFn    = int32_t (URN_MS_ABI *)(void*, void*);
+    auto fn_cev  = reinterpret_cast<CreateEvFn>(rt.get_host_proc_address("kernel32.dll", "CreateEventW"));
+    auto fn_pev  = reinterpret_cast<PulseEvFn>(rt.get_host_proc_address("kernel32.dll", "PulseEvent"));
+    auto fn_wait = reinterpret_cast<WaitFn>(rt.get_host_proc_address("kernel32.dll", "WaitForSingleObject"));
+    auto fn_cthr = reinterpret_cast<CreateThrFn>(rt.get_host_proc_address("kernel32.dll", "CreateThread"));
+    auto fn_othr = reinterpret_cast<OpenThrFn>(rt.get_host_proc_address("kernel32.dll", "OpenThread"));
+    auto fn_susp = reinterpret_cast<SuspFn>(rt.get_host_proc_address("kernel32.dll", "SuspendThread"));
+    auto fn_res  = reinterpret_cast<ResFn>(rt.get_host_proc_address("kernel32.dll", "ResumeThread"));
+    auto fn_gctx = reinterpret_cast<GetCtxFn>(rt.get_host_proc_address("kernel32.dll", "GetThreadContext"));
+
+    void* pev = fn_cev(nullptr, 1 /*manual_reset*/, 0, nullptr);
+    struct StormState {
+      volatile uint32_t started = 0;
+      volatile uint32_t stop = 0;
+      volatile uint64_t ticks = 0;
+      void* ev = nullptr;
+      void* wait_fn = nullptr;
+    } st{};
+    st.ev = pev;
+    st.wait_fn = rt.get_guest_proc_address("kernel32.dll", "WaitForSingleObject");
+    // Guest worker: sets started=1, spins incrementing ticks until stop!=0, then waits on ev (2000ms) and returns ticks!=0
+    uint8_t* wcode = page + 0x8000;
+    const uint8_t wc[] = {
+      0x53,                                     // push rbx
+      0x48, 0x83, 0xEC, 0x20,                   // sub rsp, 0x20
+      0x48, 0x89, 0xCB,                         // mov rbx, rcx
+      0xC7, 0x03, 0x01, 0x00, 0x00, 0x00,       // mov dword ptr [rbx+0], 1 (started=1)
+      // .spin:
+      0x48, 0xFF, 0x43, 0x08,                   // inc qword ptr [rbx+8] (ticks++)
+      0x83, 0x7B, 0x04, 0x00,                   // cmp dword ptr [rbx+4], 0 (stop)
+      0x74, 0xF6,                               // je .spin
+      0x48, 0x8B, 0x4B, 0x10,                   // mov rcx, [rbx+16] (ev)
+      0xBA, 0xD0, 0x07, 0x00, 0x00,             // mov edx, 2000
+      0xFF, 0x53, 0x18,                         // call qword ptr [rbx+24] (WaitForSingleObject)
+      0x48, 0x83, 0xC4, 0x20,                   // add rsp, 0x20
+      0x5B,                                     // pop rbx
+      0xC3,                                     // ret
+    };
+    std::memcpy(wcode, wc, sizeof(wc));
+    be.flush_code_range(reinterpret_cast<uintptr_t>(wcode), sizeof(wc));
+
+    uint32_t wtid = 0;
+    void* hthr = fn_cthr(nullptr, 0, reinterpret_cast<uint64_t>(wcode), &st, 0x04u /*CREATE_SUSPENDED*/, &wtid);
+    usleep(5000);
+    if (!hthr || !wtid || st.started != 0) {
+      report("[FAIL] PE64 [8b] CREATE_SUSPENDED thread ran before ResumeThread\n");
+      return false;
+    }
+    fn_res(hthr);
+    // Close parent handle immediately -> verify live-thread registry still lets OpenThread(wtid) open it!
+    fn_cls(hthr);
+    void* hopen = fn_othr ? fn_othr(0x001FFFFFu, 0, wtid) : nullptr;
+    if (!hopen) {
+      report("[FAIL] PE64 [8b] OpenThread(TID) failed after parent CloseHandle\n");
+      return false;
+    }
+    for (int i = 0; i < 2000 && !st.started; ++i) usleep(100);
+    // 40x rapid BoehmGC SuspendThread -> GetThreadContext -> ResumeThread storm
+    alignas(16) uint8_t wctx[1232]{};
+    bool storm_ok = (st.started == 1);
+    for (int i = 0; i < 40 && storm_ok; ++i) {
+      fn_susp(hopen);
+      std::memset(wctx, 0, sizeof(wctx));
+      uint32_t cfl = 0x0010000Bu;
+      std::memcpy(wctx + 0x30, &cfl, 4);
+      uint64_t sp = 0;
+      if (fn_gctx(hopen, wctx)) std::memcpy(&sp, wctx + 0x98, 8);
+      fn_res(hopen);
+      if (sp <= 0x10000ULL) storm_ok = false;
+    }
+    st.stop = 1;
+    // Give worker a moment to enter WaitForSingleObject(pev, 2000), then PulseEvent!
+    usleep(3000);
+    fn_pev(pev);
+    uint32_t wrc = fn_wait(hopen, 3000);
+    uint32_t after_pulse = fn_wait(pev, 0); // MUST be WAIT_TIMEOUT (0x102), reset to non-signaled!
+    fn_cls(hopen);
+    fn_cls(pev);
+    if (!storm_ok || wrc != 0 || after_pulse != 0x102u) {
+      report("[FAIL] PE64 [8b] Suspend/Resume storm, OpenThread, or PulseEvent failed\n");
+      return false;
+    }
+
+    // 5. PE64 msacm32, dwrite64, msvcrt64 exports + _acmdln data API
+    using AcmVerFn   = uint32_t (URN_MS_ABI *)();
     using DwCreateFn = int32_t (URN_MS_ABI *)(uint32_t, const void*, void**);
     auto fn_acm = reinterpret_cast<AcmVerFn>(rt.get_host_proc_address("msacm32.dll", "acmGetVersion"));
     auto fn_dw  = reinterpret_cast<DwCreateFn>(rt.get_host_proc_address("dwrite.dll", "DWriteCreateFactory"));
@@ -447,7 +591,7 @@ bool run_selftest_pe64_child(int report_fd) {
       report("[FAIL] PE64 [8b] msacm32 / dwrite64 / msvcrt64(_acmdln) export check failed\n");
       return false;
     }
-    report("[PASS] PE64 [8b] CRT64 + MSACM32 + DirectWrite64 + Win32/R10G10B10A2 parity checks\n");
+    report("[PASS] PE64 [8b] Regressions (40x GC Suspend Storm + OpenThread + PulseEvent + WriteConsole + LocalFree + CRT/ACM/DWrite)\n");
   }
 
   munmap(page, 65536);

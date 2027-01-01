@@ -10,6 +10,7 @@
 #include <ctime>
 #include <mutex>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <ucontext.h>
 #include <unordered_map>
@@ -43,7 +44,8 @@ static_assert(offsetof(Win64Context, Rip) == 0xF8);
 struct SuspendState {
   std::atomic<uintptr_t> owner_pt{0};
   std::atomic<int> count{0};
-  std::atomic<bool> should_suspend{false};
+  std::atomic<uint64_t> gen_counter{0};
+  std::atomic<uint64_t> active_gen{0};
   std::atomic<bool> in_signal{false};
   std::atomic<bool> sem_ready{false};
   sem_t suspended_ack{};
@@ -83,7 +85,9 @@ SuspendState* get_susp_state(pthread_t pt) {
 
 void gc_suspend_sig_handler(int /*sig*/, siginfo_t* info, void* uctx_raw) {
   auto* st = static_cast<SuspendState*>(info ? info->si_value.sival_ptr : nullptr);
-  if (!st || !st->should_suspend.load(std::memory_order_acquire)) return;
+  if (!st) return;
+  const uint64_t my_gen = st->active_gen.load(std::memory_order_acquire);
+  if (my_gen == 0) return;
 
 #if defined(URN_HOST_X86_64)
   auto* uc = static_cast<ucontext_t*>(uctx_raw);
@@ -113,7 +117,7 @@ void gc_suspend_sig_handler(int /*sig*/, siginfo_t* info, void* uctx_raw) {
 
   st->in_signal.store(true, std::memory_order_release);
   sem_post(&st->suspended_ack);
-  while (st->should_suspend.load(std::memory_order_acquire)) {
+  while (st->active_gen.load(std::memory_order_acquire) == my_gen) {
     sem_wait(&st->resume_sem);
   }
   st->in_signal.store(false, std::memory_order_release);
@@ -250,10 +254,15 @@ DWORD gc_suspend_thread_handle(HANDLE h) {
   auto* st = get_susp_state(pt);
   int prev = st->count.fetch_add(1, std::memory_order_acq_rel);
   if (prev == 0) {
-    // Drain any stale semaphore tokens from prior races before arming should_suspend
+    // Wait for any prior signal handler exit to finish so the previous generation
+    // never observes the new active_gen before sigreturn unmasks gc_suspend_sig()!
+    for (int spin = 0; spin < 10000 && st->in_signal.load(std::memory_order_acquire); ++spin) {
+      sched_yield();
+    }
     while (sem_trywait(&st->suspended_ack) == 0) {}
     while (sem_trywait(&st->resume_sem) == 0) {}
-    st->should_suspend.store(true, std::memory_order_release);
+    uint64_t my_gen = st->gen_counter.fetch_add(1, std::memory_order_acq_rel) + 1;
+    st->active_gen.store(my_gen, std::memory_order_release);
     sigval sv{};
     sv.sival_ptr = st;
     if (pthread_sigqueue(pt, gc_suspend_sig(), sv) == 0) {
@@ -268,12 +277,12 @@ DWORD gc_suspend_thread_handle(HANDLE h) {
       while ((rc = sem_timedwait(&st->suspended_ack, &ts)) == -1 && errno == EINTR) {}
       if (rc != 0) {
         URN_WARN("gc", "SuspendThread timed out waiting for thread ack");
-        st->should_suspend.store(false, std::memory_order_release);
+        st->active_gen.store(0, std::memory_order_release);
         sem_post(&st->resume_sem);
         st->count.store(0, std::memory_order_release);
       }
     } else {
-      st->should_suspend.store(false, std::memory_order_release);
+      st->active_gen.store(0, std::memory_order_release);
       st->count.store(0, std::memory_order_release);
     }
   }
@@ -289,7 +298,7 @@ bool gc_resume_thread_handle(HANDLE h, DWORD* out_prev) {
   if (cur <= 0) return false;
   int prev = st->count.fetch_sub(1, std::memory_order_acq_rel);
   if (prev == 1) {
-    st->should_suspend.store(false, std::memory_order_release);
+    st->active_gen.store(0, std::memory_order_release);
     sem_post(&st->resume_sem);
   }
   if (out_prev) *out_prev = static_cast<DWORD>(prev);

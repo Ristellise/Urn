@@ -77,8 +77,15 @@ bool run_self_test_suite(std::string* out_report) {
   bool ok32 = run_forked_phase(/*is_pe32=*/true, &report);
   bool all_ok = ok64 && ok32;
 
-  report += all_ok ? "=== ALL 15 TORTURE SUITES PASSED! ===\n"
-                   : "=== SELF-TEST FAILED (see above) ===\n";
+  if (all_ok) {
+    size_t passed = 0;
+    for (size_t pos = 0; (pos = report.find("[PASS]", pos)) != std::string::npos; pos += 6) ++passed;
+    char foot[96];
+    std::snprintf(foot, sizeof(foot), "=== ALL %zu TORTURE SUITES PASSED! ===\n", passed);
+    report += foot;
+  } else {
+    report += "=== SELF-TEST FAILED (see above) ===\n";
+  }
   if (out_report) *out_report = std::move(report);
   return all_ok;
 }

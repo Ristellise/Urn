@@ -719,6 +719,104 @@ bool run_selftest_pe32_child(int report_fd) {
     return false;
   }
 
+  // [15] PE32 Regressions: kernel32 export arena non-overlap, 1500x mmioOpenW(adwInfo[0])/mmioClose FD-leak torture,
+  //      WriteConsoleW disk rejection & PulseEvent
+  {
+    auto count_open_fds = []() -> size_t {
+      std::error_code fec;
+      size_t n = 0;
+      for (auto it = std::filesystem::directory_iterator("/proc/self/fd", fec);
+           !fec && it != std::filesystem::directory_iterator(); ++it) {
+        ++n;
+      }
+      return n;
+    };
+    auto res32_dll = [](const char* dll, const char* fn) -> uint32_t {
+      return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+          win32::resolve_wow32_import(dll, fn, 0, false, true)));
+    };
+
+    // 15a. kernel32.dll PE32 export table integrity: AreFileApisANSI, HeapAlloc, PulseEvent must be distinct & uncorrupted!
+    uint32_t fn_afa   = res32_dll("kernel32.dll", "AreFileApisANSI");
+    uint32_t fn_ha    = res32_dll("kernel32.dll", "HeapAlloc");
+    uint32_t fn_pulse = res32_dll("kernel32.dll", "PulseEvent");
+    uint32_t fn_wcw   = res32_dll("kernel32.dll", "WriteConsoleW");
+    uint32_t fn_cfw   = res32_dll("kernel32.dll", "CreateFileW");
+    uint32_t fn_wf    = res32_dll("kernel32.dll", "WriteFile");
+    uint32_t fn_cls   = res32_dll("kernel32.dll", "CloseHandle");
+    uint32_t fn_mmop  = res32_dll("winmm.dll",    "mmioOpenW");
+    uint32_t fn_mmrd  = res32_dll("winmm.dll",    "mmioRead");
+    uint32_t fn_mmcl  = res32_dll("winmm.dll",    "mmioClose");
+
+    if (!fn_afa || !fn_ha || !fn_pulse || fn_afa == fn_ha || fn_afa == fn_pulse ||
+        be.call_guest32(fn_afa, nullptr, 0, false) != 1u) {
+      report("[FAIL] PE32 [15a] kernel32 export arena / AreFileApisANSI / PulseEvent integrity check failed\n");
+      munmap(page, 65536);
+      std::filesystem::remove_all(tmp_dir, ec);
+      return false;
+    }
+
+    // 15b. WriteConsoleW must reject 32-bit disk file handle, then seed a 16-byte probe file for mmioOpenW torture
+    auto* scratch32 = static_cast<uint8_t*>(win32::low32_calloc(1, 512));
+    uint32_t sc_va = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(scratch32));
+    const char16_t probe_w[] = u"C:\\Game\\mmio_fd_torture.bin";
+    std::memcpy(scratch32, probe_w, sizeof(probe_w));
+    uint32_t cf_args[7] = {sc_va, 0xC0000000u, 3u, 0u, 2u /*CREATE_ALWAYS*/, 0x80u, 0u};
+    uint32_t hfile = be.call_guest32(fn_cfw, cf_args, 7, false);
+    if (!hfile || hfile == 0xFFFFFFFFu) {
+      report("[FAIL] PE32 [15b] CreateFileW failed\n");
+      win32::low32_free(scratch32);
+      munmap(page, 65536);
+      std::filesystem::remove_all(tmp_dir, ec);
+      return false;
+    }
+    uint32_t wc_args[5] = {hfile, sc_va, 0u, sc_va + 256u, 0u};
+    if (be.call_guest32(fn_wcw, wc_args, 5, false) != 0u) {
+      report("[FAIL] PE32 [15b] WriteConsoleW accepted disk file handle\n");
+      win32::low32_free(scratch32);
+      munmap(page, 65536);
+      std::filesystem::remove_all(tmp_dir, ec);
+      return false;
+    }
+    std::memcpy(scratch32 + 128, "URN_MMIO_FD_TEST", 16);
+    uint32_t wf_args[5] = {hfile, sc_va + 128u, 16u, sc_va + 256u, 0u};
+    be.call_guest32(fn_wf, wf_args, 5, false);
+    uint32_t cl_args[1] = {hfile};
+    be.call_guest32(fn_cls, cl_args, 1, false);
+
+    // 15c. 1,500x CreateFileW -> mmioOpenW(adwInfo[0]=hFile) -> mmioRead -> mmioClose(0) FD-leak torture
+    size_t fds_before = count_open_fds();
+    bool mmio_ok = true;
+    for (int i = 0; i < 1500; ++i) {
+      uint32_t cf_r[7] = {sc_va, 0x80000000u, 3u, 0u, 3u /*OPEN_EXISTING*/, 0x80u, 0u};
+      uint32_t hf = be.call_guest32(fn_cfw, cf_r, 7, false);
+      if (!hf || hf == 0xFFFFFFFFu) { mmio_ok = false; break; }
+      std::memset(scratch32 + 256, 0, 72);
+      std::memcpy(scratch32 + 256 + 48, &hf, 4); // MMIOINFO.adwInfo[0] = hFile
+      uint32_t mo_args[3] = {0u, sc_va + 256u, 0u};
+      uint32_t hmmio = be.call_guest32(fn_mmop, mo_args, 3, false);
+      if (!hmmio) { mmio_ok = false; break; }
+      if (i == 0) {
+        std::memset(scratch32 + 384, 0, 16);
+        uint32_t mr_args[3] = {hmmio, sc_va + 384u, 16u};
+        uint32_t nr = be.call_guest32(fn_mmrd, mr_args, 3, false);
+        if (nr != 16u || std::memcmp(scratch32 + 384, "URN_MMIO_FD_TEST", 16) != 0) { mmio_ok = false; }
+      }
+      uint32_t mc_args[2] = {hmmio, 0u}; // no MMIO_FHOPEN -> MUST close hf!
+      be.call_guest32(fn_mmcl, mc_args, 2, false);
+      if (!mmio_ok) break;
+    }
+    size_t fds_after = count_open_fds();
+    win32::low32_free(scratch32);
+    if (!mmio_ok || fds_after > fds_before + 70) {
+      report("[FAIL] PE32 [15c] 1500x mmioOpenW(adwInfo[0])/mmioClose leaked FDs or failed read\n");
+      munmap(page, 65536);
+      std::filesystem::remove_all(tmp_dir, ec);
+      return false;
+    }
+    report("[PASS] PE32 [15] Regressions (kernel32 Export Arena + WriteConsoleW + 1500x mmioClose FD-Leak Torture)\n");
+  }
+
   munmap(page, 65536);
   std::filesystem::remove_all(tmp_dir, ec);
   return true;
