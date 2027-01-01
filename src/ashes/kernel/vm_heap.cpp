@@ -237,25 +237,45 @@ URN_MS_ABI BOOL k32_VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeTyp
   return 1;
 }
 
-DWORD query_page_win_protect(uintptr_t addr) {
+struct ProcMapsHit {
+  bool      found = false;
+  uintptr_t lo = 0;
+  uintptr_t hi = 0;
+  DWORD     prot = kPageReadWrite;
+  bool      file_backed = false;
+  uintptr_t next_lo = 0;
+};
+
+ProcMapsHit query_proc_maps_region(uintptr_t addr, uintptr_t max_next_va) {
+  ProcMapsHit hit{};
+  hit.next_lo = max_next_va;
   std::ifstream f("/proc/self/maps");
   std::string line;
   while (std::getline(f, line)) {
     uintptr_t lo = 0, hi = 0;
     char perms[8] = {};
-    if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) == 3) {
-      if (addr >= lo && addr < hi) {
-        bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
-        if (x && w) return 0x40; // PAGE_EXECUTE_READWRITE
-        if (x && r) return 0x20; // PAGE_EXECUTE_READ
-        if (x)      return 0x10; // PAGE_EXECUTE
-        if (w)      return 0x04; // PAGE_READWRITE
-        if (r)      return 0x02; // PAGE_READONLY
-        return 0x01;             // PAGE_NOACCESS
-      }
+    if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) != 3) continue;
+    if (addr >= lo && addr < hi) {
+      bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
+      hit.found = true;
+      hit.lo = lo;
+      hit.hi = hi;
+      hit.prot = (x && w) ? kPageExecuteReadWrite : (x && r) ? kPageExecuteRead : x ? kPageExecute
+               : w ? kPageReadWrite : r ? kPageReadOnly : kPageNoAccess;
+      hit.file_backed = (line.find('/') != std::string::npos);
+      return hit;
+    }
+    if (lo > addr && lo < hit.next_lo) {
+      hit.next_lo = lo;
+      break; // /proc/self/maps is sorted ascending by virtual address
     }
   }
-  return kPageReadWrite;
+  return hit;
+}
+
+DWORD query_page_win_protect(uintptr_t addr) {
+  ProcMapsHit hit = query_proc_maps_region(addr, ~uintptr_t(0));
+  return hit.found ? hit.prot : kPageReadWrite;
 }
 
 URN_MS_ABI BOOL k32_VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, DWORD* lpflOldProtect) {
@@ -322,35 +342,25 @@ URN_MS_ABI SIZE_T k32_VirtualQuery(LPCVOID lpAddress, MEMORY_BASIC_INFORMATION* 
     return sizeof(MEMORY_BASIC_INFORMATION);
   }
   // Fall back to /proc/self/maps for mappings outside our registries (JIT buffers, mmap views, stacks).
-  {
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-      uintptr_t lo = 0, hi = 0;
-      char perms[8] = {};
-      if (std::sscanf(line.c_str(), "%lx-%lx %7s", &lo, &hi, perms) != 3) continue;
-      if (addr < lo || addr >= hi) continue;
-      bool r = perms[0] == 'r', w = perms[1] == 'w', x = perms[2] == 'x';
-      DWORD prot = x && w ? kPageExecuteReadWrite : x && r ? kPageExecuteRead : x ? kPageExecute
-                 : w ? kPageReadWrite : r ? kPageReadOnly : kPageNoAccess;
-      lpBuffer->BaseAddress = reinterpret_cast<void*>(page);
-      lpBuffer->AllocationBase = reinterpret_cast<void*>(lo);
-      lpBuffer->AllocationProtect = prot;
-      lpBuffer->RegionSize = hi - page;
-      lpBuffer->State = kMemCommit;
-      lpBuffer->Protect = prot;
-      lpBuffer->Type = (line.find('/') != std::string::npos) ? 0x40000u /*MEM_MAPPED*/ : 0x20000u /*MEM_PRIVATE*/;
-      return sizeof(MEMORY_BASIC_INFORMATION);
-    }
-  }
-  // Compute real MEM_FREE gap size up to the next allocated region (or max user VA)
-  // so 64-bit address-space walkers (addr += mbi.RegionSize) finish in O(regions) instead of O(4KB pages)!
   constexpr uintptr_t kMaxUserVa = 0x00007FFFFFFE0000ULL;
   if (page >= kMaxUserVa) {
     cpu::set_last_error(kErrorInvalidParameter);
     return 0;
   }
-  uintptr_t next_base = kMaxUserVa;
+  ProcMapsHit mhit = query_proc_maps_region(addr, kMaxUserVa);
+  if (mhit.found) {
+    lpBuffer->BaseAddress = reinterpret_cast<void*>(page);
+    lpBuffer->AllocationBase = reinterpret_cast<void*>(mhit.lo);
+    lpBuffer->AllocationProtect = mhit.prot;
+    lpBuffer->RegionSize = mhit.hi - page;
+    lpBuffer->State = kMemCommit;
+    lpBuffer->Protect = mhit.prot;
+    lpBuffer->Type = mhit.file_backed ? 0x40000u /*MEM_MAPPED*/ : 0x20000u /*MEM_PRIVATE*/;
+    return sizeof(MEMORY_BASIC_INFORMATION);
+  }
+  // Compute real MEM_FREE gap size up to the next allocated region (or max user VA)
+  // so 64-bit address-space walkers (addr += mbi.RegionSize) finish in O(regions) instead of O(4KB pages)!
+  uintptr_t next_base = mhit.next_lo;
   {
     std::lock_guard<std::mutex> lock(g_vm_mtx);
     for (const auto& [base, reg] : g_vm_regions) {
