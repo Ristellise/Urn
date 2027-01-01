@@ -284,6 +284,7 @@ urn_core_sources = files(
   'src/ashes/sys/version_dbghelp.cpp',
   'src/ashes/sys/vcomp140.cpp',
   'src/ashes/sys/wow32_msvcrt.cpp',
+  'src/ashes/sys/msvcrt64.cpp',
   'src/ashes/steam/steam_condenser.cpp',
   'src/ashes/steam/steam_interfaces.cpp',
   'src/ashes/steam/wow32_steam.cpp',

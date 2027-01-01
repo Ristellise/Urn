@@ -43,6 +43,7 @@ void register_iphlpapi_apis(Runtime& rt);
 void register_net_extra(Runtime& rt);
 void register_version_dbghelp_apis(Runtime& rt);
 void register_vcomp_apis(Runtime& rt);
+void register_msvcrt64_apis(Runtime& rt);
 void register_d3dcompiler_apis(Runtime& rt);
 
 // 32-bit custom struct/COM subsystem registrars (implemented under src/ashes/<domain>/ & src/cpu/)
@@ -116,6 +117,7 @@ void register_misc_apis(Runtime& rt) {
   register_net_extra(rt);
   register_version_dbghelp_apis(rt);
   register_vcomp_apis(rt);
+  register_msvcrt64_apis(rt);
   register_d3dcompiler_apis(rt);
   register_steam_condenser(rt);
 }

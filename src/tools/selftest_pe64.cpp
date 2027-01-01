@@ -1,3 +1,4 @@
+#include "ashes/gpu/dxvk_capture.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "runtime/runtime.hpp"
@@ -400,6 +401,53 @@ bool run_selftest_pe64_child(int report_fd) {
     munmap(page, 65536);
     std::filesystem::remove_all(tmp_dir, ec);
     return false;
+  }
+
+  // [8b] PE64 CRT / MSACM32 / DirectWrite / Win32 parity & R10G10B10A2 regressions
+  {
+    uint8_t rgba[4]{};
+    urn::gpu::unpack_r10g10b10a2_pixel(0x000003FFu, rgba);
+    if (rgba[0] != 255 || rgba[1] != 0 || rgba[2] != 0 || rgba[3] != 255) {
+      report("[FAIL] PE64 [8b] R10G10B10A2 red channel mismatch\n");
+      return false;
+    }
+    urn::gpu::unpack_r10g10b10a2_pixel(0x3FF00000u, rgba);
+    if (rgba[0] != 0 || rgba[1] != 0 || rgba[2] != 255 || rgba[3] != 255) {
+      report("[FAIL] PE64 [8b] R10G10B10A2 blue channel mismatch\n");
+      return false;
+    }
+    using GetVerFn = uint32_t (URN_MS_ABI *)();
+    using DbcsFn   = int32_t (URN_MS_ABI *)(uint32_t, uint32_t);
+    using LocFreeFn = void* (URN_MS_ABI *)(void*);
+    auto fn_ver  = reinterpret_cast<GetVerFn>(rt.get_host_proc_address("kernel32.dll", "GetVersion"));
+    auto fn_dbcs = reinterpret_cast<DbcsFn>(rt.get_host_proc_address("kernel32.dll", "IsDBCSLeadByteEx"));
+    auto fn_lf   = reinterpret_cast<LocFreeFn>(rt.get_host_proc_address("kernel32.dll", "LocalFree"));
+    if (!fn_ver || (fn_ver() & 0xFFFFu) != 10u || !fn_dbcs || !fn_dbcs(932, 0x82) || fn_dbcs(932, 'A')) {
+      report("[FAIL] PE64 [8b] GetVersion / IsDBCSLeadByteEx mismatch\n");
+      return false;
+    }
+    if (!fn_lf || fn_lf(page) != page) {
+      report("[FAIL] PE64 [8b] LocalFree failed to reject non-heap VirtualAlloc pointer safely\n");
+      return false;
+    }
+    using VqExFn = size_t (URN_MS_ABI *)(void*, const void*, void*, size_t);
+    auto fn_vqex = reinterpret_cast<VqExFn>(rt.get_host_proc_address("kernel32.dll", "VirtualQueryEx"));
+    struct Mbi64 { void* Base; void* AllocBase; uint32_t AllocProt; uint32_t P1; size_t Size; uint32_t State, Prot, Type, P2; } mbi{};
+    if (!fn_vqex || fn_vqex(reinterpret_cast<void*>(-1LL), page, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != 0x1000u) {
+      report("[FAIL] PE64 [8b] VirtualQueryEx /proc/self/maps fallback failed\n");
+      return false;
+    }
+    using AcmVerFn = uint32_t (URN_MS_ABI *)();
+    using DwCreateFn = int32_t (URN_MS_ABI *)(uint32_t, const void*, void**);
+    auto fn_acm = reinterpret_cast<AcmVerFn>(rt.get_host_proc_address("msacm32.dll", "acmGetVersion"));
+    auto fn_dw  = reinterpret_cast<DwCreateFn>(rt.get_host_proc_address("dwrite.dll", "DWriteCreateFactory"));
+    void* dw_fac = nullptr;
+    void* acmdln = rt.get_proc_address(rt.load_module("msvcrt.dll", false), "_acmdln", 0, false, false);
+    if (!fn_acm || fn_acm() == 0 || !fn_dw || fn_dw(0, nullptr, &dw_fac) != 0 || !dw_fac || !acmdln) {
+      report("[FAIL] PE64 [8b] msacm32 / dwrite64 / msvcrt64(_acmdln) export check failed\n");
+      return false;
+    }
+    report("[PASS] PE64 [8b] CRT64 + MSACM32 + DirectWrite64 + Win32/R10G10B10A2 parity checks\n");
   }
 
   munmap(page, 65536);
