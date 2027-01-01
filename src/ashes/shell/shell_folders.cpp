@@ -1,4 +1,6 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "ashes/audio/wasapi_sdl.hpp"
@@ -42,6 +44,11 @@ URN_MS_ABI LPVOID ole_CoTaskMemRealloc(LPVOID pv, SIZE_T cb) {
   if (cb == 0) { std::free(pv); return nullptr; }
   return std::realloc(pv, cb);
 }
+uint32_t w32_CoTaskMemRealloc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return to32(low32_calloc(1, a[1] ? a[1] : 1));
+  if (a[1] == 0) { low32_free(p32(a[0])); return 0; }
+  return to32(low32_realloc(p32(a[0]), a[1]));
+}
 
 URN_MS_ABI void ole_CoTaskMemFree(LPVOID pv) {
   std::free(pv);
@@ -60,10 +67,33 @@ URN_MS_ABI LONG propsys_PropVariantToStringAlloc(const void* propvar, LPWSTR* pp
     }
   }
   size_t n = w16len(src);
-  auto* out = static_cast<LPWSTR>(ole_CoTaskMemAlloc((n + 1) * sizeof(char16_t)));
+  auto* out = static_cast<LPWSTR>(low32_malloc((n + 1) * sizeof(char16_t)));
   if (!out) return static_cast<LONG>(0x8007000Eu);
   std::memcpy(out, src, (n + 1) * sizeof(char16_t));
   *ppszOut = out;
+  return 0;
+}
+URN_MS_ABI LONG propsys_PropVariantToDouble(const void* pv, double* out) {
+  if (!out) return static_cast<LONG>(0x80070057u);
+  *out = 0.0;
+  if (!pv) return 0;
+  uint16_t vt = *static_cast<const uint16_t*>(pv);
+  const auto* b = static_cast<const uint8_t*>(pv) + 8;
+  if (vt == 5 /*VT_R8*/) std::memcpy(out, b, 8);
+  else if (vt == 4 /*VT_R4*/) { float f = 0; std::memcpy(&f, b, 4); *out = f; }
+  else if (vt == 3 /*VT_I4*/) { int32_t v = 0; std::memcpy(&v, b, 4); *out = v; }
+  else if (vt == 20 /*VT_I8*/) { int64_t v = 0; std::memcpy(&v, b, 8); *out = static_cast<double>(v); }
+  return 0;
+}
+URN_MS_ABI LONG propsys_PropVariantToInt64(const void* pv, int64_t* out) {
+  if (!out) return static_cast<LONG>(0x80070057u);
+  *out = 0;
+  if (!pv) return 0;
+  uint16_t vt = *static_cast<const uint16_t*>(pv);
+  const auto* b = static_cast<const uint8_t*>(pv) + 8;
+  if (vt == 20 /*VT_I8*/ || vt == 21 /*VT_UI8*/) std::memcpy(out, b, 8);
+  else if (vt == 3 /*VT_I4*/) { int32_t v = 0; std::memcpy(&v, b, 4); *out = v; }
+  else if (vt == 19 /*VT_UI4*/) { uint32_t v = 0; std::memcpy(&v, b, 4); *out = v; }
   return 0;
 }
 
@@ -137,6 +167,10 @@ URN_MS_ABI LONG ole_CoGetContextToken(ULONG_PTR* pToken) {
 URN_MS_ABI LONG ole_CoGetObjectContext(const GUID* riid, void** ppv) {
   return objctx_QI(get_obj_ctx(), riid, ppv);
 }
+uint32_t w32_CoGetObjectContext(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+  return 0x80004002u; // E_NOINTERFACE
+}
 
 URN_MS_ABI LONG ole_CoWaitForMultipleHandles(DWORD dwFlags, DWORD dwTimeout, ULONG cHandles,
                                              const HANDLE* pHandles, DWORD* lpdwIndex) {
@@ -151,12 +185,21 @@ URN_MS_ABI LONG ole_CoWaitForMultipleHandles(DWORD dwFlags, DWORD dwTimeout, ULO
   if (lpdwIndex) *lpdwIndex = (res >= 0x80u) ? (res - 0x80u) : res;
   return 0; // S_OK
 }
+uint32_t w32_CoWaitForMultipleHandles(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t n = std::min<uint32_t>(a[2], 64u);
+  if (!a[3] || n == 0) return 0x80070057u;
+  const auto* h32s = static_cast<const uint32_t*>(p32(a[3]));
+  HANDLE hs[64]{};
+  for (uint32_t i = 0; i < n; ++i) hs[i] = unwrap_h32(h32s[i]);
+  return static_cast<uint32_t>(ole_CoWaitForMultipleHandles(a[0], a[1], n, hs, static_cast<DWORD*>(p32(a[4]))));
+}
 
 URN_MS_ABI LONG ole_CoRegisterInitializeSpy(void*, uint64_t* cookie) {
   if (cookie) *cookie = 1;
   return 0;
 }
 URN_MS_ABI LONG ole_CoRevokeInitializeSpy(uint64_t) { return 0; }
+uint32_t w32_CoRevokeInitializeSpy(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 
 URN_MS_ABI LONG ole_CoGetApartmentType(int32_t* pAptType, int32_t* pAptQual) {
   if (pAptType) *pAptType = 1; // APTTYPE_MTA
@@ -647,8 +690,86 @@ URN_MS_ABI LONG shcore_GetScaleFactorForMonitor(HANDLE, int32_t* scale) {
 }
 URN_MS_ABI BOOL   cc_InitCommonControlsEx(const void*) { return 1; }
 URN_MS_ABI void   cc_InitCommonControls() {}
-URN_MS_ABI HANDLE cc_ImageList_Create(int32_t, int32_t, uint32_t, int32_t, int32_t) { return reinterpret_cast<HANDLE>(0xC0C10001ULL); }
+std::atomic<uint32_t> g_cc_next_il{0xC0C10001u};
+URN_MS_ABI HANDLE cc_ImageList_Create(int32_t, int32_t, uint32_t, int32_t, int32_t) {
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(g_cc_next_il.fetch_add(1)));
+}
 URN_MS_ABI BOOL   cc_ImageList_Destroy(HANDLE) { return 1; }
+URN_MS_ABI int32_t cc_ImageList_GetImageCount(HANDLE) { return 0; }
+URN_MS_ABI int32_t cc_ImageList_Add(HANDLE, HANDLE, HANDLE) { return 0; }
+URN_MS_ABI int32_t cc_ImageList_ReplaceIcon(HANDLE, int32_t, HANDLE) { return 0; }
+URN_MS_ABI DWORD  cc_ImageList_SetBkColor(HANDLE, DWORD) { return 0; }
+URN_MS_ABI DWORD  cc_ImageList_GetBkColor(HANDLE) { return 0; }
+URN_MS_ABI BOOL   cc_ImageList_Draw(HANDLE, int32_t, HANDLE, int32_t, int32_t, uint32_t) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_Replace(HANDLE, int32_t, HANDLE, HANDLE) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_DrawEx(HANDLE, int32_t, HANDLE, int32_t, int32_t, int32_t, int32_t, DWORD, DWORD, uint32_t) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_Remove(HANDLE, int32_t) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_BeginDrag(HANDLE, int32_t, int32_t, int32_t) { return 1; }
+URN_MS_ABI void   cc_ImageList_EndDrag() {}
+URN_MS_ABI BOOL   cc_ImageList_DragEnter(HANDLE, int32_t, int32_t) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_DragLeave(HANDLE) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_DragMove(int32_t, int32_t) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_SetDragCursorImage(HANDLE, int32_t, int32_t, int32_t) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_DragShowNolock(BOOL) { return 1; }
+URN_MS_ABI HANDLE cc_ImageList_GetDragImage(void*, void*) { return nullptr; }
+URN_MS_ABI HANDLE cc_ImageList_Read(void*) { return nullptr; }
+URN_MS_ABI BOOL   cc_ImageList_Write(HANDLE, void*) { return 1; }
+URN_MS_ABI BOOL   cc_ImageList_GetIconSize(HANDLE, int32_t* cx, int32_t* cy) {
+  if (cx) *cx = 16;
+  if (cy) *cy = 16;
+  return 1;
+}
+URN_MS_ABI BOOL   cc_ImageList_SetIconSize(HANDLE, int32_t, int32_t) { return 1; }
+URN_MS_ABI HANDLE cc_ImageList_GetIcon(HANDLE, int32_t, uint32_t) { return reinterpret_cast<HANDLE>(0x001C0001ULL); }
+URN_MS_ABI HANDLE cc_CreatePropertySheetPage(const void*) { return reinterpret_cast<HANDLE>(0x001C0001ULL); }
+URN_MS_ABI int32_t cc_PropertySheet(const void*) { return 0; }
+URN_MS_ABI HANDLE cc_CreateUpDownControl(DWORD, int32_t, int32_t, int32_t, int32_t, HANDLE, int32_t, HANDLE, HANDLE, int32_t, int32_t, int32_t) { return nullptr; }
+
+// Dual-ABI shlwapi / shell32 / comdlg32 promotions
+URN_MS_ABI BOOL shlw_PathMatchSpecW(LPCWSTR, LPCWSTR) { return 0; }
+URN_MS_ABI BOOL shlw_StrToIntExW(LPCWSTR s, DWORD flags, int32_t* out) {
+  if (!s) return 0;
+  std::string u = utf::wstr_to_utf8(s);
+  char* end = nullptr;
+  long v = std::strtol(u.c_str(), &end, (flags & 1u) ? 0 : 10);
+  if (end == u.c_str()) return 0;
+  if (out) *out = static_cast<int32_t>(v);
+  return 1;
+}
+URN_MS_ABI void   shell_SHChangeNotify(int32_t, uint32_t, const void*, const void*) {}
+URN_MS_ABI HANDLE shell_FindExecutableA(LPCSTR, LPCSTR, LPSTR) { return reinterpret_cast<HANDLE>(2); }
+URN_MS_ABI HANDLE shell_FindExecutableW(LPCWSTR, LPCWSTR, LPWSTR) { return reinterpret_cast<HANDLE>(2); }
+URN_MS_ABI BOOL   shell_Shell_NotifyIconA(DWORD, void*) { return 1; }
+URN_MS_ABI BOOL   shell_Shell_NotifyIconW(DWORD, void*) { return 1; }
+URN_MS_ABI HANDLE shell_ExtractAssociatedIconA(HANDLE, LPSTR, WORD*) { return reinterpret_cast<HANDLE>(0x001C0001ULL); }
+URN_MS_ABI HANDLE shell_ExtractAssociatedIconW(HANDLE, LPWSTR, WORD*) { return reinterpret_cast<HANDLE>(0x001C0001ULL); }
+URN_MS_ABI uint32_t shell_DragQueryFileA(HANDLE, uint32_t, LPSTR buf, uint32_t sz) {
+  if (buf && sz > 0) buf[0] = '\0';
+  return 0;
+}
+URN_MS_ABI void   shell_DragFinish(HANDLE) {}
+URN_MS_ABI HANDLE shell_ExtractIconW(HANDLE, LPCWSTR, uint32_t) { return nullptr; }
+URN_MS_ABI HANDLE shell_DuplicateIcon(HANDLE, HANDLE) { return reinterpret_cast<HANDLE>(0x001C0001ULL); }
+URN_MS_ABI uint32_t shell_SHGetFileInfoW(LPCWSTR, DWORD, void* psfi, uint32_t cb, uint32_t) {
+  if (psfi && cb > 0) std::memset(psfi, 0, cb);
+  return 1;
+}
+URN_MS_ABI LONG   shell_SHGetMalloc(void** pp) { if (pp) *pp = nullptr; return static_cast<LONG>(0x80004001u); }
+URN_MS_ABI LONG   shell_SHGetDesktopFolder(void** pp) { if (pp) *pp = nullptr; return static_cast<LONG>(0x80004001u); }
+URN_MS_ABI void*  shell_SHBrowseForFolderW(void*) { return nullptr; }
+URN_MS_ABI BOOL   cdlg_GetOpenSaveFileName(void*) { return 0; }
+URN_MS_ABI DWORD  cdlg_CommDlgExtendedError64() { return 0; }
+URN_MS_ABI int16_t cdlg_GetFileTitleA64(LPCSTR s, LPSTR buf, uint16_t cb) {
+  if (!s) return -1;
+  const char* base = s;
+  for (const char* p = s; *p; ++p) if (*p == '\\' || *p == '/') base = p + 1;
+  size_t n = std::strlen(base);
+  if (!buf || cb == 0) return static_cast<int16_t>(n + 1);
+  size_t copy = std::min<size_t>(cb - 1, n);
+  if (copy > 0) std::memcpy(buf, base, copy);
+  buf[copy] = '\0';
+  return 0;
+}
 
 void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "CommandLineToArgvW",   &shell_CommandLineToArgvW);
@@ -660,19 +781,41 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll", "SHGetSpecialFolderLocation", &shell_SHGetSpecialFolderLocation);
   rt.register_api("shell32.dll", "SHGetPathFromIDListA", &shell_SHGetPathFromIDListA);
   rt.register_api("shell32.dll", "SHGetPathFromIDListW", &shell_SHGetPathFromIDListW);
-  rt.register_api("shell32.dll", "SHCreateDirectoryExW", &shell_SHCreateDirectoryExW);
-  rt.register_api("shell32.dll", "SHCreateDirectoryExA", &shell_SHCreateDirectoryExA);
-  rt.register_api("shell32.dll", "SHCreateDirectory",    &shell_SHCreateDirectory);
-  rt.register_api("shell32.dll", "ord_165",              &shell_SHCreateDirectory);
+  rt.register_api_both<&shell_SHCreateDirectoryExW>("shell32.dll", "SHCreateDirectoryExW");
+  rt.register_api_both<&shell_SHCreateDirectoryExA>("shell32.dll", "SHCreateDirectoryExA");
+  rt.register_api_both<&shell_SHCreateDirectory>("shell32.dll",    "SHCreateDirectory");
+  rt.register_api_both<&shell_SHCreateDirectory>("shell32.dll",    "ord_165");
   rt.register_api("shell32.dll", "ShellExecuteW",        &shell_ShellExecuteW);
   rt.register_api("shell32.dll", "ShellExecuteA",        &shell_ShellExecuteA);
   rt.register_api("shell32.dll", "ShellExecuteExW",      &shell_ShellExecuteExW);
   rt.register_api("shell32.dll", "ShellExecuteExA",      &shell_ShellExecuteExA);
   rt.register_api_both("shell32.dll", "SetCurrentProcessExplicitAppUserModelID", &shell_SetCurrentProcessExplicitAppUserModelID);
-  rt.register_api("shell32.dll",      "SHGetPropertyStoreForWindow",             &shell_SHGetPropertyStoreForWindow);
+  rt.register_api_both<&shell_SHGetPropertyStoreForWindow>("shell32.dll",        "SHGetPropertyStoreForWindow");
   rt.register_api_both("shell32.dll", "DragAcceptFiles",                         &shell_DragAcceptFiles);
   rt.register_api_both("shell32.dll", "DragQueryFileW",                          &shell_DragQueryFileW);
+  rt.register_api_both("shell32.dll", "DragQueryFileA",                          &shell_DragQueryFileA);
+  rt.register_api_both("shell32.dll", "DragFinish",                              &shell_DragFinish);
   rt.register_api_both("shell32.dll", "Shell_NotifyIconGetRect",                 &shell_Shell_NotifyIconGetRect);
+  rt.register_api_both("shell32.dll", "SHChangeNotify",                          &shell_SHChangeNotify);
+  rt.register_api_both("shell32.dll", "FindExecutableA",                         &shell_FindExecutableA);
+  rt.register_api_both("shell32.dll", "FindExecutableW",                         &shell_FindExecutableW);
+  rt.register_api_both("shell32.dll", "Shell_NotifyIconA",                       &shell_Shell_NotifyIconA);
+  rt.register_api_both("shell32.dll", "Shell_NotifyIconW",                       &shell_Shell_NotifyIconW);
+  rt.register_api_both("shell32.dll", "ExtractAssociatedIconA",                  &shell_ExtractAssociatedIconA);
+  rt.register_api_both("shell32.dll", "ExtractAssociatedIconW",                  &shell_ExtractAssociatedIconW);
+  rt.register_api_both("shell32.dll", "ExtractIconW",                            &shell_ExtractIconW);
+  rt.register_api_both("shell32.dll", "DuplicateIcon",                           &shell_DuplicateIcon);
+  rt.register_api("shell32.dll",      "SHGetFileInfoW",                          &shell_SHGetFileInfoW);
+  rt.register_api("shell32.dll",      "SHGetMalloc",                             &shell_SHGetMalloc);
+  rt.register_api("shell32.dll",      "SHGetDesktopFolder",                      &shell_SHGetDesktopFolder);
+  rt.register_api("shell32.dll",      "SHBrowseForFolderW",                      &shell_SHBrowseForFolderW);
+
+  rt.register_api("comdlg32.dll",      "GetOpenFileNameW",     &cdlg_GetOpenSaveFileName);
+  rt.register_api_both("comdlg32.dll", "GetOpenFileNameA",     &cdlg_GetOpenSaveFileName);
+  rt.register_api("comdlg32.dll",      "GetSaveFileNameW",     &cdlg_GetOpenSaveFileName);
+  rt.register_api_both("comdlg32.dll", "GetSaveFileNameA",     &cdlg_GetOpenSaveFileName);
+  rt.register_api_both("comdlg32.dll", "GetFileTitleA",        &cdlg_GetFileTitleA64);
+  rt.register_api_both("comdlg32.dll", "CommDlgExtendedError", &cdlg_CommDlgExtendedError64);
 
   rt.register_api("ole32.dll",        "CoInitializeEx",   &ole_CoInitializeEx);
   rt.register_api("ole32.dll",        "CoInitialize",     &ole_CoInitialize);
@@ -681,48 +824,80 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api_both("ole32.dll",   "RegisterDragDrop", &ole_RegisterDragDrop);
   rt.register_api_both("ole32.dll",   "RevokeDragDrop",   &ole_RevokeDragDrop);
   rt.register_api("ole32.dll",        "CoUninitialize",   &ole_CoUninitialize);
-  rt.register_api("ole32.dll",   "CoTaskMemAlloc",       &ole_CoTaskMemAlloc);
-  rt.register_api("ole32.dll",   "CoTaskMemRealloc",     &ole_CoTaskMemRealloc);
-  rt.register_api("ole32.dll",   "CoTaskMemFree",        &ole_CoTaskMemFree);
-  rt.register_api("ole32.dll",   "CoCreateGuid",         &ole_CoCreateGuid);
-  rt.register_api_both("rpcrt4.dll", "UuidCreate",       &ole_CoCreateGuid);
-  rt.register_api("ole32.dll",   "CoCreateInstance",     &ole_CoCreateInstance);
-  rt.register_api("ole32.dll",   "PropVariantClear",     &ole_PropVariantClear);
-  rt.register_api("ole32.dll",   "CoGetContextToken",    &ole_CoGetContextToken);
-  rt.register_api("ole32.dll",   "CoGetObjectContext",   &ole_CoGetObjectContext);
-  rt.register_api("ole32.dll",   "CoWaitForMultipleHandles", &ole_CoWaitForMultipleHandles);
-  rt.register_api("ole32.dll",   "CoRegisterInitializeSpy",  &ole_CoRegisterInitializeSpy);
-  rt.register_api("ole32.dll",   "CoRevokeInitializeSpy",    &ole_CoRevokeInitializeSpy);
-  rt.register_api("ole32.dll",   "CoGetApartmentType",   &ole_CoGetApartmentType);
-  rt.register_api("combase.dll", "CoInitializeEx",       &ole_CoInitializeEx);
-  rt.register_api("combase.dll", "CoUninitialize",       &ole_CoUninitialize);
-  rt.register_api("combase.dll", "CoTaskMemAlloc",       &ole_CoTaskMemAlloc);
-  rt.register_api("combase.dll", "CoTaskMemRealloc",     &ole_CoTaskMemRealloc);
-  rt.register_api("combase.dll", "CoTaskMemFree",        &ole_CoTaskMemFree);
-  rt.register_api("propsys.dll", "PropVariantToStringAlloc", &propsys_PropVariantToStringAlloc);
-  rt.register_api("combase.dll", "CoGetContextToken",    &ole_CoGetContextToken);
-  rt.register_api("combase.dll", "CoGetObjectContext",   &ole_CoGetObjectContext);
-  rt.register_api("combase.dll", "CoWaitForMultipleHandles", &ole_CoWaitForMultipleHandles);
-  rt.register_api("combase.dll", "CoGetApartmentType",   &ole_CoGetApartmentType);
-  rt.register_api("combase.dll", "RoInitialize",         &ole_CoInitialize);
-  rt.register_api("combase.dll", "RoUninitialize",       &ole_CoUninitialize);
-  rt.register_api("shlwapi.dll", "PathCanonicalizeW",    &shlw_PathCanonicalizeW);
-  rt.register_api("shlwapi.dll", "SHDeleteKeyW",         &shlw_SHDeleteKeyW);
-  rt.register_api_both("shlwapi.dll", "PathFileExistsW",      &shlw_PathFileExistsW);
-  rt.register_api_both("shlwapi.dll", "PathFileExistsA",      &shlw_PathFileExistsA);
-  rt.register_api_both("shlwapi.dll", "PathIsDirectoryW",     &shlw_PathIsDirectoryW);
-  rt.register_api_both("shlwapi.dll", "PathIsDirectoryA",     &shlw_PathIsDirectoryA);
-  rt.register_api_both("shlwapi.dll", "PathFindFileNameW",    &shlw_PathFindFileNameW);
-  rt.register_api_both("shlwapi.dll", "PathFindFileNameA",    &shlw_PathFindFileNameA);
-  rt.register_api_both("shcore.dll",  "GetDpiForMonitor",         &shcore_GetDpiForMonitor);
-  rt.register_api_both("shcore.dll",  "SetProcessDpiAwareness",   &shcore_SetProcessDpiAwareness);
-  rt.register_api_both("shcore.dll",  "GetProcessDpiAwareness",   &shcore_GetProcessDpiAwareness);
-  rt.register_api_both("shcore.dll",  "GetScaleFactorForMonitor", &shcore_GetScaleFactorForMonitor);
-  rt.register_api_both("comctl32.dll", "InitCommonControlsEx",    &cc_InitCommonControlsEx);
-  rt.register_api_both("comctl32.dll", "InitCommonControls",      &cc_InitCommonControls);
-  rt.register_api_both("comctl32.dll", "ord_17",                  &cc_InitCommonControls);
-  rt.register_api("comctl32.dll", "ImageList_Create",             &cc_ImageList_Create);
-  rt.register_api("comctl32.dll", "ImageList_Destroy",            &cc_ImageList_Destroy);
+  rt.register_api("ole32.dll",        "CoTaskMemAlloc",   &ole_CoTaskMemAlloc);
+  rt.register_api_with_32("ole32.dll","CoTaskMemRealloc", &ole_CoTaskMemRealloc, 2, w32_CoTaskMemRealloc);
+  rt.register_api("ole32.dll",        "CoTaskMemFree",    &ole_CoTaskMemFree);
+  rt.register_api("ole32.dll",        "CoCreateGuid",     &ole_CoCreateGuid);
+  rt.register_api_both("rpcrt4.dll",  "UuidCreate",       &ole_CoCreateGuid);
+  rt.register_api("ole32.dll",        "CoCreateInstance", &ole_CoCreateInstance);
+  rt.register_api("ole32.dll",        "PropVariantClear", &ole_PropVariantClear);
+  rt.register_api("ole32.dll",        "CoGetContextToken",&ole_CoGetContextToken);
+  rt.register_api_with_32("ole32.dll","CoGetObjectContext",        &ole_CoGetObjectContext,       2, w32_CoGetObjectContext);
+  rt.register_api_with_32("ole32.dll","CoWaitForMultipleHandles",  &ole_CoWaitForMultipleHandles, 5, w32_CoWaitForMultipleHandles);
+  rt.register_api_both<&ole_CoRegisterInitializeSpy>("ole32.dll",  "CoRegisterInitializeSpy");
+  rt.register_api_with_32("ole32.dll","CoRevokeInitializeSpy",     &ole_CoRevokeInitializeSpy,    2, w32_CoRevokeInitializeSpy);
+  rt.register_api("ole32.dll",        "CoGetApartmentType",        &ole_CoGetApartmentType);
+  rt.register_api("combase.dll",      "CoInitializeEx",            &ole_CoInitializeEx);
+  rt.register_api("combase.dll",      "CoUninitialize",            &ole_CoUninitialize);
+  rt.register_api("combase.dll",      "CoTaskMemAlloc",            &ole_CoTaskMemAlloc);
+  rt.register_api_with_32("combase.dll","CoTaskMemRealloc",        &ole_CoTaskMemRealloc,         2, w32_CoTaskMemRealloc);
+  rt.register_api("combase.dll",      "CoTaskMemFree",             &ole_CoTaskMemFree);
+  rt.register_api_both<&propsys_PropVariantToStringAlloc>("propsys.dll", "PropVariantToStringAlloc");
+  rt.register_api_both<&propsys_PropVariantToDouble>("propsys.dll",      "PropVariantToDouble");
+  rt.register_api_both<&propsys_PropVariantToInt64>("propsys.dll",       "PropVariantToInt64");
+  rt.register_api("combase.dll",      "CoGetContextToken",         &ole_CoGetContextToken);
+  rt.register_api_with_32("combase.dll","CoGetObjectContext",      &ole_CoGetObjectContext,       2, w32_CoGetObjectContext);
+  rt.register_api_with_32("combase.dll","CoWaitForMultipleHandles",&ole_CoWaitForMultipleHandles, 5, w32_CoWaitForMultipleHandles);
+  rt.register_api("combase.dll",      "CoGetApartmentType",        &ole_CoGetApartmentType);
+  rt.register_api("combase.dll",      "RoInitialize",              &ole_CoInitialize);
+  rt.register_api("combase.dll",      "RoUninitialize",            &ole_CoUninitialize);
+  rt.register_api_both("shlwapi.dll", "PathCanonicalizeW",         &shlw_PathCanonicalizeW);
+  rt.register_api_both("shlwapi.dll", "SHDeleteKeyW",              &shlw_SHDeleteKeyW);
+  rt.register_api_both("shlwapi.dll", "PathMatchSpecW",            &shlw_PathMatchSpecW);
+  rt.register_api_both("shlwapi.dll", "StrToIntExW",               &shlw_StrToIntExW);
+  rt.register_api_both("shlwapi.dll", "PathFileExistsW",           &shlw_PathFileExistsW);
+  rt.register_api_both("shlwapi.dll", "PathFileExistsA",           &shlw_PathFileExistsA);
+  rt.register_api_both("shlwapi.dll", "PathIsDirectoryW",          &shlw_PathIsDirectoryW);
+  rt.register_api_both("shlwapi.dll", "PathIsDirectoryA",          &shlw_PathIsDirectoryA);
+  rt.register_api_both("shlwapi.dll", "PathFindFileNameW",         &shlw_PathFindFileNameW);
+  rt.register_api_both("shlwapi.dll", "PathFindFileNameA",         &shlw_PathFindFileNameA);
+  rt.register_api_both("shcore.dll",  "GetDpiForMonitor",          &shcore_GetDpiForMonitor);
+  rt.register_api_both("shcore.dll",  "SetProcessDpiAwareness",    &shcore_SetProcessDpiAwareness);
+  rt.register_api_both("shcore.dll",  "GetProcessDpiAwareness",    &shcore_GetProcessDpiAwareness);
+  rt.register_api_both("shcore.dll",  "GetScaleFactorForMonitor",  &shcore_GetScaleFactorForMonitor);
+  rt.register_api_both("comctl32.dll","InitCommonControlsEx",      &cc_InitCommonControlsEx);
+  rt.register_api_both("comctl32.dll","InitCommonControls",        &cc_InitCommonControls);
+  rt.register_api_both("comctl32.dll","ord_17",                    &cc_InitCommonControls);
+  rt.register_api_both<&cc_CreateUpDownControl>("comctl32.dll",    "ord_16");
+  rt.register_api_both<&cc_CreateUpDownControl>("comctl32.dll",    "CreateUpDownControl");
+  rt.register_api_both("comctl32.dll","CreatePropertySheetPageA",  &cc_CreatePropertySheetPage);
+  rt.register_api_both("comctl32.dll","CreatePropertySheetPageW",  &cc_CreatePropertySheetPage);
+  rt.register_api_both("comctl32.dll","PropertySheetA",            &cc_PropertySheet);
+  rt.register_api_both("comctl32.dll","PropertySheetW",            &cc_PropertySheet);
+  rt.register_api_both("comctl32.dll","ImageList_Create",          &cc_ImageList_Create);
+  rt.register_api_both("comctl32.dll","ImageList_Destroy",         &cc_ImageList_Destroy);
+  rt.register_api_both("comctl32.dll","ImageList_GetImageCount",   &cc_ImageList_GetImageCount);
+  rt.register_api_both("comctl32.dll","ImageList_Add",             &cc_ImageList_Add);
+  rt.register_api_both("comctl32.dll","ImageList_ReplaceIcon",     &cc_ImageList_ReplaceIcon);
+  rt.register_api_both("comctl32.dll","ImageList_SetBkColor",      &cc_ImageList_SetBkColor);
+  rt.register_api_both("comctl32.dll","ImageList_GetBkColor",      &cc_ImageList_GetBkColor);
+  rt.register_api_both("comctl32.dll","ImageList_Draw",            &cc_ImageList_Draw);
+  rt.register_api_both("comctl32.dll","ImageList_Replace",         &cc_ImageList_Replace);
+  rt.register_api_both("comctl32.dll","ImageList_DrawEx",          &cc_ImageList_DrawEx);
+  rt.register_api_both("comctl32.dll","ImageList_Remove",          &cc_ImageList_Remove);
+  rt.register_api_both("comctl32.dll","ImageList_BeginDrag",       &cc_ImageList_BeginDrag);
+  rt.register_api_both("comctl32.dll","ImageList_EndDrag",         &cc_ImageList_EndDrag);
+  rt.register_api_both("comctl32.dll","ImageList_DragEnter",       &cc_ImageList_DragEnter);
+  rt.register_api_both("comctl32.dll","ImageList_DragLeave",       &cc_ImageList_DragLeave);
+  rt.register_api_both("comctl32.dll","ImageList_DragMove",        &cc_ImageList_DragMove);
+  rt.register_api_both("comctl32.dll","ImageList_SetDragCursorImage", &cc_ImageList_SetDragCursorImage);
+  rt.register_api_both("comctl32.dll","ImageList_DragShowNolock",  &cc_ImageList_DragShowNolock);
+  rt.register_api_both("comctl32.dll","ImageList_GetDragImage",    &cc_ImageList_GetDragImage);
+  rt.register_api_both("comctl32.dll","ImageList_Read",            &cc_ImageList_Read);
+  rt.register_api_both("comctl32.dll","ImageList_Write",           &cc_ImageList_Write);
+  rt.register_api_both("comctl32.dll","ImageList_GetIconSize",     &cc_ImageList_GetIconSize);
+  rt.register_api_both("comctl32.dll","ImageList_SetIconSize",     &cc_ImageList_SetIconSize);
+  rt.register_api_both("comctl32.dll","ImageList_GetIcon",         &cc_ImageList_GetIcon);
 }
 
 } // namespace urn::win32

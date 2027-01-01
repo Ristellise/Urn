@@ -436,6 +436,13 @@ URN_MS_ABI LONG dwm_DwmGetCompositionTimingInfo(HANDLE, void* pTimingInfo) {
 
 URN_MS_ABI LONG dwm_DwmSetWindowAttribute(HANDLE, DWORD, const void*, DWORD) { return 0; }
 
+URN_MS_ABI HANDLE imm_GetDefaultIMEWnd(HANDLE) { return nullptr; }
+URN_MS_ABI BOOL   imm_IsIME(HANDLE) { return 0; }
+URN_MS_ABI BOOL   imm_SetCompositionFontW(HANDLE, const void*) { return 1; }
+URN_MS_ABI BOOL   imm_SetCompositionFontA(HANDLE, const void*) { return 1; }
+URN_MS_ABI BOOL   imm_SetConversionStatus(HANDLE, DWORD, DWORD) { return 1; }
+URN_MS_ABI LONG   imm_GetCompositionStringA(HANDLE, DWORD, void*, DWORD) { return 0; }
+
 } // namespace
 
 void register_user32_input_apis(Runtime& rt) {
@@ -469,15 +476,21 @@ void register_user32_input_apis(Runtime& rt) {
   rt.register_api_both("user32.dll", "QueryDisplayConfig",         &u32_QueryDisplayConfig);
   rt.register_api_both("user32.dll", "DisplayConfigGetDeviceInfo", &u32_DisplayConfigGetDeviceInfo);
 
-  rt.register_api("imm32.dll",      "ImmGetContext",          &imm_GetContext);
-  rt.register_api("imm32.dll",      "ImmReleaseContext",      &imm_ReleaseContext);
-  rt.register_api("imm32.dll",      "ImmAssociateContext",    &imm_AssociateContext);
-  rt.register_api("imm32.dll",      "ImmSetOpenStatus",       &imm_SetOpenStatus);
-  rt.register_api("imm32.dll",      "ImmGetOpenStatus",       &imm_GetOpenStatus);
-  rt.register_api("imm32.dll",      "ImmGetCompositionStringW",&imm_GetCompositionStringW);
-  rt.register_api("imm32.dll",      "ImmSetCompositionWindow", &imm_SetCompositionWindow);
-  rt.register_api_both("imm32.dll", "ImmSetCandidateWindow",   &imm_SetCandidateWindow);
-  rt.register_api("imm32.dll",      "ImmDisableIME",           &imm_DisableIME);
+  rt.register_api_both("imm32.dll", "ImmGetContext",            &imm_GetContext);
+  rt.register_api_both("imm32.dll", "ImmReleaseContext",        &imm_ReleaseContext);
+  rt.register_api_both("imm32.dll", "ImmAssociateContext",      &imm_AssociateContext);
+  rt.register_api_both("imm32.dll", "ImmSetOpenStatus",         &imm_SetOpenStatus);
+  rt.register_api_both("imm32.dll", "ImmGetOpenStatus",         &imm_GetOpenStatus);
+  rt.register_api_both("imm32.dll", "ImmGetCompositionStringW", &imm_GetCompositionStringW);
+  rt.register_api_both("imm32.dll", "ImmGetCompositionStringA", &imm_GetCompositionStringA);
+  rt.register_api_both("imm32.dll", "ImmSetCompositionWindow",  &imm_SetCompositionWindow);
+  rt.register_api_both("imm32.dll", "ImmSetCandidateWindow",    &imm_SetCandidateWindow);
+  rt.register_api_both("imm32.dll", "ImmDisableIME",            &imm_DisableIME);
+  rt.register_api_both("imm32.dll", "ImmGetDefaultIMEWnd",      &imm_GetDefaultIMEWnd);
+  rt.register_api_both("imm32.dll", "ImmIsIME",                 &imm_IsIME);
+  rt.register_api_both("imm32.dll", "ImmSetCompositionFontW",   &imm_SetCompositionFontW);
+  rt.register_api_both("imm32.dll", "ImmSetCompositionFontA",   &imm_SetCompositionFontA);
+  rt.register_api_both("imm32.dll", "ImmSetConversionStatus",   &imm_SetConversionStatus);
   rt.register_api("dwmapi.dll",     "DwmIsCompositionEnabled", &dwm_DwmIsCompositionEnabled);
   rt.register_api("dwmapi.dll",     "DwmFlush",                &dwm_DwmFlush);
   rt.register_api("dwmapi.dll",     "DwmGetWindowAttribute",   &dwm_DwmGetWindowAttribute);

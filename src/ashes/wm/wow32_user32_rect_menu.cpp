@@ -327,22 +327,6 @@ void register_wow32_user32_rect_menu() {
   reg32_fwd("dwmapi.dll",    "DwmFlush",                 0);
   reg32_fwd("dwmapi.dll",    "DwmGetWindowAttribute",    4);
   reg32_fwd("dwmapi.dll",    "DwmSetWindowAttribute",    4);
-
-  reg32_fwd("imm32.dll",     "ImmGetContext",            1);
-  reg32_fwd("imm32.dll",     "ImmReleaseContext",        2);
-  reg32_fwd("imm32.dll",     "ImmAssociateContext",      2);
-  reg32_fwd("imm32.dll",     "ImmSetOpenStatus",         2);
-  reg32_fwd("imm32.dll",     "ImmGetOpenStatus",         1);
-  reg32_fwd("imm32.dll",     "ImmSetCompositionWindow",  2);
-  reg32_fwd("imm32.dll",     "ImmNotifyIME",             4);
-  reg32_custom("imm32.dll",  "ImmAssociateContextEx",    3, m_Ret1);
-  reg32_custom("imm32.dll",  "ImmGetConversionStatus",   3, m_Ret0);
-  reg32_custom("imm32.dll",  "ImmSetConversionStatus",   3, m_Ret1);
-  reg32_custom("imm32.dll",  "ImmSetCompositionFontW",   2, m_Ret1);
-  reg32_custom("imm32.dll",  "ImmSetCompositionFontA",   2, m_Ret1);
-  reg32_custom("imm32.dll",  "ImmGetCompositionStringW", 4, m_Ret0);
-  reg32_custom("imm32.dll",  "ImmGetCompositionStringA", 4, m_Ret0);
-  reg32_custom("imm32.dll",  "ImmIsIME",                 1, m_Ret0);
 }
 
 } // namespace urn::win32

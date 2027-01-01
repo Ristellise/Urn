@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "cpu/exec_backend.hpp"
 #include "runtime/runtime.hpp"
 #include "common/log.hpp"
@@ -354,11 +355,106 @@ URN_MS_ABI uint32_t oa_SysStringByteLen(const char16_t* bstr) {
   return bytes;
 }
 URN_MS_ABI char16_t* oa_SysAllocStringByteLen(const char* psz, uint32_t len) {
-  auto* raw = static_cast<uint8_t*>(std::calloc(1, len + 6));
+  auto* raw = static_cast<uint8_t*>(low32_calloc(1, len + 6));
   if (!raw) return nullptr;
   std::memcpy(raw, &len, 4);
   if (psz && len > 0) std::memcpy(raw + 4, psz, len);
   return reinterpret_cast<char16_t*>(raw + 4);
+}
+URN_MS_ABI BOOL oa_SysReAllocStringLen(char16_t** pbstr, const char16_t* psz, uint32_t len) {
+  if (!pbstr) return 0;
+  char16_t* nb = oa_SysAllocStringLen(psz, len);
+  if (!nb) return 0;
+  if (*pbstr) oa_SysFreeString(*pbstr);
+  *pbstr = nb;
+  return 1;
+}
+URN_MS_ABI LONG oa_VariantCopy(VARIANT64* dst, const VARIANT64* src) {
+  if (!dst || !src) return static_cast<LONG>(0x80070057u);
+  if (dst == src) return 0;
+  oa_VariantClear(dst);
+  *dst = *src;
+  if (src->vt == 8 /*VT_BSTR*/ && src->data1) {
+    auto* s = reinterpret_cast<const char16_t*>(src->data1);
+    dst->data1 = reinterpret_cast<uint64_t>(oa_SysAllocStringLen(s, oa_SysStringLen(s)));
+  }
+  return 0;
+}
+URN_MS_ABI LONG oa_VariantChangeTypeEx(VARIANT64* dst, const VARIANT64* src, DWORD, uint16_t flags, uint16_t vt) {
+  return oa_VariantChangeType(dst, src, flags, vt);
+}
+URN_MS_ABI LONG oa_SafeArrayPtrOfIndex(SAFEARRAY64* psa, const int32_t* indices, void** ppv) {
+  if (!psa || !indices || !ppv || !psa->pvData) return static_cast<LONG>(0x80070057u);
+  int32_t idx = indices[0] - psa->rgsabound[0].lLbound;
+  if (idx < 0 || static_cast<uint32_t>(idx) >= psa->rgsabound[0].cElements) return static_cast<LONG>(0x8002000Bu);
+  *ppv = static_cast<uint8_t*>(psa->pvData) + static_cast<size_t>(idx) * psa->cbElements;
+  return 0;
+}
+URN_MS_ABI LONG oa_VarCmp(const VARIANT64* l, const VARIANT64* r, DWORD, DWORD) {
+  if (!l || !r) return static_cast<LONG>(0x80070057u);
+  if (l->vt == r->vt && l->data1 == r->data1) return 1; // VARCMP_EQ
+  return (static_cast<int64_t>(l->data1) < static_cast<int64_t>(r->data1)) ? 0 : 2;
+}
+URN_MS_ABI LONG oa_LoadTypeLib(LPCWSTR, void** pptlib) {
+  if (pptlib) *pptlib = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+URN_MS_ABI LONG oa_LoadRegTypeLib(const void*, uint16_t, uint16_t, DWORD, void** pptlib) {
+  if (pptlib) *pptlib = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+URN_MS_ABI LONG oa_OleLoadPicture(void*, int32_t, BOOL, const void*, void** ppv) {
+  if (ppv) *ppv = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+
+URN_MS_ABI LONG ole_CLSIDFromString(LPCWSTR str, GUID_W* out) {
+  if (!out) return static_cast<LONG>(0x80070057u);
+  std::memset(out, 0, sizeof(*out));
+  if (!str) return 0;
+  std::string s = utf::wstr_to_utf8(str);
+  if (!s.empty() && s.front() == '{') s.erase(0, 1);
+  unsigned d1 = 0, d2 = 0, d3 = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+  if (std::sscanf(s.c_str(), "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x",
+                  &d1, &d2, &d3, &b0, &b1, &b2, &b3, &b4, &b5, &b6, &b7) == 11) {
+    out->d1 = d1; out->d2 = static_cast<uint16_t>(d2); out->d3 = static_cast<uint16_t>(d3);
+    out->d4[0] = b0; out->d4[1] = b1; out->d4[2] = b2; out->d4[3] = b3;
+    out->d4[4] = b4; out->d4[5] = b5; out->d4[6] = b6; out->d4[7] = b7;
+    return 0;
+  }
+  return static_cast<LONG>(0x800401F3u); // CO_E_CLASSSTRING
+}
+URN_MS_ABI LONG ole_CLSIDFromProgID(LPCWSTR, GUID_W* out) {
+  if (out) std::memset(out, 0, sizeof(*out));
+  return static_cast<LONG>(0x800401F3u);
+}
+URN_MS_ABI HMODULE ole_CoLoadLibrary(LPCWSTR lib, BOOL) {
+  if (!lib) return nullptr;
+  auto* m = Runtime::instance().load_module(utf::wstr_to_utf8(lib));
+  return m ? reinterpret_cast<HMODULE>(m->base) : nullptr;
+}
+URN_MS_ABI void ole_CoFreeLibrary(HMODULE) {}
+URN_MS_ABI void ole_CoFreeUnusedLibraries() {}
+URN_MS_ABI LONG ole_OleLockRunning(void*, BOOL, BOOL) { return 0; }
+URN_MS_ABI LONG ole_CoGetClassObject(const void*, DWORD, void*, const void*, void** ppv) {
+  if (ppv) *ppv = nullptr;
+  return static_cast<LONG>(0x80040154u); // REGDB_E_CLASSNOTREG
+}
+URN_MS_ABI LONG ole_CreateItemMoniker(LPCWSTR, LPCWSTR, void** ppmk) {
+  if (ppmk) *ppmk = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+URN_MS_ABI LONG ole_GetRunningObjectTable(DWORD, void** pprot) {
+  if (pprot) *pprot = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+URN_MS_ABI LONG ole_CreateStreamOnHGlobal(HANDLE, BOOL, void** ppstm) {
+  if (ppstm) *ppstm = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+URN_MS_ABI LONG ole_GetHGlobalFromStream(void*, HANDLE* phglobal) {
+  if (phglobal) *phglobal = nullptr;
+  return static_cast<LONG>(0x80004001u);
 }
 
 URN_MS_ABI BOOL ole_IsEqualGUID(const void* g1, const void* g2) {
@@ -371,9 +467,20 @@ URN_MS_ABI BOOL ole_IsEqualGUID(const void* g1, const void* g2) {
 void register_oleaut_com(Runtime& rt) {
   rt.register_api("ole32.dll", "IsEqualGUID",                   &ole_IsEqualGUID);
   rt.register_api("ole32.dll", "StringFromGUID2",               &ole_StringFromGUID2);
-  rt.register_api("ole32.dll", "PropVariantCopy",               &ole_PropVariantCopy);
+  rt.register_api_both<&ole_PropVariantCopy>("ole32.dll",       "PropVariantCopy");
   rt.register_api("ole32.dll", "CoSetProxyBlanket",             &ole_CoSetProxyBlanket);
-  rt.register_api("ole32.dll", "CoCreateFreeThreadedMarshaler", &ole_CoCreateFreeThreadedMarshaler);
+  rt.register_api_both<&ole_CoCreateFreeThreadedMarshaler>("ole32.dll", "CoCreateFreeThreadedMarshaler");
+  rt.register_api("ole32.dll", "CLSIDFromString",               &ole_CLSIDFromString);
+  rt.register_api("ole32.dll", "CLSIDFromProgID",               &ole_CLSIDFromProgID);
+  rt.register_api("ole32.dll", "CoLoadLibrary",                 &ole_CoLoadLibrary);
+  rt.register_api_both("ole32.dll", "CoFreeLibrary",            &ole_CoFreeLibrary);
+  rt.register_api_both("ole32.dll", "CoFreeUnusedLibraries",    &ole_CoFreeUnusedLibraries);
+  rt.register_api_both("ole32.dll", "OleLockRunning",           &ole_OleLockRunning);
+  rt.register_api("ole32.dll", "CoGetClassObject",              &ole_CoGetClassObject);
+  rt.register_api("ole32.dll", "CreateItemMoniker",             &ole_CreateItemMoniker);
+  rt.register_api("ole32.dll", "GetRunningObjectTable",         &ole_GetRunningObjectTable);
+  rt.register_api("ole32.dll", "CreateStreamOnHGlobal",         &ole_CreateStreamOnHGlobal);
+  rt.register_api("ole32.dll", "GetHGlobalFromStream",          &ole_GetHGlobalFromStream);
 
   auto reg_oa = [&](const char* name, const char* ord, void* fn) {
     rt.register_api("oleaut32.dll", name, fn);
@@ -381,29 +488,42 @@ void register_oleaut_com(Runtime& rt) {
   };
   reg_oa("SysAllocString",        "ord_2",  reinterpret_cast<void*>(&oa_SysAllocString));
   reg_oa("SysAllocStringLen",     "ord_4",  reinterpret_cast<void*>(&oa_SysAllocStringLen));
+  reg_oa("SysReAllocStringLen",   "ord_5",  reinterpret_cast<void*>(&oa_SysReAllocStringLen));
   reg_oa("SysFreeString",         "ord_6",  reinterpret_cast<void*>(&oa_SysFreeString));
   reg_oa("SysStringLen",          "ord_7",  reinterpret_cast<void*>(&oa_SysStringLen));
   reg_oa("VariantInit",           "ord_8",  reinterpret_cast<void*>(&oa_VariantInit));
   reg_oa("VariantClear",          "ord_9",  reinterpret_cast<void*>(&oa_VariantClear));
+  reg_oa("VariantCopy",           "ord_10", reinterpret_cast<void*>(&oa_VariantCopy));
+  reg_oa("VariantCopyInd",        "ord_11", reinterpret_cast<void*>(&oa_VariantCopy));
   reg_oa("VariantChangeType",     "ord_12", reinterpret_cast<void*>(&oa_VariantChangeType));
+  reg_oa("VariantChangeTypeEx",   "ord_147",reinterpret_cast<void*>(&oa_VariantChangeTypeEx));
   reg_oa("SafeArrayCreate",       "ord_15", reinterpret_cast<void*>(&oa_SafeArrayCreate));
   reg_oa("SafeArrayDestroy",      "ord_16", reinterpret_cast<void*>(&oa_SafeArrayDestroy));
   reg_oa("SafeArrayGetDim",       "ord_17", reinterpret_cast<void*>(&oa_SafeArrayGetDim));
   reg_oa("SafeArrayGetUBound",    "ord_19", reinterpret_cast<void*>(&oa_SafeArrayGetUBound));
   reg_oa("SafeArrayGetLBound",    "ord_20", reinterpret_cast<void*>(&oa_SafeArrayGetLBound));
-  reg_oa("SafeArrayAccessData",   "ord_23",  reinterpret_cast<void*>(&oa_SafeArrayAccessData));
-  reg_oa("SafeArrayUnaccessData", "ord_24",  reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
-  reg_oa("SafeArrayPutElement",   "ord_26",  reinterpret_cast<void*>(&oa_SafeArrayPutElement));
-  reg_oa("SafeArrayGetVartype",   "ord_77",  reinterpret_cast<void*>(&oa_SafeArrayGetVartype));
-  reg_oa("SysStringByteLen",      "ord_149", reinterpret_cast<void*>(&oa_SysStringByteLen));
-  reg_oa("SysAllocStringByteLen", "ord_150", reinterpret_cast<void*>(&oa_SysAllocStringByteLen));
+  reg_oa("SafeArrayAccessData",   "ord_23", reinterpret_cast<void*>(&oa_SafeArrayAccessData));
+  reg_oa("SafeArrayUnaccessData", "ord_24", reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
+  reg_oa("SafeArrayPutElement",   "ord_26", reinterpret_cast<void*>(&oa_SafeArrayPutElement));
+  reg_oa("SafeArrayPtrOfIndex",   "ord_148",reinterpret_cast<void*>(&oa_SafeArrayPtrOfIndex));
+  rt.register_api_both<&oa_SafeArrayGetVartype>("oleaut32.dll",    "SafeArrayGetVartype");
+  rt.register_api_both<&oa_SafeArrayGetVartype>("oleaut32.dll",    "ord_77");
+  reg_oa("SysStringByteLen",      "ord_149",reinterpret_cast<void*>(&oa_SysStringByteLen));
+  rt.register_api_both<&oa_SysAllocStringByteLen>("oleaut32.dll",  "SysAllocStringByteLen");
+  rt.register_api_both<&oa_SysAllocStringByteLen>("oleaut32.dll",  "ord_150");
+  reg_oa("LoadTypeLib",           "ord_161",reinterpret_cast<void*>(&oa_LoadTypeLib));
+  reg_oa("LoadRegTypeLib",        "ord_162",reinterpret_cast<void*>(&oa_LoadRegTypeLib));
+  reg_oa("VarCmp",                "ord_176",reinterpret_cast<void*>(&oa_VarCmp));
   reg_oa("VariantTimeToSystemTime","ord_185",reinterpret_cast<void*>(&oa_VariantTimeToSystemTime));
-  reg_oa("GetErrorInfo",          "ord_200", reinterpret_cast<void*>(&oa_GetErrorInfo));
-  reg_oa("SetErrorInfo",          "ord_201", reinterpret_cast<void*>(&oa_SetErrorInfo));
-  reg_oa("CreateErrorInfo",       "ord_202", reinterpret_cast<void*>(&oa_CreateErrorInfo));
+  reg_oa("GetErrorInfo",          "ord_200",reinterpret_cast<void*>(&oa_GetErrorInfo));
+  rt.register_api_both<&oa_SetErrorInfo>("oleaut32.dll",           "SetErrorInfo");
+  rt.register_api_both<&oa_SetErrorInfo>("oleaut32.dll",           "ord_201");
+  rt.register_api_both<&oa_CreateErrorInfo>("oleaut32.dll",        "CreateErrorInfo");
+  rt.register_api_both<&oa_CreateErrorInfo>("oleaut32.dll",        "ord_202");
   rt.register_api_both("oleaut32.dll", "VarUI4FromStr", &oa_VarUI4FromStr);
   rt.register_api_both("oleaut32.dll", "ord_277",       &oa_VarUI4FromStr);
-  reg_oa("SafeArrayCreateVector", "ord_411", reinterpret_cast<void*>(&oa_SafeArrayCreateVector));
+  reg_oa("SafeArrayCreateVector", "ord_411",reinterpret_cast<void*>(&oa_SafeArrayCreateVector));
+  reg_oa("OleLoadPicture",        "ord_420",reinterpret_cast<void*>(&oa_OleLoadPicture));
 }
 
 } // namespace urn::win32

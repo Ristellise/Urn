@@ -893,21 +893,35 @@ URN_MS_ABI int32_t wic64_SourceCopyPixels_Proxy(WicObj64* src, const void*, uint
   return 0;
 }
 
+uint32_t wic32_CreateImagingFactory_Proxy(const uint32_t* a, cpu::Guest32Regs*) {
+  return create_wic_factory32(a[1]);
+}
+uint32_t wic32_CreateFlipRotator_Proxy(const uint32_t* a, cpu::Guest32Regs*) {
+  return wicfac_CreateFormatConverter(a, nullptr);
+}
+uint32_t wic32_FlipRotatorInit_Proxy(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* dst = static_cast<WICBitmapSource32*>(p32(a[0]));
+  auto* src = static_cast<WICBitmapSource32*>(p32(a[1]));
+  if (!dst || !src) return 0x80070057u;
+  dst->w = src->w; dst->h = src->h; dst->pixels = src->pixels;
+  return 0;
+}
+
 } // namespace
 
 void register_wic64_apis(Runtime& rt) {
   const char* wic = "windowscodecs.dll";
-  rt.register_api(wic, "WICCreateImagingFactory_Proxy",                    &wic64_CreateImagingFactory_Proxy);
-  rt.register_api(wic, "IWICImagingFactory_CreateStream_Proxy",            &wic64_CreateStream_Proxy);
-  rt.register_api(wic, "IWICStream_InitializeFromMemory_Proxy",            &wic64_StreamInitFromMemory_Proxy);
-  rt.register_api(wic, "IWICImagingFactory_CreateDecoderFromStream_Proxy", &wic64_CreateDecoderFromStream_Proxy);
-  rt.register_api(wic, "IWICBitmapDecoder_GetFrame_Proxy",                 &wic64_DecoderGetFrame_Proxy);
-  rt.register_api(wic, "IWICImagingFactory_CreateFormatConverter_Proxy",   &wic64_CreateFormatConverter_Proxy);
-  rt.register_api(wic, "IWICFormatConverter_Initialize_Proxy",             &wic64_FormatConverterInit_Proxy);
-  rt.register_api(wic, "IWICImagingFactory_CreateBitmapFlipRotator_Proxy", &wic64_CreateFlipRotator_Proxy);
-  rt.register_api(wic, "IWICBitmapFlipRotator_Initialize_Proxy",           &wic64_FlipRotatorInit_Proxy);
-  rt.register_api(wic, "IWICBitmapSource_GetSize_Proxy",                   &wic64_SourceGetSize_Proxy);
-  rt.register_api(wic, "IWICBitmapSource_CopyPixels_Proxy",                &wic64_SourceCopyPixels_Proxy);
+  rt.register_api_with_32(wic, "WICCreateImagingFactory_Proxy",                    &wic64_CreateImagingFactory_Proxy,   2, wic32_CreateImagingFactory_Proxy);
+  rt.register_api_with_32(wic, "IWICImagingFactory_CreateStream_Proxy",            &wic64_CreateStream_Proxy,           2, wicfac_CreateStream);
+  rt.register_api_with_32(wic, "IWICStream_InitializeFromMemory_Proxy",            &wic64_StreamInitFromMemory_Proxy,   3, wicstm_InitializeFromMemory);
+  rt.register_api_with_32(wic, "IWICImagingFactory_CreateDecoderFromStream_Proxy", &wic64_CreateDecoderFromStream_Proxy,4, wicfac_CreateDecoderFromStream);
+  rt.register_api_with_32(wic, "IWICBitmapDecoder_GetFrame_Proxy",                 &wic64_DecoderGetFrame_Proxy,        3, wicdec_GetFrame);
+  rt.register_api_with_32(wic, "IWICImagingFactory_CreateFormatConverter_Proxy",   &wic64_CreateFormatConverter_Proxy,  2, wicfac_CreateFormatConverter);
+  rt.register_api_with_32(wic, "IWICFormatConverter_Initialize_Proxy",             &wic64_FormatConverterInit_Proxy,    7, wicconv_Initialize);
+  rt.register_api_with_32(wic, "IWICImagingFactory_CreateBitmapFlipRotator_Proxy", &wic64_CreateFlipRotator_Proxy,      2, wic32_CreateFlipRotator_Proxy);
+  rt.register_api_with_32(wic, "IWICBitmapFlipRotator_Initialize_Proxy",           &wic64_FlipRotatorInit_Proxy,        3, wic32_FlipRotatorInit_Proxy);
+  rt.register_api_with_32(wic, "IWICBitmapSource_GetSize_Proxy",                   &wic64_SourceGetSize_Proxy,          3, wicsrc_GetSize);
+  rt.register_api_with_32(wic, "IWICBitmapSource_CopyPixels_Proxy",                &wic64_SourceCopyPixels_Proxy,       5, wicsrc_CopyPixels);
 }
 
 } // namespace urn::win32

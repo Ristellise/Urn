@@ -1759,10 +1759,8 @@ uint32_t create_dshow_base_filter32(DShowGraph32* g, bool is_source) {
   return to32(f);
 }
 
-uint32_t qz_AMGetErrorTextA(const uint32_t* a, cpu::Guest32Regs*) {
-  // DWORD AMGetErrorTextA(HRESULT hr, char* pbuffer, DWORD MaxLen)
-  uint32_t hr = a[0], max_len = a[2];
-  if (!a[1] || max_len == 0) return 0;
+URN_MS_ABI DWORD qz_AMGetErrorTextA(uint32_t hr, LPSTR dst, DWORD max_len) {
+  if (!dst || max_len == 0) return 0;
   char tmp[128];
   const char* msg = nullptr;
   switch (hr) {
@@ -1776,31 +1774,27 @@ uint32_t qz_AMGetErrorTextA(const uint32_t* a, cpu::Guest32Regs*) {
       break;
   }
   size_t len = std::min<size_t>(std::strlen(msg), max_len - 1);
-  auto* dst = static_cast<char*>(p32(a[1]));
   std::memcpy(dst, msg, len);
   dst[len] = '\0';
-  return static_cast<uint32_t>(len);
+  return static_cast<DWORD>(len);
 }
 
-uint32_t qz_AMGetErrorTextW(const uint32_t* a, cpu::Guest32Regs*) {
-  // DWORD AMGetErrorTextW(HRESULT hr, WCHAR* pbuffer, DWORD MaxLen)
-  uint32_t hr = a[0], max_len = a[2];
-  if (!a[1] || max_len == 0) return 0;
+URN_MS_ABI DWORD qz_AMGetErrorTextW(uint32_t hr, LPWSTR dst, DWORD max_len) {
+  if (!dst || max_len == 0) return 0;
   char tmp[128];
   std::snprintf(tmp, sizeof(tmp), "DirectShow error 0x%08X", hr);
   std::u16string w = utf::utf8_to_utf16(tmp);
   size_t len = std::min<size_t>(w.size(), max_len - 1);
-  auto* dst = static_cast<char16_t*>(p32(a[1]));
   std::memcpy(dst, w.data(), len * sizeof(char16_t));
   dst[len] = 0;
-  return static_cast<uint32_t>(len);
+  return static_cast<DWORD>(len);
 }
 
 } // namespace
 
 void register_wow32_dshow() {
-  reg32_custom("quartz.dll", "AMGetErrorTextA", 3, qz_AMGetErrorTextA);
-  reg32_custom("quartz.dll", "AMGetErrorTextW", 3, qz_AMGetErrorTextW);
+  Runtime::instance().register_api_both<&qz_AMGetErrorTextA>("quartz.dll", "AMGetErrorTextA");
+  Runtime::instance().register_api_both<&qz_AMGetErrorTextW>("quartz.dll", "AMGetErrorTextW");
 }
 
 uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32) {

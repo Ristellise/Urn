@@ -202,11 +202,6 @@ uint32_t ua_GetScrollRange(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 uint32_t ua_GetKbdLayout(const uint32_t*, cpu::Guest32Regs*) { return 0x04110411u; }
-uint32_t ua_ImageListIconSize(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) *static_cast<int32_t*>(p32(a[1])) = 16;
-  if (a[2]) *static_cast<int32_t*>(p32(a[2])) = 16;
-  return 1;
-}
 
 } // namespace
 
@@ -307,31 +302,6 @@ void register_wow32_user32_ansi() {
     return static_cast<uint32_t>(wm::dlg_send_item_message(a[0], static_cast<int32_t>(a[1]), a[2], a[3], static_cast<int32_t>(a[4])));
   });
   reg32_custom("user32.dll", "WINNLSEnableIME",          2, ua_Ret1);
-  reg32_custom("imm32.dll",  "ImmGetDefaultIMEWnd",      1, ua_Ret0);
-
-  reg32_custom("comctl32.dll", "ImageList_Create",            5, ua_NextHandle);
-  reg32_custom("comctl32.dll", "ImageList_Destroy",           1, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_GetImageCount",     1, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_Add",               3, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_ReplaceIcon",       3, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_SetBkColor",        2, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_GetBkColor",        1, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_Draw",              6, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_Replace",           4, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_DrawEx",           10, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_Remove",            2, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_BeginDrag",         4, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_EndDrag",           0, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_DragEnter",         3, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_DragLeave",         1, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_DragMove",          2, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_SetDragCursorImage",4, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_DragShowNolock",    1, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_GetDragImage",      2, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_Read",              1, ua_Ret0);
-  reg32_custom("comctl32.dll", "ImageList_Write",             2, ua_Ret1);
-  reg32_custom("comctl32.dll", "ImageList_GetIconSize",       3, ua_ImageListIconSize);
-  reg32_custom("comctl32.dll", "ImageList_SetIconSize",       3, ua_Ret1);
 }
 
 } // namespace urn::win32

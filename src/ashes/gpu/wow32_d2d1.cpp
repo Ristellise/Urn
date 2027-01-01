@@ -1705,31 +1705,56 @@ uint32_t w32_D2D1MakeSkewMatrix(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t w32_D2D1IsMatrixInvertible(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  Matrix3x2F m{};
-  std::memcpy(&m, p32(a[0]), sizeof(Matrix3x2F));
-  double det = static_cast<double>(m.m11) * m.m22 - static_cast<double>(m.m12) * m.m21;
-  return (std::fabs(det) > 1e-12) ? 1u : 0u;
+URN_MS_ABI int32_t d2d64_CreateFactory(uint32_t, const void*, const void*, void** pp) {
+  if (pp) *pp = nullptr;
+  return static_cast<int32_t>(0x80004001u);
 }
-
-uint32_t w32_D2D1InvertMatrix(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  Matrix3x2F m{};
-  std::memcpy(&m, p32(a[0]), sizeof(Matrix3x2F));
-  double det = static_cast<double>(m.m11) * m.m22 - static_cast<double>(m.m12) * m.m21;
-  if (std::fabs(det) <= 1e-12) return 0u;
+URN_MS_ABI int32_t d2d64_CreateDevice(void*, const void*, void** pp) {
+  if (pp) *pp = nullptr;
+  return static_cast<int32_t>(0x80004001u);
+}
+URN_MS_ABI int32_t d2d64_CreateDeviceContext(void*, const void*, void** pp) {
+  if (pp) *pp = nullptr;
+  return static_cast<int32_t>(0x80004001u);
+}
+URN_MS_ABI void d2d64_MakeRotateMatrix(float angle, uint64_t center_bits, Matrix3x2F* out) {
+  if (!out) return;
+  float cx = 0, cy = 0;
+  std::memcpy(&cx, &center_bits, 4);
+  std::memcpy(&cy, reinterpret_cast<const uint8_t*>(&center_bits) + 4, 4);
+  double rad = static_cast<double>(angle) * (3.14159265358979323846 / 180.0);
+  float c = static_cast<float>(std::cos(rad)), s = static_cast<float>(std::sin(rad));
+  *out = Matrix3x2F{c, s, -s, c, cx - cx * c + cy * s, cy - cx * s - cy * c};
+}
+URN_MS_ABI void d2d64_MakeSkewMatrix(float ax, float ay, uint64_t center_bits, Matrix3x2F* out) {
+  if (!out) return;
+  float cx = 0, cy = 0;
+  std::memcpy(&cx, &center_bits, 4);
+  std::memcpy(&cy, reinterpret_cast<const uint8_t*>(&center_bits) + 4, 4);
+  constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+  float tx = static_cast<float>(std::tan(static_cast<double>(ax) * kDegToRad));
+  float ty = static_cast<float>(std::tan(static_cast<double>(ay) * kDegToRad));
+  *out = Matrix3x2F{1.0f, ty, tx, 1.0f, -cy * tx, -cx * ty};
+}
+URN_MS_ABI int32_t d2d64_IsMatrixInvertible(const Matrix3x2F* m) {
+  if (!m) return 0;
+  double det = static_cast<double>(m->m11) * m->m22 - static_cast<double>(m->m12) * m->m21;
+  return (std::fabs(det) > 1e-12) ? 1 : 0;
+}
+URN_MS_ABI int32_t d2d64_InvertMatrix(Matrix3x2F* m) {
+  if (!m) return 0;
+  double det = static_cast<double>(m->m11) * m->m22 - static_cast<double>(m->m12) * m->m21;
+  if (std::fabs(det) <= 1e-12) return 0;
   double inv = 1.0 / det;
-  Matrix3x2F r{
-    static_cast<float>( m.m22 * inv),
-    static_cast<float>(-m.m12 * inv),
-    static_cast<float>(-m.m21 * inv),
-    static_cast<float>( m.m11 * inv),
-    static_cast<float>((static_cast<double>(m.m21) * m.dy - static_cast<double>(m.m22) * m.dx) * inv),
-    static_cast<float>((static_cast<double>(m.m12) * m.dx - static_cast<double>(m.m11) * m.dy) * inv),
+  *m = Matrix3x2F{
+    static_cast<float>( m->m22 * inv),
+    static_cast<float>(-m->m12 * inv),
+    static_cast<float>(-m->m21 * inv),
+    static_cast<float>( m->m11 * inv),
+    static_cast<float>((static_cast<double>(m->m21) * m->dy - static_cast<double>(m->m22) * m->dx) * inv),
+    static_cast<float>((static_cast<double>(m->m12) * m->dx - static_cast<double>(m->m11) * m->dy) * inv),
   };
-  std::memcpy(p32(a[0]), &r, sizeof(Matrix3x2F));
-  return 1u;
+  return 1;
 }
 
 } // namespace
@@ -1737,13 +1762,14 @@ uint32_t w32_D2D1InvertMatrix(const uint32_t* a, cpu::Guest32Regs*) {
 void register_wow32_d2d1() {
   d2d32::register_wow32_d3d11_dxgi();
   register_wow32_dwrite();
-  reg32_custom("d2d1.dll", "D2D1CreateFactory",      4, w32_D2D1CreateFactory);
-  reg32_custom("d2d1.dll", "D2D1CreateDevice",       3, w32_D2D1CreateDevice);
-  reg32_custom("d2d1.dll", "D2D1CreateDeviceContext",3, w32_D2D1CreateDeviceContext);
-  reg32_custom("d2d1.dll", "D2D1MakeRotateMatrix",   4, w32_D2D1MakeRotateMatrix);
-  reg32_custom("d2d1.dll", "D2D1MakeSkewMatrix",     5, w32_D2D1MakeSkewMatrix);
-  reg32_custom("d2d1.dll", "D2D1IsMatrixInvertible", 1, w32_D2D1IsMatrixInvertible);
-  reg32_custom("d2d1.dll", "D2D1InvertMatrix",       1, w32_D2D1InvertMatrix);
+  auto& rt = Runtime::instance();
+  rt.register_api_with_32("d2d1.dll", "D2D1CreateFactory",       &d2d64_CreateFactory,       4, w32_D2D1CreateFactory);
+  rt.register_api_with_32("d2d1.dll", "D2D1CreateDevice",        &d2d64_CreateDevice,        3, w32_D2D1CreateDevice);
+  rt.register_api_with_32("d2d1.dll", "D2D1CreateDeviceContext", &d2d64_CreateDeviceContext, 3, w32_D2D1CreateDeviceContext);
+  rt.register_api_with_32("d2d1.dll", "D2D1MakeRotateMatrix",    &d2d64_MakeRotateMatrix,    4, w32_D2D1MakeRotateMatrix);
+  rt.register_api_with_32("d2d1.dll", "D2D1MakeSkewMatrix",      &d2d64_MakeSkewMatrix,      5, w32_D2D1MakeSkewMatrix);
+  rt.register_api_both<&d2d64_IsMatrixInvertible>("d2d1.dll",    "D2D1IsMatrixInvertible");
+  rt.register_api_both<&d2d64_InvertMatrix>("d2d1.dll",          "D2D1InvertMatrix");
 }
 
 } // namespace urn::win32

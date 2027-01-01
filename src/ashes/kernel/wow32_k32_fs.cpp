@@ -389,7 +389,6 @@ uint32_t fs_MakeSureDirectoryPathExists(const uint32_t* a, cpu::Guest32Regs*) {
   std::filesystem::create_directories(hp.parent_path(), ec);
   return 1;
 }
-uint32_t fs_PathMatchSpecW(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t fs_GetDriveTypeA(const uint32_t*, cpu::Guest32Regs*) { return 3u; /*DRIVE_FIXED*/ }
 uint32_t fs_GetVolumeInformationA(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1] && a[2] > 0) std::strncpy(static_cast<char*>(p32(a[1])), "System", a[2] - 1);
@@ -501,19 +500,6 @@ void register_wow32_k32_fs() {
   reg32_custom("kernel32.dll", "LockFile",                   5, fs_Ret1);
   reg32_custom("kernel32.dll", "UnlockFile",                 5, fs_Ret1);
 
-  reg32_custom("shlwapi.dll", "PathMatchSpecW",              2, fs_PathMatchSpecW);
-  reg32_custom("shlwapi.dll", "StrToIntExW",                 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    if (!a[0] || !a[2]) return 0;
-    std::string str = utf::utf16_to_utf8(static_cast<const char16_t*>(p32(a[0])));
-    const char* p = str.c_str();
-    while (*p == ' ' || *p == '	') ++p;
-    int base = (a[1] & 1 /*STIF_SUPPORT_HEX*/) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') ? 16 : 10;
-    char* end = nullptr;
-    long v = std::strtol(p, &end, base);
-    if (end == p) return 0;
-    *static_cast<int32_t*>(p32(a[2])) = static_cast<int32_t>(v);
-    return 1;
-  });
   reg32_custom("imagehlp.dll","MakeSureDirectoryPathExists", 1, fs_MakeSureDirectoryPathExists);
   reg32_custom("version.dll", "GetFileVersionInfoSizeW",     2, fs_GetFileVersionInfoSizeW);
   reg32_custom("version.dll", "GetFileVersionInfoW",        4, fs_GetFileVersionInfoW);

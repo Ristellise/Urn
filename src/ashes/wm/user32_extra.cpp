@@ -1,5 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "ashes/wm/user32_win.hpp"
 #include "ashes/input/input_sdl.hpp"
 #include "ashes/wm/wm_core.hpp"
@@ -290,6 +291,27 @@ URN_MS_ABI int32_t sh32_SHFileOperationW(SHFILEOPSTRUCTW64* op) {
   return ec ? 1 : 0;
 }
 
+uint32_t w32_SHFileOperationW(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 1;
+#pragma pack(push, 1)
+  struct SHFILEOPSTRUCTW32 {
+    uint32_t hwnd, wFunc, pFrom, pTo;
+    uint16_t fFlags;
+    int32_t  fAnyOperationsAborted;
+    uint32_t hNameMappings, lpszProgressTitle;
+  };
+#pragma pack(pop)
+  auto* op32 = static_cast<SHFILEOPSTRUCTW32*>(p32(a[0]));
+  SHFILEOPSTRUCTW64 op64{};
+  op64.wFunc  = op32->wFunc;
+  op64.pFrom  = static_cast<LPCWSTR>(p32(op32->pFrom));
+  op64.pTo    = static_cast<LPCWSTR>(p32(op32->pTo));
+  op64.fFlags = op32->fFlags;
+  int32_t rc = sh32_SHFileOperationW(&op64);
+  op32->fAnyOperationsAborted = op64.fAnyOperationsAborted;
+  return static_cast<uint32_t>(rc);
+}
+
 // ---------------------------------------------------------------------------
 // imm32.dll (4 functions)
 // ---------------------------------------------------------------------------
@@ -417,11 +439,11 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "SendDlgItemMessageW",        &u32_SendDlgItemMessageW);
   rt.register_api("user32.dll",  "SetDlgItemTextA",            &u32_SetDlgItemTextA);
   rt.register_api("user32.dll",  "SetDlgItemTextW",            &u32_SetDlgItemTextW);
-  rt.register_api("shell32.dll", "SHFileOperationW",           &sh32_SHFileOperationW);
-  rt.register_api("imm32.dll",   "ImmAssociateContextEx",      &imm_AssociateContextEx);
-  rt.register_api("imm32.dll",   "ImmGetConversionStatus",     &imm_GetConversionStatus);
-  rt.register_api("imm32.dll",   "ImmNotifyIME",               &imm_NotifyIME);
-  rt.register_api("imm32.dll",   "ImmSetCompositionStringW",   &imm_SetCompositionStringW);
+  rt.register_api_with_32("shell32.dll", "SHFileOperationW",        &sh32_SHFileOperationW, 1, w32_SHFileOperationW);
+  rt.register_api_both("imm32.dll",      "ImmAssociateContextEx",   &imm_AssociateContextEx);
+  rt.register_api_both("imm32.dll",      "ImmGetConversionStatus",  &imm_GetConversionStatus);
+  rt.register_api_both("imm32.dll",      "ImmNotifyIME",            &imm_NotifyIME);
+  rt.register_api_both("imm32.dll",      "ImmSetCompositionStringW",&imm_SetCompositionStringW);
 }
 
 } // namespace urn::win32

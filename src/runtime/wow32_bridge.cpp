@@ -55,7 +55,7 @@ bool is_noisy_crt_or_poll_api(std::string_view fn) {
          fn == "GetTickCount" || fn == "GetTickCount64" || fn == "timeGetTime";
 }
 
-std::mutex g_w32_mtx;
+std::recursive_mutex g_w32_mtx;
 std::vector<Thunk32Entry> g_thunks;
 std::unordered_map<std::string, uint32_t> g_thunk_by_key;
 
@@ -671,7 +671,7 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
     if (urn::log::is_trace_enabled() && (!f.quiet_trace || urn::log::is_trace_all())) [[unlikely]] {
       std::string dn, fn;
       {
-        std::lock_guard<std::mutex> lock(g_w32_mtx);
+        std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
         dn = g_thunks[thunk_id].dll_name;
         fn = g_thunks[thunk_id].func_name;
       }
@@ -697,7 +697,7 @@ void wow32_thunk_dispatch(uint32_t thunk_id, cpu::Guest32Regs* regs) {
 
   Thunk32Entry entry;
   {
-    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
     if (thunk_id >= g_thunks.size()) {
       URN_ERROR("wow32", "Invalid 32-bit thunk_id=%u from EIP=0x%08x", thunk_id, regs->eip);
       std::_Exit(42);
@@ -795,7 +795,7 @@ void reg32_fwd(std::string_view dll, std::string_view fn, uint32_t nargs, bool r
 }
 
 void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64) {
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
   std::string key = make_key(utf::ascii_lower(dll), fn);
   auto it = g_specs.find(key);
   if (it != g_specs.end() && it->second.custom_fn != nullptr) return;
@@ -803,7 +803,7 @@ void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nar
 }
 
 void reg32_custom_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, Custom32Fn impl) {
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
   g_specs[make_key(utf::ascii_lower(dll), fn)] = Reg32Spec{nargs, false, impl, 0};
 }
 
@@ -823,7 +823,7 @@ void build_pe32_dll_export_image(Runtime& rt, std::string_view dll_lower,
   std::vector<uint16_t> ord_list;
   uint16_t max_ord = 0;
   {
-    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
     for (const auto& [k, _] : g_specs) {
       if (!k.starts_with(prefix)) continue;
       std::string s = k.substr(prefix.size());
@@ -886,7 +886,7 @@ void build_pe32_dll_export_image(Runtime& rt, std::string_view dll_lower,
         stub_va = base32 + next_local_rva + 8u;
         next_local_rva += 24u;
         std::string key = make_key(dll_lower, sym_key);
-        std::lock_guard<std::mutex> lock(g_w32_mtx);
+        std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
         if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
           g_thunks[it->second].stub_addr = stub_va;
         }
@@ -971,7 +971,7 @@ void populate_kernel32_pe32_exports(Runtime& rt) {
 
   std::vector<std::string> all_dlls;
   {
-    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
     for (const auto& [k, _] : g_specs) {
       auto bang = k.find('!');
       if (bang != std::string::npos) {
@@ -996,7 +996,7 @@ void init_wow32_bridge(Runtime& rt) {
   cpu::init_win32_thunk_bridge(&wow32_thunk_dispatch);
 
   {
-    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
     static bool g_wow32_tables_initialized = false;
     if (g_wow32_tables_initialized) goto build_exports;
     g_wow32_tables_initialized = true;
@@ -1155,7 +1155,7 @@ void* resolve_wow32_import(std::string_view dll_lower,
   Reg32Spec spec{};
   bool has_spec = false;
   {
-    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
     if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
       return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it->second].stub_addr));
     }
@@ -1191,7 +1191,7 @@ void* resolve_wow32_import(std::string_view dll_lower,
     host64 = Runtime::instance().get_host_proc_address(ndll, sym);
   }
 
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
   if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
     return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it->second].stub_addr));
   }
@@ -1234,7 +1234,7 @@ uint32_t invoke_wow32_user32_w(std::string_view fn_name, const uint32_t* args, c
   Reg32Spec spec{};
   bool found = false;
   {
-    std::lock_guard<std::mutex> lock(g_w32_mtx);
+    std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
     auto it = g_specs.find(make_key("user32.dll", fn_name));
     if (it != g_specs.end()) {
       spec = it->second;
@@ -1275,7 +1275,7 @@ void init_wow32_for_audit() {
 bool has_wow32_api(std::string_view dll, std::string_view fn) {
   std::string ndll = normalize_w32_dll(utf::ascii_lower(dll));
   std::string key = make_key(ndll, fn);
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
   if (g_specs.find(key) != g_specs.end()) return true;
   if (ndll == "msvcrt.dll" && fn.starts_with("_o_")) {
     return g_specs.find(make_key(ndll, fn.substr(3))) != g_specs.end();
@@ -1286,7 +1286,7 @@ bool has_wow32_api(std::string_view dll, std::string_view fn) {
 bool has_wow32_dll(std::string_view dll) {
   std::string prefix = normalize_w32_dll(utf::ascii_lower(dll));
   prefix.push_back('!');
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
   for (const auto& [k, _] : g_specs) {
     if (k.starts_with(prefix)) return true;
   }
@@ -1295,7 +1295,7 @@ bool has_wow32_dll(std::string_view dll) {
 
 std::vector<std::pair<std::string, std::string>> list_wow32_apis() {
   std::vector<std::pair<std::string, std::string>> out;
-  std::lock_guard<std::mutex> lock(g_w32_mtx);
+  std::lock_guard<std::recursive_mutex> lock(g_w32_mtx);
   out.reserve(g_specs.size());
   for (const auto& [k, _] : g_specs) {
     auto bang = k.find('!');

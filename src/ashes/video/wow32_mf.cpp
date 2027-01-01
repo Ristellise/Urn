@@ -404,58 +404,6 @@ uint32_t w32_MFCreateVideoRendererActivate(const uint32_t* a, cpu::Guest32Regs*)
   return 0;
 }
 
-// ---------------------------------------------------------------------------
-// propsys.dll (1 function): PropVariantToDouble
-// ---------------------------------------------------------------------------
-uint32_t w32_PropVariantToDouble(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || !a[1]) return 0x80070057u;
-  const auto* pv = static_cast<const uint8_t*>(p32(a[0]));
-  uint16_t vt = 0;
-  std::memcpy(&vt, pv, 2);
-  double val = 0.0;
-  switch (vt) {
-    case 5 /*VT_R8*/:   std::memcpy(&val, pv + 8, 8); break;
-    case 4 /*VT_R4*/:   { float f = 0; std::memcpy(&f, pv + 8, 4); val = f; break; }
-    case 3 /*VT_I4*/:   { int32_t i = 0; std::memcpy(&i, pv + 8, 4); val = i; break; }
-    case 19 /*VT_UI4*/: { uint32_t u = 0; std::memcpy(&u, pv + 8, 4); val = u; break; }
-    case 20 /*VT_I8*/:  { int64_t i = 0; std::memcpy(&i, pv + 8, 8); val = static_cast<double>(i); break; }
-    case 21 /*VT_UI8*/: { uint64_t u = 0; std::memcpy(&u, pv + 8, 8); val = static_cast<double>(u); break; }
-    case 2 /*VT_I2*/:   { int16_t i = 0; std::memcpy(&i, pv + 8, 2); val = i; break; }
-    case 11 /*VT_BOOL*/:{ int16_t b = 0; std::memcpy(&b, pv + 8, 2); val = b ? 1.0 : 0.0; break; }
-    case 31 /*VT_LPWSTR*/: {
-      uint32_t p = 0; std::memcpy(&p, pv + 8, 4);
-      if (p) {
-        auto* ws = static_cast<LPCWSTR>(p32(p));
-        val = std::strtod(utf::wstr_to_utf8(ws).c_str(), nullptr);
-      }
-      break;
-    }
-    default: break;
-  }
-  std::memcpy(p32(a[1]), &val, 8);
-  return 0;
-}
-
-uint32_t w32_PropVariantToInt64(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || !a[1]) return 0x80070057u;
-  const auto* pv = static_cast<const uint8_t*>(p32(a[0]));
-  uint16_t vt = 0;
-  std::memcpy(&vt, pv, 2);
-  int64_t val = 0;
-  switch (vt) {
-    case 20 /*VT_I8*/:   std::memcpy(&val, pv + 8, 8); break;
-    case 21 /*VT_UI8*/:  std::memcpy(&val, pv + 8, 8); break;
-    case 3  /*VT_I4*/:   { int32_t i = 0; std::memcpy(&i, pv + 8, 4); val = i; break; }
-    case 19 /*VT_UI4*/:  { uint32_t u = 0; std::memcpy(&u, pv + 8, 4); val = u; break; }
-    case 2  /*VT_I2*/:   { int16_t i = 0; std::memcpy(&i, pv + 8, 2); val = i; break; }
-    case 5  /*VT_R8*/:   { double d = 0; std::memcpy(&d, pv + 8, 8); val = static_cast<int64_t>(d); break; }
-    case 4  /*VT_R4*/:   { float f = 0; std::memcpy(&f, pv + 8, 4); val = static_cast<int64_t>(f); break; }
-    default: break;
-  }
-  std::memcpy(p32(a[1]), &val, 8);
-  return 0;
-}
-
 uint32_t w32_MFCreateMediaType(const uint32_t* a, cpu::Guest32Regs* r) {
   uint32_t aa[2] = {a[0], 4};
   return w32_MFCreateAttributes(aa, r);
@@ -564,17 +512,56 @@ void register_wow32_mf() {
   reg32_custom("mfplat.dll",  "MFPutWorkItem",                      3, w32_MFPutWorkItem);
   reg32_custom("mfplat.dll",  "MFInvokeCallback",                   1, w32_MFInvokeCallback);
   reg32_custom("mfplat.dll",  "MFFrameRateToAverageTimePerFrame",   3, w32_MFFrameRateToAverageTimePerFrame);
+  reg32_custom("mfplat.dll",  "MFAverageTimePerFrameToFrameRate",   4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    uint64_t avg = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
+    if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = avg ? static_cast<uint32_t>(10000000ULL / avg) : 30u;
+    if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 1u;
+    return 0;
+  });
+  reg32_custom("mfplat.dll",  "MFCreateAlignedMemoryBuffer",        3, [](const uint32_t* a, cpu::Guest32Regs* r) -> uint32_t {
+    uint32_t ma[2] = {a[0], a[2]};
+    return w32_MFCreateMemoryBuffer(ma, r);
+  });
+  reg32_custom("mfplat.dll",  "MFCreateDXGIDeviceManager",          2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+    return 0x80004001u;
+  });
+  reg32_custom("mfplat.dll",  "MFCreateMFVideoFormatFromMFMediaType", 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+    return 0x80004001u;
+  });
+  reg32_custom("mfplat.dll",  "MFCreateVideoSampleAllocatorEx",     2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+    return 0x80004001u;
+  });
 
-  reg32_custom("mfreadwrite.dll", "MFCreateSourceReaderFromByteStream", 3, w32_MFCreateSourceReaderFromByteStream);
+  reg32_custom("dxva2.dll",   "DXVA2CreateDirect3DDeviceManager9",  2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
+    return 0x80004001u;
+  });
+  reg32_custom("dxva2.dll",   "DXVA2CreateVideoService",            3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
+    return 0x80004001u;
+  });
 
+  reg32_custom("mfreadwrite.dll", "MFCreateSourceReaderFromByteStream",  3, w32_MFCreateSourceReaderFromByteStream);
+  reg32_custom("mfreadwrite.dll", "MFCreateSourceReaderFromURL",         3, w32_MFCreateSourceReaderFromByteStream);
+  reg32_custom("mfreadwrite.dll", "MFCreateSourceReaderFromMediaSource", 3, w32_MFCreateSourceReaderFromByteStream);
+  reg32_custom("mfreadwrite.dll", "MFCreateSinkWriterFromURL",           4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+    return 0x80004001u;
+  });
+
+  reg32_custom("mf.dll",      "MFCreateSourceResolver",             1, w32_MFCreateSourceResolver);
+  reg32_custom("mf.dll",      "MFGetService",                       4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+    return 0x80004002u;
+  });
   reg32_custom("mf.dll",      "MFCreateMediaSession",               2, w32_MFCreateMediaSession);
   reg32_custom("mf.dll",      "MFCreateTopology",                   1, w32_MFCreateTopology);
   reg32_custom("mf.dll",      "MFCreateTopologyNode",               2, w32_MFCreateTopologyNode);
   reg32_custom("mf.dll",      "MFCreateAudioRendererActivate",      1, w32_MFCreateAudioRendererActivate);
   reg32_custom("mf.dll",      "MFCreateVideoRendererActivate",      2, w32_MFCreateVideoRendererActivate);
-
-  reg32_custom("propsys.dll", "PropVariantToDouble",                2, w32_PropVariantToDouble);
-  reg32_custom("propsys.dll", "PropVariantToInt64",                 2, w32_PropVariantToInt64);
 
   reg32_custom("mfplat.dll",  "MFCreateFile",                       5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0u;

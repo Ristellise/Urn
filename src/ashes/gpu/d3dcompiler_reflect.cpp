@@ -7,6 +7,7 @@
 #include "common/log.hpp"
 #include "cpu/exec_backend.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -672,11 +673,16 @@ URN_MS_ABI LONG d3dc_Reflect(const void* src_data, SIZE_T src_size, const uint8_
   return kHrOk;
 }
 
+uint32_t w32_D3DReflect(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+  return 0x80004001u; // E_NOTIMPL
+}
+
 } // namespace
 
 void register_d3dcompiler_apis(Runtime& rt) {
   for (const char* dll : {"d3dcompiler_43.dll", "d3dcompiler_46.dll", "d3dcompiler_47.dll"}) {
-    rt.register_api(dll, "D3DReflect", &d3dc_Reflect);
+    rt.register_api_with_32(dll, "D3DReflect", &d3dc_Reflect, 4, w32_D3DReflect);
   }
 }
 

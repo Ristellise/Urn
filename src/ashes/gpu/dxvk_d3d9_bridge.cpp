@@ -1503,15 +1503,17 @@ URN_MS_ABI LONG guest64_Direct3DCreate9Ex(UINT sdk, void** ppD3D) {
   return 0;
 }
 
+URN_MS_ABI void guest64_DebugSetMute() {}
+
 void register_dxvk_d3d9_apis(Runtime& rt) {
   rt.register_api("d3d9.dll", "Direct3DCreate9",   &guest64_Direct3DCreate9);
   rt.register_api("d3d9.dll", "Direct3DCreate9Ex", &guest64_Direct3DCreate9Ex);
+  rt.register_api_both("d3d9.dll", "DebugSetMute", &guest64_DebugSetMute);
 }
 
 void register_wow32_d3d9() {
   reg32_custom("d3d9.dll", "Direct3DCreate9",   1, w32_Direct3DCreate9);
   reg32_custom("d3d9.dll", "Direct3DCreate9Ex", 2, w32_Direct3DCreate9Ex);
-  reg32_custom("d3d9.dll", "DebugSetMute",      0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; });
 }
 
 } // namespace urn::win32

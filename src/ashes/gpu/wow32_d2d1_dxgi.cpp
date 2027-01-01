@@ -576,12 +576,23 @@ uint32_t build_com_vtbl32(const char* dll, const char* iface, int num_slots,
 void notify_d2d1_factory_created32() { g_d2d1_factory_active = true; }
 
 void register_wow32_d3d11_dxgi() {
-  reg32_custom("d3d11.dll", "D3D11CreateDevice", 10, w32_D3D11CreateDevice);
-  reg32_custom("dxgi.dll",  "CreateDXGIFactory",  2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+  reg32_custom("d3d11.dll", "D3D11CreateDevice",             10, w32_D3D11CreateDevice);
+  reg32_custom("d3d11.dll", "D3D11CreateDeviceAndSwapChain", 12, [](const uint32_t* a, cpu::Guest32Regs* r) -> uint32_t {
+    uint32_t da[10] = {a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[9], a[10], a[11]};
+    uint32_t hr = w32_D3D11CreateDevice(da, r);
+    if (hr != 0) return hr;
+    if (a[8]) *static_cast<uint32_t*>(p32(a[8])) = 0;
+    return 0;
+  });
+  reg32_custom("dxgi.dll",  "CreateDXGIFactory",              2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     return create_dxvk_dxgi_factory32(a);
   });
-  reg32_custom("dxgi.dll",  "CreateDXGIFactory1", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+  reg32_custom("dxgi.dll",  "CreateDXGIFactory1",             2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     return create_dxvk_dxgi_factory32(a);
+  });
+  reg32_custom("dxgi.dll",  "CreateDXGIFactory2",             3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    uint32_t fa[2] = {a[1], a[2]};
+    return create_dxvk_dxgi_factory32(fa);
   });
 }
 

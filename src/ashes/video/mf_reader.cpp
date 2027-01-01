@@ -795,6 +795,28 @@ URN_MS_ABI LONG dxva2_CreateVideoService(void*, const MfGuid*, void** ppv) {
   return kE_NOTIMPL;
 }
 
+URN_MS_ABI int32_t mf64_MFAllocateWorkQueue(uint32_t* out_q) {
+  if (out_q) *out_q = 1;
+  return 0;
+}
+URN_MS_ABI int32_t mf64_MFUnlockWorkQueue(uint32_t) { return 0; }
+URN_MS_ABI int32_t mf64_MFFrameRateToAverageTimePerFrame(uint32_t num, uint32_t den, uint64_t* out) {
+  if (!out) return static_cast<int32_t>(0x80070057u);
+  *out = (num > 0) ? (10000000ULL * (den ? den : 1ULL) / num) : 333333ULL;
+  return 0;
+}
+URN_MS_ABI int32_t mf64_MFCreateMFByteStreamOnStream(void*, void** out) {
+  if (out) *out = nullptr;
+  return static_cast<int32_t>(0xC00D36C4u);
+}
+URN_MS_ABI int32_t mf64_NotImpl1(void** out) { if (out) *out = nullptr; return kE_NOTIMPL; }
+URN_MS_ABI int32_t mf64_NotImpl2(void*, void** out) { if (out) *out = nullptr; return kE_NOTIMPL; }
+URN_MS_ABI int32_t mf64_NotImpl2u(uint32_t, void** out) { if (out) *out = nullptr; return kE_NOTIMPL; }
+URN_MS_ABI int32_t wmv64_WMCreateReader(void*, uint32_t, void** out) {
+  if (out) *out = nullptr;
+  return static_cast<int32_t>(0x80004002u);
+}
+
 } // namespace
 
 void register_mf_apis(win32::Runtime& rt) {
@@ -809,8 +831,12 @@ void register_mf_apis(win32::Runtime& rt) {
   reg_p("MFCreateMemoryBuffer",             reinterpret_cast<void*>(&mf_MFCreateMemoryBuffer));
   reg_p("MFCreateSample",                   reinterpret_cast<void*>(&mf_MFCreateSample));
   reg_p("MFCreateSourceResolver",           reinterpret_cast<void*>(&mf_MFCreateSourceResolver));
-  reg_p("MFGetStrideForBitmapInfoHeader",   reinterpret_cast<void*>(&mf_MFGetStrideForBitmapInfoHeader));
+  rt.register_api_both<&mf_MFGetStrideForBitmapInfoHeader>("mfplat.dll", "MFGetStrideForBitmapInfoHeader");
   reg_p("MFAverageTimePerFrameToFrameRate", reinterpret_cast<void*>(&mf_MFAverageTimePerFrameToFrameRate));
+  reg_p("MFFrameRateToAverageTimePerFrame", reinterpret_cast<void*>(&mf64_MFFrameRateToAverageTimePerFrame));
+  reg_p("MFAllocateWorkQueue",              reinterpret_cast<void*>(&mf64_MFAllocateWorkQueue));
+  reg_p("MFUnlockWorkQueue",                reinterpret_cast<void*>(&mf64_MFUnlockWorkQueue));
+  reg_p("MFCreateMFByteStreamOnStream",     reinterpret_cast<void*>(&mf64_MFCreateMFByteStreamOnStream));
   reg_p("MFTEnumEx",                        reinterpret_cast<void*>(&mf_MFTEnumEx));
   reg_p("MFCreateDXGIDeviceManager",        reinterpret_cast<void*>(&mf_MFCreateDXGIDeviceManager));
   reg_p("MFCreateAsyncResult",              reinterpret_cast<void*>(&mf_MFCreateAsyncResult));
@@ -830,8 +856,15 @@ void register_mf_apis(win32::Runtime& rt) {
   reg_r("MFCreateSourceReaderFromMediaSource", reinterpret_cast<void*>(&mf_MFCreateSourceReaderFromMediaSource));
   reg_r("MFCreateSinkWriterFromURL",           reinterpret_cast<void*>(&mf_MFCreateSinkWriterFromURL));
 
-  reg_m("MFCreateSourceResolver", reinterpret_cast<void*>(&mf_MFCreateSourceResolver));
-  reg_m("MFGetService",           reinterpret_cast<void*>(&mf_MFGetService));
+  reg_m("MFCreateSourceResolver",        reinterpret_cast<void*>(&mf_MFCreateSourceResolver));
+  reg_m("MFGetService",                  reinterpret_cast<void*>(&mf_MFGetService));
+  reg_m("MFCreateMediaSession",          reinterpret_cast<void*>(&mf64_NotImpl2));
+  reg_m("MFCreateTopology",              reinterpret_cast<void*>(&mf64_NotImpl1));
+  reg_m("MFCreateTopologyNode",          reinterpret_cast<void*>(&mf64_NotImpl2u));
+  reg_m("MFCreateAudioRendererActivate", reinterpret_cast<void*>(&mf64_NotImpl1));
+  reg_m("MFCreateVideoRendererActivate", reinterpret_cast<void*>(&mf64_NotImpl2));
+
+  rt.register_api("wmvcore.dll", "WMCreateReader", &wmv64_WMCreateReader);
 }
 
 } // namespace urn::video

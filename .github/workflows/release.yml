@@ -122,7 +122,7 @@ jobs:
       - name: Enforce 64-bit <-> 32-bit Win32 API parity ratchet
         run: |
           LD_LIBRARY_PATH="$PWD/out/sdl3-linux/lib:$PWD/out/dxvk-native/lib:${LD_LIBRARY_PATH:-}" \
-            ./build/urn-inspect --audit-parity --max-64-only 161 --max-32-only 381
+            ./build/urn-inspect --audit-parity --max-64-only 110 --max-32-only 283
 
       - name: Run 12-Suite PE64 + PE32 Self-Tests
         run: |
