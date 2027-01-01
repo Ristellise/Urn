@@ -221,6 +221,7 @@ uint32_t dsg_qi_common(DShowGraph32* g, const uint32_t* a) {
 // SDL_DestroyAudioStream races when games play rapid overlapping voice/SE clips via DirectShow.
 std::mutex g_dshow_audio_mtx;
 SDL_AudioDeviceID g_dshow_audio_dev = 0;
+SDL_AudioSpec g_dshow_audio_dev_spec{SDL_AUDIO_S16, 2, 48000};
 
 float dshow_mb_to_gain(int32_t vol_mb) {
   if (vol_mb <= -10000) return 0.0f;
@@ -230,14 +231,22 @@ float dshow_mb_to_gain(int32_t vol_mb) {
 
 SDL_AudioStream* create_dshow_audio_stream(int32_t vol_mb) {
   std::lock_guard<std::mutex> lk(g_dshow_audio_mtx);
-  SDL_AudioSpec spec{SDL_AUDIO_S16, 2, 48000};
+  SDL_AudioSpec src_spec{SDL_AUDIO_S16, 2, 48000};
   if (g_dshow_audio_dev == 0) {
     if (!SDL_WasInit(SDL_INIT_AUDIO)) SDL_InitSubSystem(SDL_INIT_AUDIO);
-    g_dshow_audio_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
-    if (g_dshow_audio_dev != 0) SDL_ResumeAudioDevice(g_dshow_audio_dev);
+    g_dshow_audio_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &src_spec);
+    if (g_dshow_audio_dev != 0) {
+      SDL_AudioSpec got{};
+      if (SDL_GetAudioDeviceFormat(g_dshow_audio_dev, &got, nullptr) && got.freq > 0 && got.channels > 0) {
+        g_dshow_audio_dev_spec = got;
+      } else {
+        g_dshow_audio_dev_spec = src_spec;
+      }
+      SDL_ResumeAudioDevice(g_dshow_audio_dev);
+    }
   }
   if (g_dshow_audio_dev == 0) return nullptr;
-  SDL_AudioStream* s = SDL_CreateAudioStream(&spec, &spec);
+  SDL_AudioStream* s = SDL_CreateAudioStream(&src_spec, &g_dshow_audio_dev_spec);
   if (!s) return nullptr;
   SDL_SetAudioStreamGain(s, dshow_mb_to_gain(vol_mb));
   if (!SDL_BindAudioStream(g_dshow_audio_dev, s)) {
@@ -928,6 +937,7 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
         g->sample32 = s;
       }
       std::vector<uint8_t> vbgra;
+      std::vector<uint8_t> pcm_buf;
       double vtb = (g->vstream >= 0) ? av_q2d(g->fmt->streams[g->vstream]->time_base) : g->avg_frame_sec;
       AVPacket* pkt = av_packet_alloc();
       AVFrame* frm = av_frame_alloc();
@@ -948,6 +958,7 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
           av_seek_frame(g->fmt, -1, target_us, AVSEEK_FLAG_BACKWARD);
           if (g->vdec) avcodec_flush_buffers(g->vdec);
           if (g->adec) avcodec_flush_buffers(g->adec);
+          if (g->swr) swr_init(g->swr);
           if (g->audio_stream) SDL_ClearAudioStream(g->audio_stream);
           first_pts = AV_NOPTS_VALUE;
           t0 = std::chrono::steady_clock::now();
@@ -1063,10 +1074,16 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
         } else if (pkt->stream_index == g->astream && g->adec && g->swr && g->audio_stream) {
           if (avcodec_send_packet(g->adec, pkt) >= 0) {
             while (avcodec_receive_frame(g->adec, frm) >= 0) {
-              uint8_t s16[16384];
-              uint8_t* out_p[1] = {s16};
-              int n = swr_convert(g->swr, out_p, 4096, const_cast<const uint8_t**>(frm->extended_data), frm->nb_samples);
-              if (n > 0) SDL_PutAudioStreamData(g->audio_stream, s16, n * 4);
+              // WMA superframes (e.g. wmav2 in .wmv) commonly decode 24k–32k+ samples per AVFrame;
+              // size the resampler output dynamically via swr_get_out_samples so nothing is truncated.
+              int max_out = swr_get_out_samples(g->swr, frm->nb_samples);
+              if (max_out < 4096) max_out = 4096;
+              size_t need = static_cast<size_t>(max_out) * 4u;
+              if (pcm_buf.size() < need) pcm_buf.resize(need);
+              uint8_t* out_p[1] = {pcm_buf.data()};
+              int n = swr_convert(g->swr, out_p, max_out,
+                                  const_cast<const uint8_t**>(frm->extended_data), frm->nb_samples);
+              if (n > 0) SDL_PutAudioStreamData(g->audio_stream, pcm_buf.data(), n * 4);
             }
           }
         }
