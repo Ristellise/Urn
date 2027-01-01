@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -18,6 +19,28 @@ namespace urn::audio {
 using namespace urn::win32;
 
 namespace {
+
+std::mutex g_wasapi_dev_mtx;
+SDL_AudioDeviceID g_wasapi_dev = 0;
+SDL_AudioSpec g_wasapi_dev_spec{SDL_AUDIO_F32, 2, 48000};
+
+SDL_AudioDeviceID ensure_wasapi_device() {
+  std::lock_guard<std::mutex> lk(g_wasapi_dev_mtx);
+  if (g_wasapi_dev) return g_wasapi_dev;
+  if (!SDL_WasInit(SDL_INIT_AUDIO)) SDL_InitSubSystem(SDL_INIT_AUDIO);
+  SDL_AudioSpec want{SDL_AUDIO_F32, 2, 48000};
+  g_wasapi_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want);
+  if (g_wasapi_dev) {
+    SDL_AudioSpec got{};
+    if (SDL_GetAudioDeviceFormat(g_wasapi_dev, &got, nullptr) && got.freq > 0 && got.channels > 0) {
+      g_wasapi_dev_spec = got;
+    } else {
+      g_wasapi_dev_spec = want;
+    }
+    SDL_ResumeAudioDevice(g_wasapi_dev);
+  }
+  return g_wasapi_dev;
+}
 
 struct GUID {
   uint32_t Data1;
@@ -218,15 +241,23 @@ URN_MS_ABI LONG ac_Initialize(WasapiAudioClient* self, DWORD /*share*/, DWORD /*
   self->buffer_frames = std::max<uint32_t>(1024, self->sample_rate / 25); // 40ms ring
   self->scratch.resize(static_cast<size_t>(self->buffer_frames) * self->frame_bytes, 0);
 
-  self->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+  if (self->stream) {
+    SDL_UnbindAudioStream(self->stream);
+    SDL_DestroyAudioStream(self->stream);
+    self->stream = nullptr;
+  }
+  SDL_AudioDeviceID dev = ensure_wasapi_device();
+  if (dev) {
+    self->stream = SDL_CreateAudioStream(&spec, &g_wasapi_dev_spec);
+  }
   if (!self->stream) {
-    URN_WARN("audio", "SDL_OpenAudioDeviceStream failed: %s", SDL_GetError());
+    URN_WARN("audio", "SDL_CreateAudioStream failed: %s", SDL_GetError());
   } else {
     const char* fname = (spec.format == SDL_AUDIO_F32) ? "F32"
                       : (spec.format == SDL_AUDIO_S16) ? "S16"
                       : (spec.format == SDL_AUDIO_S32) ? "S32" : "U8";
-    URN_INFO("audio", "WASAPI -> SDL3 AudioStream opened (%u Hz, %u ch, %s, %u bytes/frame)",
-             self->sample_rate, self->channels, fname, self->frame_bytes);
+    URN_TRACE("audio", "WASAPI -> SDL3 AudioStream created (%u Hz, %u ch, %s, %u bytes/frame)",
+              self->sample_rate, self->channels, fname, self->frame_bytes);
   }
   return 0;
 }
@@ -305,7 +336,11 @@ URN_MS_ABI LONG ac_Start(WasapiAudioClient* self) {
   self->start_time = std::chrono::steady_clock::now();
   self->total_frames_written = 0;
   self->started.store(true);
-  if (self->stream) SDL_ResumeAudioStreamDevice(self->stream);
+  if (self->stream) {
+    if (SDL_AudioDeviceID dev = ensure_wasapi_device()) {
+      SDL_BindAudioStream(dev, self->stream);
+    }
+  }
   if (self->event_handle && !self->running.exchange(true)) {
     using FnSetEvent = BOOL (URN_MS_ABI *)(HANDLE);
     auto set_ev = reinterpret_cast<FnSetEvent>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"));
@@ -328,7 +363,7 @@ URN_MS_ABI LONG ac_Stop(WasapiAudioClient* self) {
     auto set_ev = reinterpret_cast<FnSetEvent>(Runtime::instance().get_host_proc_address("kernel32.dll", "SetEvent"));
     if (set_ev) set_ev(self->event_handle);
   }
-  if (self->stream) SDL_PauseAudioStreamDevice(self->stream);
+  if (self->stream) SDL_UnbindAudioStream(self->stream);
   return 0;
 }
 
@@ -626,7 +661,20 @@ uint32_t w32_com_addref(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_com_release(const uint32_t* a, cpu::Guest32Regs*) {
   auto* o = static_cast<WasapiObj32*>(p32(a[0]));
   if (!o) return 0;
-  return (o->refs > 0) ? --o->refs : 0;
+  uint32_t r = (o->refs > 0) ? --o->refs : 0;
+  if (r == 0) {
+    if (o->ac) {
+      if (o->ac->refs.fetch_sub(1) == 1) {
+        ac_Stop(o->ac);
+        if (o->ac->stream) {
+          SDL_DestroyAudioStream(o->ac->stream);
+          o->ac->stream = nullptr;
+        }
+      }
+    }
+    low32_free(o);
+  }
+  return r;
 }
 
 uint32_t make_wasapi_obj32(uint32_t vtbl, WasapiAudioClient* ac) {
@@ -635,6 +683,7 @@ uint32_t make_wasapi_obj32(uint32_t vtbl, WasapiAudioClient* ac) {
   o->vtbl32 = vtbl;
   o->refs = 1;
   o->ac = ac;
+  if (ac) ac->refs.fetch_add(1);
   return to32(o);
 }
 
@@ -1008,6 +1057,7 @@ uint32_t get_dev_vtbl32() {
       if (!a[4]) return 0x80004003u;
       auto* ac = new WasapiAudioClient{};
       ac->vtbl = get_kVtblAudioClient();
+      ac->refs.store(0); // make_wasapi_obj32 increments to 1
       *static_cast<uint32_t*>(p32(a[4])) = make_wasapi_obj32(get_ac_vtbl32(), ac);
       return 0;
     }},

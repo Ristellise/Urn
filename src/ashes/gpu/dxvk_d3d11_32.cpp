@@ -100,8 +100,23 @@ struct SwapChainDesc32 {
 };
 static_assert(sizeof(SwapChainDesc32) == 60);
 
-uint32_t vtbl_dev32(), vtbl_ctx32(), vtbl_child32(), vtbl_buf32(), vtbl_tex2d32();
+uint32_t vtbl_dev32(), vtbl_ctx32(), vtbl_child32(), vtbl_buf32(), vtbl_tex1d32(), vtbl_tex2d32(), vtbl_tex3d32();
+uint32_t vtbl_srv32(), vtbl_rtv32(), vtbl_dsv32(), vtbl_uav32();
+uint32_t vtbl_blend32(), vtbl_dss32(), vtbl_rs32(), vtbl_ss32(), vtbl_query32(), vtbl_cl32();
 uint32_t vtbl_dxgi_dev32(), vtbl_dxgi_adp32(), vtbl_dxgi_fac32(), vtbl_dxgi_sc32(), vtbl_dxgi_out32();
+
+uint32_t vtbl_for_resource32(ID3D11Resource* r) {
+  if (!r) return vtbl_tex2d32();
+  D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+  r->GetType(&dim);
+  switch (dim) {
+    case D3D11_RESOURCE_DIMENSION_BUFFER:    return vtbl_buf32();
+    case D3D11_RESOURCE_DIMENSION_TEXTURE1D: return vtbl_tex1d32();
+    case D3D11_RESOURCE_DIMENSION_TEXTURE2D: return vtbl_tex2d32();
+    case D3D11_RESOURCE_DIMENSION_TEXTURE3D: return vtbl_tex3d32();
+    default: return vtbl_tex2d32();
+  }
+}
 
 uint32_t wrap11(void* real, uint32_t vtbl) {
   if (!real) return 0;
@@ -123,8 +138,21 @@ uint32_t vtbl_for_iid32(const uint32_t* g) {
     case 0x7b7166ecu: case 0x770aae78u: case 0x50c83a1cu: return vtbl_dxgi_fac32();
     case 0x310d36a0u: case 0x790a45f7u: case 0xa8be2ac4u: return vtbl_dxgi_sc32();
     case 0xae02eedbu: return vtbl_dxgi_out32();
+    case 0xf8fb5c27u: return vtbl_tex1d32();
     case 0x6f15aaf2u: return vtbl_tex2d32();
+    case 0x037e866eu: return vtbl_tex3d32();
     case 0x48570b85u: return vtbl_buf32();
+    case 0xdc8e63f3u: return vtbl_tex2d32(); // ID3D11Resource
+    case 0xb0e06fe0u: return vtbl_srv32();
+    case 0xdfdba067u: return vtbl_rtv32();
+    case 0x9fdac92au: return vtbl_dsv32();
+    case 0x28acf509u: return vtbl_uav32();
+    case 0x75b68faau: return vtbl_blend32();
+    case 0x03823efbu: return vtbl_dss32();
+    case 0x9bb4ab81u: return vtbl_rs32();
+    case 0xda6fea51u: return vtbl_ss32();
+    case 0xd6c00747u: case 0xeb573d72u: return vtbl_query32();
+    case 0xa24bc4d1u: return vtbl_cl32();
     default: return vtbl_child32();
   }
 }
@@ -333,21 +361,21 @@ uint32_t d11_CreateSRV(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11ShaderResourceView* v = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateShaderResourceView(
       static_cast<ID3D11Resource*>(un11(a[1])), static_cast<const D3D11_SHADER_RESOURCE_VIEW_DESC*>(p32(a[2])), a[3] ? &v : nullptr);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && v) ? wrap11(v, vtbl_child32()) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && v) ? wrap11(v, vtbl_srv32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateRTV(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11RenderTargetView* v = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateRenderTargetView(
       static_cast<ID3D11Resource*>(un11(a[1])), static_cast<const D3D11_RENDER_TARGET_VIEW_DESC*>(p32(a[2])), a[3] ? &v : nullptr);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && v) ? wrap11(v, vtbl_child32()) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && v) ? wrap11(v, vtbl_rtv32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateDSV(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11DepthStencilView* v = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateDepthStencilView(
       static_cast<ID3D11Resource*>(un11(a[1])), static_cast<const D3D11_DEPTH_STENCIL_VIEW_DESC*>(p32(a[2])), a[3] ? &v : nullptr);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && v) ? wrap11(v, vtbl_child32()) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && v) ? wrap11(v, vtbl_dsv32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateIL(const uint32_t* a, cpu::Guest32Regs*) {
@@ -395,31 +423,31 @@ uint32_t d11_CreateCS(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t d11_CreateBlend(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11BlendState* s = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateBlendState(static_cast<const D3D11_BLEND_DESC*>(p32(a[1])), a[2] ? &s : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_blend32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateDSS(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11DepthStencilState* s = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateDepthStencilState(static_cast<const D3D11_DEPTH_STENCIL_DESC*>(p32(a[1])), a[2] ? &s : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_dss32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateRS(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11RasterizerState* s = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateRasterizerState(static_cast<const D3D11_RASTERIZER_DESC*>(p32(a[1])), a[2] ? &s : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_rs32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateSS(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11SamplerState* s = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateSamplerState(static_cast<const D3D11_SAMPLER_DESC*>(p32(a[1])), a[2] ? &s : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && s) ? wrap11(s, vtbl_ss32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateQuery(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11Query* q = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateQuery(static_cast<const D3D11_QUERY_DESC*>(p32(a[1])), a[2] ? &q : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && q) ? wrap11(q, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && q) ? wrap11(q, vtbl_query32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CheckFormat(const uint32_t* a, cpu::Guest32Regs*) {
@@ -615,7 +643,7 @@ uint32_t d11_CreateTex1D(const uint32_t* a, cpu::Guest32Regs*) {
   }
   ID3D11Texture1D* out = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateTexture1D(desc, pinit, a[3] ? &out : nullptr);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_tex1d32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateTex3D(const uint32_t* a, cpu::Guest32Regs*) {
@@ -631,7 +659,7 @@ uint32_t d11_CreateTex3D(const uint32_t* a, cpu::Guest32Regs*) {
   }
   ID3D11Texture3D* out = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateTexture3D(desc, pinit, a[3] ? &out : nullptr);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_tex3d32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateUAV(const uint32_t* a, cpu::Guest32Regs*) {
@@ -639,7 +667,7 @@ uint32_t d11_CreateUAV(const uint32_t* a, cpu::Guest32Regs*) {
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreateUnorderedAccessView(
       static_cast<ID3D11Resource*>(un11(a[1])),
       static_cast<const D3D11_UNORDERED_ACCESS_VIEW_DESC*>(p32(a[2])), a[3] ? &out : nullptr);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = (hr >= 0 && out) ? wrap11(out, vtbl_uav32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t d11_CreateHS(const uint32_t* a, cpu::Guest32Regs*) {
@@ -657,7 +685,7 @@ uint32_t d11_CreateDS(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t d11_CreatePred(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11Predicate* out = nullptr;
   HRESULT hr = static_cast<ID3D11Device*>(un11(a[0]))->CreatePredicate(static_cast<const D3D11_QUERY_DESC*>(p32(a[1])), a[2] ? &out : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && out) ? wrap11(out, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && out) ? wrap11(out, vtbl_query32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 uint32_t ctx_ExecCL(const uint32_t* a, cpu::Guest32Regs*) {
@@ -674,19 +702,92 @@ uint32_t ctx_GetCtxFlags(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t ctx_FinishCL(const uint32_t* a, cpu::Guest32Regs*) {
   ID3D11CommandList* cl = nullptr;
   HRESULT hr = static_cast<ID3D11DeviceContext*>(un11(a[0]))->FinishCommandList(static_cast<BOOL>(a[1]), a[2] ? &cl : nullptr);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && cl) ? wrap11(cl, vtbl_child32()) : 0;
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = (hr >= 0 && cl) ? wrap11(cl, vtbl_cl32()) : 0;
   return static_cast<uint32_t>(hr);
 }
 
 uint32_t ctx_ClearState(const uint32_t* a, cpu::Guest32Regs*) { static_cast<ID3D11DeviceContext*>(un11(a[0]))->ClearState(); return 0; }
 uint32_t ctx_Flush(const uint32_t* a, cpu::Guest32Regs*)      { static_cast<ID3D11DeviceContext*>(un11(a[0]))->Flush(); return 0; }
+
+// ID3D11Resource methods (slots 7..9) + typed GetDesc (slot 10)
+uint32_t res11_GetType(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11Resource*>(un11(a[0]))->GetType(static_cast<D3D11_RESOURCE_DIMENSION*>(p32(a[1])));
+  return 0;
+}
+uint32_t res11_SetEvict(const uint32_t* a, cpu::Guest32Regs*) {
+  static_cast<ID3D11Resource*>(un11(a[0]))->SetEvictionPriority(a[1]);
+  return 0;
+}
+uint32_t res11_GetEvict(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<ID3D11Resource*>(un11(a[0]))->GetEvictionPriority();
+}
+uint32_t tex1d11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11Texture1D*>(un11(a[0]))->GetDesc(static_cast<D3D11_TEXTURE1D_DESC*>(p32(a[1])));
+  return 0;
+}
 uint32_t tex2d11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) static_cast<ID3D11Texture2D*>(un11(a[0]))->GetDesc(static_cast<D3D11_TEXTURE2D_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t tex3d11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11Texture3D*>(un11(a[0]))->GetDesc(static_cast<D3D11_TEXTURE3D_DESC*>(p32(a[1])));
   return 0;
 }
 uint32_t buf11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[1]) static_cast<ID3D11Buffer*>(un11(a[0]))->GetDesc(static_cast<D3D11_BUFFER_DESC*>(p32(a[1])));
   return 0;
+}
+
+// ID3D11View::GetResource (slot 7) + typed GetDesc (slot 8)
+uint32_t view11_GetResource(const uint32_t* a, cpu::Guest32Regs*) {
+  ID3D11Resource* r = nullptr;
+  static_cast<ID3D11View*>(un11(a[0]))->GetResource(&r);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = r ? wrap11(r, vtbl_for_resource32(r)) : 0;
+  return 0;
+}
+uint32_t srv11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11ShaderResourceView*>(un11(a[0]))->GetDesc(static_cast<D3D11_SHADER_RESOURCE_VIEW_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t rtv11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11RenderTargetView*>(un11(a[0]))->GetDesc(static_cast<D3D11_RENDER_TARGET_VIEW_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t dsv11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11DepthStencilView*>(un11(a[0]))->GetDesc(static_cast<D3D11_DEPTH_STENCIL_VIEW_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t uav11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11UnorderedAccessView*>(un11(a[0]))->GetDesc(static_cast<D3D11_UNORDERED_ACCESS_VIEW_DESC*>(p32(a[1])));
+  return 0;
+}
+
+// State / Query / CommandList slot 7..8
+uint32_t blend11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11BlendState*>(un11(a[0]))->GetDesc(static_cast<D3D11_BLEND_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t dss11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11DepthStencilState*>(un11(a[0]))->GetDesc(static_cast<D3D11_DEPTH_STENCIL_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t rs11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11RasterizerState*>(un11(a[0]))->GetDesc(static_cast<D3D11_RASTERIZER_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t ss11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11SamplerState*>(un11(a[0]))->GetDesc(static_cast<D3D11_SAMPLER_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t query11_GetDataSize(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<ID3D11Asynchronous*>(un11(a[0]))->GetDataSize();
+}
+uint32_t query11_GetDesc(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) static_cast<ID3D11Query*>(un11(a[0]))->GetDesc(static_cast<D3D11_QUERY_DESC*>(p32(a[1])));
+  return 0;
+}
+uint32_t cl11_GetCtxFlags(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<ID3D11CommandList*>(un11(a[0]))->GetContextFlags();
 }
 
 uint32_t vtbl_child32() {
@@ -699,14 +800,102 @@ uint32_t vtbl_child32() {
 uint32_t vtbl_buf32() {
   static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11buf", 12, {
     {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
-    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {10,{2,buf11_GetDesc}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}},
+    {7,{2,res11_GetType}}, {8,{2,res11_SetEvict}}, {9,{1,res11_GetEvict}}, {10,{2,buf11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_tex1d32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11tex1d", 12, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}},
+    {7,{2,res11_GetType}}, {8,{2,res11_SetEvict}}, {9,{1,res11_GetEvict}}, {10,{2,tex1d11_GetDesc}},
   });
   return v;
 }
 uint32_t vtbl_tex2d32() {
   static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11tex2d", 12, {
     {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
-    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {10,{2,tex2d11_GetDesc}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}},
+    {7,{2,res11_GetType}}, {8,{2,res11_SetEvict}}, {9,{1,res11_GetEvict}}, {10,{2,tex2d11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_tex3d32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11tex3d", 12, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}},
+    {7,{2,res11_GetType}}, {8,{2,res11_SetEvict}}, {9,{1,res11_GetEvict}}, {10,{2,tex3d11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_srv32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11srv", 9, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,view11_GetResource}}, {8,{2,srv11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_rtv32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11rtv", 9, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,view11_GetResource}}, {8,{2,rtv11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_dsv32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11dsv", 9, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,view11_GetResource}}, {8,{2,dsv11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_uav32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11uav", 9, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,view11_GetResource}}, {8,{2,uav11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_blend32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11blend", 8, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,blend11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_dss32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11dss", 8, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,dss11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_rs32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11rs", 8, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,rs11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_ss32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11ss", 8, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{2,ss11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_query32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11qry", 9, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{1,query11_GetDataSize}}, {8,{2,query11_GetDesc}},
+  });
+  return v;
+}
+uint32_t vtbl_cl32() {
+  static uint32_t v = build_com_vtbl32("d3d11.dll", "dx11cl", 8, {
+    {0,{3,c11_QI}}, {1,{1,c11_AddRef}}, {2,{1,c11_Release}}, {3,{2,c11_GetDevice}},
+    {4,{4,c11_Ok}}, {5,{4,c11_Ok}}, {6,{3,c11_Ok}}, {7,{1,cl11_GetCtxFlags}},
   });
   return v;
 }
