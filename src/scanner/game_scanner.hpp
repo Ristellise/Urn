@@ -33,6 +33,7 @@ struct GameProfile {
 
   std::string company_name;
   std::string product_name;
+  std::string save_id;        // Collision-free save folder name (<slug>-<8hex>)
   std::string engine_version; // e.g. "2022.3.62f3"
   std::string build_guid;
 

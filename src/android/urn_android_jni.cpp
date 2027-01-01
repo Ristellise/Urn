@@ -94,6 +94,7 @@ Java_moe_shinon71_urn_UrnNative_nativeScanGame(JNIEnv* env, jclass, jstring jGam
   std::string res =
       "{\"ok\":true"
       ",\"product\":\"" + json_escape(prof->product_name) + "\""
+      ",\"saveId\":\"" + json_escape(prof->save_id) + "\""
       ",\"company\":\"" + json_escape(prof->company_name) + "\""
       ",\"engine\":\"" + json_escape(urn::scanner::engine_kind_name(prof->engine)) + "\""
       ",\"version\":\"" + json_escape(prof->engine_version) + "\""
@@ -264,11 +265,12 @@ int SDL_main(int argc, char* argv[]) {
 
   namespace fs = std::filesystem;
   fs::path save_dir = save_root.empty()
-      ? (fs::path("/data/local/tmp/urn_saves") / p.product_name)
-      : (fs::path(save_root) / p.product_name);
+      ? (fs::path("/data/local/tmp/urn_saves") / p.save_id)
+      : (fs::path(save_root) / p.save_id);
+  urn::win32::write_save_metadata(save_dir, p);
   // Keep DXVK pipeline/shader cache on fast internal app cache; purge any legacy duplicate f2fs_assets!
   fs::path app_cache = "/data/data/moe.shinon71.urn/cache";
-  fs::path dxvk_cache = app_cache / "dxvk" / p.product_name;
+  fs::path dxvk_cache = app_cache / "dxvk" / p.save_id;
   std::error_code ec;
   fs::remove_all(app_cache / "f2fs_assets", ec);
   fs::create_directories(dxvk_cache, ec);

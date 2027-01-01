@@ -175,7 +175,8 @@ private fun UrnAppShell() {
             version = json.optString("version"),
             arch = json.optString("arch"),
             exeName = json.optString("exe"),
-            iconPath = if (json.optBoolean("hasIcon", false) && iconFile.isFile) iconFile.absolutePath else null
+            iconPath = if (json.optBoolean("hasIcon", false) && iconFile.isFile) iconFile.absolutePath else null,
+            saveId = json.optString("saveId")
         )
     }
 
@@ -355,6 +356,7 @@ private fun UrnAppShell() {
                         val intent = Intent(context, UrnGameActivity::class.java).apply {
                             putExtra(UrnGameActivity.EXTRA_GAME_DIR, game.folderPath)
                             putExtra(UrnGameActivity.EXTRA_SAVE_ROOT, GameLibraryStore.saveRoot(context).absolutePath)
+                            putExtra(UrnGameActivity.EXTRA_SAVE_ID, game.saveDirName())
                         }
                         context.startActivity(intent)
                     },

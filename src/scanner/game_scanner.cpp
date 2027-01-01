@@ -1,4 +1,5 @@
 #include "scanner/game_scanner.hpp"
+#include "runtime/runtime.hpp"
 #include "common/utf.hpp"
 
 #include <algorithm>
@@ -295,6 +296,7 @@ std::optional<GameProfile> scan_game_folder(const fs::path& folder, std::string*
     }
   }
 
+  prof.save_id = urn::win32::compute_save_id(prof.root_dir, prof.main_exe, prof.product_name);
   return prof;
 }
 

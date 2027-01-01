@@ -270,6 +270,7 @@ int main(int argc, char** argv) {
                 p.company_name.c_str(), p.product_name.c_str());
   }
 
+  std::printf("  Save ID      : %s\n", p.save_id.c_str());
   if (auto icon = urn::pe::extract_best_icon(p.main_exe)) {
     std::printf("  Exe Icon     : %ux%u (%u bpp, %s, %zu bytes)\n",
                 icon->width, icon->height, icon->bit_count,

@@ -1134,6 +1134,198 @@ std::string trim_line_cr(std::string s) {
 
 } // namespace
 
+namespace {
+
+bool is_generic_exe_stem(const std::string& stem) {
+  std::string l = utf::ascii_lower(stem);
+  static const char* const kGeneric[] = {
+    "game", "start", "main", "launcher", "play", "app", "nw", "client", "player",
+    "siglusengine", "system40", "system4", "krkr", "tvp", "bgi", "exhibit",
+    "advhd", "ethornell", "malie", "majiro", "yuris", "cmvs", "cs2",
+    "nscripter", "onscripter", "reallive", "real_live", "rgss", "win32", "run",
+  };
+  for (const char* g : kGeneric) {
+    if (l == g) return true;
+  }
+  return false;
+}
+
+std::string sanitize_save_slug(std::string_view raw) {
+  std::string out;
+  out.reserve(std::min<size_t>(raw.size(), 64));
+  bool prev_space = false;
+  for (unsigned char c : raw) {
+    if (c < 0x20 || c == 0x7F || c == '/' || c == '\\' || c == ':' ||
+        c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+      if (!out.empty() && !prev_space) { out.push_back('_'); prev_space = true; }
+      continue;
+    }
+    if (c == ' ' || c == '\t') {
+      if (!out.empty() && !prev_space) { out.push_back(' '); prev_space = true; }
+      continue;
+    }
+    out.push_back(static_cast<char>(c));
+    prev_space = false;
+    if (out.size() >= 56 && (c & 0xC0u) != 0x80u) break;
+  }
+  while (!out.empty() && (out.back() == ' ' || out.back() == '.' || out.back() == '_')) out.pop_back();
+  while (!out.empty() && (out.front() == ' ' || out.front() == '.' || out.front() == '_')) out.erase(out.begin());
+  // Ensure we never split a trailing multi-byte UTF-8 sequence
+  while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0u) == 0x80u) out.pop_back();
+  if (!out.empty()) {
+    unsigned char b = static_cast<unsigned char>(out.back());
+    if ((b & 0x80u) != 0 && (b & 0xC0u) == 0xC0u) out.pop_back();
+  }
+  return out.empty() ? "game" : out;
+}
+
+std::string read_ini_title(const std::filesystem::path& ini_path) {
+  std::ifstream f(ini_path, std::ios::binary);
+  if (!f) return {};
+  std::string line;
+  while (std::getline(f, line)) {
+    line = trim_line_cr(line);
+    if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+        static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+      line.erase(0, 3);
+    }
+    size_t eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = line.substr(0, eq);
+    while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.pop_back();
+    while (!key.empty() && (key.front() == ' ' || key.front() == '\t')) key.erase(key.begin());
+    if (utf::ascii_lower(key) == "title") {
+      std::string val = line.substr(eq + 1);
+      while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+      if (!val.empty()) return utf::ansi_to_utf8(val);
+    }
+  }
+  return {};
+}
+
+std::string read_package_json_name(const std::filesystem::path& pkg_path) {
+  std::ifstream f(pkg_path, std::ios::binary);
+  if (!f) return {};
+  std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  auto extract = [&](const char* key) -> std::string {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t pos = txt.find(needle);
+    if (pos == std::string::npos) return {};
+    pos = txt.find(':', pos + needle.size());
+    if (pos == std::string::npos) return {};
+    size_t q1 = txt.find('"', pos + 1);
+    if (q1 == std::string::npos) return {};
+    size_t q2 = txt.find('"', q1 + 1);
+    if (q2 == std::string::npos || q2 <= q1 + 1) return {};
+    return txt.substr(q1 + 1, q2 - q1 - 1);
+  };
+  if (std::string t = extract("title"); !t.empty()) return t;
+  return extract("name");
+}
+
+void fnv1a_update(uint64_t& h, const void* data, size_t len) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < len; ++i) {
+    h ^= static_cast<uint64_t>(p[i]);
+    h *= 1099511628211ULL;
+  }
+}
+
+void fnv1a_update_file_head(uint64_t& h, const std::filesystem::path& p, size_t max_bytes) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(p, ec)) return;
+  uint64_t sz = std::filesystem::file_size(p, ec);
+  if (!ec) fnv1a_update(h, &sz, sizeof(sz));
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return;
+  std::vector<char> buf(max_bytes);
+  f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+  auto got = static_cast<size_t>(f.gcount());
+  if (got > 0) fnv1a_update(h, buf.data(), got);
+}
+
+std::string json_escape_meta(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (unsigned char c : s) {
+    if (c == '\\') out += "\\\\";
+    else if (c == '"') out += "\\\"";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+    else out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+} // namespace
+
+std::string compute_save_id(const std::filesystem::path& root_dir,
+                            const std::filesystem::path& main_exe,
+                            const std::string& product_name) {
+  namespace fs = std::filesystem;
+  // Optional user override via .urn-save-id inside the game directory
+  if (std::ifstream ov(root_dir / ".urn-save-id"); ov) {
+    std::string custom;
+    if (std::getline(ov, custom)) {
+      custom = sanitize_save_slug(trim_line_cr(custom));
+      if (!custom.empty() && custom != "game") return custom;
+    }
+  }
+
+  std::string title;
+  if (!product_name.empty() && !is_generic_exe_stem(product_name)) {
+    title = product_name;
+  }
+  if (title.empty()) {
+    title = read_ini_title(root_dir / "Game.ini");
+    if (title.empty()) title = read_ini_title(root_dir / "game.ini");
+  }
+  if (title.empty()) {
+    title = read_package_json_name(root_dir / "package.json");
+  }
+  if (title.empty() && !root_dir.filename().empty()) {
+    title = root_dir.filename().string();
+  }
+  if (title.empty()) {
+    title = main_exe.stem().string();
+  }
+  std::string slug = sanitize_save_slug(title);
+
+  // Deterministic, move-resilient 32-bit fingerprint from binary + metadata + folder name
+  uint64_t h = 14695981039346656037ULL;
+  std::string exe_lc = utf::ascii_lower(main_exe.filename().string());
+  fnv1a_update(h, exe_lc.data(), exe_lc.size());
+  fnv1a_update_file_head(h, main_exe, 4096);
+  std::string dir_name = root_dir.filename().string();
+  fnv1a_update(h, dir_name.data(), dir_name.size());
+  fnv1a_update_file_head(h, root_dir / "Game.ini", 2048);
+  fnv1a_update_file_head(h, root_dir / "package.json", 2048);
+  fnv1a_update_file_head(h, root_dir / (main_exe.stem().string() + "_Data") / "app.info", 1024);
+
+  uint32_t tag = static_cast<uint32_t>(h ^ (h >> 32));
+  char hex[16];
+  std::snprintf(hex, sizeof(hex), "-%08x", tag);
+  return slug + hex;
+}
+
+void write_save_metadata(const std::filesystem::path& save_dir, const LaunchTarget& tgt) {
+  std::error_code ec;
+  std::filesystem::create_directories(save_dir, ec);
+  std::ofstream out(save_dir / "urn_meta.json", std::ios::binary | std::ios::trunc);
+  if (!out) return;
+  const char* arch = (tgt.arch == pe::Arch::X86_64) ? "x86_64"
+                   : (tgt.arch == pe::Arch::X86)    ? "x86" : "unknown";
+  out << "{\n"
+      << "  \"save_id\": \"" << json_escape_meta(tgt.save_id) << "\",\n"
+      << "  \"product\": \"" << json_escape_meta(tgt.product_name) << "\",\n"
+      << "  \"company\": \"" << json_escape_meta(tgt.company_name) << "\",\n"
+      << "  \"exe\": \"" << json_escape_meta(tgt.main_exe.filename().string()) << "\",\n"
+      << "  \"root_dir\": \"" << json_escape_meta(tgt.root_dir.string()) << "\",\n"
+      << "  \"arch\": \"" << arch << "\"\n"
+      << "}\n";
+}
+
 std::optional<LaunchTarget> resolve_launch_target(const std::filesystem::path& folder_or_exe,
                                                   std::string* err_out) {
   namespace fs = std::filesystem;
@@ -1215,6 +1407,7 @@ std::optional<LaunchTarget> resolve_launch_target(const std::filesystem::path& f
       if (!prod.empty()) tgt.product_name = prod;
     }
   }
+  tgt.save_id = compute_save_id(tgt.root_dir, tgt.main_exe, tgt.product_name);
   return tgt;
 }
 

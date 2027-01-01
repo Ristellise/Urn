@@ -36,6 +36,7 @@ class UrnGameActivity : SDLActivity() {
     companion object {
         const val EXTRA_GAME_DIR = "urn_game_dir"
         const val EXTRA_SAVE_ROOT = "urn_save_root"
+        const val EXTRA_SAVE_ID = "urn_save_id"
     }
 
     private var keepAspect16by9 = true
@@ -82,8 +83,9 @@ class UrnGameActivity : SDLActivity() {
         val dm = resources.displayMetrics
         val landW = maxOf(dm.widthPixels, dm.heightPixels) / dm.density
         val landH = minOf(dm.widthPixels, dm.heightPixels) / dm.density
-        val gameName = File(gameDir).name.ifBlank { "default" }
-        gameSaveDir = File(saveRoot, gameName).apply { mkdirs() }
+        val saveId = intent?.getStringExtra(EXTRA_SAVE_ID)?.takeIf { it.isNotBlank() }
+            ?: File(gameDir).name.ifBlank { "default" }
+        gameSaveDir = File(saveRoot, saveId).apply { mkdirs() }
         touchProfileFile = File(gameSaveDir, "touch_layout.json")
         touchProfile = TouchDefaults.loadProfile(touchProfileFile, TouchPreset.DIRECT_VN, landW, landH)
 

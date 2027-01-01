@@ -191,8 +191,18 @@ struct LaunchTarget {
   std::filesystem::path main_exe;
   std::string company_name;
   std::string product_name;
+  std::string save_id; // Collision-free human-readable save directory name (<slug>-<8hex>)
   pe::Arch arch = pe::Arch::Unknown;
 };
+
+// Computes a collision-free, human-readable save directory name (<slug>-<8hex>)
+// shared by urn-run, urn-inspect, and Android JNI.
+std::string compute_save_id(const std::filesystem::path& root_dir,
+                            const std::filesystem::path& main_exe,
+                            const std::string& product_name);
+
+// Writes compact urn_meta.json metadata into the resolved save directory.
+void write_save_metadata(const std::filesystem::path& save_dir, const LaunchTarget& tgt);
 
 // Resolves either a game folder or a specific `.exe` path into a LaunchTarget
 // without engine heuristics or recursive DLL import scanning.

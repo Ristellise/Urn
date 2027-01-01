@@ -360,7 +360,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  fs::path save_dir = (!cli_save_root.empty() ? cli_save_root : default_save_root()) / t.product_name;
+  fs::path save_dir = (!cli_save_root.empty() ? cli_save_root : default_save_root()) / t.save_id;
+  urn::win32::write_save_metadata(save_dir, t);
   urn::log::open_log_file(save_dir / "urn_latest.log");
   urn::perf::set_profile_output_path((save_dir / "urn_profile.txt").string());
   urn::memdbg::set_output_path((save_dir / "urn_mem.txt").string());

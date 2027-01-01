@@ -16,8 +16,11 @@ data class GameEntry(
     val version: String,
     val arch: String,
     val exeName: String,
-    val iconPath: String?
-)
+    val iconPath: String?,
+    val saveId: String = ""
+) {
+    fun saveDirName(): String = saveId.ifBlank { productName }
+}
 
 data class UrnSettings(
     val targetFps: Int = 60,
@@ -118,7 +121,8 @@ object GameLibraryStore {
                     version = o.optString("version"),
                     arch = o.optString("arch"),
                     exeName = o.optString("exeName"),
-                    iconPath = o.optString("iconPath").ifBlank { null }
+                    iconPath = o.optString("iconPath").ifBlank { null },
+                    saveId = o.optString("saveId")
                 )
             }
         } catch (_: Throwable) {
@@ -139,13 +143,14 @@ object GameLibraryStore {
                 put("arch", e.arch)
                 put("exeName", e.exeName)
                 put("iconPath", e.iconPath ?: "")
+                put("saveId", e.saveId)
             })
         }
         libraryFile(context).writeText(arr.toString(2))
     }
 
     fun readLatestLog(context: Context, entry: GameEntry): String {
-        val saveDir = File(saveRoot(context), entry.productName)
+        val saveDir = File(saveRoot(context), entry.saveDirName())
         val logFile = File(saveDir, "urn_latest.log")
         val crashDir = File(saveDir, "crashes")
         val sb = StringBuilder()
