@@ -247,15 +247,20 @@ URN_MS_ABI BOOL g_PatBlt(HANDLE hdc, int32_t rx, int32_t ry, int32_t rw, int32_t
   if (!dc || !dc->selected_bmp) return 1;
   auto* o = find_gdi_obj_locked(dc->selected_bmp);
   if (!o || o->kind != GdiObjKind::Bitmap || !o->bmp.bits) return 1;
-  uint32_t col = 0;
+  uint32_t col = 0x00FFFFFFu;
   if (rop == 0x00FF0062u /*WHITENESS*/) col = 0x00FFFFFFu;
-  else if (rop != 0x00000042u /*BLACKNESS*/ && dc->selected_brush) {
+  else if (rop == 0x00000042u /*BLACKNESS*/) col = 0x00000000u;
+  else if (dc->selected_brush == 0x006D0006u /*NULL_BRUSH*/) return 1;
+  else if (dc->selected_brush >= 0x006D0001u && dc->selected_brush <= 0x006D0005u) {
+    static constexpr uint32_t kStockBr[5] = {0x00FFFFFFu, 0x00C0C0C0u, 0x00808080u, 0x00404040u, 0x00000000u};
+    col = kStockBr[dc->selected_brush - 0x006D0001u];
+  } else if (dc->selected_brush) {
     if (auto* b = find_gdi_obj_locked(dc->selected_brush); b && b->kind == GdiObjKind::Brush) col = b->brush_color;
   }
   int32_t x0 = std::clamp<int32_t>(rx, 0, o->bmp.width);
   int32_t y0 = std::clamp<int32_t>(ry, 0, o->bmp.height);
-  int32_t x1 = std::clamp<int32_t>(x0 + rw, 0, o->bmp.width);
-  int32_t y1 = std::clamp<int32_t>(y0 + rh, 0, o->bmp.height);
+  int32_t x1 = std::clamp<int32_t>(rx + rw, 0, o->bmp.width);
+  int32_t y1 = std::clamp<int32_t>(ry + rh, 0, o->bmp.height);
   uint8_t cb = static_cast<uint8_t>((col >> 16) & 0xFF);
   uint8_t cg = static_cast<uint8_t>((col >> 8) & 0xFF);
   uint8_t cr = static_cast<uint8_t>(col & 0xFF);
@@ -277,6 +282,40 @@ URN_MS_ABI BOOL g_PatBlt(HANDLE hdc, int32_t rx, int32_t ry, int32_t rw, int32_t
       if (x1 > x0) std::memset(base + x0, lum, static_cast<size_t>(x1 - x0));
     }
   }
+  return 1;
+}
+
+URN_MS_ABI BOOL g_Rectangle(HANDLE hdc, int32_t left, int32_t top, int32_t right, int32_t bottom) {
+  if (left > right) std::swap(left, right);
+  if (top > bottom) std::swap(top, bottom);
+  if (right <= left || bottom <= top) return 1;
+  g_PatBlt(hdc, left, top, right - left, bottom - top, 0x00F00021u /*PATCOPY*/);
+  std::lock_guard<std::mutex> lock(gdi_mutex());
+  auto* dc = find_gdi_dc_locked(gdi_h32(hdc));
+  if (!dc || !dc->selected_bmp || dc->selected_pen == 0x006D0009u /*NULL_PEN*/) return 1;
+  auto* o = find_gdi_obj_locked(dc->selected_bmp);
+  if (!o || o->kind != GdiObjKind::Bitmap || !o->bmp.bits) return 1;
+  uint32_t pcol = 0x00000000u; // default BLACK_PEN
+  if (dc->selected_pen == 0x006D0007u /*WHITE_PEN*/) pcol = 0x00FFFFFFu;
+  else if (dc->selected_pen && dc->selected_pen != 0x006D0008u) {
+    if (auto* p = find_gdi_obj_locked(dc->selected_pen); p && p->kind == GdiObjKind::Pen) pcol = p->brush_color;
+  }
+  const auto& b = o->bmp;
+  uint8_t pb = static_cast<uint8_t>((pcol >> 16) & 0xFF);
+  uint8_t pg = static_cast<uint8_t>((pcol >> 8) & 0xFF);
+  uint8_t pr = static_cast<uint8_t>(pcol & 0xFF);
+  auto put_px = [&](int32_t x, int32_t y) {
+    if (x < 0 || x >= b.width || y < 0 || y >= b.height) return;
+    int32_t r = b.bottom_up ? (b.height - 1 - y) : y;
+    uint8_t* base = b.bits + static_cast<size_t>(r) * b.stride;
+    if (b.bpp == 32) {
+      uint8_t* px = base + x * 4; px[0] = pb; px[1] = pg; px[2] = pr; px[3] = 0xFF;
+    } else if (b.bpp == 24) {
+      uint8_t* px = base + x * 3; px[0] = pb; px[1] = pg; px[2] = pr;
+    }
+  };
+  for (int32_t x = left; x < right; ++x) { put_px(x, top); put_px(x, bottom - 1); }
+  for (int32_t y = top; y < bottom; ++y) { put_px(left, y); put_px(right - 1, y); }
   return 1;
 }
 
@@ -458,7 +497,7 @@ void register_gdi32_draw(Runtime& rt) {
   rt.register_api_both<&g_r1_12>("gdi32.dll",                       "MaskBlt");
   rt.register_api_both<&g_MoveToEx>("gdi32.dll",                    "MoveToEx");
   rt.register_api_both<&g_r1_3>("gdi32.dll",                        "LineTo");
-  rt.register_api_both<&g_r1_5>("gdi32.dll",                        "Rectangle");
+  rt.register_api_both<&g_Rectangle>("gdi32.dll",                   "Rectangle");
   rt.register_api_both<&g_r1_7>("gdi32.dll",                        "RoundRect");
   rt.register_api_both<&g_r1_5>("gdi32.dll",                        "Ellipse");
   rt.register_api_both<&g_r1_3>("gdi32.dll",                        "Polyline");

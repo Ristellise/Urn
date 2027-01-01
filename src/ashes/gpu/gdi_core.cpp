@@ -129,7 +129,17 @@ uint32_t gdi_select_object_core(uint32_t hdc, uint32_t hobj) {
   if (!dc) return 0;
   auto* obj = find_gdi_obj_locked(hobj);
   if (!obj) {
-    // Stock font restoration (e.g. SelectObject(hdc, old_font) where old_font was default stock handle)
+    // Stock brush / pen / font restoration
+    if (hobj >= 0x006D0001u && hobj <= 0x006D0006u) {
+      uint32_t prev = dc->selected_brush;
+      dc->selected_brush = hobj;
+      return prev ? prev : 0x006D0001u;
+    }
+    if (hobj >= 0x006D0007u && hobj <= 0x006D0009u) {
+      uint32_t prev = dc->selected_pen;
+      dc->selected_pen = hobj;
+      return prev ? prev : 0x006D0008u;
+    }
     if (hobj == 0x006D000Eu || (hobj >= 0x006D000Bu && hobj <= 0x006D0012u)) {
       uint32_t prev = dc->selected_font;
       dc->selected_font = 0;
@@ -792,12 +802,18 @@ URN_MS_ABI uint32_t g64_SetPixel(HANDLE hdc, int32_t x, int32_t y, uint32_t colo
   if (auto* dc = find_gdi_dc_locked(gdi_h32(hdc)); dc && dc->selected_bmp) {
     if (auto* o = find_gdi_obj_locked(dc->selected_bmp); o && o->kind == GdiObjKind::Bitmap) {
       const auto& b = o->bmp;
-      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height && b.bpp == 32) {
-        uint8_t* px = b.bits + y * b.stride + x * 4;
-        px[0] = static_cast<uint8_t>((color >> 16) & 0xFF);
-        px[1] = static_cast<uint8_t>((color >> 8) & 0xFF);
-        px[2] = static_cast<uint8_t>(color & 0xFF);
-        px[3] = 0xFF;
+      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height) {
+        int32_t row_idx = b.bottom_up ? (b.height - 1 - y) : y;
+        uint8_t cb = static_cast<uint8_t>((color >> 16) & 0xFF);
+        uint8_t cg = static_cast<uint8_t>((color >> 8) & 0xFF);
+        uint8_t cr = static_cast<uint8_t>(color & 0xFF);
+        if (b.bpp == 32) {
+          uint8_t* px = b.bits + static_cast<size_t>(row_idx) * b.stride + x * 4;
+          px[0] = cb; px[1] = cg; px[2] = cr; px[3] = 0xFF;
+        } else if (b.bpp == 24) {
+          uint8_t* px = b.bits + static_cast<size_t>(row_idx) * b.stride + x * 3;
+          px[0] = cb; px[1] = cg; px[2] = cr;
+        }
       }
     }
   }
@@ -808,9 +824,15 @@ URN_MS_ABI uint32_t g64_GetPixel(HANDLE hdc, int32_t x, int32_t y) {
   if (auto* dc = find_gdi_dc_locked(gdi_h32(hdc)); dc && dc->selected_bmp) {
     if (auto* o = find_gdi_obj_locked(dc->selected_bmp); o && o->kind == GdiObjKind::Bitmap) {
       const auto& b = o->bmp;
-      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height && b.bpp == 32) {
-        const uint8_t* px = b.bits + y * b.stride + x * 4;
-        return static_cast<uint32_t>(px[2]) | (static_cast<uint32_t>(px[1]) << 8) | (static_cast<uint32_t>(px[0]) << 16);
+      if (b.bits && x >= 0 && x < b.width && y >= 0 && y < b.height) {
+        int32_t row_idx = b.bottom_up ? (b.height - 1 - y) : y;
+        if (b.bpp == 32) {
+          const uint8_t* px = b.bits + static_cast<size_t>(row_idx) * b.stride + x * 4;
+          return static_cast<uint32_t>(px[2]) | (static_cast<uint32_t>(px[1]) << 8) | (static_cast<uint32_t>(px[0]) << 16);
+        } else if (b.bpp == 24) {
+          const uint8_t* px = b.bits + static_cast<size_t>(row_idx) * b.stride + x * 3;
+          return static_cast<uint32_t>(px[2]) | (static_cast<uint32_t>(px[1]) << 8) | (static_cast<uint32_t>(px[0]) << 16);
+        }
       }
     }
   }
@@ -1049,30 +1071,76 @@ void clear_gdi_video_overlay() {
 bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {
   if (!rect4) return false;
   uint32_t color = 0x00FFFFFFu;
+  if (hbrush == 0x006D0006u /*NULL_BRUSH*/) return true;
   if (hbrush > 0 && hbrush <= 31) {
     uint32_t ca[1] = {hbrush - 1};
     color = invoke_wow32_user32_w("GetSysColor", ca, nullptr);
+  } else if (hbrush >= 0x006D0001u && hbrush <= 0x006D0005u) {
+    static constexpr uint32_t kStockBr[5] = {0x00FFFFFFu, 0x00C0C0C0u, 0x00808080u, 0x00404040u, 0x00000000u};
+    color = kStockBr[hbrush - 0x006D0001u];
   }
   std::lock_guard<std::mutex> lock(gdi_mutex());
-  if (hbrush > 31) {
+  if (hbrush > 31 && (hbrush < 0x006D0001u || hbrush > 0x006D0006u)) {
     if (auto* b = find_gdi_obj_locked(hbrush); b && b->kind == GdiObjKind::Brush) {
       color = b->brush_color;
     }
   }
-  auto* dc = find_gdi_dc_locked(hdc);
-  if (!dc || !dc->selected_bmp) return true;
-  auto* o = find_gdi_obj_locked(dc->selected_bmp);
-  if (!o || o->kind != GdiObjKind::Bitmap || !o->bmp.bits || o->bmp.bpp != 32) return true;
-  const auto& b = o->bmp;
-  int32_t x0 = std::clamp(rect4[0], 0, b.width),  y0 = std::clamp(rect4[1], 0, b.height);
-  int32_t x1 = std::clamp(rect4[2], 0, b.width),  y1 = std::clamp(rect4[3], 0, b.height);
   uint8_t cb = static_cast<uint8_t>((color >> 16) & 0xFF);
   uint8_t cg = static_cast<uint8_t>((color >> 8) & 0xFF);
   uint8_t cr = static_cast<uint8_t>(color & 0xFF);
+
+  uint32_t dst_hwnd = 0;
+  if (is_window_dc32(hdc, &dst_hwnd)) {
+    uint32_t root_hwnd = wm::root_toplevel_hwnd(dst_hwnd);
+    if (!root_hwnd) root_hwnd = wm::primary_hwnd();
+    int32_t ox = 0, oy = 0;
+    wm::get_child_offset_in_toplevel(dst_hwnd, &ox, &oy);
+    std::lock_guard<std::mutex> plk(g_present_mtx);
+    auto it = g_win_surfaces.find(root_hwnd);
+    if (it != g_win_surfaces.end() && it->second.w > 0 && it->second.h > 0) {
+      auto& surf = it->second;
+      int32_t x0 = std::clamp(rect4[0] + ox, 0, surf.w);
+      int32_t y0 = std::clamp(rect4[1] + oy, 0, surf.h);
+      int32_t x1 = std::clamp(rect4[2] + ox, 0, surf.w);
+      int32_t y1 = std::clamp(rect4[3] + oy, 0, surf.h);
+      for (int32_t y = y0; y < y1; ++y) {
+        uint8_t* row = surf.bgra.data() + (static_cast<size_t>(y) * surf.w + x0) * 4;
+        for (int32_t x = x0; x < x1; ++x, row += 4) {
+          row[0] = cb; row[1] = cg; row[2] = cr; row[3] = 0xFF;
+        }
+      }
+      if (x1 > x0 && y1 > y0) {
+        surf.mark_dirty(x0, y0, x1, y1);
+        g_pending_dirty.store(true, std::memory_order_release);
+      }
+    }
+    return true;
+  }
+
+  auto* dc = find_gdi_dc_locked(hdc);
+  if (!dc || !dc->selected_bmp) return true;
+  auto* o = find_gdi_obj_locked(dc->selected_bmp);
+  if (!o || o->kind != GdiObjKind::Bitmap || !o->bmp.bits) return true;
+  const auto& b = o->bmp;
+  int32_t x0 = std::clamp(rect4[0], 0, b.width),  y0 = std::clamp(rect4[1], 0, b.height);
+  int32_t x1 = std::clamp(rect4[2], 0, b.width),  y1 = std::clamp(rect4[3], 0, b.height);
   for (int32_t y = y0; y < y1; ++y) {
-    uint8_t* row = b.bits + y * b.stride + x0 * 4;
-    for (int32_t x = x0; x < x1; ++x, row += 4) {
-      row[0] = cb; row[1] = cg; row[2] = cr; row[3] = 0xFF;
+    int32_t row_idx = b.bottom_up ? (b.height - 1 - y) : y;
+    uint8_t* row_base = b.bits + static_cast<size_t>(row_idx) * b.stride;
+    if (b.bpp == 32) {
+      uint8_t* row = row_base + x0 * 4;
+      for (int32_t x = x0; x < x1; ++x, row += 4) {
+        row[0] = cb; row[1] = cg; row[2] = cr; row[3] = 0xFF;
+      }
+    } else if (b.bpp == 24) {
+      uint8_t* row = row_base + x0 * 3;
+      for (int32_t x = x0; x < x1; ++x, row += 3) {
+        row[0] = cb; row[1] = cg; row[2] = cr;
+      }
+    } else if (b.bpp == 16) {
+      uint16_t px = static_cast<uint16_t>(((cr >> 3) << 10) | ((cg >> 3) << 5) | (cb >> 3));
+      auto* row = reinterpret_cast<uint16_t*>(row_base) + x0;
+      for (int32_t x = x0; x < x1; ++x) row[x - x0] = px;
     }
   }
   return true;
