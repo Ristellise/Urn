@@ -32,6 +32,7 @@ void register_advapi_security_apis(Runtime& rt);
 void register_crypt32_apis(Runtime& rt);
 void register_crypt32_secur32_apis(Runtime& rt);
 void register_user32_extra(Runtime& rt);
+void register_user32_dual_apis(Runtime& rt);
 void register_gdi32_apis(Runtime& rt);
 void register_gdiplus_apis(Runtime& rt);
 void register_wic64_apis(Runtime& rt);
@@ -103,6 +104,7 @@ void register_misc_apis(Runtime& rt) {
   register_user32_apis(rt);
   register_user32_input_apis(rt);
   register_user32_extra(rt);
+  register_user32_dual_apis(rt);
   register_gdi32_apis(rt);
   register_gdiplus_apis(rt);
   register_wic64_apis(rt);

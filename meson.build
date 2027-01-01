@@ -272,6 +272,7 @@ urn_core_sources = files(
   'src/ashes/wm/user32_win.cpp',
   'src/ashes/wm/user32_input.cpp',
   'src/ashes/wm/user32_extra.cpp',
+  'src/ashes/wm/user32_dual.cpp',
   'src/ashes/wm/wow32_user32.cpp',
   'src/ashes/wm/wow32_user32_rect_menu.cpp',
   'src/ashes/wm/wow32_user32_ansi.cpp',

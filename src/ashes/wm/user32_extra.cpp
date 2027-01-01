@@ -120,6 +120,7 @@ URN_MS_ABI BOOL u32_DestroyCursor(HANDLE) { return 1; }
 URN_MS_ABI BOOL u32_DestroyIcon(HANDLE) { return 1; }
 URN_MS_ABI BOOL u32_AllowSetForegroundWindow(DWORD) { return 1; }
 URN_MS_ABI BOOL u32_DragDetect(HWND, uint64_t) { return 0; }
+uint32_t w32_DragDetect(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 URN_MS_ABI uint32_t u32_GetCaretBlinkTime() { return 530; }
 
 URN_MS_ABI BOOL u32_EnumWindows(void* cb_ptr, int64_t lparam) {
@@ -401,7 +402,7 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api_both("user32.dll", "DestroyCursor",            &u32_DestroyCursor);
   rt.register_api_both("user32.dll", "DestroyIcon",              &u32_DestroyIcon);
   rt.register_api_both("user32.dll", "AllowSetForegroundWindow", &u32_AllowSetForegroundWindow);
-  rt.register_api("user32.dll",  "DragDetect",                 &u32_DragDetect);
+  rt.register_api_with_32("user32.dll", "DragDetect", &u32_DragDetect, 3, w32_DragDetect);
   rt.register_api("user32.dll",  "EnumWindows",                &u32_EnumWindows);
   rt.register_api_both("user32.dll", "GetCaretBlinkTime",        &u32_GetCaretBlinkTime);
   rt.register_api("user32.dll",  "GetKeyNameTextW",            &u32_GetKeyNameTextW);

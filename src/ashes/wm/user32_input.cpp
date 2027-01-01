@@ -456,7 +456,7 @@ void register_user32_input_apis(Runtime& rt) {
   rt.register_api_both("user32.dll", "GetRawInputDeviceInfoW",     &u32_GetRawInputDeviceInfoW);
   rt.register_api_both("user32.dll", "GetRawInputDeviceInfoA",     &u32_GetRawInputDeviceInfoW);
   rt.register_api_both("user32.dll", "GetRawInputData",            &u32_GetRawInputData);
-  reg("GetRawInputBuffer",          &u32_GetRawInputBuffer);
+  rt.register_api_both<&u32_GetRawInputBuffer>("user32.dll", "GetRawInputBuffer");
   reg("RegisterDeviceNotificationW",&u32_RegisterDeviceNotificationW);
   reg("UnregisterDeviceNotification",&u32_UnregisterDeviceNotification);
   reg("GetKeyState",                &u32_GetKeyState);
@@ -466,7 +466,7 @@ void register_user32_input_apis(Runtime& rt) {
   reg("MapVirtualKeyW",             &u32_MapVirtualKeyW);
   reg("MapVirtualKeyA",             &u32_MapVirtualKeyW);
   reg("MapVirtualKeyExW",           &u32_MapVirtualKeyExW);
-  reg("MapVirtualKeyExA",           &u32_MapVirtualKeyExW);
+  rt.register_api_both<&u32_MapVirtualKeyExW>("user32.dll", "MapVirtualKeyExA");
   reg("ToUnicodeEx",                &u32_ToUnicodeEx);
   reg("ToUnicode",                  &u32_ToUnicode);
   reg("ToAscii",                    &u32_ToAscii);

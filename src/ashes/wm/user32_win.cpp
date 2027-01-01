@@ -1,3 +1,4 @@
+#include "runtime/wow32_bridge.hpp"
 #include "ashes/wm/user32_win.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "ashes/input/input_sdl.hpp"
@@ -716,6 +717,14 @@ void        inject_mouse_button(int b, bool down)       { wm::inject_tas_mouse_b
 void        inject_key(uint8_t vk, bool down)           { wm::inject_tas_key(vk, down); }
 bool        is_relative_mouse_mode()                    { return wm::is_relative_mouse_active(); }
 
+static uint32_t w32_GetWindowLongPtr(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(wm::get_window_long_ptr(a[0], static_cast<int32_t>(a[1])));
+}
+static uint32_t w32_SetWindowLongPtr(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(wm::set_window_long_ptr(a[0], static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2])));
+}
+static uint32_t w32_MessageBoxIndirectW(const uint32_t*, cpu::Guest32Regs*) { return 1; }
+
 void register_user32_apis(Runtime& rt) {
   auto reg = [&](const char* name, auto fn) { rt.register_api("user32.dll", name, fn); };
   reg("GetSystemMetrics",          &u32_GetSystemMetrics);
@@ -736,7 +745,7 @@ void register_user32_apis(Runtime& rt) {
   reg("CharNextW",                 &u32_CharNextW);
   reg("CharNextA",                 &u32_CharNextA);
   reg("CharPrevW",                 &u32_CharPrevW);
-  reg("CharPrevA",                 &u32_CharPrevA);
+  rt.register_api_both<&u32_CharPrevA>("user32.dll", "CharPrevA");
   rt.register_api_both("user32.dll", "GetProcessWindowStation", &u32_GetProcessWindowStation);
   rt.register_api_both("user32.dll", "CreateWindowStationW",    &u32_CreateWindowStationW);
   rt.register_api_both("user32.dll", "CloseWindowStation",      &u32_CloseWindowStation);
@@ -760,10 +769,10 @@ void register_user32_apis(Runtime& rt) {
   reg("GetWindowRect",             &u32_GetWindowRect);
   reg("AdjustWindowRectEx",        &u32_AdjustWindowRectEx);
   reg("SetWindowPos",              &u32_SetWindowPos);
-  reg("GetWindowLongPtrW",         &u32_GetWindowLongPtrW);
-  reg("SetWindowLongPtrW",         &u32_SetWindowLongPtrW);
-  reg("GetWindowLongPtrA",         &u32_GetWindowLongPtrW);
-  reg("SetWindowLongPtrA",         &u32_SetWindowLongPtrW);
+  rt.register_api_with_32("user32.dll", "GetWindowLongPtrW", &u32_GetWindowLongPtrW, 2, w32_GetWindowLongPtr);
+  rt.register_api_with_32("user32.dll", "SetWindowLongPtrW", &u32_SetWindowLongPtrW, 3, w32_SetWindowLongPtr);
+  rt.register_api_with_32("user32.dll", "GetWindowLongPtrA", &u32_GetWindowLongPtrW, 2, w32_GetWindowLongPtr);
+  rt.register_api_with_32("user32.dll", "SetWindowLongPtrA", &u32_SetWindowLongPtrW, 3, w32_SetWindowLongPtr);
   reg("GetWindowLongW",            &u32_GetWindowLongPtrW);
   reg("SetWindowLongW",            &u32_SetWindowLongPtrW);
   reg("GetWindowLongA",            &u32_GetWindowLongPtrW);
@@ -803,12 +812,12 @@ void register_user32_apis(Runtime& rt) {
   reg("PostQuitMessage",           &u32_PostQuitMessage);
   reg("SetTimer",                  &u32_SetTimer);
   reg("KillTimer",                 &u32_KillTimer);
-  reg("ClipCursor",                &u32_ClipCursor);
+  rt.register_api_both<&u32_ClipCursor>("user32.dll",               "ClipCursor");
   reg("SetCapture",                &u32_SetCapture);
   reg("ReleaseCapture",            &u32_ReleaseCapture);
-  reg("SetWindowDisplayAffinity",  &u32_SetWindowDisplayAffinity);
+  rt.register_api_both<&u32_SetWindowDisplayAffinity>("user32.dll", "SetWindowDisplayAffinity");
   reg("GetParent",                 &u32_GetParent);
-  reg("GetAncestor",               &u32_GetAncestor);
+  rt.register_api_both<&u32_GetAncestor>("user32.dll",              "GetAncestor");
   reg("IsChild",                   &u32_IsChild);
   reg("EnableWindow",              &u32_EnableWindow);
   reg("InvalidateRect",            &u32_InvalidateRect);
@@ -822,11 +831,11 @@ void register_user32_apis(Runtime& rt) {
   reg("GetMessageTime",            &u32_GetMessageTime);
   reg("GetMessageExtraInfo",       &u32_GetMessageExtraInfo);
   reg("WaitMessage",               &u32_WaitMessage);
-  reg("GetDpiForWindow",           &u32_GetDpiForWindow);
-  reg("GetSystemMetricsForDpi",    &u32_GetSystemMetricsForDpi);
-  reg("AdjustWindowRectExForDpi",  &u32_AdjustWindowRectExForDpi);
-  reg("EnableNonClientDpiScaling", &u32_EnableNonClientDpiScaling);
-  reg("SystemParametersInfoForDpi",&u32_SystemParametersInfoForDpi);
+  rt.register_api_both<&u32_GetDpiForWindow>("user32.dll",           "GetDpiForWindow");
+  rt.register_api_both<&u32_GetSystemMetricsForDpi>("user32.dll",    "GetSystemMetricsForDpi");
+  rt.register_api_both<&u32_AdjustWindowRectExForDpi>("user32.dll",  "AdjustWindowRectExForDpi");
+  rt.register_api_both<&u32_EnableNonClientDpiScaling>("user32.dll", "EnableNonClientDpiScaling");
+  rt.register_api_both<&u32_SystemParametersInfoForDpi>("user32.dll","SystemParametersInfoForDpi");
   reg("GetCursorPos",              &u32_GetCursorPos);
   reg("SetCursorPos",              &u32_SetCursorPos);
   reg("ScreenToClient",            &u32_ScreenToClient);
@@ -848,9 +857,9 @@ void register_user32_apis(Runtime& rt) {
   rt.register_api_both("user32.dll", "CallNextHookEx",            &u32_CallNextHookEx);
   reg("MessageBoxW",               &u32_MessageBoxW);
   reg("MessageBoxExW",             &u32_MessageBoxExW);
-  reg("MessageBoxIndirectW",       &u32_MessageBoxIndirectW);
+  rt.register_api_with_32("user32.dll", "MessageBoxIndirectW",       &u32_MessageBoxIndirectW, 1, w32_MessageBoxIndirectW);
   reg("AdjustWindowRect",          &u32_AdjustWindowRect);
-  reg("GetWindowInfo",             &u32_GetWindowInfo);
+  rt.register_api_both<&u32_GetWindowInfo>("user32.dll",             "GetWindowInfo");
   reg("GetTopWindow",              &u32_GetTopWindow);
   reg("GetWindow",                 &u32_GetWindow);
   reg("SendMessageTimeoutW",       &u32_SendMessageTimeoutW);
