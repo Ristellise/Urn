@@ -431,13 +431,6 @@ URN_MS_ABI LPVOID k32_MapViewOfFileEx(HANDLE hMap, DWORD access, DWORD offHi, DW
   return map_view_impl(hMap, access, offHi, offLo, bytes, baseHint);
 }
 
-URN_MS_ABI HANDLE k32_CreateNamedPipeA(LPCSTR, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, void*) {
-  cpu::set_last_error(5); // ERROR_ACCESS_DENIED (disables optional CoreCLR diag IPC pipe)
-  return kInvalidHandle;
-}
-URN_MS_ABI BOOL k32_ConnectNamedPipe(HANDLE, void*) { return 0; }
-URN_MS_ABI BOOL k32_DisconnectNamedPipe(HANDLE)     { return 1; }
-
 } // namespace
 
 bool close_mapping_handle(HANDLE h) {
@@ -472,9 +465,6 @@ void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "MapViewOfFile",      k32_MapViewOfFile);
   URN_REG_K32(rt, "MapViewOfFileEx",    k32_MapViewOfFileEx);
   URN_REG_K32(rt, "UnmapViewOfFile",    k32_UnmapViewOfFile);
-  URN_REG_K32(rt, "CreateNamedPipeA",   k32_CreateNamedPipeA);
-  URN_REG_K32(rt, "ConnectNamedPipe",   k32_ConnectNamedPipe);
-  URN_REG_K32(rt, "DisconnectNamedPipe",k32_DisconnectNamedPipe);
   URN_REG_K32(rt, "GetVolumePathNameW", k32_GetVolumePathNameW);
   URN_REG_K32(rt, "GetFileInformationByHandle",   k32_GetFileInformationByHandle);
   URN_REG_K32(rt, "GetFileInformationByHandleEx", k32_GetFileInformationByHandleEx);

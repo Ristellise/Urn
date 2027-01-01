@@ -10,12 +10,20 @@
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <thread>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace urn::win32 {
 
-int get_fd_for_file_handle(HANDLE h);
+int    get_fd_for_file_handle(HANDLE h);
+HANDLE alloc_fd_file_handle(int fd);
+bool   replace_fd_for_file_handle(HANDLE h, int new_fd, bool close_old);
 
 namespace {
 
@@ -108,7 +116,7 @@ URN_MS_ABI BOOL k32_GetVolumeNameForVolumeMountPointW(LPCWSTR /*mp*/, LPWSTR buf
 }
 
 URN_MS_ABI BOOL k32_GetVolumePathNamesForVolumeNameW(LPCWSTR /*vol*/, LPWSTR buf, DWORD len, DWORD* ret_len) {
-  if (ret_len) *ret_len = 5; // "C:\\\0\0"
+  if (ret_len) *ret_len = 5;
   if (!buf || len < 5) {
     cpu::set_last_error(234 /*ERROR_MORE_DATA*/);
     return 0;
@@ -121,48 +129,208 @@ URN_MS_ABI HANDLE k32_FindFirstVolumeW(LPWSTR buf, DWORD len) {
   if (!k32_GetVolumeNameForVolumeMountPointW(nullptr, buf, len)) return kInvalidHandle;
   return reinterpret_cast<HANDLE>(0x00560001ULL);
 }
+URN_MS_ABI BOOL k32_FindNextVolumeW(HANDLE, LPWSTR, DWORD) { cpu::set_last_error(18); return 0; }
+URN_MS_ABI BOOL k32_FindVolumeClose(HANDLE) { return 1; }
 
-URN_MS_ABI BOOL k32_FindNextVolumeW(HANDLE /*h*/, LPWSTR /*buf*/, DWORD /*len*/) {
-  cpu::set_last_error(18 /*ERROR_NO_MORE_FILES*/);
-  return 0;
-}
-
-URN_MS_ABI BOOL k32_FindVolumeClose(HANDLE /*h*/) { return 1; }
-
-URN_MS_ABI HANDLE k32_FindFirstChangeNotificationW(LPCWSTR /*path*/, BOOL /*watch_sub*/, DWORD /*filter*/) {
-  // Return an unsignaled manual-reset event handle so WaitForSingleObject/MultipleObjects sleeps cleanly!
+URN_MS_ABI HANDLE k32_FindFirstChangeNotificationW(LPCWSTR, BOOL, DWORD) {
   return kernel::create_event(/*manual_reset=*/true, /*initial_state=*/false);
 }
-
 URN_MS_ABI BOOL k32_FindCloseChangeNotification(HANDLE h) {
   return kernel::close_object_handle(h) ? 1 : 0;
 }
-
-URN_MS_ABI BOOL k32_ReadDirectoryChangesW(HANDLE /*hDir*/, void* /*buf*/, DWORD /*len*/, BOOL /*sub*/,
-                                          DWORD /*filter*/, DWORD* bytes_ret, void* /*ov*/, void* /*cb*/) {
+URN_MS_ABI BOOL k32_ReadDirectoryChangesW(HANDLE, void*, DWORD, BOOL, DWORD, DWORD* bytes_ret, void*, void*) {
   if (bytes_ret) *bytes_ret = 0;
   cpu::set_last_error(50 /*ERROR_NOT_SUPPORTED*/);
   return 0;
 }
 
 // ---------------------------------------------------------------------------
-// 2. Named Pipes
+// 2. Real Linux/Android Abstract AF_UNIX Named Pipes (\\.\pipe\<name>)
 // ---------------------------------------------------------------------------
-URN_MS_ABI HANDLE k32_CreateNamedPipeW(LPCWSTR, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, void*) {
-  cpu::set_last_error(5 /*ERROR_ACCESS_DENIED*/);
-  return kInvalidHandle;
+std::string normalize_pipe_key(std::string_view raw) {
+  std::string s = utf::ascii_lower(raw);
+  for (char& c : s) if (c == '/') c = '\\';
+  if (s.starts_with("\\\\.\\pipe\\")) s.erase(0, 9);
+  return s;
 }
 
-URN_MS_ABI BOOL k32_WaitNamedPipeW(LPCWSTR /*name*/, DWORD /*timeout*/) {
-  cpu::set_last_error(2 /*ERROR_FILE_NOT_FOUND*/);
-  return 0;
+socklen_t fill_abstract_un(std::string_view pipe_key, sockaddr_un* un) {
+  std::memset(un, 0, sizeof(*un));
+  un->sun_family = AF_UNIX;
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : pipe_key) { h ^= c; h *= 1099511628211ULL; }
+  char tag[96];
+  int n = std::snprintf(tag, sizeof(tag), "urn_pipe_%u_%016llx_%.*s",
+                        static_cast<unsigned>(::getuid()),
+                        static_cast<unsigned long long>(h),
+                        48, std::string(pipe_key).c_str());
+  if (n < 0) n = 0;
+  size_t copy = std::min<size_t>(static_cast<size_t>(n), sizeof(un->sun_path) - 2);
+  un->sun_path[0] = '\0'; // Linux/Android abstract socket namespace
+  std::memcpy(un->sun_path + 1, tag, copy);
+  return static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + copy);
 }
 
-URN_MS_ABI BOOL k32_SetNamedPipeHandleState(HANDLE /*h*/, DWORD* /*mode*/, DWORD* /*max_coll*/, DWORD* /*collect_t*/) {
+struct UnixPipeHub {
+  int listen_fd = -1;
+  ~UnixPipeHub() { if (listen_fd >= 0) ::close(listen_fd); }
+};
+
+struct NamedPipeInst {
+  std::shared_ptr<UnixPipeHub> hub;
+  bool connected = false;
+};
+
+std::mutex g_pipe_mtx;
+std::unordered_map<std::string, std::weak_ptr<UnixPipeHub>> g_pipe_hubs;
+std::unordered_map<HANDLE, NamedPipeInst> g_pipe_insts;
+
+HANDLE create_named_pipe_core(std::string_view raw_name, DWORD open_mode) {
+  std::string key = normalize_pipe_key(raw_name);
+  if (key.empty() || key.starts_with("dotnet-diagnostic-")) {
+    cpu::set_last_error(5 /*ERROR_ACCESS_DENIED*/);
+    return kInvalidHandle;
+  }
+
+  std::shared_ptr<UnixPipeHub> hub;
+  bool existed = false;
+  {
+    std::lock_guard<std::mutex> lk(g_pipe_mtx);
+    if (auto it = g_pipe_hubs.find(key); it != g_pipe_hubs.end()) {
+      hub = it->second.lock();
+    }
+    if (hub) {
+      existed = true;
+      if (open_mode & 0x00080000u /*FILE_FLAG_FIRST_PIPE_INSTANCE*/) {
+        cpu::set_last_error(5 /*ERROR_ACCESS_DENIED*/);
+        return kInvalidHandle;
+      }
+    } else {
+      int lfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      if (lfd < 0) { cpu::set_last_error(5); return kInvalidHandle; }
+      sockaddr_un un{};
+      socklen_t slen = fill_abstract_un(key, &un);
+      if (::bind(lfd, reinterpret_cast<sockaddr*>(&un), slen) != 0 || ::listen(lfd, 32) != 0) {
+        ::close(lfd);
+        cpu::set_last_error(231 /*ERROR_PIPE_BUSY*/);
+        return kInvalidHandle;
+      }
+      hub = std::make_shared<UnixPipeHub>();
+      hub->listen_fd = lfd;
+      g_pipe_hubs[key] = hub;
+    }
+  }
+
+  // Reserve a dummy placeholder fd until ConnectNamedPipe swaps in the accepted client socket fd
+  int placeholder = ::dup(hub->listen_fd);
+  if (placeholder < 0) { cpu::set_last_error(6); return kInvalidHandle; }
+  HANDLE h = alloc_fd_file_handle(placeholder);
+  {
+    std::lock_guard<std::mutex> lk(g_pipe_mtx);
+    g_pipe_insts[h] = NamedPipeInst{hub, false};
+  }
+  cpu::set_last_error(existed ? 183u /*ERROR_ALREADY_EXISTS*/ : 0u);
+  return h;
+}
+
+BOOL connect_named_pipe_core(HANDLE h, HANDLE ov_event, bool is_overlapped) {
+  std::shared_ptr<UnixPipeHub> hub;
+  {
+    std::lock_guard<std::mutex> lk(g_pipe_mtx);
+    auto it = g_pipe_insts.find(h);
+    if (it == g_pipe_insts.end() || !it->second.hub) {
+      cpu::set_last_error(6 /*ERROR_INVALID_HANDLE*/);
+      return 0;
+    }
+    if (it->second.connected) {
+      cpu::set_last_error(535 /*ERROR_PIPE_CONNECTED*/);
+      return 0;
+    }
+    hub = it->second.hub;
+  }
+
+  if (is_overlapped) {
+    // Non-blocking immediate accept check first
+    int cfd = ::accept4(hub->listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (cfd >= 0) {
+      int fl = ::fcntl(cfd, F_GETFL, 0);
+      if (fl >= 0) ::fcntl(cfd, F_SETFL, fl & ~O_NONBLOCK);
+      replace_fd_for_file_handle(h, cfd, true);
+      {
+        std::lock_guard<std::mutex> lk(g_pipe_mtx);
+        if (auto it = g_pipe_insts.find(h); it != g_pipe_insts.end()) it->second.connected = true;
+      }
+      if (ov_event) kernel::set_event(ov_event);
+      cpu::set_last_error(535 /*ERROR_PIPE_CONNECTED*/);
+      return 0;
+    }
+    // Spawn lightweight accept waiter to signal ov_event when client connects
+    std::thread([h, hub, ov_event]() {
+      int acc = ::accept4(hub->listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+      if (acc >= 0) {
+        if (!replace_fd_for_file_handle(h, acc, true)) {
+          ::close(acc);
+          return;
+        }
+        {
+          std::lock_guard<std::mutex> lk(g_pipe_mtx);
+          if (auto it = g_pipe_insts.find(h); it != g_pipe_insts.end()) it->second.connected = true;
+        }
+        if (ov_event) kernel::set_event(ov_event);
+      }
+    }).detach();
+    cpu::set_last_error(997 /*ERROR_IO_PENDING*/);
+    return 0;
+  }
+
+  int cfd = ::accept4(hub->listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+  if (cfd < 0) {
+    cpu::set_last_error(109 /*ERROR_BROKEN_PIPE*/);
+    return 0;
+  }
+  replace_fd_for_file_handle(h, cfd, true);
+  {
+    std::lock_guard<std::mutex> lk(g_pipe_mtx);
+    if (auto it = g_pipe_insts.find(h); it != g_pipe_insts.end()) it->second.connected = true;
+  }
   return 1;
 }
 
-URN_MS_ABI BOOL k32_GetNamedPipeHandleStateA(HANDLE /*h*/, DWORD* state, DWORD* cur_inst,
+struct PipeOverlapped64 {
+  uintptr_t Internal;
+  uintptr_t InternalHigh;
+  DWORD     Offset;
+  DWORD     OffsetHigh;
+  HANDLE    hEvent;
+};
+
+URN_MS_ABI HANDLE k32_CreateNamedPipeW(LPCWSTR name, DWORD open_mode, DWORD, DWORD, DWORD, DWORD, DWORD, void*) {
+  if (!name) { cpu::set_last_error(87); return kInvalidHandle; }
+  return create_named_pipe_core(utf::wstr_to_utf8(name), open_mode);
+}
+URN_MS_ABI HANDLE k32_CreateNamedPipeA(LPCSTR name, DWORD open_mode, DWORD, DWORD, DWORD, DWORD, DWORD, void*) {
+  if (!name) { cpu::set_last_error(87); return kInvalidHandle; }
+  return create_named_pipe_core(name, open_mode);
+}
+URN_MS_ABI BOOL k32_ConnectNamedPipe(HANDLE h, PipeOverlapped64* ov) {
+  return connect_named_pipe_core(h, ov ? ov->hEvent : nullptr, ov != nullptr);
+}
+URN_MS_ABI BOOL k32_DisconnectNamedPipe(HANDLE h) {
+  std::lock_guard<std::mutex> lk(g_pipe_mtx);
+  if (auto it = g_pipe_insts.find(h); it != g_pipe_insts.end()) it->second.connected = false;
+  return 1;
+}
+URN_MS_ABI BOOL k32_WaitNamedPipeW(LPCWSTR name, DWORD /*timeout*/) {
+  if (!name) return 0;
+  std::string key = normalize_pipe_key(utf::wstr_to_utf8(name));
+  std::lock_guard<std::mutex> lk(g_pipe_mtx);
+  auto it = g_pipe_hubs.find(key);
+  if (it != g_pipe_hubs.end() && !it->second.expired()) return 1;
+  cpu::set_last_error(2 /*ERROR_FILE_NOT_FOUND*/);
+  return 0;
+}
+URN_MS_ABI BOOL k32_SetNamedPipeHandleState(HANDLE, DWORD*, DWORD*, DWORD*) { return 1; }
+URN_MS_ABI BOOL k32_GetNamedPipeHandleStateA(HANDLE, DWORD* state, DWORD* cur_inst,
                                              DWORD* max_coll, DWORD* collect_t, LPSTR user, DWORD max_user) {
   if (state) *state = 0;
   if (cur_inst) *cur_inst = 1;
@@ -171,18 +339,24 @@ URN_MS_ABI BOOL k32_GetNamedPipeHandleStateA(HANDLE /*h*/, DWORD* state, DWORD* 
   if (user && max_user > 0) user[0] = '\0';
   return 1;
 }
-
-URN_MS_ABI BOOL k32_TransactNamedPipe(HANDLE /*h*/, void* /*in*/, DWORD /*in_sz*/, void* /*out*/,
-                                      DWORD /*out_sz*/, DWORD* bytes_read, void* /*ov*/) {
-  if (bytes_read) *bytes_read = 0;
-  cpu::set_last_error(6 /*ERROR_INVALID_HANDLE*/);
-  return 0;
+URN_MS_ABI BOOL k32_TransactNamedPipe(HANDLE h, void* in_b, DWORD in_sz, void* out_b,
+                                      DWORD out_sz, DWORD* bytes_read, PipeOverlapped64* ov) {
+  int fd = get_fd_for_file_handle(h);
+  if (fd < 0) { if (bytes_read) *bytes_read = 0; cpu::set_last_error(6); return 0; }
+  if (in_b && in_sz > 0) {
+    if (::write(fd, in_b, in_sz) < 0) { cpu::set_last_error(109); return 0; }
+  }
+  ssize_t r = (out_b && out_sz > 0) ? ::read(fd, out_b, out_sz) : 0;
+  if (r < 0) { if (bytes_read) *bytes_read = 0; cpu::set_last_error(109); return 0; }
+  if (bytes_read) *bytes_read = static_cast<DWORD>(r);
+  if (ov && ov->hEvent) kernel::set_event(ov->hEvent);
+  return 1;
 }
 
 // ---------------------------------------------------------------------------
 // 3. Serial Communications (Comm*)
 // ---------------------------------------------------------------------------
-URN_MS_ABI BOOL k32_ClearCommError(HANDLE /*h*/, DWORD* errs, void* comstat) {
+URN_MS_ABI BOOL k32_ClearCommError(HANDLE, DWORD* errs, void* comstat) {
   if (errs) *errs = 0;
   if (comstat) std::memset(comstat, 0, 12);
   cpu::set_last_error(6);
@@ -197,7 +371,7 @@ URN_MS_ABI BOOL k32_SetCommTimeouts(HANDLE, void*) { cpu::set_last_error(6); ret
 URN_MS_ABI BOOL k32_PurgeComm(HANDLE, DWORD) { cpu::set_last_error(6); return 0; }
 URN_MS_ABI BOOL k32_WaitCommEvent(HANDLE, DWORD* mask, void*) { if (mask) *mask = 0; cpu::set_last_error(6); return 0; }
 
-// Thin 32-bit handle-unwrapping adapters
+// Thin 32-bit handle-wrapping adapters
 uint32_t w32_GetFinalPathNameByHandleW(const uint32_t* a, cpu::Guest32Regs*) {
   return k32_GetFinalPathNameByHandleW(unwrap_h32(a[0]), static_cast<LPWSTR>(p32(a[1])), a[2], a[3]);
 }
@@ -223,8 +397,50 @@ uint32_t w32_FindCloseChangeNotification(const uint32_t* a, cpu::Guest32Regs*) {
   release_h32(a[0]);
   return static_cast<uint32_t>(k32_FindCloseChangeNotification(h));
 }
+uint32_t w32_CreateNamedPipeW(const uint32_t* a, cpu::Guest32Regs*) {
+  return wrap_h32(k32_CreateNamedPipeW(static_cast<LPCWSTR>(p32(a[0])), a[1], a[2], a[3], a[4], a[5], a[6], p32(a[7])));
+}
+uint32_t w32_CreateNamedPipeA(const uint32_t* a, cpu::Guest32Regs*) {
+  return wrap_h32(k32_CreateNamedPipeA(static_cast<LPCSTR>(p32(a[0])), a[1], a[2], a[3], a[4], a[5], a[6], p32(a[7])));
+}
+uint32_t w32_ConnectNamedPipe(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE ev = nullptr;
+  if (a[1]) {
+    uint32_t ev32 = static_cast<const uint32_t*>(p32(a[1]))[4]; // OVERLAPPED32.hEvent (+16)
+    if (ev32) ev = unwrap_h32(ev32);
+  }
+  return static_cast<uint32_t>(connect_named_pipe_core(unwrap_h32(a[0]), ev, a[1] != 0));
+}
+uint32_t w32_DisconnectNamedPipe(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(k32_DisconnectNamedPipe(unwrap_h32(a[0])));
+}
+uint32_t w32_TransactNamedPipe(const uint32_t* a, cpu::Guest32Regs*) {
+  PipeOverlapped64 ov{};
+  if (a[6]) {
+    uint32_t ev32 = static_cast<const uint32_t*>(p32(a[6]))[4];
+    if (ev32) ov.hEvent = unwrap_h32(ev32);
+  }
+  return static_cast<uint32_t>(k32_TransactNamedPipe(
+      unwrap_h32(a[0]), p32(a[1]), a[2], p32(a[3]), a[4],
+      static_cast<DWORD*>(p32(a[5])), a[6] ? &ov : nullptr));
+}
 
 } // namespace
+
+HANDLE try_open_named_pipe_client(std::string_view win_path) {
+  std::string key = normalize_pipe_key(win_path);
+  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) { cpu::set_last_error(2); return kInvalidHandle; }
+  sockaddr_un un{};
+  socklen_t slen = fill_abstract_un(key, &un);
+  if (::connect(fd, reinterpret_cast<sockaddr*>(&un), slen) != 0) {
+    ::close(fd);
+    cpu::set_last_error(2 /*ERROR_FILE_NOT_FOUND*/);
+    return kInvalidHandle;
+  }
+  cpu::set_last_error(0);
+  return alloc_fd_file_handle(fd);
+}
 
 void register_k32_pipes_comm(Runtime& rt) {
   // Files / Volumes / Change Notifications
@@ -242,16 +458,21 @@ void register_k32_pipes_comm(Runtime& rt) {
   URN_REG_K32_BOTH(rt, "ReadDirectoryChangesW",              k32_ReadDirectoryChangesW);
 
   // Named Pipes
-  URN_REG_K32_BOTH(rt, "CreateNamedPipeW",                   k32_CreateNamedPipeW);
+  URN_REG_K32(rt,      "CreateNamedPipeW",                   k32_CreateNamedPipeW);
+  URN_REG_K32(rt,      "CreateNamedPipeA",                   k32_CreateNamedPipeA);
+  URN_REG_K32(rt,      "ConnectNamedPipe",                   k32_ConnectNamedPipe);
+  URN_REG_K32(rt,      "DisconnectNamedPipe",                k32_DisconnectNamedPipe);
   URN_REG_K32_BOTH(rt, "WaitNamedPipeW",                     k32_WaitNamedPipeW);
   URN_REG_K32_BOTH(rt, "SetNamedPipeHandleState",            k32_SetNamedPipeHandleState);
   URN_REG_K32_BOTH(rt, "GetNamedPipeHandleStateA",           k32_GetNamedPipeHandleStateA);
-  URN_REG_K32_BOTH(rt, "TransactNamedPipe",                  k32_TransactNamedPipe);
-  reg32_fwd("kernel32.dll", "CreateNamedPipeA",              8);
-  reg32_fwd("kernel32.dll", "ConnectNamedPipe",              2);
-  reg32_fwd("kernel32.dll", "DisconnectNamedPipe",           1);
-  reg32_fwd("kernel32.dll", "ReplaceFileW",                  6);
-  reg32_fwd("kernel32.dll", "GetVolumePathNameW",            3);
+  URN_REG_K32(rt,      "TransactNamedPipe",                  k32_TransactNamedPipe);
+  reg32_custom("kernel32.dll", "CreateNamedPipeW",           8, w32_CreateNamedPipeW);
+  reg32_custom("kernel32.dll", "CreateNamedPipeA",           8, w32_CreateNamedPipeA);
+  reg32_custom("kernel32.dll", "ConnectNamedPipe",           2, w32_ConnectNamedPipe);
+  reg32_custom("kernel32.dll", "DisconnectNamedPipe",        1, w32_DisconnectNamedPipe);
+  reg32_custom("kernel32.dll", "TransactNamedPipe",          7, w32_TransactNamedPipe);
+  reg32_fwd("kernel32.dll",    "ReplaceFileW",               6);
+  reg32_fwd("kernel32.dll",    "GetVolumePathNameW",         3);
 
   // Serial Comm
   URN_REG_K32_BOTH(rt, "ClearCommError",                     k32_ClearCommError);

@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "ashes/kernel/object_table.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
@@ -26,6 +27,7 @@ namespace urn::win32 {
 namespace fs = std::filesystem;
 
 bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes);
+HANDLE try_open_named_pipe_client(std::string_view win_path);
 
 namespace {
 
@@ -148,6 +150,18 @@ URN_MS_ABI BOOL k32_SetStdHandle(DWORD, HANDLE) { return 1; }
 
 URN_MS_ABI DWORD k32_GetFileType(HANDLE h) {
   if (h == kStdInHandle || h == kStdOutHandle || h == kStdErrHandle) return 2; // FILE_TYPE_CHAR
+  int fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it != g_files.end()) fd = it->second->fd;
+  }
+  if (fd >= 0) {
+    struct stat st{};
+    if (::fstat(fd, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode))) {
+      return 3; // FILE_TYPE_PIPE
+    }
+  }
   return 1; // FILE_TYPE_DISK
 }
 
@@ -315,6 +329,9 @@ URN_MS_ABI HANDLE k32_CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWO
   if (win_path == "CONOUT$" || win_path == "CONIN$" || win_path == "NUL") {
     return (win_path == "CONIN$") ? kStdInHandle : kStdOutHandle;
   }
+  if (utf::ascii_lower(win_path).starts_with("\\\\.\\pipe\\")) {
+    return try_open_named_pipe_client(win_path);
+  }
 
   bool wants_write = (dwDesiredAccess & (0x40000000u /*GENERIC_WRITE*/ |
                                          0x10000000u /*GENERIC_ALL*/ |
@@ -441,6 +458,7 @@ URN_MS_ABI BOOL k32_ReadFile(HANDLE h, LPVOID buf, DWORD to_read, DWORD* read_ou
   if (ov) {
     off_t off = static_cast<off_t>((static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset);
     n = ::pread(fd, buf, to_read, off);
+    if (n < 0 && errno == ESPIPE) n = ::read(fd, buf, to_read);
   } else {
     n = ::read(fd, buf, to_read);
   }
@@ -450,6 +468,7 @@ URN_MS_ABI BOOL k32_ReadFile(HANDLE h, LPVOID buf, DWORD to_read, DWORD* read_ou
   if (ov) {
     ov->Internal = 0;
     ov->InternalHigh = static_cast<ULONG_PTR>(n);
+    if (ov->hEvent) kernel::set_event(ov->hEvent);
   }
   return 1;
 }
@@ -477,6 +496,7 @@ URN_MS_ABI BOOL k32_WriteFile(HANDLE h, LPCVOID buf, DWORD to_write, DWORD* writ
   if (ov) {
     off_t off = static_cast<off_t>((static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset);
     n = ::pwrite(fd, buf, to_write, off);
+    if (n < 0 && errno == ESPIPE) n = ::write(fd, buf, to_write);
   } else {
     n = ::write(fd, buf, to_write);
   }
@@ -485,6 +505,7 @@ URN_MS_ABI BOOL k32_WriteFile(HANDLE h, LPCVOID buf, DWORD to_write, DWORD* writ
   if (ov) {
     ov->Internal = 0;
     ov->InternalHigh = static_cast<ULONG_PTR>(n);
+    if (ov->hEvent) kernel::set_event(ov->hEvent);
   }
   return 1;
 }
@@ -960,6 +981,27 @@ int get_fd_for_file_handle(HANDLE h) {
   std::lock_guard<std::mutex> lock(g_file_mtx);
   auto it = g_files.find(h);
   return (it == g_files.end()) ? -1 : it->second->fd;
+}
+
+HANDLE alloc_fd_file_handle(int fd) {
+  if (fd < 0) return kInvalidHandle;
+  auto* obj = new FileHandleObj{fd, false, false, {}};
+  std::lock_guard<std::mutex> lock(g_file_mtx);
+  g_files[obj] = obj;
+  return obj;
+}
+
+bool replace_fd_for_file_handle(HANDLE h, int new_fd, bool close_old) {
+  int old_fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_file_mtx);
+    auto it = g_files.find(h);
+    if (it == g_files.end()) return false;
+    old_fd = it->second->fd;
+    it->second->fd = new_fd;
+  }
+  if (close_old && old_fd >= 0 && old_fd != new_fd) ::close(old_fd);
+  return true;
 }
 
 bool get_path_for_file_handle(HANDLE h, std::filesystem::path* out_path) {

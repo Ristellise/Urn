@@ -19,15 +19,30 @@ constexpr uint32_t kMinSdBytes = 28u;
 void write_default_sd(void* dst) {
   auto* b = static_cast<uint8_t*>(dst);
   std::memset(b, 0, kMinSdBytes);
-  b[0] = 1;           // Revision = SECURITY_DESCRIPTOR_REVISION
-  uint16_t ctrl = 0x8004u; // SE_SELF_RELATIVE | SE_DACL_PRESENT
+  b[0] = 1;                // Revision = SECURITY_DESCRIPTOR_REVISION
+  uint16_t ctrl = 0x8014u; // SE_SELF_RELATIVE | SE_DACL_PRESENT | SE_SACL_PRESENT
   std::memcpy(b + 2, &ctrl, 2);
-  uint32_t dacl_off = 20u;
-  std::memcpy(b + 16, &dacl_off, 4); // Dacl offset
-  // Empty ACL at +20 (8 bytes): Revision=2, Sbz1=0, AclSize=8, AceCount=0, Sbz2=0
+  uint32_t acl_off = 20u;
+  std::memcpy(b + 12, &acl_off, 4); // Sacl offset
+  std::memcpy(b + 16, &acl_off, 4); // Dacl offset
+  // Valid empty ACL at +20 (8 bytes): Revision=2, Sbz1=0, AclSize=8, AceCount=0, Sbz2=0
   b[20] = 2;
   uint16_t acl_sz = 8;
   std::memcpy(b + 22, &acl_sz, 2);
+}
+
+void* default_empty_acl() {
+  static void* s_acl = nullptr;
+  if (!s_acl) {
+    s_acl = low32_calloc(1, 16);
+    if (s_acl) {
+      auto* b = static_cast<uint8_t*>(s_acl);
+      b[0] = 2; // ACL_REVISION
+      uint16_t sz = 8;
+      std::memcpy(b + 2, &sz, 2);
+    }
+  }
+  return s_acl;
 }
 
 void* alloc_local_for_guest(size_t bytes) {
@@ -54,15 +69,14 @@ URN_MS_ABI BOOL adv_GetKernelObjectSecurity(HANDLE /*hObj*/, DWORD /*sec_info*/,
 URN_MS_ABI DWORD adv_GetSecurityInfo(HANDLE /*h*/, DWORD /*obj_type*/, DWORD /*sec_info*/,
                                      void** pp_owner, void** pp_group, void** pp_dacl,
                                      void** pp_sacl, void** pp_sd) {
+  void* buf = alloc_local_for_guest(kMinSdBytes);
+  if (buf) write_default_sd(buf);
+  void* acl_ptr = buf ? (static_cast<uint8_t*>(buf) + 20) : default_empty_acl();
   if (pp_owner) *pp_owner = nullptr;
   if (pp_group) *pp_group = nullptr;
-  if (pp_dacl)  *pp_dacl  = nullptr;
-  if (pp_sacl)  *pp_sacl  = nullptr;
-  if (pp_sd) {
-    void* buf = alloc_local_for_guest(kMinSdBytes);
-    if (buf) write_default_sd(buf);
-    *pp_sd = buf;
-  }
+  if (pp_dacl)  *pp_dacl  = acl_ptr;
+  if (pp_sacl)  *pp_sacl  = acl_ptr;
+  if (pp_sd)    *pp_sd    = buf;
   return 0; // ERROR_SUCCESS
 }
 
@@ -88,9 +102,32 @@ URN_MS_ABI BOOL adv_GetAce(void* /*acl*/, DWORD /*idx*/, void** out_ace) {
   return 0;
 }
 
-URN_MS_ABI BOOL adv_GetSecurityDescriptorSacl(void* /*sd*/, BOOL* present, void** pp_sacl, BOOL* defaulted) {
-  if (present) *present = 0;
-  if (pp_sacl) *pp_sacl = nullptr;
+URN_MS_ABI BOOL adv_GetSecurityDescriptorSacl(void* sd, BOOL* present, void** pp_sacl, BOOL* defaulted) {
+  uint16_t ctrl = 0;
+  if (sd) std::memcpy(&ctrl, static_cast<const uint8_t*>(sd) + 2, 2);
+  void* acl = default_empty_acl();
+  if (sd && (ctrl & 0x8000u /*SE_SELF_RELATIVE*/)) {
+    uint32_t off = 0;
+    std::memcpy(&off, static_cast<const uint8_t*>(sd) + 12, 4);
+    if (off >= 20 && off < 4096) acl = static_cast<uint8_t*>(sd) + off;
+  }
+  if (present) *present = 1;
+  if (pp_sacl) *pp_sacl = acl;
+  if (defaulted) *defaulted = 0;
+  return 1;
+}
+
+URN_MS_ABI BOOL adv_GetSecurityDescriptorDacl(void* sd, BOOL* present, void** pp_dacl, BOOL* defaulted) {
+  uint16_t ctrl = 0;
+  if (sd) std::memcpy(&ctrl, static_cast<const uint8_t*>(sd) + 2, 2);
+  void* acl = default_empty_acl();
+  if (sd && (ctrl & 0x8000u /*SE_SELF_RELATIVE*/)) {
+    uint32_t off = 0;
+    std::memcpy(&off, static_cast<const uint8_t*>(sd) + 16, 4);
+    if (off >= 20 && off < 4096) acl = static_cast<uint8_t*>(sd) + off;
+  }
+  if (present) *present = 1;
+  if (pp_dacl) *pp_dacl = acl;
   if (defaulted) *defaulted = 0;
   return 1;
 }
@@ -276,12 +313,14 @@ URN_MS_ABI LONG powr_CallNtPowerInformation(DWORD /*level*/, void* /*in*/, DWORD
 
 // Thin 32-bit wrappers for T** out-params & 64-bit REGHANDLE params
 uint32_t w32_adv_GetSecurityInfo(const uint32_t* a, cpu::Guest32Regs*) {
+  void* dacl = nullptr;
+  void* sacl = nullptr;
   void* sd = nullptr;
-  adv_GetSecurityInfo(p32(a[0]), a[1], a[2], nullptr, nullptr, nullptr, nullptr, a[7] ? &sd : nullptr);
+  adv_GetSecurityInfo(p32(a[0]), a[1], a[2], nullptr, nullptr, &dacl, &sacl, &sd);
   if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
   if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
-  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0;
-  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = 0;
+  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = to32(dacl);
+  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = to32(sacl);
   if (a[7]) *static_cast<uint32_t*>(p32(a[7])) = to32(sd);
   return 0;
 }
@@ -291,9 +330,21 @@ uint32_t w32_adv_GetAce(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 uint32_t w32_adv_GetSecurityDescriptorSacl(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0;
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+  BOOL pres = 1, def = 0;
+  void* acl = nullptr;
+  adv_GetSecurityDescriptorSacl(p32(a[0]), &pres, &acl, &def);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = static_cast<uint32_t>(pres);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(acl);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(def);
+  return 1;
+}
+uint32_t w32_adv_GetSecurityDescriptorDacl(const uint32_t* a, cpu::Guest32Regs*) {
+  BOOL pres = 1, def = 0;
+  void* acl = nullptr;
+  adv_GetSecurityDescriptorDacl(p32(a[0]), &pres, &acl, &def);
+  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = static_cast<uint32_t>(pres);
+  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(acl);
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(def);
   return 1;
 }
 uint32_t w32_adv_SetEntriesInAclW(const uint32_t* a, cpu::Guest32Regs*) {
@@ -378,6 +429,7 @@ void register_advapi_security_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "GetNamedSecurityInfoW",          &adv_GetNamedSecurityInfoW);
   rt.register_api("advapi32.dll", "GetAce",                         &adv_GetAce);
   rt.register_api("advapi32.dll", "GetSecurityDescriptorSacl",      &adv_GetSecurityDescriptorSacl);
+  rt.register_api("advapi32.dll", "GetSecurityDescriptorDacl",      &adv_GetSecurityDescriptorDacl);
   rt.register_api("advapi32.dll", "SetEntriesInAclW",               &adv_SetEntriesInAclW);
   rt.register_api("advapi32.dll", "ConvertStringSecurityDescriptorToSecurityDescriptorW", &adv_ConvertStringSecurityDescriptorToSecurityDescriptorW);
   rt.register_api("advapi32.dll", "ConvertStringSidToSidW",         &adv_ConvertStringSidToSidW);
@@ -393,6 +445,7 @@ void register_advapi_security_apis(Runtime& rt) {
   reg32_custom("advapi32.dll", "GetNamedSecurityInfoW",             8, w32_adv_GetSecurityInfo);
   reg32_custom("advapi32.dll", "GetAce",                            3, w32_adv_GetAce);
   reg32_custom("advapi32.dll", "GetSecurityDescriptorSacl",         4, w32_adv_GetSecurityDescriptorSacl);
+  reg32_custom("advapi32.dll", "GetSecurityDescriptorDacl",         4, w32_adv_GetSecurityDescriptorDacl);
   reg32_custom("advapi32.dll", "SetEntriesInAclW",                  4, w32_adv_SetEntriesInAclW);
   reg32_custom("advapi32.dll", "ConvertStringSecurityDescriptorToSecurityDescriptorW", 4, w32_adv_ConvertSddlW);
   reg32_custom("advapi32.dll", "ConvertStringSidToSidW",            2, w32_adv_ConvertStringSidW);

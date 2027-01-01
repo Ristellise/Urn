@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 #include "redist/redist_manager.hpp"
@@ -246,17 +247,50 @@ URN_MS_ABI BOOL adv_OpenProcessToken(HANDLE, DWORD, HANDLE* out_tok) {
 }
 
 URN_MS_ABI BOOL adv_GetTokenInformation(HANDLE, DWORD info_class, void* buf, DWORD len, DWORD* ret_len) {
-  if (info_class == 20) { // TokenElevation
+  auto write_sid = [](uint8_t* s, uint32_t rid) {
+    std::memset(s, 0, 12);
+    s[0] = 1; s[1] = 1; s[7] = 5; // S-1-5-<rid>
+    std::memcpy(s + 8, &rid, 4);
+  };
+  if (info_class == 1 /*TokenUser*/ || info_class == 25 /*TokenIntegrityLevel*/) {
+    constexpr DWORD kNeed = 16 + 12; // SID_AND_ATTRIBUTES (16B on x64) + 12B SID
+    if (ret_len) *ret_len = kNeed;
+    if (!buf || len < kNeed) { cpu::set_last_error(kErrorInsufficientBuffer); return 0; }
+    auto* b = static_cast<uint8_t*>(buf);
+    std::memset(b, 0, kNeed);
+    void* sid_ptr = b + 16;
+    std::memcpy(b, &sid_ptr, sizeof(void*));
+    write_sid(b + 16, (info_class == 25) ? 0x2000u /*MEDIUM*/ : 1000u);
+    return 1;
+  }
+  if (info_class == 4 /*TokenOwner*/ || info_class == 5 /*TokenPrimaryGroup*/) {
+    constexpr DWORD kNeed = 8 + 12;
+    if (ret_len) *ret_len = kNeed;
+    if (!buf || len < kNeed) { cpu::set_last_error(kErrorInsufficientBuffer); return 0; }
+    auto* b = static_cast<uint8_t*>(buf);
+    std::memset(b, 0, kNeed);
+    void* sid_ptr = b + 8;
+    std::memcpy(b, &sid_ptr, sizeof(void*));
+    write_sid(b + 8, 1000u);
+    return 1;
+  }
+  if (info_class == 2 /*TokenGroups*/ || info_class == 3 /*TokenPrivileges*/) {
+    constexpr DWORD kNeed = 24;
+    if (ret_len) *ret_len = kNeed;
+    if (!buf || len < kNeed) { cpu::set_last_error(kErrorInsufficientBuffer); return 0; }
+    std::memset(buf, 0, kNeed); // GroupCount / PrivilegeCount = 0
+    return 1;
+  }
+  if (info_class == 12 /*TokenSessionId*/ || info_class == 18 /*TokenElevationType*/ ||
+      info_class == 20 /*TokenElevation*/ || info_class == 24 /*TokenVirtualizationEnabled*/) {
     if (ret_len) *ret_len = 4;
-    if (!buf || len < 4) {
-      cpu::set_last_error(kErrorInsufficientBuffer);
-      return 0;
-    }
-    DWORD elevated = 0;
-    std::memcpy(buf, &elevated, 4);
+    if (!buf || len < 4) { cpu::set_last_error(kErrorInsufficientBuffer); return 0; }
+    DWORD val = (info_class == 12 || info_class == 18) ? 1u : 0u;
+    std::memcpy(buf, &val, 4);
     return 1;
   }
   if (ret_len) *ret_len = 0;
+  cpu::set_last_error(kErrorInvalidParameter);
   return 0;
 }
 
@@ -649,12 +683,270 @@ URN_MS_ABI BYTE* adv_GetSidSubAuthorityCount(void* pSid) {
   return static_cast<BYTE*>(pSid) + 1;
 }
 
+// ---------------------------------------------------------------------------
+// NT Native Registry APIs (NtCreateKey, NtOpenKey[Ex], NtQuery/Set/Delete/Enum*Key)
+// Shared backing store with advapi32 Reg* (`g_reg_keys` / `g_reg_handles` / `registry.bin`).
+// ---------------------------------------------------------------------------
+std::string nt_reg_normalize_path(HANDLE root_h, std::string_view rel_u8) {
+  std::string s(rel_u8);
+  for (char& c : s) if (c == '/') c = '\\';
+  while (!s.empty() && s.back() == '\\') s.pop_back();
+  if (root_h) {
+    std::string base = root_key_name(root_h);
+    while (!s.empty() && s.front() == '\\') s.erase(0, 1);
+    return s.empty() ? base : (base + "\\" + s);
+  }
+  std::string low = utf::ascii_lower(s);
+  if (low.starts_with("\\registry\\machine\\")) {
+    return "HKLM\\" + s.substr(18);
+  }
+  if (low == "\\registry\\machine") return "HKLM";
+  if (low.starts_with("\\registry\\user\\")) {
+    std::string rest = s.substr(15);
+    auto slash = rest.find('\\');
+    if (slash == std::string::npos) return "HKCU";
+    std::string sub = rest.substr(slash + 1);
+    if (utf::ascii_lower(sub).starts_with("_classes\\")) return "HKCR\\" + sub.substr(9);
+    if (utf::ascii_lower(sub) == "_classes") return "HKCR";
+    return "HKCU\\" + sub;
+  }
+  if (low == "\\registry\\user") return "HKCU";
+  return s;
+}
+
+struct NtUnicodeString64 { uint16_t Length; uint16_t MaximumLength; uint32_t pad; const char16_t* Buffer; };
+struct NtObjectAttributes64 { uint32_t Length; uint32_t pad0; HANDLE RootDirectory; const NtUnicodeString64* ObjectName; uint32_t Attributes; uint32_t pad1; void* SecurityDescriptor; void* SecurityQualityOfService; };
+
+std::string read_nt_ustr64(const NtUnicodeString64* us) {
+  if (!us || !us->Buffer || us->Length == 0) return {};
+  return utf::utf16_to_utf8(std::u16string_view(us->Buffer, us->Length / 2));
+}
+
+std::string read_nt_ustr32(uint32_t us_va) {
+  if (!us_va) return {};
+  const auto* u = static_cast<const uint16_t*>(p32(us_va));
+  uint16_t byte_len = u[0];
+  uint32_t buf_va = *reinterpret_cast<const uint32_t*>(u + 2);
+  if (!buf_va || byte_len == 0) return {};
+  return utf::utf16_to_utf8(std::u16string_view(static_cast<LPCWSTR>(p32(buf_va)), byte_len / 2));
+}
+
+bool parse_nt_obj_attr32(uint32_t oa_va, HANDLE* out_root, std::string* out_name) {
+  if (!oa_va) return false;
+  const auto* d = static_cast<const uint32_t*>(p32(oa_va));
+  *out_root = d[1] ? unwrap_h32(d[1]) : nullptr;
+  *out_name = read_nt_ustr32(d[2]);
+  return true;
+}
+
+LONG nt_open_or_create_key_core(HANDLE root_h, const std::string& rel_name, bool create, HANDLE* out_h, ULONG* out_disp) {
+  if (!out_h) return static_cast<LONG>(0xC0000005u);
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  init_default_registry_keys();
+  std::string full = nt_reg_normalize_path(root_h, rel_name);
+  std::string low = utf::ascii_lower(full);
+  auto it = g_reg_keys.find(low);
+  if (it != g_reg_keys.end()) {
+    *out_h = it->second;
+    if (out_disp) *out_disp = 2u; // REG_OPENED_EXISTING_KEY
+    return 0;
+  }
+  if (!create) {
+    // Also check if any subkey starts with `low + "\\"` (implicit parent key!)
+    std::string prefix = low + "\\";
+    for (const auto& [k, _] : g_reg_keys) {
+      if (k.starts_with(prefix)) {
+        *out_h = get_or_create_key(full);
+        return 0;
+      }
+    }
+    *out_h = nullptr;
+    return static_cast<LONG>(0xC0000034u); // STATUS_OBJECT_NAME_NOT_FOUND
+  }
+  *out_h = get_or_create_key(full);
+  if (out_disp) *out_disp = 1u; // REG_CREATED_NEW_KEY
+  return 0;
+}
+
+LONG nt_query_value_key_core(HANDLE hKey, const std::string& vname_raw, uint32_t info_cls,
+                             void* out_buf, DWORD len, DWORD* res_len) {
+  if (!res_len) return static_cast<LONG>(0xC000000Du);
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return static_cast<LONG>(0xC0000008u); // STATUS_INVALID_HANDLE
+  auto vit = it->second->values.find(utf::ascii_lower(vname_raw));
+  if (vit == it->second->values.end()) return static_cast<LONG>(0xC0000034u);
+  const auto& rv = vit->second;
+  const uint32_t dlen = static_cast<uint32_t>(rv.data.size());
+  std::u16string wname = utf::utf8_to_utf16(rv.orig_name.empty() ? vname_raw : rv.orig_name);
+  const uint32_t nlen = static_cast<uint32_t>(wname.size() * 2);
+
+  if (info_cls == 2u /*KeyValuePartialInformation*/) {
+    uint32_t need = 12u + dlen;
+    *res_len = need;
+    if (!out_buf || len < 12u) return static_cast<LONG>(0xC0000023u); // STATUS_BUFFER_TOO_SMALL
+    auto* d = static_cast<uint32_t*>(out_buf);
+    d[0] = 0; d[1] = rv.type; d[2] = dlen;
+    if (len < need) return static_cast<LONG>(0x80000005u); // STATUS_BUFFER_OVERFLOW
+    if (dlen > 0) std::memcpy(static_cast<uint8_t*>(out_buf) + 12, rv.data.data(), dlen);
+    return 0;
+  }
+  if (info_cls == 1u /*KeyValueFullInformation*/) {
+    uint32_t doff = (20u + nlen + 3u) & ~3u;
+    uint32_t need = doff + dlen;
+    *res_len = need;
+    if (!out_buf || len < 20u) return static_cast<LONG>(0xC0000023u);
+    auto* d = static_cast<uint32_t*>(out_buf);
+    d[0] = 0; d[1] = rv.type; d[2] = doff; d[3] = dlen; d[4] = nlen;
+    if (len < need) return static_cast<LONG>(0x80000005u);
+    if (nlen > 0) std::memcpy(static_cast<uint8_t*>(out_buf) + 20, wname.data(), nlen);
+    if (dlen > 0) std::memcpy(static_cast<uint8_t*>(out_buf) + doff, rv.data.data(), dlen);
+    return 0;
+  }
+  if (info_cls == 0u /*KeyValueBasicInformation*/) {
+    uint32_t need = 12u + nlen;
+    *res_len = need;
+    if (!out_buf || len < 12u) return static_cast<LONG>(0xC0000023u);
+    auto* d = static_cast<uint32_t*>(out_buf);
+    d[0] = 0; d[1] = rv.type; d[2] = nlen;
+    if (len < need) return static_cast<LONG>(0x80000005u);
+    if (nlen > 0) std::memcpy(static_cast<uint8_t*>(out_buf) + 12, wname.data(), nlen);
+    return 0;
+  }
+  return static_cast<LONG>(0xC0000003u); // STATUS_INVALID_INFO_CLASS
+}
+
+LONG nt_set_value_key_core(HANDLE hKey, const std::string& vname_raw, ULONG type, const void* data, ULONG sz) {
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return static_cast<LONG>(0xC0000008u);
+  RegValue rv;
+  rv.orig_name = vname_raw;
+  rv.type = type;
+  if (data && sz > 0) {
+    const auto* b = static_cast<const uint8_t*>(data);
+    rv.data.assign(b, b + sz);
+  }
+  it->second->values[utf::ascii_lower(vname_raw)] = std::move(rv);
+  save_hkcu_registry();
+  return 0;
+}
+
+LONG nt_query_key_core(HANDLE hKey, uint32_t info_cls, void* out_buf, DWORD len, DWORD* res_len) {
+  if (!res_len) return static_cast<LONG>(0xC000000Du);
+  std::lock_guard<std::mutex> lock(g_reg_mtx);
+  auto it = g_reg_handles.find(hKey);
+  if (it == g_reg_handles.end()) return static_cast<LONG>(0xC0000008u);
+  if (info_cls == 2u /*KeyFullInformation*/) {
+    *res_len = 44u;
+    if (!out_buf || len < 44u) return static_cast<LONG>(0xC0000023u);
+    std::memset(out_buf, 0, 44);
+    *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(out_buf) + 32) = static_cast<uint32_t>(it->second->values.size());
+    return 0;
+  }
+  *res_len = 16u;
+  if (!out_buf || len < 16u) return static_cast<LONG>(0xC0000023u);
+  std::memset(out_buf, 0, 16);
+  return 0;
+}
+
+URN_MS_ABI LONG ntdll_NtCreateKey(HANDLE* ph, DWORD, const NtObjectAttributes64* oa, ULONG, const NtUnicodeString64*, ULONG, ULONG* disp) {
+  if (!oa) return static_cast<LONG>(0xC000000Du);
+  return nt_open_or_create_key_core(oa->RootDirectory, read_nt_ustr64(oa->ObjectName), true, ph, disp);
+}
+URN_MS_ABI LONG ntdll_NtOpenKey(HANDLE* ph, DWORD, const NtObjectAttributes64* oa) {
+  if (!oa) return static_cast<LONG>(0xC000000Du);
+  return nt_open_or_create_key_core(oa->RootDirectory, read_nt_ustr64(oa->ObjectName), false, ph, nullptr);
+}
+URN_MS_ABI LONG ntdll_NtOpenKeyEx(HANDLE* ph, DWORD acc, const NtObjectAttributes64* oa, ULONG) {
+  return ntdll_NtOpenKey(ph, acc, oa);
+}
+URN_MS_ABI LONG ntdll_NtDeleteKey(HANDLE) { return 0; }
+URN_MS_ABI LONG ntdll_NtDeleteValueKey(HANDLE h, const NtUnicodeString64* vn) {
+  std::u16string w = utf::utf8_to_utf16(read_nt_ustr64(vn));
+  return adv_RegDeleteValueW(h, w.c_str()) == 0 ? 0 : static_cast<LONG>(0xC0000034u);
+}
+URN_MS_ABI LONG ntdll_NtQueryKey(HANDLE h, uint32_t cls, void* buf, DWORD len, DWORD* res) {
+  return nt_query_key_core(h, cls, buf, len, res);
+}
+URN_MS_ABI LONG ntdll_NtEnumerateKey(HANDLE, ULONG, uint32_t, void*, DWORD, DWORD* res) {
+  if (res) *res = 0;
+  return static_cast<LONG>(0x8000001Au); // STATUS_NO_MORE_ENTRIES
+}
+URN_MS_ABI LONG ntdll_NtQueryValueKey(HANDLE h, const NtUnicodeString64* vn, uint32_t cls, void* buf, DWORD len, DWORD* res) {
+  return nt_query_value_key_core(h, read_nt_ustr64(vn), cls, buf, len, res);
+}
+URN_MS_ABI LONG ntdll_NtSetValueKey(HANDLE h, const NtUnicodeString64* vn, ULONG, ULONG type, const void* data, ULONG sz) {
+  return nt_set_value_key_core(h, read_nt_ustr64(vn), type, data, sz);
+}
+
+uint32_t w32_NtCreateKey(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE root = nullptr, out_h = nullptr;
+  std::string name;
+  if (!a[0] || !parse_nt_obj_attr32(a[2], &root, &name)) return 0xC000000Du;
+  ULONG disp = 0;
+  LONG st = nt_open_or_create_key_core(root, name, true, &out_h, a[6] ? &disp : nullptr);
+  if (st == 0) {
+    *static_cast<uint32_t*>(p32(a[0])) = wrap_h32(out_h);
+    if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = disp;
+  }
+  return static_cast<uint32_t>(st);
+}
+uint32_t w32_NtOpenKey(const uint32_t* a, cpu::Guest32Regs*) {
+  HANDLE root = nullptr, out_h = nullptr;
+  std::string name;
+  if (!a[0] || !parse_nt_obj_attr32(a[2], &root, &name)) return 0xC000000Du;
+  LONG st = nt_open_or_create_key_core(root, name, false, &out_h, nullptr);
+  if (st == 0) *static_cast<uint32_t*>(p32(a[0])) = wrap_h32(out_h);
+  return static_cast<uint32_t>(st);
+}
+uint32_t w32_NtDeleteKey(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t w32_NtDeleteValueKey(const uint32_t* a, cpu::Guest32Regs*) {
+  std::u16string w = utf::utf8_to_utf16(read_nt_ustr32(a[1]));
+  return adv_RegDeleteValueW(unwrap_h32(a[0]), w.c_str()) == 0 ? 0u : 0xC0000034u;
+}
+uint32_t w32_NtQueryKey(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(nt_query_key_core(unwrap_h32(a[0]), a[1], p32(a[2]), a[3], static_cast<DWORD*>(p32(a[4]))));
+}
+uint32_t w32_NtEnumerateKey(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0;
+  return 0x8000001Au; // STATUS_NO_MORE_ENTRIES
+}
+uint32_t w32_NtQueryValueKey(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(nt_query_value_key_core(
+      unwrap_h32(a[0]), read_nt_ustr32(a[1]), a[2], p32(a[3]), a[4], static_cast<DWORD*>(p32(a[5]))));
+}
+uint32_t w32_NtSetValueKey(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(nt_set_value_key_core(
+      unwrap_h32(a[0]), read_nt_ustr32(a[1]), a[3], p32(a[4]), a[5]));
+}
+
 } // namespace
 
 void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("ntdll.dll",    "RtlGetVersion",       &ntdll_RtlGetVersion);
   rt.register_api("ntdll.dll",    "RtlVerifyVersionInfo",&ntdll_RtlVerifyVersionInfo);
   rt.register_api("ntdll.dll",    "VerSetConditionMask", &k32_VerSetConditionMask);
+  for (const char* pfx : {"Nt", "Zw"}) {
+    rt.register_api("ntdll.dll", std::string(pfx) + "CreateKey",      &ntdll_NtCreateKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "OpenKey",        &ntdll_NtOpenKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "OpenKeyEx",      &ntdll_NtOpenKeyEx);
+    rt.register_api("ntdll.dll", std::string(pfx) + "DeleteKey",      &ntdll_NtDeleteKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "DeleteValueKey", &ntdll_NtDeleteValueKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "QueryKey",       &ntdll_NtQueryKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "EnumerateKey",   &ntdll_NtEnumerateKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "QueryValueKey",  &ntdll_NtQueryValueKey);
+    rt.register_api("ntdll.dll", std::string(pfx) + "SetValueKey",    &ntdll_NtSetValueKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "CreateKey",      7, w32_NtCreateKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "OpenKey",        3, w32_NtOpenKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "OpenKeyEx",      4, w32_NtOpenKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "DeleteKey",      1, w32_NtDeleteKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "DeleteValueKey", 2, w32_NtDeleteValueKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "QueryKey",       5, w32_NtQueryKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "EnumerateKey",   6, w32_NtEnumerateKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "QueryValueKey",  6, w32_NtQueryValueKey);
+    reg32_custom("ntdll.dll", std::string(pfx) + "SetValueKey",    6, w32_NtSetValueKey);
+  }
   URN_REG_K32(rt, "VerSetConditionMask", k32_VerSetConditionMask);
   URN_REG_K32(rt, "VerifyVersionInfoW",  k32_VerifyVersionInfoW);
   rt.register_api("advapi32.dll", "OpenProcessToken",    &adv_OpenProcessToken);

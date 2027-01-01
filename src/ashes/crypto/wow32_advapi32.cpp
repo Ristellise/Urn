@@ -202,6 +202,54 @@ uint32_t adv32_OpenThreadToken(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0x00700002u;
   return 1;
 }
+uint32_t adv32_GetTokenInformation(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t cls = a[1], buf_va = a[2], len = a[3];
+  auto* ret_len = a[4] ? static_cast<uint32_t*>(p32(a[4])) : nullptr;
+  auto write_sid = [](uint8_t* s, uint32_t rid) {
+    std::memset(s, 0, 12);
+    s[0] = 1; s[1] = 1; s[7] = 5;
+    std::memcpy(s + 8, &rid, 4);
+  };
+  if (cls == 1 /*TokenUser*/ || cls == 25 /*TokenIntegrityLevel*/) {
+    constexpr uint32_t kNeed = 8 + 12; // 32-bit SID_AND_ATTRIBUTES (8B) + 12B SID
+    if (ret_len) *ret_len = kNeed;
+    if (!buf_va || len < kNeed) { cpu::set_last_error(122); return 0; }
+    auto* b = static_cast<uint8_t*>(p32(buf_va));
+    std::memset(b, 0, kNeed);
+    uint32_t sid_va = buf_va + 8u;
+    std::memcpy(b, &sid_va, 4);
+    write_sid(b + 8, (cls == 25) ? 0x2000u : 1000u);
+    return 1;
+  }
+  if (cls == 4 /*TokenOwner*/ || cls == 5 /*TokenPrimaryGroup*/) {
+    constexpr uint32_t kNeed = 4 + 12;
+    if (ret_len) *ret_len = kNeed;
+    if (!buf_va || len < kNeed) { cpu::set_last_error(122); return 0; }
+    auto* b = static_cast<uint8_t*>(p32(buf_va));
+    std::memset(b, 0, kNeed);
+    uint32_t sid_va = buf_va + 4u;
+    std::memcpy(b, &sid_va, 4);
+    write_sid(b + 4, 1000u);
+    return 1;
+  }
+  if (cls == 2 /*TokenGroups*/ || cls == 3 /*TokenPrivileges*/) {
+    constexpr uint32_t kNeed = 16;
+    if (ret_len) *ret_len = kNeed;
+    if (!buf_va || len < kNeed) { cpu::set_last_error(122); return 0; }
+    std::memset(p32(buf_va), 0, kNeed);
+    return 1;
+  }
+  if (cls == 12 || cls == 18 || cls == 20 || cls == 24) {
+    if (ret_len) *ret_len = 4;
+    if (!buf_va || len < 4) { cpu::set_last_error(122); return 0; }
+    uint32_t val = (cls == 12 || cls == 18) ? 1u : 0u;
+    *static_cast<uint32_t*>(p32(buf_va)) = val;
+    return 1;
+  }
+  if (ret_len) *ret_len = 0;
+  cpu::set_last_error(87);
+  return 0;
+}
 uint32_t adv32_AllocateAndInitializeSid(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[10]) *static_cast<uint32_t*>(p32(a[10])) = to32(low32_calloc(1, 32));
   return 1;
@@ -356,11 +404,10 @@ void register_wow32_advapi32() {
 
   reg32_custom("advapi32.dll", "InitializeSecurityDescriptor", 2, adv32_InitializeSecurityDescriptor);
   reg32_custom("advapi32.dll", "SetSecurityDescriptorDacl",  4, adv32_SetSecurityDescriptorDacl);
-  reg32_custom("advapi32.dll", "GetSecurityDescriptorDacl",  4, adv32_Ret1);
   reg32_custom("advapi32.dll", "SystemFunction036",          2, adv32_SystemFunction036);
   reg32_custom("advapi32.dll", "OpenProcessToken",           3, adv32_OpenToken);
   reg32_custom("advapi32.dll", "OpenThreadToken",            4, adv32_OpenThreadToken);
-  reg32_fwd("advapi32.dll",    "GetTokenInformation",        5);
+  reg32_custom("advapi32.dll", "GetTokenInformation",        5, adv32_GetTokenInformation);
   reg32_custom("advapi32.dll", "AdjustTokenPrivileges",      6, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t {
     cpu::set_last_error(0);
     return 1u;
