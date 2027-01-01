@@ -21,6 +21,7 @@
 namespace urn::win32 {
 
 bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes);
+bool try_create_dsound_instance64(const void* clsid_guid, void** ppv);
 
 namespace {
 
@@ -211,6 +212,9 @@ URN_MS_ABI LONG ole_CoCreateInstance(const GUID* clsid, void* /*outer*/, DWORD /
                                      const GUID* riid, void** ppv) {
   if (ppv) *ppv = nullptr;
   if (audio::try_create_wasapi_instance(clsid, riid, ppv)) {
+    return 0; // S_OK
+  }
+  if (urn::win32::try_create_dsound_instance64(clsid, ppv)) {
     return 0; // S_OK
   }
   if (clsid && riid) {

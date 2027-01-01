@@ -2,6 +2,7 @@
 #include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"
+#include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
 
@@ -637,11 +638,427 @@ uint32_t w32_DirectSoundEnumerateW(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+uint32_t w32_DirectSoundEnumerateA(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* desc = static_cast<char*>(low32_calloc(32, 1));
+  auto* mod  = static_cast<char*>(low32_calloc(16, 1));
+  std::memcpy(desc, "Primary Sound Driver", 21);
+  uint32_t cb_args[4] = {0, to32(desc), to32(mod), a[1]};
+  cpu::call_guest32(a[0], cb_args, 4);
+  low32_free(desc);
+  low32_free(mod);
+  return 0;
+}
+
 uint32_t w32_GetDeviceID(const uint32_t* a, cpu::Guest32Regs*) {
   // HRESULT GetDeviceID(LPCGUID pGuidSrc, LPGUID pGuidDest)
   if (!a[0] || !a[1]) return 0x80070057u;
   std::memcpy(p32(a[1]), p32(a[0]), 16);
   return 0; // DS_OK
+}
+
+// ===========================================================================
+// 64-bit DirectSound COM adapters sharing the exact same DSoundBufObj + SDL3 mixer!
+// ===========================================================================
+struct DSBUFFERDESC64 {
+  uint32_t dwSize;
+  uint32_t dwFlags;
+  uint32_t dwBufferBytes;
+  uint32_t dwReserved;
+  const WAVEFORMATEX32* lpwfxFormat;
+};
+
+struct DSBPOSITIONNOTIFY64 {
+  uint32_t dwOffset;
+  uint32_t _pad;
+  HANDLE   hEventNotify;
+};
+
+struct DSoundBufObj64 {
+  const void* const* vtbl;
+  DSoundBufObj* core;
+};
+
+struct DSoundNotifyObj64 {
+  const void* const* vtbl;
+  std::atomic<uint32_t> refs{1};
+  DSoundBufObj64* buf64;
+};
+
+struct DSoundObj64 {
+  const void* const* vtbl;
+  std::atomic<uint32_t> refs{1};
+};
+
+static const void* const* get_dsb_vtable64();
+static const void* const* get_dsn_vtable64();
+
+URN_MS_ABI LONG dsn64_QI(DSoundNotifyObj64* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  self->refs.fetch_add(1);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI ULONG dsn64_AddRef(DSoundNotifyObj64* self) { return self->refs.fetch_add(1) + 1; }
+URN_MS_ABI ULONG dsb64_Release(DSoundBufObj64* self);
+URN_MS_ABI ULONG dsn64_Release(DSoundNotifyObj64* self) {
+  ULONG r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) {
+    if (self->buf64) dsb64_Release(self->buf64);
+    delete self;
+  }
+  return r;
+}
+URN_MS_ABI LONG dsn64_SetNotificationPositions(DSoundNotifyObj64* self, DWORD cnt, const DSBPOSITIONNOTIFY64* pos) {
+  if (!self || !self->buf64 || !self->buf64->core) return static_cast<LONG>(0x80070057u);
+  std::lock_guard<std::mutex> lock(self->buf64->core->mtx);
+  self->buf64->core->notifies.clear();
+  if (cnt > 0 && pos && cnt <= 256) {
+    self->buf64->core->notifies.reserve(cnt);
+    for (DWORD i = 0; i < cnt; ++i) {
+      if (pos[i].hEventNotify && pos[i].hEventNotify != kInvalidHandle) {
+        self->buf64->core->notifies.push_back(DSoundNotifyPos{pos[i].dwOffset, pos[i].hEventNotify});
+      }
+    }
+  }
+  return 0;
+}
+static const void* const* get_dsn_vtable64() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
+    reinterpret_cast<const void*>(&dsn64_QI),
+    reinterpret_cast<const void*>(&dsn64_AddRef),
+    reinterpret_cast<const void*>(&dsn64_Release),
+    reinterpret_cast<const void*>(&dsn64_SetNotificationPositions),
+  };
+  return k;
+#else
+  static void* const k[] = {
+    ::urn::cpu::wrap_com64_slot(&dsn64_QI),
+    ::urn::cpu::wrap_com64_slot(&dsn64_AddRef),
+    ::urn::cpu::wrap_com64_slot(&dsn64_Release),
+    ::urn::cpu::wrap_com64_slot(&dsn64_SetNotificationPositions),
+  };
+  return k;
+#endif
+}
+
+URN_MS_ABI LONG dsb64_QI(DSoundBufObj64* self, const uint32_t* riid, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  if (riid && riid[0] == 0xB0210783u /*IID_IDirectSoundNotify*/) {
+    self->core->refs.fetch_add(1);
+    *ppv = new DSoundNotifyObj64{get_dsn_vtable64(), 1, self};
+    return 0;
+  }
+  self->core->refs.fetch_add(1);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI ULONG dsb64_AddRef(DSoundBufObj64* self) { return self->core->refs.fetch_add(1) + 1; }
+URN_MS_ABI ULONG dsb64_Release(DSoundBufObj64* self) {
+  DSoundBufObj* b = self->core;
+  ULONG r = b->refs.fetch_sub(1) - 1;
+  if (r == 0) {
+    {
+      std::lock_guard<std::mutex> mlk(g_mixer_mtx);
+      g_mixer_bufs.erase(std::remove(g_mixer_bufs.begin(), g_mixer_bufs.end(), b), g_mixer_bufs.end());
+    }
+    {
+      std::lock_guard<std::mutex> lock(b->mtx);
+      b->playing = false;
+      b->playing_fast.store(false, std::memory_order_release);
+    }
+    if (b->ring) std::free(b->ring);
+    delete b;
+    delete self;
+  }
+  return r;
+}
+URN_MS_ABI LONG dsb64_GetCaps(DSoundBufObj64* self, uint32_t* c) {
+  if (c) { c[1] = self->core->flags; c[2] = self->core->buf_bytes; c[3] = 0; c[4] = 0; }
+  return 0;
+}
+URN_MS_ABI LONG dsb64_GetCurrentPosition(DSoundBufObj64* self, DWORD* out_pc, DWORD* out_wc) {
+  DSoundBufObj* b = self->core;
+  std::lock_guard<std::mutex> lock(b->mtx);
+  uint32_t pc = b->buf_bytes ? (b->play_cursor % b->buf_bytes) : 0;
+  uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
+  uint32_t lead = ((std::min<uint32_t>(b->buf_bytes / 16u, 2048u)) / align) * align;
+  uint32_t wc = b->buf_bytes ? ((pc + lead) % b->buf_bytes) : 0;
+  if (out_pc) *out_pc = pc;
+  if (out_wc) *out_wc = wc;
+  return 0;
+}
+URN_MS_ABI LONG dsb64_GetFormat(DSoundBufObj64* self, WAVEFORMATEX32* wfx, DWORD sz, DWORD* out_sz) {
+  if (out_sz) *out_sz = sizeof(WAVEFORMATEX32);
+  if (wfx && sz >= sizeof(WAVEFORMATEX32)) std::memcpy(wfx, &self->core->wfx, sizeof(WAVEFORMATEX32));
+  return 0;
+}
+URN_MS_ABI LONG dsb64_GetVolume(DSoundBufObj64* self, int32_t* out) { if (out) *out = self->core->volume_mb; return 0; }
+URN_MS_ABI LONG dsb64_GetPan(DSoundBufObj64* self, int32_t* out) { if (out) *out = self->core->pan; return 0; }
+URN_MS_ABI LONG dsb64_GetFrequency(DSoundBufObj64* self, DWORD* out) { if (out) *out = self->core->freq; return 0; }
+URN_MS_ABI LONG dsb64_GetStatus(DSoundBufObj64* self, DWORD* out) {
+  std::lock_guard<std::mutex> lock(self->core->mtx);
+  if (out) *out = self->core->playing ? (1u | (self->core->looping ? 4u : 0u)) : 0u;
+  return 0;
+}
+URN_MS_ABI LONG dsb64_Initialize(DSoundBufObj64*, void*, const void*) { return 0; }
+URN_MS_ABI LONG dsb64_Lock(DSoundBufObj64* self, DWORD off_in, DWORD bytes_in,
+                           void** ptr1, DWORD* len1, void** ptr2, DWORD* len2, DWORD flags) {
+  DSoundBufObj* b = self->core;
+  std::lock_guard<std::mutex> lock(b->mtx);
+  if (!b->ring || b->buf_bytes == 0) return static_cast<LONG>(0x80070057u);
+  uint32_t off = (flags & 1u) ? (b->play_cursor % b->buf_bytes) : (off_in % b->buf_bytes);
+  uint32_t len = (flags & 2u) ? b->buf_bytes : std::min<uint32_t>(bytes_in, b->buf_bytes);
+  uint32_t l1 = std::min<uint32_t>(len, b->buf_bytes - off);
+  uint32_t l2 = len - l1;
+  if (ptr1) *ptr1 = b->ring + off;
+  if (len1) *len1 = l1;
+  if (ptr2) *ptr2 = l2 ? b->ring : nullptr;
+  if (len2) *len2 = l2;
+  return 0;
+}
+URN_MS_ABI LONG dsb64_Play(DSoundBufObj64* self, DWORD, DWORD, DWORD flags) {
+  DSoundBufObj* b = self->core;
+  if (b->is_primary) { ensure_dsound_mixer_started(); return 0; }
+  ensure_dsound_mixer_started();
+  bool need_reg = false;
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->looping = (flags & 1u) != 0;
+    b->playing = true;
+    update_buf_gains_locked(b);
+    b->playing_fast.store(true, std::memory_order_release);
+    if (!b->registered) { b->registered = true; need_reg = true; }
+  }
+  if (need_reg) {
+    std::lock_guard<std::mutex> mlk(g_mixer_mtx);
+    g_mixer_bufs.push_back(b);
+  }
+  return 0;
+}
+URN_MS_ABI LONG dsb64_SetCurrentPosition(DSoundBufObj64* self, DWORD pos) {
+  DSoundBufObj* b = self->core;
+  std::lock_guard<std::mutex> lock(b->mtx);
+  uint32_t align = std::max<uint16_t>(1, b->wfx.nBlockAlign);
+  b->play_cursor = b->buf_bytes ? (pos % b->buf_bytes) : 0;
+  b->play_frame_f = static_cast<double>(b->play_cursor / align);
+  return 0;
+}
+URN_MS_ABI LONG dsb64_SetFormat(DSoundBufObj64* self, const WAVEFORMATEX32* wfx) {
+  if (wfx) {
+    std::lock_guard<std::mutex> lock(self->core->mtx);
+    std::memcpy(&self->core->wfx, wfx, sizeof(WAVEFORMATEX32));
+    self->core->freq = self->core->wfx.nSamplesPerSec ? self->core->wfx.nSamplesPerSec : 44100;
+  }
+  return 0;
+}
+URN_MS_ABI LONG dsb64_SetVolume(DSoundBufObj64* self, int32_t vol) {
+  std::lock_guard<std::mutex> lock(self->core->mtx);
+  self->core->volume_mb = std::clamp<int32_t>(vol, -10000, 0);
+  update_buf_gains_locked(self->core);
+  return 0;
+}
+URN_MS_ABI LONG dsb64_SetPan(DSoundBufObj64* self, int32_t pan) {
+  std::lock_guard<std::mutex> lock(self->core->mtx);
+  self->core->pan = std::clamp<int32_t>(pan, -10000, 10000);
+  update_buf_gains_locked(self->core);
+  return 0;
+}
+URN_MS_ABI LONG dsb64_SetFrequency(DSoundBufObj64* self, DWORD freq) {
+  if (freq > 0) {
+    std::lock_guard<std::mutex> lock(self->core->mtx);
+    self->core->freq = freq;
+  }
+  return 0;
+}
+URN_MS_ABI LONG dsb64_Stop(DSoundBufObj64* self) {
+  DSoundBufObj* b = self->core;
+  std::vector<void*> stop_evs;
+  {
+    std::lock_guard<std::mutex> lock(b->mtx);
+    b->playing = false;
+    b->playing_fast.store(false, std::memory_order_release);
+    for (const auto& np : b->notifies) {
+      if (np.offset == 0xFFFFFFFFu && np.event) stop_evs.push_back(np.event);
+    }
+  }
+  for (void* ev : stop_evs) kernel::set_event(ev);
+  return 0;
+}
+URN_MS_ABI LONG dsb64_Unlock(DSoundBufObj64*, void*, DWORD, void*, DWORD) { return 0; }
+URN_MS_ABI LONG dsb64_Restore(DSoundBufObj64*) { return 0; }
+
+static const void* const* get_dsb_vtable64() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
+    reinterpret_cast<const void*>(&dsb64_QI),
+    reinterpret_cast<const void*>(&dsb64_AddRef),
+    reinterpret_cast<const void*>(&dsb64_Release),
+    reinterpret_cast<const void*>(&dsb64_GetCaps),
+    reinterpret_cast<const void*>(&dsb64_GetCurrentPosition),
+    reinterpret_cast<const void*>(&dsb64_GetFormat),
+    reinterpret_cast<const void*>(&dsb64_GetVolume),
+    reinterpret_cast<const void*>(&dsb64_GetPan),
+    reinterpret_cast<const void*>(&dsb64_GetFrequency),
+    reinterpret_cast<const void*>(&dsb64_GetStatus),
+    reinterpret_cast<const void*>(&dsb64_Initialize),
+    reinterpret_cast<const void*>(&dsb64_Lock),
+    reinterpret_cast<const void*>(&dsb64_Play),
+    reinterpret_cast<const void*>(&dsb64_SetCurrentPosition),
+    reinterpret_cast<const void*>(&dsb64_SetFormat),
+    reinterpret_cast<const void*>(&dsb64_SetVolume),
+    reinterpret_cast<const void*>(&dsb64_SetPan),
+    reinterpret_cast<const void*>(&dsb64_SetFrequency),
+    reinterpret_cast<const void*>(&dsb64_Stop),
+    reinterpret_cast<const void*>(&dsb64_Unlock),
+    reinterpret_cast<const void*>(&dsb64_Restore),
+  };
+  return k;
+#else
+  static void* const k[] = {
+    ::urn::cpu::wrap_com64_slot(&dsb64_QI),
+    ::urn::cpu::wrap_com64_slot(&dsb64_AddRef),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Release),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetCaps),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetCurrentPosition),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetFormat),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetVolume),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetPan),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetFrequency),
+    ::urn::cpu::wrap_com64_slot(&dsb64_GetStatus),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Initialize),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Lock),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Play),
+    ::urn::cpu::wrap_com64_slot(&dsb64_SetCurrentPosition),
+    ::urn::cpu::wrap_com64_slot(&dsb64_SetFormat),
+    ::urn::cpu::wrap_com64_slot(&dsb64_SetVolume),
+    ::urn::cpu::wrap_com64_slot(&dsb64_SetPan),
+    ::urn::cpu::wrap_com64_slot(&dsb64_SetFrequency),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Stop),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Unlock),
+    ::urn::cpu::wrap_com64_slot(&dsb64_Restore),
+  };
+  return k;
+#endif
+}
+
+URN_MS_ABI LONG ds64_QI(DSoundObj64* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  self->refs.fetch_add(1);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI ULONG ds64_AddRef(DSoundObj64* self) { return self->refs.fetch_add(1) + 1; }
+URN_MS_ABI ULONG ds64_Release(DSoundObj64* self) {
+  ULONG r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) delete self;
+  return r;
+}
+URN_MS_ABI LONG ds64_CreateSoundBuffer(DSoundObj64*, const DSBUFFERDESC64* desc, void** out_buf, void*) {
+  if (!desc || !out_buf) return static_cast<LONG>(0x80070057u);
+  auto* b = new DSoundBufObj();
+  b->flags = desc->dwFlags;
+  b->is_primary = (desc->dwFlags & 1u) != 0;
+  b->buf_bytes = desc->dwBufferBytes ? desc->dwBufferBytes : 65536u;
+  if (desc->lpwfxFormat) {
+    std::memcpy(&b->wfx, desc->lpwfxFormat, sizeof(WAVEFORMATEX32));
+  } else {
+    b->wfx = WAVEFORMATEX32{1, 2, 44100, 176400, 4, 16, 0};
+  }
+  b->freq = b->wfx.nSamplesPerSec ? b->wfx.nSamplesPerSec : 44100;
+  if (!b->is_primary) b->ring = static_cast<uint8_t*>(std::calloc(1, b->buf_bytes));
+  auto* w = new DSoundBufObj64{get_dsb_vtable64(), b};
+  *out_buf = w;
+  URN_INFO("dsound", "CreateSoundBuffer64(primary=%d, bytes=%u, %uHz %uch %ubit) -> %p",
+           b->is_primary ? 1 : 0, b->buf_bytes, b->freq, b->wfx.nChannels, b->wfx.wBitsPerSample, static_cast<void*>(w));
+  return 0;
+}
+URN_MS_ABI LONG ds64_GetCaps(DSoundObj64*, uint32_t* c) {
+  if (c) {
+    uint32_t sz = c[0];
+    std::memset(c, 0, sz);
+    c[0] = sz; c[1] = 0x00000FFF; c[2] = 8000; c[3] = 192000; c[4] = 1; c[5] = 64;
+  }
+  return 0;
+}
+URN_MS_ABI LONG ds64_DuplicateSoundBuffer(DSoundObj64*, DSoundBufObj64* src, void** dst) {
+  if (!src || !dst) return static_cast<LONG>(0x80070057u);
+  src->core->refs.fetch_add(1);
+  *dst = src;
+  return 0;
+}
+URN_MS_ABI LONG ds64_SetCooperativeLevel(DSoundObj64*, HANDLE, DWORD) { return 0; }
+URN_MS_ABI LONG ds64_Compact(DSoundObj64*) { return 0; }
+URN_MS_ABI LONG ds64_GetSpeakerConfig(DSoundObj64*, DWORD* out) { if (out) *out = 4u; return 0; }
+URN_MS_ABI LONG ds64_SetSpeakerConfig(DSoundObj64*, DWORD) { return 0; }
+URN_MS_ABI LONG ds64_Initialize(DSoundObj64*, const void*) { return 0; }
+
+static const void* const* get_ds_vtable64() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
+    reinterpret_cast<const void*>(&ds64_QI),
+    reinterpret_cast<const void*>(&ds64_AddRef),
+    reinterpret_cast<const void*>(&ds64_Release),
+    reinterpret_cast<const void*>(&ds64_CreateSoundBuffer),
+    reinterpret_cast<const void*>(&ds64_GetCaps),
+    reinterpret_cast<const void*>(&ds64_DuplicateSoundBuffer),
+    reinterpret_cast<const void*>(&ds64_SetCooperativeLevel),
+    reinterpret_cast<const void*>(&ds64_Compact),
+    reinterpret_cast<const void*>(&ds64_GetSpeakerConfig),
+    reinterpret_cast<const void*>(&ds64_SetSpeakerConfig),
+    reinterpret_cast<const void*>(&ds64_Initialize),
+  };
+  return k;
+#else
+  static void* const k[] = {
+    ::urn::cpu::wrap_com64_slot(&ds64_QI),
+    ::urn::cpu::wrap_com64_slot(&ds64_AddRef),
+    ::urn::cpu::wrap_com64_slot(&ds64_Release),
+    ::urn::cpu::wrap_com64_slot(&ds64_CreateSoundBuffer),
+    ::urn::cpu::wrap_com64_slot(&ds64_GetCaps),
+    ::urn::cpu::wrap_com64_slot(&ds64_DuplicateSoundBuffer),
+    ::urn::cpu::wrap_com64_slot(&ds64_SetCooperativeLevel),
+    ::urn::cpu::wrap_com64_slot(&ds64_Compact),
+    ::urn::cpu::wrap_com64_slot(&ds64_GetSpeakerConfig),
+    ::urn::cpu::wrap_com64_slot(&ds64_SetSpeakerConfig),
+    ::urn::cpu::wrap_com64_slot(&ds64_Initialize),
+  };
+  return k;
+#endif
+}
+
+URN_MS_ABI LONG ds64_DirectSoundCreate(const void*, void** ppds, void*) {
+  if (!ppds) return static_cast<LONG>(0x80070057u);
+  auto* obj = new DSoundObj64{get_ds_vtable64(), 1};
+  *ppds = obj;
+  URN_INFO("dsound", "DirectSoundCreate64 -> SDL3 AudioStream DMA backend (%p)", static_cast<void*>(obj));
+  return 0;
+}
+URN_MS_ABI LONG ds64_DirectSoundEnumerateW(void* cb, void* ctx) {
+  if (!cb) return 0;
+  static const char16_t kDesc[] = u"Primary Sound Driver";
+  static const char16_t kMod[]  = u"";
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb), 0,
+                              reinterpret_cast<uint64_t>(kDesc),
+                              reinterpret_cast<uint64_t>(kMod),
+                              reinterpret_cast<uint64_t>(ctx));
+  return 0;
+}
+URN_MS_ABI LONG ds64_DirectSoundEnumerateA(void* cb, void* ctx) {
+  if (!cb) return 0;
+  static const char kDesc[] = "Primary Sound Driver";
+  static const char kMod[]  = "";
+  cpu::backend().call_guest64(reinterpret_cast<uint64_t>(cb), 0,
+                              reinterpret_cast<uint64_t>(kDesc),
+                              reinterpret_cast<uint64_t>(kMod),
+                              reinterpret_cast<uint64_t>(ctx));
+  return 0;
+}
+URN_MS_ABI LONG ds64_GetDeviceID(const void* src, void* dst) {
+  if (!src || !dst) return static_cast<LONG>(0x80070057u);
+  std::memcpy(dst, src, 16);
+  return 0;
 }
 
 } // namespace
@@ -651,14 +1068,26 @@ uint32_t create_dsound_instance32(uint32_t ppv32) {
   return w32_DirectSoundCreate(args, nullptr);
 }
 
+bool try_create_dsound_instance64(const void* clsid_guid, void** ppv) {
+  if (!clsid_guid || !ppv) return false;
+  uint32_t d1 = 0;
+  std::memcpy(&d1, clsid_guid, 4);
+  // CLSID_DirectSound {47D4D946-...} / CLSID_DirectSound8 {3901CC3F-...}
+  if (d1 == 0x47D4D946u || d1 == 0x3901CC3Fu) {
+    return ds64_DirectSoundCreate(nullptr, ppv, nullptr) == 0;
+  }
+  return false;
+}
+
 void register_wow32_dsound() {
-  reg32_custom("dsound.dll", "DirectSoundCreate",        3, w32_DirectSoundCreate);
-  reg32_custom("dsound.dll", "ord_1",                    3, w32_DirectSoundCreate);
-  reg32_custom("dsound.dll", "DirectSoundCreate8",       3, w32_DirectSoundCreate);
-  reg32_custom("dsound.dll", "ord_11",                   3, w32_DirectSoundCreate);
-  reg32_custom("dsound.dll", "GetDeviceID",              2, w32_GetDeviceID);
-  reg32_custom("dsound.dll", "DirectSoundEnumerateW",    2, w32_DirectSoundEnumerateW);
-  reg32_custom("dsound.dll", "DirectSoundEnumerateA",    2, w32_DirectSoundEnumerateW);
+  auto& rt = Runtime::instance();
+  rt.register_api_with_32("dsound.dll", "DirectSoundCreate",     &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
+  rt.register_api_with_32("dsound.dll", "ord_1",                 &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
+  rt.register_api_with_32("dsound.dll", "DirectSoundCreate8",    &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
+  rt.register_api_with_32("dsound.dll", "ord_11",                &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
+  rt.register_api_with_32("dsound.dll", "GetDeviceID",           &ds64_GetDeviceID,           2, w32_GetDeviceID);
+  rt.register_api_with_32("dsound.dll", "DirectSoundEnumerateW", &ds64_DirectSoundEnumerateW, 2, w32_DirectSoundEnumerateW);
+  rt.register_api_with_32("dsound.dll", "DirectSoundEnumerateA", &ds64_DirectSoundEnumerateA, 2, w32_DirectSoundEnumerateA);
 
   reg32_custom("dsound.dll", "__ds_QI",                  3, ds_QueryInterface);
   reg32_custom("dsound.dll", "__ds_AddRef",              1, ds_AddRef);

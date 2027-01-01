@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
     auto is_exempt_dll_32 = [](const std::string& d) {
       // Legacy 32-bit-only DLLs & 32-bit-named Steam/CRT/D3DX9 libraries
       return d == "ddraw.dll" || d == "d3d8.dll" || d == "msvfw32.dll" || d == "steam_api.dll" ||
-             d == "dsound.dll" || d.starts_with("d3dx9_") || d == "msvcrt.dll" ||
+             d.starts_with("d3dx9_") || d == "msvcrt.dll" ||
              d == "ucrtbase.dll" || d.starts_with("msvcr") || d.starts_with("msvcp") ||
              d.starts_with("vcruntime");
     };
