@@ -1008,6 +1008,9 @@ void init_wow32_bridge(Runtime& rt) {
   reg32_custom("kernel32.dll", "HeapAlloc",              3, w32_HeapAlloc);
   reg32_custom("kernel32.dll", "HeapReAlloc",            4, w32_HeapReAlloc);
   reg32_custom("kernel32.dll", "HeapFree",               3, w32_HeapFree);
+  reg32_custom("ntdll.dll",    "RtlAllocateHeap",        3, w32_HeapAlloc);
+  reg32_custom("ntdll.dll",    "RtlReAllocateHeap",      4, w32_HeapReAlloc);
+  reg32_custom("ntdll.dll",    "RtlFreeHeap",            3, w32_HeapFree);
   reg32_custom("kernel32.dll", "HeapSize",               3, w32_HeapSize);
   reg32_custom("kernel32.dll", "LocalAlloc",             2, w32_LocalAlloc);
   reg32_custom("kernel32.dll", "LocalFree",              1, w32_LocalFree);

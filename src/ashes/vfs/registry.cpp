@@ -925,7 +925,12 @@ uint32_t w32_NtSetValueKey(const uint32_t* a, cpu::Guest32Regs*) {
 
 void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("ntdll.dll",    "RtlGetVersion",       &ntdll_RtlGetVersion);
-  rt.register_api("ntdll.dll",    "RtlVerifyVersionInfo",&ntdll_RtlVerifyVersionInfo);
+  rt.register_api_with_32("ntdll.dll", "RtlVerifyVersionInfo", &ntdll_RtlVerifyVersionInfo, 4,
+      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+        uint64_t cond = static_cast<uint64_t>(a[2]) | (static_cast<uint64_t>(a[3]) << 32);
+        return static_cast<uint32_t>(ntdll_RtlVerifyVersionInfo(
+            static_cast<const OSVERSIONINFOEXW*>(p32(a[0])), a[1], cond));
+      });
   rt.register_api("ntdll.dll",    "VerSetConditionMask", &k32_VerSetConditionMask);
   for (const char* pfx : {"Nt", "Zw"}) {
     rt.register_api("ntdll.dll", std::string(pfx) + "CreateKey",      &ntdll_NtCreateKey);

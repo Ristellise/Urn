@@ -160,6 +160,18 @@ int main(int argc, char** argv) {
     auto is_internal = [](const std::string& fn) {
       return fn.starts_with("__") || fn.starts_with("ord_");
     };
+    // Genuinely single-architecture Windows SEH/unwind exports that do not exist on the other arch.
+    auto is_arch_inherent_64 = [](const std::string& d, const std::string& fn) {
+      if (d != "ntdll.dll" && d != "kernel32.dll") return false;
+      return fn == "RtlAddFunctionTable" || fn == "RtlDeleteFunctionTable" ||
+             fn == "RtlInstallFunctionTableCallback" || fn == "RtlLookupFunctionEntry" ||
+             fn == "RtlVirtualUnwind" || fn == "RtlUnwindEx" || fn == "RtlRestoreContext" ||
+             fn == "RtlAddGrowableFunctionTable" || fn == "RtlDeleteGrowableFunctionTable" ||
+             fn == "RtlGrowFunctionTable";
+    };
+    auto is_arch_inherent_32 = [](const std::string& d, const std::string& fn) {
+      return d == "ntdll.dll" && fn == "KiUserExceptionDispatcher";
+    };
 
     std::set<std::pair<std::string, std::string>> s64, s32;
     for (const auto& [d, f] : rt.list_registered_apis()) {
@@ -173,10 +185,14 @@ int main(int argc, char** argv) {
     size_t n_both = 0, n_only64 = 0, n_only32 = 0;
     for (const auto& k : s64) {
       if (s32.contains(k)) { ++n_both; }
-      else if (!is_exempt_dll_64(k.first)) { only64[k.first].push_back(k.second); ++n_only64; }
+      else if (!is_exempt_dll_64(k.first) && !is_arch_inherent_64(k.first, k.second)) {
+        only64[k.first].push_back(k.second); ++n_only64;
+      }
     }
     for (const auto& k : s32) {
-      if (!s64.contains(k) && !is_exempt_dll_32(k.first)) { only32[k.first].push_back(k.second); ++n_only32; }
+      if (!s64.contains(k) && !is_exempt_dll_32(k.first) && !is_arch_inherent_32(k.first, k.second)) {
+        only32[k.first].push_back(k.second); ++n_only32;
+      }
     }
 
     bool verbose = program.get<bool>("--verbose");

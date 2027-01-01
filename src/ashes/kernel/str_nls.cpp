@@ -739,7 +739,7 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32_BOTH(rt, "GetGeoInfoW",    k32_GetGeoInfoW);
   URN_REG_K32(rt, "GetLocaleInfoA",      k32_GetLocaleInfoA);
   URN_REG_K32(rt, "GetUserDefaultLocaleName",   k32_GetUserDefaultLocaleName);
-  URN_REG_K32(rt, "GetSystemDefaultLocaleName", k32_GetUserDefaultLocaleName);
+  URN_REG_K32_BOTH(rt, "GetSystemDefaultLocaleName", k32_GetUserDefaultLocaleName);
   URN_REG_K32(rt, "GetLocaleInfoW",      k32_GetLocaleInfoW);
   URN_REG_K32(rt, "GetLocaleInfoEx",     k32_GetLocaleInfoEx);
   URN_REG_K32(rt, "IsValidLocaleName",   k32_IsValidLocaleName);
@@ -763,8 +763,8 @@ void register_k32_str(Runtime& rt) {
   URN_REG_K32(rt, "IsBadReadPtr",        k32_IsBadReadPtr);
   URN_REG_K32(rt, "IsBadWritePtr",       k32_IsBadWritePtr);
   URN_REG_K32(rt, "IsBadCodePtr",        k32_IsBadCodePtr);
-  URN_REG_K32(rt, "GetCPInfoExW",        k32_GetCPInfoExW);
-  URN_REG_K32(rt, "VerLanguageNameW",    k32_VerLanguageNameW);
+  URN_REG_K32_BOTH(rt, "GetCPInfoExW",               k32_GetCPInfoExW);
+  URN_REG_K32_BOTH(rt, "VerLanguageNameW",           k32_VerLanguageNameW);
   URN_REG_K32(rt, "lstrcpyA",            k32_lstrcpyA);
   URN_REG_K32(rt, "lstrcpyW",            k32_lstrcpyW);
   URN_REG_K32(rt, "lstrlenA",            k32_lstrlenA);

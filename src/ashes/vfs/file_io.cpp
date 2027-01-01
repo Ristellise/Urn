@@ -1108,7 +1108,7 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetVersionExA",         k32_GetVersionExA);
   URN_REG_K32(rt, "DeviceIoControl",       k32_DeviceIoControl);
   URN_REG_K32(rt, "FileTimeToDosDateTime", k32_FileTimeToDosDateTime);
-  URN_REG_K32(rt, "DosDateTimeToFileTime", k32_DosDateTimeToFileTime);
+  URN_REG_K32_BOTH(rt, "DosDateTimeToFileTime", k32_DosDateTimeToFileTime);
   URN_REG_K32(rt, "GetFullPathNameW",      k32_GetFullPathNameW);
   URN_REG_K32(rt, "GetFullPathNameA",      k32_GetFullPathNameA);
   URN_REG_K32(rt, "GetLongPathNameW",      k32_GetLongPathNameW);

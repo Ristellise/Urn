@@ -23,6 +23,7 @@ void register_k32_timer_toolhelp(Runtime& rt);
 void register_k32_atom_ini_io(Runtime& rt);
 void register_k32_threadpool(Runtime& rt);
 void register_k32_jobs_fibers(Runtime& rt);
+void register_k32_ntdll_dual_apis(Runtime& rt);
 void register_k32_pipes_comm(Runtime& rt);
 void register_k32_sys(Runtime& rt);
 
@@ -90,6 +91,7 @@ void register_kernel32_apis(Runtime& rt) {
   register_k32_atom_ini_io(rt);
   register_k32_threadpool(rt);
   register_k32_jobs_fibers(rt);
+  register_k32_ntdll_dual_apis(rt);
   register_k32_pipes_comm(rt);
   register_k32_sys(rt);
   cpu::register_seh_apis(rt);

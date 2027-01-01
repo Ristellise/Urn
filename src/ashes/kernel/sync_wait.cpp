@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "ashes/kernel/thread_mgr.hpp"
 #include "common/utf.hpp"
@@ -203,7 +204,7 @@ URN_MS_ABI LONG k32_SetThreadDescription(HANDLE h, LPCWSTR desc) {
 URN_MS_ABI LONG k32_GetThreadDescription(HANDLE h, LPWSTR* out_desc) {
   if (!out_desc) return static_cast<LONG>(0x80070057u);
   std::u16string w = utf::utf8_to_utf16(kernel::get_guest_thread_name(h));
-  auto* buf = static_cast<char16_t*>(std::malloc((w.size() + 1) * sizeof(char16_t)));
+  auto* buf = static_cast<char16_t*>(low32_malloc((w.size() + 1) * sizeof(char16_t)));
   if (buf) std::memcpy(buf, w.data(), (w.size() + 1) * sizeof(char16_t));
   *out_desc = buf;
   return 0;
@@ -251,7 +252,7 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32(rt, "OpenSemaphoreA",           k32_OpenSemaphoreA);
   URN_REG_K32(rt, "ReleaseSemaphore",         k32_ReleaseSemaphore);
   URN_REG_K32(rt, "CreateWaitableTimerW",     k32_CreateWaitableTimerW);
-  URN_REG_K32(rt, "CreateWaitableTimerExW",   k32_CreateWaitableTimerExW);
+  URN_REG_K32_BOTH(rt, "CreateWaitableTimerExW", k32_CreateWaitableTimerExW);
   URN_REG_K32(rt, "SetWaitableTimer",         k32_SetWaitableTimer);
   URN_REG_K32_BOTH(rt, "CancelWaitableTimer", k32_CancelWaitableTimer);
   URN_REG_K32(rt, "SetEvent",                 k32_SetEvent);
@@ -266,7 +267,7 @@ void register_k32_sync(Runtime& rt) {
   URN_REG_K32(rt, "SuspendThread",            k32_SuspendThread);
   URN_REG_K32(rt, "GetThreadId",              k32_GetThreadId);
   URN_REG_K32_BOTH(rt, "SetThreadDescription",k32_SetThreadDescription);
-  URN_REG_K32(rt, "GetThreadDescription",     k32_GetThreadDescription);
+  URN_REG_K32_BOTH(rt, "GetThreadDescription",   k32_GetThreadDescription);
   URN_REG_K32(rt, "DuplicateHandle",          k32_DuplicateHandle);
   URN_REG_K32(rt, "GetExitCodeThread",        k32_GetExitCodeThread);
   URN_REG_K32(rt, "Sleep",                    k32_Sleep);

@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win64_seh.hpp"
 #include "common/log.hpp"
@@ -340,7 +341,7 @@ URN_MS_ABI uint64_t k32_GetEnabledXStateFeatures() { return 3ULL; } // XSTATE_LE
 
 URN_MS_ABI BOOL k32_InitializeContext(void* buf, DWORD flags, Win64Context** ctx_out, DWORD* len_io) {
   if (!len_io) return 0;
-  constexpr DWORD kNeed = sizeof(Win64Context);
+  const DWORD kNeed = Runtime::instance().is_32bit_process() ? 716u : static_cast<DWORD>(sizeof(Win64Context));
   if (!buf || *len_io < kNeed) {
     *len_io = kNeed;
     cpu::set_last_error(122); // ERROR_INSUFFICIENT_BUFFER
@@ -348,7 +349,11 @@ URN_MS_ABI BOOL k32_InitializeContext(void* buf, DWORD flags, Win64Context** ctx
   }
   std::memset(buf, 0, kNeed);
   auto* c = static_cast<Win64Context*>(buf);
-  c->ContextFlags = flags & ~0x00000040u; // strip CONTEXT_XSTATE bit when plain Win64Context
+  if (Runtime::instance().is_32bit_process()) {
+    *static_cast<uint32_t*>(buf) = flags & ~0x00000040u;
+  } else {
+    c->ContextFlags = flags & ~0x00000040u;
+  }
   if (ctx_out) *ctx_out = c;
   *len_io = kNeed;
   return 1;
@@ -356,32 +361,53 @@ URN_MS_ABI BOOL k32_InitializeContext(void* buf, DWORD flags, Win64Context** ctx
 
 URN_MS_ABI BOOL k32_CopyContext(Win64Context* dst, DWORD flags, const Win64Context* src) {
   if (!dst || !src) return 0;
+  if (Runtime::instance().is_32bit_process()) {
+    std::memcpy(dst, src, 716u);
+    if (flags) *reinterpret_cast<uint32_t*>(dst) = flags;
+    return 1;
+  }
   std::memcpy(dst, src, sizeof(Win64Context));
   dst->ContextFlags = flags ? flags : src->ContextFlags;
   return 1;
 }
 
 URN_MS_ABI BOOL k32_SetXStateFeaturesMask(Win64Context*, uint64_t) { return 1; }
+uint32_t w32_SetXStateFeaturesMask(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 URN_MS_ABI void* k32_LocateXStateFeature(Win64Context*, DWORD, DWORD* len) {
   if (len) *len = 0;
   return nullptr;
 }
+uint32_t w32_RtlCaptureContext(const uint32_t* a, cpu::Guest32Regs* r) {
+  if (!a[0]) return 0;
+  auto* ctx = static_cast<uint8_t*>(p32(a[0]));
+  std::memset(ctx, 0, 716);
+  uint32_t fl = 0x00010007u;
+  std::memcpy(ctx, &fl, 4);
+  if (r) {
+    std::memcpy(ctx + 0x9C, &r->edi, 4); std::memcpy(ctx + 0xA0, &r->esi, 4);
+    std::memcpy(ctx + 0xA4, &r->ebx, 4); std::memcpy(ctx + 0xA8, &r->edx, 4);
+    std::memcpy(ctx + 0xAC, &r->ecx, 4); std::memcpy(ctx + 0xB0, &r->eax, 4);
+    std::memcpy(ctx + 0xB4, &r->ebp, 4); std::memcpy(ctx + 0xB8, &r->eip, 4);
+    std::memcpy(ctx + 0xC0, &r->eflags, 4); std::memcpy(ctx + 0xC4, &r->esp, 4);
+  }
+  return 0;
+}
 
 void register_k32_gc_ctx(Runtime& rt) {
   ensure_gc_sig_installed();
-  URN_REG_K32(rt, "GetThreadContext",         k32_GetThreadContext);
-  URN_REG_K32(rt, "SetThreadContext",         k32_SetThreadContext);
-  URN_REG_K32(rt, "GetEnabledXStateFeatures", k32_GetEnabledXStateFeatures);
-  URN_REG_K32(rt, "InitializeContext",        k32_InitializeContext);
-  URN_REG_K32(rt, "CopyContext",              k32_CopyContext);
-  URN_REG_K32(rt, "SetXStateFeaturesMask",    k32_SetXStateFeaturesMask);
-  URN_REG_K32(rt, "LocateXStateFeature",      k32_LocateXStateFeature);
+  URN_REG_K32(rt, "GetThreadContext",              k32_GetThreadContext);
+  URN_REG_K32_BOTH(rt, "SetThreadContext",         k32_SetThreadContext);
+  URN_REG_K32_BOTH(rt, "GetEnabledXStateFeatures", k32_GetEnabledXStateFeatures);
+  URN_REG_K32_BOTH(rt, "InitializeContext",        k32_InitializeContext);
+  URN_REG_K32_BOTH(rt, "CopyContext",              k32_CopyContext);
+  rt.register_api_with_32("kernel32.dll", "SetXStateFeaturesMask", &k32_SetXStateFeaturesMask, 3, w32_SetXStateFeaturesMask);
+  URN_REG_K32_BOTH(rt, "LocateXStateFeature",      k32_LocateXStateFeature);
 #if defined(URN_HOST_X86_64)
-  URN_REG_K32(rt, "RtlCaptureContext",        urn_rtl_capture_context_x64);
-  rt.register_api("ntdll.dll", "RtlCaptureContext",        &urn_rtl_capture_context_x64);
+  rt.register_api_with_32("kernel32.dll", "RtlCaptureContext", &urn_rtl_capture_context_x64, 1, w32_RtlCaptureContext);
+  rt.register_api_with_32("ntdll.dll",    "RtlCaptureContext", &urn_rtl_capture_context_x64, 1, w32_RtlCaptureContext);
 #else
-  URN_REG_K32(rt, "RtlCaptureContext",        k32_RtlCaptureContext);
-  rt.register_api("ntdll.dll", "RtlCaptureContext",        &k32_RtlCaptureContext);
+  rt.register_api_with_32("kernel32.dll", "RtlCaptureContext", &k32_RtlCaptureContext, 1, w32_RtlCaptureContext);
+  rt.register_api_with_32("ntdll.dll",    "RtlCaptureContext", &k32_RtlCaptureContext, 1, w32_RtlCaptureContext);
 #endif
   URN_REG_K32(rt, "RtlCaptureStackBackTrace", k32_RtlCaptureStackBackTrace);
   rt.register_api("ntdll.dll", "RtlCaptureStackBackTrace", &k32_RtlCaptureStackBackTrace);

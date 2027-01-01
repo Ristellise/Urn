@@ -692,12 +692,14 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "CompareStringA",                6, w32_CompareStringA);
   reg32_custom("kernel32.dll", "lstrcmpW",                      2, w32_lstrcmpW);
   reg32_custom("kernel32.dll", "lstrcmpiW",                     2, w32_lstrcmpiW);
-  reg32_custom("kernel32.dll", "VerSetConditionMask",           4, [](const uint32_t* a, cpu::Guest32Regs* r) -> uint32_t {
+  auto w32_ver_mask = [](const uint32_t* a, cpu::Guest32Regs* r) -> uint32_t {
     uint64_t m = (static_cast<uint64_t>(a[1]) << 32) | a[0];
     m |= 1ULL;
     if (r) r->edx = static_cast<uint32_t>(m >> 32);
     return static_cast<uint32_t>(m);
-  });
+  };
+  reg32_custom("kernel32.dll", "VerSetConditionMask",           4, w32_ver_mask);
+  reg32_custom("ntdll.dll",    "VerSetConditionMask",           4, w32_ver_mask);
   reg32_custom("kernel32.dll", "VerifyVersionInfoA",            4, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
   reg32_custom("kernel32.dll", "VerifyVersionInfoW",            4, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
   reg32_custom("kernel32.dll", "GetDevicePowerState",           2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {

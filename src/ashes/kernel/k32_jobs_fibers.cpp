@@ -596,8 +596,11 @@ void register_k32_jobs_fibers(Runtime& rt) {
   reg32_custom("psapi.dll",    "GetProcessMemoryInfo",             3, w32_K32GetProcessMemoryInfo);
   reg32_custom("kernel32.dll", "AddVectoredExceptionHandler",      2, w32_AddVectoredExceptionHandler);
   reg32_custom("kernel32.dll", "RemoveVectoredExceptionHandler",   1, w32_RemoveVectoredExceptionHandler);
+  reg32_custom("ntdll.dll",    "RtlAddVectoredExceptionHandler",   2, w32_AddVectoredExceptionHandler);
+  reg32_custom("ntdll.dll",    "RtlRemoveVectoredExceptionHandler",1, w32_RemoveVectoredExceptionHandler);
   reg32_custom("kernel32.dll", "GetThreadContext",                 2, w32_GetThreadContext);
   reg32_custom("kernel32.dll", "RtlCaptureStackBackTrace",         4, w32_RtlCaptureStackBackTrace);
+  reg32_custom("ntdll.dll",    "RtlCaptureStackBackTrace",         4, w32_RtlCaptureStackBackTrace);
   reg32_custom("kernel32.dll", "InitializeProcThreadAttributeList",4, w32_InitProcThreadAttrList);
   reg32_custom("kernel32.dll", "UpdateProcThreadAttribute",        7, w32_UpdateProcThreadAttr);
   reg32_custom("kernel32.dll", "DeleteProcThreadAttributeList",    1, w32_DeleteProcThreadAttrList);

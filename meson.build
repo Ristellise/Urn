@@ -199,6 +199,7 @@ urn_core_sources = files(
   'src/ashes/kernel/atom_ini_io.cpp',
   'src/ashes/kernel/threadpool.cpp',
   'src/ashes/kernel/k32_jobs_fibers.cpp',
+  'src/ashes/kernel/k32_ntdll_dual.cpp',
   'src/ashes/wm/window_mgr.cpp',
   'src/ashes/wm/window_geom.cpp',
   'src/ashes/wm/msg_queue.cpp',

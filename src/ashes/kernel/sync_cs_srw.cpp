@@ -514,7 +514,8 @@ inline CvWaitBucket& cv_bucket_for(const volatile void* addr) {
   return g_cv_buckets[(w * 0x9E3779B97F4A7C15ULL) >> (64 - 8)];
 }
 
-URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, SIZE_T sz, DWORD timeout_ms) {
+URN_MS_ABI BOOL k32_WaitOnAddress(volatile void* addr, void* cmp, HANDLE sz_h, DWORD timeout_ms) {
+  SIZE_T sz = reinterpret_cast<SIZE_T>(sz_h);
   if (!addr || !cmp || (sz != 1 && sz != 2 && sz != 4 && sz != 8)) {
     cpu::set_last_error(kErrorInvalidParameter);
     return 0;
@@ -689,25 +690,25 @@ void register_k32_cs_srw(Runtime& rt) {
   URN_REG_K32(rt, "WakeAllConditionVariable",              k32_WakeAllConditionVariable);
   URN_REG_K32(rt, "SleepConditionVariableCS",              k32_SleepConditionVariableCS);
   URN_REG_K32(rt, "SleepConditionVariableSRW",             k32_SleepConditionVariableSRW);
-  URN_REG_K32(rt, "WaitOnAddress",                         k32_WaitOnAddress);
-  URN_REG_K32(rt, "WakeByAddressSingle",                   k32_WakeByAddressSingle);
-  URN_REG_K32(rt, "WakeByAddressAll",                      k32_WakeByAddressAll);
+  URN_REG_K32_BOTH(rt, "WaitOnAddress",                    k32_WaitOnAddress);
+  URN_REG_K32_BOTH(rt, "WakeByAddressSingle",              k32_WakeByAddressSingle);
+  URN_REG_K32_BOTH(rt, "WakeByAddressAll",                 k32_WakeByAddressAll);
 
-  // Mirror CRITICAL_SECTION & SRWLOCK directly on 64-bit ntdll.dll (picks up ARM64 FEX fast stubs too!)
-  rt.register_api("ntdll.dll", "RtlInitializeCriticalSection",             &k32_InitializeCriticalSection);
-  rt.register_api("ntdll.dll", "RtlInitializeCriticalSectionAndSpinCount", &k32_InitializeCriticalSectionAndSpinCount);
-  rt.register_api("ntdll.dll", "RtlInitializeCriticalSectionEx",           &k32_InitializeCriticalSectionEx);
-  rt.register_api("ntdll.dll", "RtlEnterCriticalSection",                  &k32_EnterCriticalSection);
-  rt.register_api("ntdll.dll", "RtlTryEnterCriticalSection",               &k32_TryEnterCriticalSection);
-  rt.register_api("ntdll.dll", "RtlLeaveCriticalSection",                  &k32_LeaveCriticalSection);
-  rt.register_api("ntdll.dll", "RtlDeleteCriticalSection",                 &k32_DeleteCriticalSection);
-  rt.register_api("ntdll.dll", "RtlInitializeSRWLock",                     &k32_InitializeSRWLock);
-  rt.register_api("ntdll.dll", "RtlAcquireSRWLockExclusive",               &k32_AcquireSRWLockExclusive);
-  rt.register_api("ntdll.dll", "RtlReleaseSRWLockExclusive",               &k32_ReleaseSRWLockExclusive);
-  rt.register_api("ntdll.dll", "RtlAcquireSRWLockShared",                  &k32_AcquireSRWLockShared);
-  rt.register_api("ntdll.dll", "RtlReleaseSRWLockShared",                  &k32_ReleaseSRWLockShared);
-  rt.register_api("ntdll.dll", "RtlTryAcquireSRWLockExclusive",            &k32_TryAcquireSRWLockExclusive);
-  rt.register_api("ntdll.dll", "RtlTryAcquireSRWLockShared",               &k32_TryAcquireSRWLockShared);
+  // Mirror CRITICAL_SECTION & SRWLOCK directly on ntdll.dll for both PE64 and PE32!
+  rt.register_api("ntdll.dll", "RtlInitializeCriticalSection",                   &k32_InitializeCriticalSection);
+  rt.register_api_both<&k32_InitializeCriticalSectionAndSpinCount>("ntdll.dll",  "RtlInitializeCriticalSectionAndSpinCount");
+  rt.register_api_both<&k32_InitializeCriticalSectionEx>("ntdll.dll",            "RtlInitializeCriticalSectionEx");
+  rt.register_api("ntdll.dll", "RtlEnterCriticalSection",                        &k32_EnterCriticalSection);
+  rt.register_api("ntdll.dll", "RtlTryEnterCriticalSection",                     &k32_TryEnterCriticalSection);
+  rt.register_api("ntdll.dll", "RtlLeaveCriticalSection",                        &k32_LeaveCriticalSection);
+  rt.register_api("ntdll.dll", "RtlDeleteCriticalSection",                       &k32_DeleteCriticalSection);
+  rt.register_api_both<&k32_InitializeSRWLock>("ntdll.dll",                      "RtlInitializeSRWLock");
+  rt.register_api_both<&k32_AcquireSRWLockExclusive>("ntdll.dll",                "RtlAcquireSRWLockExclusive");
+  rt.register_api_both<&k32_ReleaseSRWLockExclusive>("ntdll.dll",                "RtlReleaseSRWLockExclusive");
+  rt.register_api_both<&k32_AcquireSRWLockShared>("ntdll.dll",                   "RtlAcquireSRWLockShared");
+  rt.register_api_both<&k32_ReleaseSRWLockShared>("ntdll.dll",                   "RtlReleaseSRWLockShared");
+  rt.register_api_both<&k32_TryAcquireSRWLockExclusive>("ntdll.dll",             "RtlTryAcquireSRWLockExclusive");
+  rt.register_api_both<&k32_TryAcquireSRWLockShared>("ntdll.dll",                "RtlTryAcquireSRWLockShared");
 }
 
 } // namespace urn::win32

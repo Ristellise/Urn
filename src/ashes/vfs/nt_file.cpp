@@ -516,12 +516,12 @@ void register_ntdll_fs_apis(Runtime& rt) {
   rt.register_api("ntdll.dll", "ZwProtectVirtualMemory",     &ntdll_NtProtectVirtualMemory);
   rt.register_api("ntdll.dll", "NtClose",                    &ntdll_NtClose);
   rt.register_api("ntdll.dll", "ZwClose",                    &ntdll_NtClose);
-  rt.register_api("ntdll.dll", "RtlNtStatusToDosError",      &ntdll_RtlNtStatusToDosError);
-  rt.register_api("ntdll.dll", "RtlInitUnicodeString",       &ntdll_RtlInitUnicodeString);
-  rt.register_api("ntdll.dll", "RtlFreeUnicodeString",       &ntdll_RtlFreeUnicodeString);
-  rt.register_api("ntdll.dll", "RtlDosPathNameToNtPathName_U",&ntdll_RtlDosPathNameToNtPathName_U);
-  rt.register_api("ntdll.dll", "NtQuerySystemTime",          &ntdll_NtQuerySystemTime);
-  rt.register_api("ntdll.dll", "ZwQuerySystemTime",          &ntdll_NtQuerySystemTime);
+  rt.register_api_both<&ntdll_RtlNtStatusToDosError>("ntdll.dll", "RtlNtStatusToDosError");
+  rt.register_api("ntdll.dll", "RtlInitUnicodeString",            &ntdll_RtlInitUnicodeString);
+  rt.register_api("ntdll.dll", "RtlFreeUnicodeString",            &ntdll_RtlFreeUnicodeString);
+  rt.register_api("ntdll.dll", "RtlDosPathNameToNtPathName_U",    &ntdll_RtlDosPathNameToNtPathName_U);
+  rt.register_api_both<&ntdll_NtQuerySystemTime>("ntdll.dll",     "NtQuerySystemTime");
+  rt.register_api_both<&ntdll_NtQuerySystemTime>("ntdll.dll",     "ZwQuerySystemTime");
   rt.register_api("ntdll.dll", "__wine_dbg_header",          &ntdll_wine_dbg_header);
   rt.register_api("ntdll.dll", "__wine_dbg_strdup",          &ntdll_wine_dbg_strdup);
   rt.register_soft_stub("ntdll.dll", "__wine_dbg_get_channel_flags", StubBehavior::ReturnZero);

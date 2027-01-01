@@ -5,6 +5,7 @@
 // Works cleanly on both PE64 (via `call_guest64`) and PE32 (via `call_guest32`), initializing real
 // guest TEB state on every pooled worker pthread so callbacks can freely use TLS, SEH, and Win32 APIs.
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "runtime/wow32_bridge.hpp"
 #include "common/log.hpp"
 #include "cpu/exec_backend.hpp"
@@ -186,7 +187,10 @@ struct TpTimerObj {
 };
 
 void tp_timer_release(TpTimerObj* t) {
-  if (t && t->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete t;
+  if (t && t->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    t->~TpTimerObj();
+    low32_free(t);
+  }
 }
 
 struct TimerManager {
@@ -320,7 +324,10 @@ struct TpWaitObj {
 };
 
 void tp_wait_release(TpWaitObj* w) {
-  if (w && w->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete w;
+  if (w && w->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    w->~TpWaitObj();
+    low32_free(w);
+  }
 }
 
 // --- Win32 Exports: Threadpool ---
@@ -389,19 +396,20 @@ URN_MS_ABI BOOL k32_TrySubmitThreadpoolCallback(void* pfns, void* pv, void* /*pc
   if (!pfns) return 0;
   uintptr_t fn = reinterpret_cast<uintptr_t>(pfns);
   uintptr_t ctx = reinterpret_cast<uintptr_t>(pv);
-  tp_pool().enqueue([fn, ctx]() {
+  bool is32 = Runtime::instance().is_32bit_process();
+  tp_pool().enqueue([fn, ctx, is32]() {
     TpCallbackInstance inst{};
-    cpu::backend().call_guest64(fn, reinterpret_cast<uintptr_t>(&inst), ctx, 0, 0, 0, 0);
+    invoke_tp_cb(fn, reinterpret_cast<uintptr_t>(&inst), ctx, 0, 0, false, is32);
     finish_callback_instance(inst);
   });
   return 1;
 }
 
 URN_MS_ABI void* k32_CreateThreadpoolTimer(void* pfnti, void* pv, void* /*pcbe*/) {
-  auto* t = new TpTimerObj();
+  auto* t = new (low32_calloc(1, sizeof(TpTimerObj))) TpTimerObj();
   t->cb = reinterpret_cast<uintptr_t>(pfnti);
   t->ctx = reinterpret_cast<uintptr_t>(pv);
-  t->is32 = false;
+  t->is32 = Runtime::instance().is_32bit_process();
   timer_mgr().track(t);
   return t;
 }
@@ -468,16 +476,17 @@ URN_MS_ABI void k32_CloseThreadpoolTimer(void* pti) {
 }
 
 URN_MS_ABI void* k32_CreateThreadpoolWait(void* pfnwa, void* pv, void* /*pcbe*/) {
-  auto* w = new TpWaitObj();
+  auto* w = new (low32_calloc(1, sizeof(TpWaitObj))) TpWaitObj();
   w->cb = reinterpret_cast<uintptr_t>(pfnwa);
   w->ctx = reinterpret_cast<uintptr_t>(pv);
-  w->is32 = false;
+  w->is32 = Runtime::instance().is_32bit_process();
   return w;
 }
 
 URN_MS_ABI void k32_SetThreadpoolWait(void* pwa, HANDLE h, FILETIME* timeout) {
   auto* w = static_cast<TpWaitObj*>(pwa);
   if (!w) return;
+  if (w->is32 && h) h = unwrap_h32(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)));
   uint64_t gen = 0;
   {
     std::lock_guard<std::mutex> lk(w->mtx);
@@ -610,8 +619,8 @@ URN_MS_ABI void* k32_CreateThreadpool(void*) { return new int(1); }
 URN_MS_ABI void  k32_CloseThreadpool(void* p) { delete static_cast<int*>(p); }
 URN_MS_ABI void  k32_SetThreadpoolThreadMaximum(void*, DWORD) {}
 URN_MS_ABI BOOL  k32_SetThreadpoolThreadMinimum(void*, DWORD) { return 1; }
-URN_MS_ABI void* k32_CreateThreadpoolCleanupGroup() { return new int(2); }
-URN_MS_ABI void  k32_CloseThreadpoolCleanupGroup(void* p) { delete static_cast<int*>(p); }
+URN_MS_ABI void* k32_CreateThreadpoolCleanupGroup() { return low32_calloc(1, 8); }
+URN_MS_ABI void  k32_CloseThreadpoolCleanupGroup(void* p) { if (p) low32_free(p); }
 URN_MS_ABI void  k32_CloseThreadpoolCleanupGroupMembers(void*, BOOL, void*) {}
 
 // --- I/O Completion Ports ---
@@ -694,11 +703,18 @@ URN_MS_ABI DWORD k32_SetThreadExecutionState(DWORD flags) {
   return prev;
 }
 
-URN_MS_ABI DWORD k32_QueueUserAPC(void* pfnAPC, HANDLE /*hThread*/, uintptr_t dwData) {
+URN_MS_ABI DWORD k32_QueueUserAPC(void* pfnAPC, HANDLE /*hThread*/, HANDLE dwData) {
   if (!pfnAPC) return 0;
   uintptr_t fn = reinterpret_cast<uintptr_t>(pfnAPC);
-  tp_pool().enqueue([fn, dwData]() {
-    cpu::backend().call_guest64(fn, dwData, 0, 0, 0, 0, 0);
+  uintptr_t data = reinterpret_cast<uintptr_t>(dwData);
+  bool is32 = Runtime::instance().is_32bit_process();
+  tp_pool().enqueue([fn, data, is32]() {
+    if (is32) {
+      uint32_t cargs[1] = {static_cast<uint32_t>(data)};
+      cpu::backend().call_guest32(static_cast<uint32_t>(fn), cargs, 1);
+    } else {
+      cpu::backend().call_guest64(fn, data, 0, 0, 0, 0, 0);
+    }
   });
   return 1;
 }
@@ -813,39 +829,39 @@ void register_k32_threadpool(Runtime& rt) {
   URN_REG_K32(rt, "SubmitThreadpoolWork",              k32_SubmitThreadpoolWork);
   URN_REG_K32(rt, "WaitForThreadpoolWorkCallbacks",    k32_WaitForThreadpoolWorkCallbacks);
   URN_REG_K32(rt, "CloseThreadpoolWork",               k32_CloseThreadpoolWork);
-  URN_REG_K32(rt, "TrySubmitThreadpoolCallback",       k32_TrySubmitThreadpoolCallback);
-  URN_REG_K32(rt, "CreateThreadpoolTimer",             k32_CreateThreadpoolTimer);
-  URN_REG_K32(rt, "SetThreadpoolTimer",                k32_SetThreadpoolTimer);
-  URN_REG_K32(rt, "SetThreadpoolTimerEx",              k32_SetThreadpoolTimerEx);
-  URN_REG_K32(rt, "IsThreadpoolTimerSet",              k32_IsThreadpoolTimerSet);
-  URN_REG_K32(rt, "WaitForThreadpoolTimerCallbacks",   k32_WaitForThreadpoolTimerCallbacks);
-  URN_REG_K32(rt, "CloseThreadpoolTimer",              k32_CloseThreadpoolTimer);
-  URN_REG_K32(rt, "CreateThreadpoolWait",              k32_CreateThreadpoolWait);
-  URN_REG_K32(rt, "SetThreadpoolWait",                 k32_SetThreadpoolWait);
-  URN_REG_K32(rt, "SetThreadpoolWaitEx",               k32_SetThreadpoolWaitEx);
-  URN_REG_K32(rt, "WaitForThreadpoolWaitCallbacks",    k32_WaitForThreadpoolWaitCallbacks);
-  URN_REG_K32(rt, "CloseThreadpoolWait",               k32_CloseThreadpoolWait);
-  URN_REG_K32(rt, "FreeLibraryWhenCallbackReturns",    k32_FreeLibraryWhenCallbackReturns);
-  URN_REG_K32(rt, "SetEventWhenCallbackReturns",       k32_SetEventWhenCallbackReturns);
-  URN_REG_K32(rt, "ReleaseSemaphoreWhenCallbackReturns", k32_ReleaseSemaphoreWhenCallbackReturns);
-  URN_REG_K32(rt, "ReleaseMutexWhenCallbackReturns",   k32_ReleaseMutexWhenCallbackReturns);
-  URN_REG_K32(rt, "LeaveCriticalSectionWhenCallbackReturns", k32_LeaveCriticalSectionWhenCallbackReturns);
-  URN_REG_K32(rt, "CallbackMayRunLong",                k32_CallbackMayRunLong);
-  URN_REG_K32(rt, "DisassociateCurrentThreadFromCallback", k32_DisassociateCurrentThreadFromCallback);
+  URN_REG_K32_BOTH(rt, "TrySubmitThreadpoolCallback",             k32_TrySubmitThreadpoolCallback);
+  URN_REG_K32_BOTH(rt, "CreateThreadpoolTimer",                   k32_CreateThreadpoolTimer);
+  URN_REG_K32_BOTH(rt, "SetThreadpoolTimer",                      k32_SetThreadpoolTimer);
+  URN_REG_K32_BOTH(rt, "SetThreadpoolTimerEx",                    k32_SetThreadpoolTimerEx);
+  URN_REG_K32_BOTH(rt, "IsThreadpoolTimerSet",                    k32_IsThreadpoolTimerSet);
+  URN_REG_K32_BOTH(rt, "WaitForThreadpoolTimerCallbacks",         k32_WaitForThreadpoolTimerCallbacks);
+  URN_REG_K32_BOTH(rt, "CloseThreadpoolTimer",                    k32_CloseThreadpoolTimer);
+  URN_REG_K32_BOTH(rt, "CreateThreadpoolWait",                    k32_CreateThreadpoolWait);
+  URN_REG_K32_BOTH(rt, "SetThreadpoolWait",                       k32_SetThreadpoolWait);
+  URN_REG_K32_BOTH(rt, "SetThreadpoolWaitEx",                     k32_SetThreadpoolWaitEx);
+  URN_REG_K32_BOTH(rt, "WaitForThreadpoolWaitCallbacks",          k32_WaitForThreadpoolWaitCallbacks);
+  URN_REG_K32_BOTH(rt, "CloseThreadpoolWait",                     k32_CloseThreadpoolWait);
+  URN_REG_K32_BOTH(rt, "FreeLibraryWhenCallbackReturns",          k32_FreeLibraryWhenCallbackReturns);
+  URN_REG_K32_BOTH(rt, "SetEventWhenCallbackReturns",             k32_SetEventWhenCallbackReturns);
+  URN_REG_K32_BOTH(rt, "ReleaseSemaphoreWhenCallbackReturns",     k32_ReleaseSemaphoreWhenCallbackReturns);
+  URN_REG_K32_BOTH(rt, "ReleaseMutexWhenCallbackReturns",         k32_ReleaseMutexWhenCallbackReturns);
+  URN_REG_K32_BOTH(rt, "LeaveCriticalSectionWhenCallbackReturns", k32_LeaveCriticalSectionWhenCallbackReturns);
+  URN_REG_K32(rt, "CallbackMayRunLong",                           k32_CallbackMayRunLong);
+  URN_REG_K32_BOTH(rt, "DisassociateCurrentThreadFromCallback",   k32_DisassociateCurrentThreadFromCallback);
   URN_REG_K32(rt, "CreateThreadpool",                  k32_CreateThreadpool);
   URN_REG_K32(rt, "CloseThreadpool",                   k32_CloseThreadpool);
   URN_REG_K32(rt, "SetThreadpoolThreadMaximum",        k32_SetThreadpoolThreadMaximum);
   URN_REG_K32(rt, "SetThreadpoolThreadMinimum",        k32_SetThreadpoolThreadMinimum);
-  URN_REG_K32(rt, "CreateThreadpoolCleanupGroup",      k32_CreateThreadpoolCleanupGroup);
-  URN_REG_K32(rt, "CloseThreadpoolCleanupGroup",       k32_CloseThreadpoolCleanupGroup);
-  URN_REG_K32(rt, "CloseThreadpoolCleanupGroupMembers", k32_CloseThreadpoolCleanupGroupMembers);
+  URN_REG_K32_BOTH(rt, "CreateThreadpoolCleanupGroup",            k32_CreateThreadpoolCleanupGroup);
+  URN_REG_K32_BOTH(rt, "CloseThreadpoolCleanupGroup",             k32_CloseThreadpoolCleanupGroup);
+  URN_REG_K32_BOTH(rt, "CloseThreadpoolCleanupGroupMembers",      k32_CloseThreadpoolCleanupGroupMembers);
   URN_REG_K32(rt, "CreateIoCompletionPort",            k32_CreateIoCompletionPort);
   URN_REG_K32(rt, "PostQueuedCompletionStatus",        k32_PostQueuedCompletionStatus);
   URN_REG_K32(rt, "GetQueuedCompletionStatus",         k32_GetQueuedCompletionStatus);
   URN_REG_K32(rt, "GetQueuedCompletionStatusEx",       k32_GetQueuedCompletionStatusEx);
   URN_REG_K32(rt, "SetFileCompletionNotificationModes",k32_SetFileCompletionNotificationModes);
   URN_REG_K32(rt, "SetThreadExecutionState",           k32_SetThreadExecutionState);
-  URN_REG_K32(rt, "QueueUserAPC",                      k32_QueueUserAPC);
+  URN_REG_K32_BOTH(rt, "QueueUserAPC",                            k32_QueueUserAPC);
 
   reg32_custom("kernel32.dll", "CreateThreadpool",               1, w32_CreateThreadpool);
   reg32_custom("kernel32.dll", "CloseThreadpool",                1, w32_CloseThreadpool);

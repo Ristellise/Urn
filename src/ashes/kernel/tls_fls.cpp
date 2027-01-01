@@ -251,8 +251,8 @@ void register_k32_tls(Runtime& rt) {
   URN_REG_K32(rt, "InterlockedPopEntrySList",  k32_InterlockedPopEntrySList);
   URN_REG_K32(rt, "InterlockedFlushSList",     k32_InterlockedFlushSList);
   URN_REG_K32(rt, "QueryDepthSList",           k32_QueryDepthSList);
-  rt.register_api("ntdll.dll", "RtlEncodePointer",            &k32_EncodePointer);
-  rt.register_api("ntdll.dll", "RtlDecodePointer",            &k32_DecodePointer);
+  rt.register_api_both<&k32_EncodePointer>("ntdll.dll",       "RtlEncodePointer");
+  rt.register_api_both<&k32_DecodePointer>("ntdll.dll",       "RtlDecodePointer");
   rt.register_api("ntdll.dll", "RtlInitializeSListHead",      &k32_InitializeSListHead);
   rt.register_api("ntdll.dll", "RtlInterlockedPushEntrySList",&k32_InterlockedPushEntrySList);
   rt.register_api("ntdll.dll", "RtlInterlockedPopEntrySList", &k32_InterlockedPopEntrySList);

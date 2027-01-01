@@ -792,7 +792,7 @@ void register_k32_timer_toolhelp(Runtime& rt) {
   URN_REG_K32(rt, "K32GetProcessMemoryInfo",        k32_K32GetProcessMemoryInfo);
   rt.register_api("psapi.dll", "GetProcessMemoryInfo", &k32_K32GetProcessMemoryInfo);
   URN_REG_K32(rt, "K32GetModuleBaseNameW",          k32_K32GetModuleBaseNameW);
-  URN_REG_K32(rt, "K32GetProcessImageFileNameW",    k32_K32GetProcessImageFileNameW);
+  URN_REG_K32_BOTH(rt, "K32GetProcessImageFileNameW", k32_K32GetProcessImageFileNameW);
   URN_REG_K32(rt, "ReadProcessMemory",              k32_ReadProcessMemory);
   URN_REG_K32(rt, "GetProcessId",                   k32_GetProcessId);
   URN_REG_K32(rt, "GetExitCodeProcess",             k32_GetExitCodeProcess);
@@ -801,7 +801,7 @@ void register_k32_timer_toolhelp(Runtime& rt) {
   URN_REG_K32(rt, "GetComputerNameW",               k32_GetComputerNameW);
   URN_REG_K32(rt, "GetLogicalDrives",               k32_GetLogicalDrives);
   URN_REG_K32(rt, "GetDriveTypeW",                  k32_GetDriveTypeW);
-  URN_REG_K32(rt, "DeleteVolumeMountPointW",        k32_DeleteVolumeMountPointW);
+  URN_REG_K32_BOTH(rt, "DeleteVolumeMountPointW",     k32_DeleteVolumeMountPointW);
   URN_REG_K32(rt, "ExpandEnvironmentStringsW",      k32_ExpandEnvironmentStringsW);
   URN_REG_K32(rt, "GetEnvironmentVariableA",        k32_GetEnvironmentVariableA);
   URN_REG_K32(rt, "GetCurrentDirectoryA",           k32_GetCurrentDirectoryA);

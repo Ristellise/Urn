@@ -448,7 +448,7 @@ void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "MoveFileExA",        k32_MoveFileExA);
   URN_REG_K32(rt, "MoveFileA",          k32_MoveFileA);
   URN_REG_K32(rt, "FlushViewOfFile",    k32_FlushViewOfFile);
-  URN_REG_K32(rt, "CopyFileExW",        k32_CopyFileExW);
+  URN_REG_K32_BOTH(rt, "CopyFileExW",                k32_CopyFileExW);
   URN_REG_K32(rt, "CopyFileW",          k32_CopyFileW);
   URN_REG_K32(rt, "ReplaceFileW",       k32_ReplaceFileW);
   URN_REG_K32(rt, "DeleteFileW",        k32_DeleteFileW);
@@ -468,7 +468,7 @@ void register_k32_fs_extra(Runtime& rt) {
   URN_REG_K32(rt, "GetVolumePathNameW", k32_GetVolumePathNameW);
   URN_REG_K32(rt, "GetFileInformationByHandle",   k32_GetFileInformationByHandle);
   URN_REG_K32(rt, "GetFileInformationByHandleEx", k32_GetFileInformationByHandleEx);
-  URN_REG_K32(rt, "SetFileInformationByHandle",   k32_SetFileInformationByHandle);
+  URN_REG_K32_BOTH(rt, "SetFileInformationByHandle", k32_SetFileInformationByHandle);
   URN_REG_K32(rt, "CreateSymbolicLinkW",          k32_CreateSymbolicLinkW);
   URN_REG_K32(rt, "GetDiskFreeSpaceExW",k32_GetDiskFreeSpaceExW);
 }

@@ -850,12 +850,12 @@ URN_MS_ABI BOOL  k32_SetPriorityClass(HANDLE, DWORD cls) {
   if (cls) g_priority_class.store(cls);
   return 1;
 }
-URN_MS_ABI BOOL  k32_GetProcessWorkingSetSize(HANDLE, SIZE_T* min_ws, SIZE_T* max_ws) {
-  if (min_ws) *min_ws = 4u * 1024u * 1024u;
-  if (max_ws) *max_ws = 512u * 1024u * 1024u;
+URN_MS_ABI BOOL  k32_GetProcessWorkingSetSize(HANDLE, HANDLE* min_ws, HANDLE* max_ws) {
+  if (min_ws) *min_ws = reinterpret_cast<HANDLE>(4u * 1024u * 1024u);
+  if (max_ws) *max_ws = reinterpret_cast<HANDLE>(512u * 1024u * 1024u);
   return 1;
 }
-URN_MS_ABI BOOL k32_SetProcessWorkingSetSize(HANDLE, SIZE_T, SIZE_T) { return 1; }
+URN_MS_ABI BOOL k32_SetProcessWorkingSetSize(HANDLE, HANDLE, HANDLE) { return 1; }
 URN_MS_ABI HANDLE k32_GetConsoleWindow() { return nullptr; }
 
 } // namespace
@@ -902,7 +902,7 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "LoadLibraryA",               k32_LoadLibraryA);
   URN_REG_K32_BOTH(rt, "SetHandleCount",        k32_SetHandleCount);
   URN_REG_K32(rt, "SetDllDirectoryW",           k32_SetDllDirectoryW);
-  URN_REG_K32(rt, "AddDllDirectory",            k32_AddDllDirectory);
+  URN_REG_K32_BOTH(rt, "AddDllDirectory",              k32_AddDllDirectory);
   URN_REG_K32_BOTH(rt, "RemoveDllDirectory",    k32_RemoveDllDirectory);
   URN_REG_K32_BOTH(rt, "PowerCreateRequest",    k32_PowerCreateRequest);
   URN_REG_K32_BOTH(rt, "PowerSetRequest",       k32_PowerSetRequest);
@@ -953,8 +953,8 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32_BOTH(rt, "SetThreadStackGuarantee",      k32_SetThreadStackGuarantee);
   URN_REG_K32(rt, "GetPriorityClass",                  k32_GetPriorityClass);
   URN_REG_K32(rt, "SetPriorityClass",                  k32_SetPriorityClass);
-  URN_REG_K32(rt, "GetProcessWorkingSetSize",          k32_GetProcessWorkingSetSize);
-  URN_REG_K32(rt, "SetProcessWorkingSetSize",          k32_SetProcessWorkingSetSize);
+  URN_REG_K32_BOTH(rt, "GetProcessWorkingSetSize",     k32_GetProcessWorkingSetSize);
+  URN_REG_K32_BOTH(rt, "SetProcessWorkingSetSize",     k32_SetProcessWorkingSetSize);
   URN_REG_K32(rt, "GetConsoleWindow",                  k32_GetConsoleWindow);
   rt.register_api("psapi.dll", "EnumProcessModules",        &k32_EnumProcessModules);
   rt.register_api("psapi.dll", "EnumProcessModulesEx",      &k32_EnumProcessModulesEx);

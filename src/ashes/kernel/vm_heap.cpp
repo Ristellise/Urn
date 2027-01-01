@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "common/log.hpp"
 #include "common/mem_debug.hpp"
 
@@ -412,7 +413,12 @@ URN_MS_ABI LPVOID k32_LocalAlloc(DWORD uFlags, SIZE_T dwBytes) {
   return k32_HeapAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, dwBytes);
 }
 
-URN_MS_ABI LPVOID k32_LocalReAlloc(HANDLE hMem, SIZE_T dwBytes, DWORD uFlags) {
+URN_MS_ABI LPVOID k32_LocalReAlloc(HANDLE hMem, HANDLE dwBytes_h, DWORD uFlags) {
+  SIZE_T dwBytes = reinterpret_cast<SIZE_T>(dwBytes_h);
+  if (Runtime::instance().is_32bit_process()) {
+    if (!hMem) return low32_calloc(1, dwBytes ? dwBytes : 1);
+    return low32_realloc(hMem, dwBytes ? dwBytes : 1);
+  }
   if (!hMem) return k32_LocalAlloc(uFlags, dwBytes);
   return k32_HeapReAlloc(k32_GetProcessHeap(), (uFlags & 0x0040) ? kHeapZeroMemory : 0, hMem, dwBytes);
 }
@@ -458,8 +464,14 @@ URN_MS_ABI BOOL k32_VirtualProtectEx(HANDLE, LPVOID addr, SIZE_T size, DWORD new
   return k32_VirtualProtect(addr, size, new_prot, old_prot);
 }
 
-URN_MS_ABI LPVOID k32_VirtualAllocExNuma(HANDLE, LPVOID addr, SIZE_T size, DWORD alloc_type,
+URN_MS_ABI LPVOID k32_VirtualAllocExNuma(HANDLE, LPVOID addr, HANDLE size_h, DWORD alloc_type,
                                          DWORD protect, DWORD /*nndPreferred*/) {
+  SIZE_T size = reinterpret_cast<SIZE_T>(size_h);
+  if (Runtime::instance().is_32bit_process()) {
+    size_t sz = (size == 0) ? 4096u : ((size + 4095u) & ~4095u);
+    int prot = (alloc_type & kMemCommit) ? win_prot_to_posix(protect) : PROT_NONE;
+    return alloc_low32_aligned_64k(sz, reinterpret_cast<uintptr_t>(addr), prot);
+  }
   return k32_VirtualAlloc(addr, size, alloc_type, protect);
 }
 
@@ -482,7 +494,7 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32_BOTH(rt, "HeapUnlock",    k32_HeapUnlock);
   URN_REG_K32(rt, "VirtualAlloc",       k32_VirtualAlloc);
   URN_REG_K32(rt, "VirtualAllocEx",     k32_VirtualAllocEx);
-  URN_REG_K32(rt, "VirtualAllocExNuma", k32_VirtualAllocExNuma);
+  URN_REG_K32_BOTH(rt, "VirtualAllocExNuma", k32_VirtualAllocExNuma);
   URN_REG_K32(rt, "VirtualFree",        k32_VirtualFree);
   URN_REG_K32(rt, "VirtualFreeEx",      k32_VirtualFreeEx);
   URN_REG_K32(rt, "VirtualUnlock",      k32_VirtualUnlock);
@@ -495,7 +507,7 @@ void register_k32_mem(Runtime& rt) {
   URN_REG_K32(rt, "GlobalReAlloc",      k32_GlobalReAlloc);
   URN_REG_K32(rt, "GlobalFree",         k32_GlobalFree);
   URN_REG_K32(rt, "LocalAlloc",         k32_LocalAlloc);
-  URN_REG_K32(rt, "LocalReAlloc",       k32_LocalReAlloc);
+  URN_REG_K32_BOTH(rt, "LocalReAlloc",       k32_LocalReAlloc);
   URN_REG_K32(rt, "LocalFree",          k32_LocalFree);
   rt.register_api("ntdll.dll", "RtlAllocateHeap",   &k32_HeapAlloc);
   rt.register_api("ntdll.dll", "RtlReAllocateHeap", &k32_HeapReAlloc);
