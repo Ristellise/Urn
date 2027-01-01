@@ -697,6 +697,8 @@ URN_MS_ABI HANDLE u32_SetWindowsHookExW(int32_t /*type*/, void* /*proc*/, HANDLE
 }
 
 URN_MS_ABI BOOL u32_UnhookWindowsHookEx(HANDLE /*hook*/) { return 1; }
+URN_MS_ABI BOOL u32_SetProcessDpiAwarenessContext(HANDLE /*ctx*/) { return 1; }
+URN_MS_ABI BOOL u32_SetProcessDPIAware() { return 1; }
 URN_MS_ABI HANDLE u32_CallNextHookEx(HANDLE /*hook*/, int32_t /*code*/, HANDLE /*wparam*/, HANDLE /*lparam*/) { return nullptr; }
 
 } // namespace
@@ -854,8 +856,8 @@ void register_user32_apis(Runtime& rt) {
   rt.register_api_both("user32.dll", "UpdateLayeredWindow",                 &u32_UpdateLayeredWindow);
   reg("GetClassNameW",             &u32_GetClassNameW);
   reg("GetClassNameA",             &u32_GetClassNameA);
-  rt.register_soft_stub("user32.dll", "SetProcessDpiAwarenessContext", StubBehavior::ReturnOne);
-  rt.register_soft_stub("user32.dll", "SetProcessDPIAware",            StubBehavior::ReturnOne);
+  rt.register_api_both("user32.dll", "SetProcessDpiAwarenessContext", &u32_SetProcessDpiAwarenessContext);
+  rt.register_api_both("user32.dll", "SetProcessDPIAware",            &u32_SetProcessDPIAware);
 }
 
 } // namespace urn::win32
