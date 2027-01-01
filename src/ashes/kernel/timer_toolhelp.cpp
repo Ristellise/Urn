@@ -790,6 +790,7 @@ void register_k32_timer_toolhelp(Runtime& rt) {
   URN_REG_K32(rt, "Thread32First",                  k32_Thread32First);
   URN_REG_K32(rt, "Thread32Next",                   k32_Thread32Next);
   URN_REG_K32(rt, "K32GetProcessMemoryInfo",        k32_K32GetProcessMemoryInfo);
+  rt.register_api("psapi.dll", "GetProcessMemoryInfo", &k32_K32GetProcessMemoryInfo);
   URN_REG_K32(rt, "K32GetModuleBaseNameW",          k32_K32GetModuleBaseNameW);
   URN_REG_K32(rt, "K32GetProcessImageFileNameW",    k32_K32GetProcessImageFileNameW);
   URN_REG_K32(rt, "ReadProcessMemory",              k32_ReadProcessMemory);

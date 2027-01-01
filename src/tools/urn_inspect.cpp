@@ -102,6 +102,9 @@ int main(int argc, char** argv) {
   program.add_argument("--audit-parity")
       .help("Audit live 64-bit vs 32-bit Win32 API registration parity across Urn")
       .flag();
+  program.add_argument("-v", "--verbose")
+      .help("With --audit-parity, list every single-arch function name per DLL")
+      .flag();
   program.add_argument("--max-64-only")
       .help("Fail with exit code 1 if non-exempt 64-bit-only exports exceed N (-1 = disabled)")
       .scan<'i', int>()
@@ -143,8 +146,8 @@ int main(int argc, char** argv) {
     urn::win32::init_wow32_for_audit();
 
     auto is_exempt_dll_64 = [](const std::string& d) {
-      // Generated GL/D3D11/Steam64 or 64-bit-only CRT/SEH libraries
-      return d == "opengl32.dll" || d == "steam_api64.dll" || d == "vcomp140.dll" ||
+      // Generated GL/Steam64 or 64-bit-only CRT libraries
+      return d == "opengl32.dll" || d == "steam_api64.dll" ||
              d == "ucrtbase.dll" || d == "msvcrt.dll" || d.starts_with("api-ms-win-crt-");
     };
     auto is_exempt_dll_32 = [](const std::string& d) {
@@ -176,12 +179,27 @@ int main(int argc, char** argv) {
       if (!s64.contains(k) && !is_exempt_dll_32(k.first)) { only32[k.first].push_back(k.second); ++n_only32; }
     }
 
+    bool verbose = program.get<bool>("--verbose");
     std::printf("=== Urn Live 64-bit <-> 32-bit Win32 API Parity Audit ===\n");
     std::printf("  Dual-ABI (both 64 & 32) : %zu\n", n_both);
     std::printf("  64-bit ONLY (non-exempt): %zu\n", n_only64);
-    for (const auto& [d, v] : only64) std::printf("    - %-22s: %zu\n", d.c_str(), v.size());
+    for (const auto& [d, v] : only64) {
+      std::printf("    - %-22s: %zu\n", d.c_str(), v.size());
+      if (verbose) {
+        std::printf("        ");
+        for (size_t i = 0; i < v.size(); ++i) std::printf("%s%s", i ? ", " : "", v[i].c_str());
+        std::printf("\n");
+      }
+    }
     std::printf("  32-bit ONLY (non-exempt): %zu\n", n_only32);
-    for (const auto& [d, v] : only32) std::printf("    - %-22s: %zu\n", d.c_str(), v.size());
+    for (const auto& [d, v] : only32) {
+      std::printf("    - %-22s: %zu\n", d.c_str(), v.size());
+      if (verbose) {
+        std::printf("        ");
+        for (size_t i = 0; i < v.size(); ++i) std::printf("%s%s", i ? ", " : "", v[i].c_str());
+        std::printf("\n");
+      }
+    }
 
     bool ok = true;
     if (max_64_only >= 0 && static_cast<int>(n_only64) > max_64_only) {

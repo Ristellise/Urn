@@ -4,7 +4,9 @@
 #include "runtime/win32_types.hpp"
 #include "common/log.hpp"
 #include "cpu/exec_backend.hpp"
+#include "cpu/win32_ctx.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -426,34 +428,120 @@ URN_MS_ABI int32_t vc_single_begin(int32_t) {
 }
 URN_MS_ABI void vc_single_end() {}
 
+// 32-bit cdecl OpenMP adapters (all x86-32 vcomp exports use cdecl, so nargs = 0).
+uint32_t vc32_fork(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t nargs = a[1];
+  uint32_t fn = a[2];
+  if (fn && nargs <= 64) {
+    cpu::call_guest32(fn, nargs > 0 ? &a[3] : nullptr, nargs);
+  }
+  return 0;
+}
+uint32_t vc32_barrier(const uint32_t*, cpu::Guest32Regs*) { vc_barrier(); return 0; }
+uint32_t vc32_set_num_threads(const uint32_t* a, cpu::Guest32Regs*) {
+  vc_set_num_threads(static_cast<int32_t>(a[0]));
+  return 0;
+}
+uint32_t vc32_for_static_init(const uint32_t* a, cpu::Guest32Regs*) {
+  vc_for_static_init(static_cast<int32_t>(a[0]), static_cast<int32_t>(a[1]),
+                     static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]),
+                     reinterpret_cast<uint32_t*>(p32(a[4])),
+                     reinterpret_cast<int32_t*>(p32(a[5])),
+                     reinterpret_cast<int32_t*>(p32(a[6])),
+                     reinterpret_cast<int32_t*>(p32(a[7])),
+                     reinterpret_cast<int32_t*>(p32(a[8])));
+  return 0;
+}
+uint32_t vc32_for_static_simple_init(const uint32_t* a, cpu::Guest32Regs*) {
+  vc_for_static_simple_init(a[0], a[1], static_cast<int32_t>(a[2]), static_cast<BOOL>(a[3]),
+                            reinterpret_cast<uint32_t*>(p32(a[4])),
+                            reinterpret_cast<uint32_t*>(p32(a[5])));
+  return 0;
+}
+uint32_t vc32_for_static_end(const uint32_t*, cpu::Guest32Regs*) { vc_for_static_end(); return 0; }
+uint32_t vc32_for_dynamic_init(const uint32_t* a, cpu::Guest32Regs*) {
+  vc_for_dynamic_init(a[0], a[1], a[2], static_cast<int32_t>(a[3]), a[4]);
+  return 0;
+}
+uint32_t vc32_for_dynamic_next(const uint32_t* a, cpu::Guest32Regs*) {
+  return static_cast<uint32_t>(vc_for_dynamic_next(reinterpret_cast<uint32_t*>(p32(a[0])),
+                                                   reinterpret_cast<uint32_t*>(p32(a[1]))));
+}
+std::unordered_map<uint32_t, std::mutex*> g_vc32_cs_map;
+uint32_t g_vc32_cs_next = 1;
+uint32_t vc32_enter_critsect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pcs = reinterpret_cast<uint32_t*>(p32(a[0]));
+  if (!pcs) return 0;
+  std::mutex* m = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_vc_cs_map_mtx);
+    if (*pcs == 0) {
+      uint32_t id = g_vc32_cs_next++;
+      m = new std::mutex();
+      g_vc32_cs_map[id] = m;
+      *pcs = id;
+    } else {
+      auto it = g_vc32_cs_map.find(*pcs);
+      if (it != g_vc32_cs_map.end()) m = it->second;
+    }
+  }
+  if (m) m->lock();
+  return 0;
+}
+uint32_t vc32_leave_critsect(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* pcs = reinterpret_cast<uint32_t*>(p32(a[0]));
+  if (!pcs || *pcs == 0) return 0;
+  std::mutex* m = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_vc_cs_map_mtx);
+    auto it = g_vc32_cs_map.find(*pcs);
+    if (it != g_vc32_cs_map.end()) m = it->second;
+  }
+  if (m) m->unlock();
+  return 0;
+}
+uint32_t vc32_flush(const uint32_t*, cpu::Guest32Regs*) { vc_flush(); return 0; }
+uint32_t vc32_master_begin(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_master_begin()); }
+uint32_t vc32_master_end(const uint32_t*, cpu::Guest32Regs*) { vc_master_end(); return 0; }
+uint32_t vc32_single_begin(const uint32_t* a, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_single_begin(static_cast<int32_t>(a[0]))); }
+uint32_t vc32_single_end(const uint32_t*, cpu::Guest32Regs*) { vc_single_end(); return 0; }
+uint32_t vc32_omp_get_num_procs(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_omp_get_num_procs()); }
+uint32_t vc32_omp_set_num_threads(const uint32_t* a, cpu::Guest32Regs*) { vc_omp_set_num_threads(static_cast<int32_t>(a[0])); return 0; }
+uint32_t vc32_omp_get_max_threads(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_omp_get_max_threads()); }
+uint32_t vc32_omp_get_num_threads(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_omp_get_num_threads()); }
+uint32_t vc32_omp_get_thread_num(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_omp_get_thread_num()); }
+uint32_t vc32_omp_in_parallel(const uint32_t*, cpu::Guest32Regs*) { return static_cast<uint32_t>(vc_omp_in_parallel()); }
+uint32_t vc32_omp_get_wtime(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t vc32_omp_get_wtick(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+
 } // namespace
 
 void register_vcomp_apis(Runtime& rt) {
   for (const char* dll : {"vcomp140.dll", "vcomp120.dll", "vcomp110.dll",
                           "vcomp100.dll", "vcomp90.dll", "vcomp.dll"}) {
-    rt.register_api(dll, "_vcomp_fork",                  &vc_fork);
-    rt.register_api(dll, "_vcomp_barrier",               &vc_barrier);
-    rt.register_api(dll, "_vcomp_set_num_threads",       &vc_set_num_threads);
-    rt.register_api(dll, "_vcomp_for_static_init",       &vc_for_static_init);
-    rt.register_api(dll, "_vcomp_for_static_simple_init",&vc_for_static_simple_init);
-    rt.register_api(dll, "_vcomp_for_static_end",        &vc_for_static_end);
-    rt.register_api(dll, "_vcomp_for_dynamic_init",      &vc_for_dynamic_init);
-    rt.register_api(dll, "_vcomp_for_dynamic_next",      &vc_for_dynamic_next);
-    rt.register_api(dll, "_vcomp_enter_critsect",        &vc_enter_critsect);
-    rt.register_api(dll, "_vcomp_leave_critsect",        &vc_leave_critsect);
-    rt.register_api(dll, "_vcomp_flush",                 &vc_flush);
-    rt.register_api(dll, "_vcomp_master_begin",          &vc_master_begin);
-    rt.register_api(dll, "_vcomp_master_end",            &vc_master_end);
-    rt.register_api(dll, "_vcomp_single_begin",          &vc_single_begin);
-    rt.register_api(dll, "_vcomp_single_end",            &vc_single_end);
-    rt.register_api(dll, "omp_get_num_procs",            &vc_omp_get_num_procs);
-    rt.register_api(dll, "omp_set_num_threads",          &vc_omp_set_num_threads);
-    rt.register_api(dll, "omp_get_max_threads",          &vc_omp_get_max_threads);
-    rt.register_api(dll, "omp_get_num_threads",          &vc_omp_get_num_threads);
-    rt.register_api(dll, "omp_get_thread_num",           &vc_omp_get_thread_num);
-    rt.register_api(dll, "omp_in_parallel",              &vc_omp_in_parallel);
-    rt.register_api(dll, "omp_get_wtime",                &vc_omp_get_wtime);
-    rt.register_api(dll, "omp_get_wtick",                &vc_omp_get_wtick);
+    rt.register_api_with_32(dll, "_vcomp_fork",                  &vc_fork,                   0, vc32_fork);
+    rt.register_api_with_32(dll, "_vcomp_barrier",               &vc_barrier,                0, vc32_barrier);
+    rt.register_api_with_32(dll, "_vcomp_set_num_threads",       &vc_set_num_threads,        0, vc32_set_num_threads);
+    rt.register_api_with_32(dll, "_vcomp_for_static_init",       &vc_for_static_init,        0, vc32_for_static_init);
+    rt.register_api_with_32(dll, "_vcomp_for_static_simple_init",&vc_for_static_simple_init, 0, vc32_for_static_simple_init);
+    rt.register_api_with_32(dll, "_vcomp_for_static_end",        &vc_for_static_end,         0, vc32_for_static_end);
+    rt.register_api_with_32(dll, "_vcomp_for_dynamic_init",      &vc_for_dynamic_init,       0, vc32_for_dynamic_init);
+    rt.register_api_with_32(dll, "_vcomp_for_dynamic_next",      &vc_for_dynamic_next,       0, vc32_for_dynamic_next);
+    rt.register_api_with_32(dll, "_vcomp_enter_critsect",        &vc_enter_critsect,         0, vc32_enter_critsect);
+    rt.register_api_with_32(dll, "_vcomp_leave_critsect",        &vc_leave_critsect,         0, vc32_leave_critsect);
+    rt.register_api_with_32(dll, "_vcomp_flush",                 &vc_flush,                  0, vc32_flush);
+    rt.register_api_with_32(dll, "_vcomp_master_begin",          &vc_master_begin,           0, vc32_master_begin);
+    rt.register_api_with_32(dll, "_vcomp_master_end",            &vc_master_end,             0, vc32_master_end);
+    rt.register_api_with_32(dll, "_vcomp_single_begin",          &vc_single_begin,           0, vc32_single_begin);
+    rt.register_api_with_32(dll, "_vcomp_single_end",            &vc_single_end,             0, vc32_single_end);
+    rt.register_api_with_32(dll, "omp_get_num_procs",            &vc_omp_get_num_procs,      0, vc32_omp_get_num_procs);
+    rt.register_api_with_32(dll, "omp_set_num_threads",          &vc_omp_set_num_threads,    0, vc32_omp_set_num_threads);
+    rt.register_api_with_32(dll, "omp_get_max_threads",          &vc_omp_get_max_threads,    0, vc32_omp_get_max_threads);
+    rt.register_api_with_32(dll, "omp_get_num_threads",          &vc_omp_get_num_threads,    0, vc32_omp_get_num_threads);
+    rt.register_api_with_32(dll, "omp_get_thread_num",           &vc_omp_get_thread_num,     0, vc32_omp_get_thread_num);
+    rt.register_api_with_32(dll, "omp_in_parallel",              &vc_omp_in_parallel,        0, vc32_omp_in_parallel);
+    rt.register_api_with_32(dll, "omp_get_wtime",                &vc_omp_get_wtime,          0, vc32_omp_get_wtime);
+    rt.register_api_with_32(dll, "omp_get_wtick",                &vc_omp_get_wtick,          0, vc32_omp_get_wtick);
   }
 }
 

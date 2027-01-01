@@ -111,5 +111,5 @@ inline constexpr size_t w16len(LPCWSTR s) noexcept {
 } while (0)
 
 #define URN_REG_K32_BOTH(rt, name, fn) do { \
-  (rt).register_api_both("kernel32.dll", name, &(fn)); \
+  (rt).register_api_both<&(fn)>("kernel32.dll", name); \
 } while (0)

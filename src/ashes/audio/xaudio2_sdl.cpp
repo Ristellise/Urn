@@ -1048,6 +1048,13 @@ void register_xaudio2_apis(Runtime& rt) {
     rt.register_api(dll, "XAudio2CreateWithVersionInfo", &xaudio2_Create);
     rt.register_api(dll, "ord_7",                        &xaudio2_Create);
   }
+  for (const char* dll : {"x3daudio1_7.dll", "x3daudio1_6.dll"}) {
+    rt.register_api(dll, "X3DAudioInitialize", &x3daudio_Initialize64);
+    rt.register_api(dll, "X3DAudioCalculate",  &x3daudio_Calculate64);
+  }
+  for (const char* dll : {"xapofx1_5.dll", "xapofx1_4.dll"}) {
+    rt.register_api(dll, "CreateFX", &xaudio2_CreateFX);
+  }
 }
 
 namespace {
@@ -1816,66 +1823,65 @@ static F3DAUDIO_DISTANCE_CURVE* marshal_curve32(uint32_t ptr32, F3DAUDIO_DISTANC
 
 void register_wow32_x3daudio() {
   using namespace win32;
-  // X3DAudioInitialize(UINT32 SpeakerChannelMask, FLOAT32 SpeedOfSound, X3DAUDIO_HANDLE Instance) (__cdecl)
+  auto x3d_init32 = [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[2]) return 0x80070057u;
+    float sos = 343.5f;
+    std::memcpy(&sos, &a[1], 4);
+    return F3DAudioInitialize8(a[0] ? a[0] : 3u, sos, static_cast<uint8_t*>(p32(a[2])));
+  };
+  auto x3d_calc32 = [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[0] || !a[1] || !a[2] || !a[4]) return 0;
+    const auto* l32 = static_cast<const F3DAUDIO_LISTENER32*>(p32(a[1]));
+    F3DAUDIO_LISTENER listener{};
+    listener.OrientFront = l32->OrientFront;
+    listener.OrientTop   = l32->OrientTop;
+    listener.Position    = l32->Position;
+    listener.Velocity    = l32->Velocity;
+    listener.pCone       = l32->pCone ? static_cast<F3DAUDIO_CONE*>(p32(l32->pCone)) : nullptr;
+
+    const auto* e32 = static_cast<const F3DAUDIO_EMITTER32*>(p32(a[2]));
+    F3DAUDIO_DISTANCE_CURVE c_vol{}, c_lfe{}, c_lpfd{}, c_lpfr{}, c_rev{};
+    F3DAUDIO_EMITTER emitter{};
+    emitter.pCone               = e32->pCone ? static_cast<F3DAUDIO_CONE*>(p32(e32->pCone)) : nullptr;
+    emitter.OrientFront         = e32->OrientFront;
+    emitter.OrientTop           = e32->OrientTop;
+    emitter.Position            = e32->Position;
+    emitter.Velocity            = e32->Velocity;
+    emitter.InnerRadius         = e32->InnerRadius;
+    emitter.InnerRadiusAngle    = e32->InnerRadiusAngle;
+    emitter.ChannelCount        = e32->ChannelCount;
+    emitter.ChannelRadius       = e32->ChannelRadius;
+    emitter.pChannelAzimuths    = e32->pChannelAzimuths ? static_cast<float*>(p32(e32->pChannelAzimuths)) : nullptr;
+    emitter.pVolumeCurve        = marshal_curve32(e32->pVolumeCurve, c_vol);
+    emitter.pLFECurve           = marshal_curve32(e32->pLFECurve, c_lfe);
+    emitter.pLPFDirectCurve     = marshal_curve32(e32->pLPFDirectCurve, c_lpfd);
+    emitter.pLPFReverbCurve     = marshal_curve32(e32->pLPFReverbCurve, c_lpfr);
+    emitter.pReverbCurve        = marshal_curve32(e32->pReverbCurve, c_rev);
+    emitter.CurveDistanceScaler = e32->CurveDistanceScaler;
+    emitter.DopplerScaler       = e32->DopplerScaler;
+
+    auto* d32 = static_cast<F3DAUDIO_DSP_SETTINGS32*>(p32(a[4]));
+    F3DAUDIO_DSP_SETTINGS dsp{};
+    dsp.pMatrixCoefficients = d32->pMatrixCoefficients ? static_cast<float*>(p32(d32->pMatrixCoefficients)) : nullptr;
+    dsp.pDelayTimes         = d32->pDelayTimes ? static_cast<float*>(p32(d32->pDelayTimes)) : nullptr;
+    dsp.SrcChannelCount     = d32->SrcChannelCount;
+    dsp.DstChannelCount     = d32->DstChannelCount;
+
+    F3DAudioCalculate(static_cast<const uint8_t*>(p32(a[0])), &listener, &emitter, a[3], &dsp);
+
+    d32->LPFDirectCoefficient      = dsp.LPFDirectCoefficient;
+    d32->LPFReverbCoefficient      = dsp.LPFReverbCoefficient;
+    d32->ReverbLevel               = dsp.ReverbLevel;
+    d32->DopplerFactor             = dsp.DopplerFactor;
+    d32->EmitterToListenerAngle    = dsp.EmitterToListenerAngle;
+    d32->EmitterToListenerDistance = dsp.EmitterToListenerDistance;
+    d32->EmitterVelocityComponent  = dsp.EmitterVelocityComponent;
+    d32->ListenerVelocityComponent = dsp.ListenerVelocityComponent;
+    return 0;
+  };
   for (const char* dll : {"x3daudio1_7.dll", "x3daudio1_6.dll"}) {
-    reg32_custom(dll, "X3DAudioInitialize", 0, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      if (!a[2]) return 0x80070057u;
-      float sos = 343.5f;
-      std::memcpy(&sos, &a[1], 4);
-      F3DAudioInitialize(a[0] ? a[0] : 3u, sos, static_cast<uint8_t*>(p32(a[2])));
-      return 0;
-    });
-    // X3DAudioCalculate(Instance, pListener, pEmitter, Flags, pDSPSettings) (__cdecl)
-    reg32_custom(dll, "X3DAudioCalculate", 0, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      if (!a[0] || !a[1] || !a[2] || !a[4]) return 0;
-      const auto* l32 = static_cast<const F3DAUDIO_LISTENER32*>(p32(a[1]));
-      F3DAUDIO_LISTENER listener{};
-      listener.OrientFront = l32->OrientFront;
-      listener.OrientTop   = l32->OrientTop;
-      listener.Position    = l32->Position;
-      listener.Velocity    = l32->Velocity;
-      listener.pCone       = l32->pCone ? static_cast<F3DAUDIO_CONE*>(p32(l32->pCone)) : nullptr;
-
-      const auto* e32 = static_cast<const F3DAUDIO_EMITTER32*>(p32(a[2]));
-      F3DAUDIO_DISTANCE_CURVE c_vol{}, c_lfe{}, c_lpfd{}, c_lpfr{}, c_rev{};
-      F3DAUDIO_EMITTER emitter{};
-      emitter.pCone               = e32->pCone ? static_cast<F3DAUDIO_CONE*>(p32(e32->pCone)) : nullptr;
-      emitter.OrientFront         = e32->OrientFront;
-      emitter.OrientTop           = e32->OrientTop;
-      emitter.Position            = e32->Position;
-      emitter.Velocity            = e32->Velocity;
-      emitter.InnerRadius         = e32->InnerRadius;
-      emitter.InnerRadiusAngle    = e32->InnerRadiusAngle;
-      emitter.ChannelCount        = e32->ChannelCount;
-      emitter.ChannelRadius       = e32->ChannelRadius;
-      emitter.pChannelAzimuths    = e32->pChannelAzimuths ? static_cast<float*>(p32(e32->pChannelAzimuths)) : nullptr;
-      emitter.pVolumeCurve        = marshal_curve32(e32->pVolumeCurve, c_vol);
-      emitter.pLFECurve           = marshal_curve32(e32->pLFECurve, c_lfe);
-      emitter.pLPFDirectCurve     = marshal_curve32(e32->pLPFDirectCurve, c_lpfd);
-      emitter.pLPFReverbCurve     = marshal_curve32(e32->pLPFReverbCurve, c_lpfr);
-      emitter.pReverbCurve        = marshal_curve32(e32->pReverbCurve, c_rev);
-      emitter.CurveDistanceScaler = e32->CurveDistanceScaler;
-      emitter.DopplerScaler       = e32->DopplerScaler;
-
-      auto* d32 = static_cast<F3DAUDIO_DSP_SETTINGS32*>(p32(a[4]));
-      F3DAUDIO_DSP_SETTINGS dsp{};
-      dsp.pMatrixCoefficients = d32->pMatrixCoefficients ? static_cast<float*>(p32(d32->pMatrixCoefficients)) : nullptr;
-      dsp.pDelayTimes         = d32->pDelayTimes ? static_cast<float*>(p32(d32->pDelayTimes)) : nullptr;
-      dsp.SrcChannelCount     = d32->SrcChannelCount;
-      dsp.DstChannelCount     = d32->DstChannelCount;
-
-      F3DAudioCalculate(static_cast<const uint8_t*>(p32(a[0])), &listener, &emitter, a[3], &dsp);
-
-      d32->LPFDirectCoefficient      = dsp.LPFDirectCoefficient;
-      d32->LPFReverbCoefficient      = dsp.LPFReverbCoefficient;
-      d32->ReverbLevel               = dsp.ReverbLevel;
-      d32->DopplerFactor             = dsp.DopplerFactor;
-      d32->EmitterToListenerAngle    = dsp.EmitterToListenerAngle;
-      d32->EmitterToListenerDistance = dsp.EmitterToListenerDistance;
-      d32->EmitterVelocityComponent  = dsp.EmitterVelocityComponent;
-      d32->ListenerVelocityComponent = dsp.ListenerVelocityComponent;
-      return 0;
-    });
+    reg32_custom(dll, "X3DAudioInitialize", 0, x3d_init32);
+    reg32_custom(dll, "X3DAudioCalculate",  0, x3d_calc32);
   }
   for (const char* dll : {"xapofx1_5.dll", "xapofx1_4.dll"}) {
     // CreateFX(REFCLSID clsid, IUnknown** pEffect) (__cdecl in xapofx1_5)
@@ -1890,6 +1896,36 @@ void register_wow32_x3daudio() {
       *static_cast<uint32_t*>(p32(a[1])) = wrap_native_fapo32(fapo, false);
       return 0;
     });
+  }
+  auto xa28_create32 = [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return create_xaudio27_instance32(a[0]);
+  };
+  auto xa28_reverb32 = [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return create_xaudio27_fx32(true, a[0]);
+  };
+  auto xa28_volmeter32 = [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    return create_xaudio27_fx32(false, a[0]);
+  };
+  auto xa28_createfx32 = [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[0] || !a[1]) return 0x80070057u;
+    FAPO* fapo = nullptr;
+    uint32_t hr = FAPOFX_CreateFX(static_cast<const FAudioGUID*>(p32(a[0])), &fapo,
+                                  a[2] ? p32(a[2]) : nullptr, a[3]);
+    if (hr != 0 || !fapo) {
+      *static_cast<uint32_t*>(p32(a[1])) = 0;
+      return hr ? hr : 0x80004002u;
+    }
+    *static_cast<uint32_t*>(p32(a[1])) = wrap_native_fapo32(fapo, false);
+    return 0;
+  };
+  for (const char* dll : {"xaudio2_9.dll", "xaudio2_9redist.dll", "xaudio2_8.dll"}) {
+    reg32_custom(dll, "XAudio2Create",                3, xa28_create32);
+    reg32_custom(dll, "CreateAudioReverb",            1, xa28_reverb32);
+    reg32_custom(dll, "CreateAudioVolumeMeter",       1, xa28_volmeter32);
+    reg32_custom(dll, "CreateFX",                     4, xa28_createfx32);
+    reg32_custom(dll, "X3DAudioCalculate",            0, x3d_calc32);
+    reg32_custom(dll, "X3DAudioInitialize",           0, x3d_init32);
+    reg32_custom(dll, "XAudio2CreateWithVersionInfo", 4, xa28_create32);
   }
 }
 

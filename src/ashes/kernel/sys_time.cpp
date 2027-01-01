@@ -1,4 +1,5 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
@@ -299,7 +300,7 @@ URN_MS_ABI LONG powr_CallNtPowerInformation(int32_t level, void*, uint32_t, void
 }
 URN_MS_ABI DWORD powr_PowerGetActiveScheme(HANDLE, void** ppGuid) {
   if (ppGuid) {
-    auto* g = static_cast<uint8_t*>(std::calloc(1, 16));
+    auto* g = static_cast<uint8_t*>(low32_calloc(1, 16));
     *ppGuid = g;
   }
   return 0;
@@ -458,7 +459,7 @@ void register_k32_sys(Runtime& rt) {
   rt.register_api_both("kernel32.dll", "SetThreadIdealProcessor",          &k32_SetThreadIdealProcessor);
   URN_REG_K32(rt, "SetProcessAffinityMask",           k32_SetProcessAffinityMask);
   rt.register_api_both("powrprof.dll", "CallNtPowerInformation",           &powr_CallNtPowerInformation);
-  rt.register_api("powrprof.dll", "PowerGetActiveScheme",                  &powr_PowerGetActiveScheme);
+  rt.register_api_both<&powr_PowerGetActiveScheme>("powrprof.dll", "PowerGetActiveScheme");
   rt.register_api_both("powrprof.dll", "PowerSetActiveScheme",             &powr_PowerSetActiveScheme);
   rt.register_api_both("kernel32.dll", "IsWow64Process",                   &k32_IsWow64Process);
   rt.register_api_both("kernel32.dll", "IsProcessInJob",                   &k32_IsProcessInJob);

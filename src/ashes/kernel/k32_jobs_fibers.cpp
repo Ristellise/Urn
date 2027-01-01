@@ -585,10 +585,12 @@ void register_k32_jobs_fibers(Runtime& rt) {
   reg32_custom("kernel32.dll", "VirtualProtectEx",                 5, w32_VirtualProtectEx);
   reg32_custom("kernel32.dll", "VirtualQueryEx",                   4, w32_VirtualQueryEx);
   reg32_custom("kernel32.dll", "K32EnumProcessModules",            4, w32_K32EnumProcessModules);
+  reg32_custom("kernel32.dll", "K32EnumProcessModulesEx",          5, w32_K32EnumProcessModules);
   reg32_fwd("kernel32.dll",    "K32GetModuleFileNameExW",          4);
   reg32_custom("kernel32.dll", "K32GetModuleInformation",          4, w32_K32GetModuleInformation);
   reg32_custom("kernel32.dll", "K32GetProcessMemoryInfo",          3, w32_K32GetProcessMemoryInfo);
   reg32_custom("psapi.dll",    "EnumProcessModules",               4, w32_K32EnumProcessModules);
+  reg32_custom("psapi.dll",    "EnumProcessModulesEx",             5, w32_K32EnumProcessModules);
   reg32_fwd("psapi.dll",       "GetModuleFileNameExW",             4);
   reg32_custom("psapi.dll",    "GetModuleInformation",             4, w32_K32GetModuleInformation);
   reg32_custom("psapi.dll",    "GetProcessMemoryInfo",             3, w32_K32GetProcessMemoryInfo);

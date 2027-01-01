@@ -308,7 +308,6 @@ void register_wow32_user32_ansi() {
   });
   reg32_custom("user32.dll", "WINNLSEnableIME",          2, ua_Ret1);
   reg32_custom("imm32.dll",  "ImmGetDefaultIMEWnd",      1, ua_Ret0);
-  reg32_custom("wininet.dll","InternetAttemptConnect",   1, ua_Ret0);
 
   reg32_custom("comctl32.dll", "ImageList_Create",            5, ua_NextHandle);
   reg32_custom("comctl32.dll", "ImageList_Destroy",           1, ua_Ret1);

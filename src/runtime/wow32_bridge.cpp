@@ -807,6 +807,10 @@ void reg32_custom_from_both(std::string_view dll, std::string_view fn, uint32_t 
   g_specs[make_key(utf::ascii_lower(dll), fn)] = Reg32Spec{nargs, false, impl, 0};
 }
 
+void set_guest32_edx(cpu::Guest32Regs* regs, uint32_t hi) {
+  if (regs) regs->edx = hi;
+}
+
 void reg32_data(std::string_view dll, std::string_view fn, uint32_t data_va32) {
   g_specs[make_key(dll, fn)] = Reg32Spec{0, false, nullptr, data_va32};
 }

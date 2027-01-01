@@ -629,6 +629,26 @@ struct BcryptHashObj {
   std::vector<uint8_t> hmac_buf;
 };
 
+// 32-bit-safe handle maps for CNG (bcrypt.dll) so both PE64 and PE32 share one OpenSSL core.
+std::mutex g_bcrypt_mtx;
+std::unordered_map<uint32_t, BcryptAlgObj*> g_bcrypt_algs;
+std::unordered_map<uint32_t, BcryptHashObj*> g_bcrypt_hashes;
+uint32_t g_bcrypt_next_alg = 0xBC000001u;
+uint32_t g_bcrypt_next_hash = 0xBD000001u;
+
+static BcryptAlgObj* lookup_bcrypt_alg(HANDLE h) {
+  auto id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
+  std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+  auto it = g_bcrypt_algs.find(id);
+  return (it != g_bcrypt_algs.end()) ? it->second : nullptr;
+}
+static BcryptHashObj* lookup_bcrypt_hash(HANDLE h) {
+  auto id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
+  std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+  auto it = g_bcrypt_hashes.find(id);
+  return (it != g_bcrypt_hashes.end()) ? it->second : nullptr;
+}
+
 static const EVP_MD* bcrypt_name_to_md(const std::string& upper, uint32_t* out_block) {
   if (upper == "MD5")    { if (out_block) *out_block = 64;  return EVP_md5(); }
   if (upper == "SHA1")   { if (out_block) *out_block = 64;  return EVP_sha1(); }
@@ -651,14 +671,28 @@ URN_MS_ABI LONG bcrypt_OpenAlgorithmProvider(HANDLE* phAlg, LPCWSTR pszAlgId, LP
   } else if (s == "AES") {
     obj->block_len = 16;
   }
-  *phAlg = obj;
+  uint32_t id = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+    id = g_bcrypt_next_alg++;
+    g_bcrypt_algs[id] = obj;
+  }
+  *phAlg = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
   return 0;
 }
 
 URN_MS_ABI LONG bcrypt_CloseAlgorithmProvider(HANDLE hAlg, ULONG) {
-  if (hAlg && reinterpret_cast<uintptr_t>(hAlg) > 0x1000u) {
-    delete static_cast<BcryptAlgObj*>(hAlg);
+  auto id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hAlg));
+  BcryptAlgObj* obj = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+    auto it = g_bcrypt_algs.find(id);
+    if (it != g_bcrypt_algs.end()) {
+      obj = it->second;
+      g_bcrypt_algs.erase(it);
+    }
   }
+  delete obj;
   return 0;
 }
 
@@ -666,9 +700,10 @@ URN_MS_ABI LONG bcrypt_GetProperty(HANDLE hObj, LPCWSTR pszProp, BYTE* pbOut, UL
   if (!pszProp || !pcbRes) return static_cast<LONG>(0xC000000Du);
   std::string p = utf::wstr_to_utf8(pszProp);
   uint32_t val = 0;
-  auto* alg = (hObj && reinterpret_cast<uintptr_t>(hObj) > 0x1000u)
-                  ? static_cast<BcryptAlgObj*>(hObj)
-                  : nullptr;
+  BcryptAlgObj* alg = lookup_bcrypt_alg(hObj);
+  if (!alg) {
+    if (auto* h = lookup_bcrypt_hash(hObj)) alg = h->alg;
+  }
   if (p == "HashDigestLength") {
     val = alg ? alg->digest_len : 32u;
   } else if (p == "ObjectLength") {
@@ -689,8 +724,8 @@ URN_MS_ABI LONG bcrypt_SetProperty(HANDLE, LPCWSTR, BYTE*, ULONG, ULONG) { retur
 URN_MS_ABI LONG bcrypt_CreateHash(HANDLE hAlg, HANDLE* phHash, BYTE* /*pbHashObj*/, ULONG /*cbHashObj*/,
                                   BYTE* pbSecret, ULONG cbSecret, ULONG /*dwFlags*/) {
   if (!hAlg || !phHash) return static_cast<LONG>(0xC000000Du);
-  auto* alg = static_cast<BcryptAlgObj*>(hAlg);
-  if (!alg->md) return static_cast<LONG>(0xC00000BBu);
+  auto* alg = lookup_bcrypt_alg(hAlg);
+  if (!alg || !alg->md) return static_cast<LONG>(0xC00000BBu);
   auto* h = new BcryptHashObj();
   h->alg = alg;
   h->is_hmac = alg->is_hmac || (pbSecret && cbSecret > 0);
@@ -704,15 +739,21 @@ URN_MS_ABI LONG bcrypt_CreateHash(HANDLE hAlg, HANDLE* phHash, BYTE* /*pbHashObj
       return static_cast<LONG>(0xC0000001u);
     }
   }
-  *phHash = h;
+  uint32_t id = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+    id = g_bcrypt_next_hash++;
+    g_bcrypt_hashes[id] = h;
+  }
+  *phHash = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
   return 0;
 }
 
 URN_MS_ABI LONG bcrypt_HashData(HANDLE hHash, BYTE* pbInput, ULONG cbInput, ULONG) {
-  if (!hHash) return static_cast<LONG>(0xC0000008u);
+  auto* h = lookup_bcrypt_hash(hHash);
+  if (!h) return static_cast<LONG>(0xC0000008u);
   if (cbInput == 0) return 0;
   if (!pbInput) return static_cast<LONG>(0xC000000Du);
-  auto* h = static_cast<BcryptHashObj*>(hHash);
   if (h->is_hmac) {
     h->hmac_buf.insert(h->hmac_buf.end(), pbInput, pbInput + cbInput);
     return 0;
@@ -722,8 +763,8 @@ URN_MS_ABI LONG bcrypt_HashData(HANDLE hHash, BYTE* pbInput, ULONG cbInput, ULON
 }
 
 URN_MS_ABI LONG bcrypt_FinishHash(HANDLE hHash, BYTE* pbOut, ULONG cbOut, ULONG) {
-  if (!hHash || !pbOut) return static_cast<LONG>(0xC000000Du);
-  auto* h = static_cast<BcryptHashObj*>(hHash);
+  auto* h = lookup_bcrypt_hash(hHash);
+  if (!h || !pbOut) return static_cast<LONG>(0xC000000Du);
   unsigned int out_len = 0;
   uint8_t digest[EVP_MAX_MD_SIZE]{};
   if (h->is_hmac) {
@@ -748,16 +789,25 @@ URN_MS_ABI LONG bcrypt_FinishHash(HANDLE hHash, BYTE* pbOut, ULONG cbOut, ULONG)
 }
 
 URN_MS_ABI LONG bcrypt_DestroyHash(HANDLE hHash) {
-  if (!hHash) return 0;
-  auto* h = static_cast<BcryptHashObj*>(hHash);
+  auto id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hHash));
+  BcryptHashObj* h = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+    auto it = g_bcrypt_hashes.find(id);
+    if (it != g_bcrypt_hashes.end()) {
+      h = it->second;
+      g_bcrypt_hashes.erase(it);
+    }
+  }
+  if (!h) return 0;
   if (h->md_ctx) EVP_MD_CTX_free(h->md_ctx);
   delete h;
   return 0;
 }
 
 URN_MS_ABI LONG bcrypt_DuplicateHash(HANDLE hHash, HANDLE* phNew, BYTE*, ULONG, ULONG) {
-  if (!hHash || !phNew) return static_cast<LONG>(0xC000000Du);
-  auto* src = static_cast<BcryptHashObj*>(hHash);
+  auto* src = lookup_bcrypt_hash(hHash);
+  if (!src || !phNew) return static_cast<LONG>(0xC000000Du);
   auto* dst = new BcryptHashObj();
   dst->alg = src->alg;
   dst->is_hmac = src->is_hmac;
@@ -767,7 +817,13 @@ URN_MS_ABI LONG bcrypt_DuplicateHash(HANDLE hHash, HANDLE* phNew, BYTE*, ULONG, 
     dst->md_ctx = EVP_MD_CTX_new();
     EVP_MD_CTX_copy_ex(dst->md_ctx, src->md_ctx);
   }
-  *phNew = dst;
+  uint32_t id = 0;
+  {
+    std::lock_guard<std::mutex> lk(g_bcrypt_mtx);
+    id = g_bcrypt_next_hash++;
+    g_bcrypt_hashes[id] = dst;
+  }
+  *phNew = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
   return 0;
 }
 
@@ -801,17 +857,17 @@ URN_MS_ABI BOOL adv_CryptReleaseContext(HANDLE, DWORD) { return 1; }
 } // namespace
 
 void register_crypt32_apis(Runtime& rt) {
-  rt.register_api("bcrypt.dll",   "BCryptGenRandom",                  &bcrypt_GenRandom);
-  rt.register_api("bcrypt.dll",   "BCryptOpenAlgorithmProvider",      &bcrypt_OpenAlgorithmProvider);
-  rt.register_api("bcrypt.dll",   "BCryptCloseAlgorithmProvider",     &bcrypt_CloseAlgorithmProvider);
-  rt.register_api("bcrypt.dll",   "BCryptGetProperty",                &bcrypt_GetProperty);
-  rt.register_api("bcrypt.dll",   "BCryptSetProperty",                &bcrypt_SetProperty);
-  rt.register_api("bcrypt.dll",   "BCryptCreateHash",                 &bcrypt_CreateHash);
-  rt.register_api("bcrypt.dll",   "BCryptHashData",                   &bcrypt_HashData);
-  rt.register_api("bcrypt.dll",   "BCryptFinishHash",                 &bcrypt_FinishHash);
-  rt.register_api("bcrypt.dll",   "BCryptDestroyHash",                &bcrypt_DestroyHash);
-  rt.register_api("bcrypt.dll",   "BCryptDuplicateHash",              &bcrypt_DuplicateHash);
-  rt.register_api("bcrypt.dll",   "BCryptHash",                       &bcrypt_Hash);
+  rt.register_api_both<&bcrypt_GenRandom>("bcrypt.dll",              "BCryptGenRandom");
+  rt.register_api_both<&bcrypt_OpenAlgorithmProvider>("bcrypt.dll",  "BCryptOpenAlgorithmProvider");
+  rt.register_api_both<&bcrypt_CloseAlgorithmProvider>("bcrypt.dll", "BCryptCloseAlgorithmProvider");
+  rt.register_api_both<&bcrypt_GetProperty>("bcrypt.dll",            "BCryptGetProperty");
+  rt.register_api_both<&bcrypt_SetProperty>("bcrypt.dll",            "BCryptSetProperty");
+  rt.register_api_both<&bcrypt_CreateHash>("bcrypt.dll",             "BCryptCreateHash");
+  rt.register_api_both<&bcrypt_HashData>("bcrypt.dll",               "BCryptHashData");
+  rt.register_api_both<&bcrypt_FinishHash>("bcrypt.dll",             "BCryptFinishHash");
+  rt.register_api_both<&bcrypt_DestroyHash>("bcrypt.dll",            "BCryptDestroyHash");
+  rt.register_api_both<&bcrypt_DuplicateHash>("bcrypt.dll",          "BCryptDuplicateHash");
+  rt.register_api_both<&bcrypt_Hash>("bcrypt.dll",                   "BCryptHash");
   rt.register_api("advapi32.dll", "CryptAcquireContextW",             &adv_CryptAcquireContextW);
   rt.register_api("advapi32.dll", "CryptAcquireContextA",             &adv_CryptAcquireContextA);
   rt.register_api("advapi32.dll", "CryptGenRandom",                   &adv_CryptGenRandom);

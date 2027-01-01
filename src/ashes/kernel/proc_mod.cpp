@@ -941,31 +941,32 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "OutputDebugStringW",                k32_OutputDebugStringW);
   URN_REG_K32(rt, "LoadLibraryExA",                    k32_LoadLibraryExA);
   URN_REG_K32(rt, "SetEnvironmentVariableA",           k32_SetEnvironmentVariableA);
-  URN_REG_K32(rt, "ResolveDelayLoadedAPI",             k32_ResolveDelayLoadedAPI);
+  URN_REG_K32_BOTH(rt, "ResolveDelayLoadedAPI",        k32_ResolveDelayLoadedAPI);
   URN_REG_K32(rt, "K32EnumProcessModules",             k32_EnumProcessModules);
   URN_REG_K32(rt, "K32EnumProcessModulesEx",           k32_EnumProcessModulesEx);
-  URN_REG_K32(rt, "K32EnumProcesses",                  k32_EnumProcesses);
+  URN_REG_K32_BOTH(rt, "K32EnumProcesses",             k32_EnumProcesses);
   URN_REG_K32_BOTH(rt, "K32GetModuleBaseNameW",        k32_GetModuleBaseNameW);
   URN_REG_K32_BOTH(rt, "K32GetModuleBaseNameA",        k32_GetModuleBaseNameA);
   URN_REG_K32(rt, "K32GetModuleFileNameExW",           k32_GetModuleFileNameExW);
-  URN_REG_K32(rt, "K32GetModuleFileNameExA",           k32_GetModuleFileNameExA);
+  URN_REG_K32_BOTH(rt, "K32GetModuleFileNameExA",      k32_GetModuleFileNameExA);
   URN_REG_K32(rt, "K32GetModuleInformation",           k32_GetModuleInformation);
-  URN_REG_K32(rt, "SetThreadStackGuarantee",           k32_SetThreadStackGuarantee);
+  URN_REG_K32_BOTH(rt, "SetThreadStackGuarantee",      k32_SetThreadStackGuarantee);
   URN_REG_K32(rt, "GetPriorityClass",                  k32_GetPriorityClass);
   URN_REG_K32(rt, "SetPriorityClass",                  k32_SetPriorityClass);
   URN_REG_K32(rt, "GetProcessWorkingSetSize",          k32_GetProcessWorkingSetSize);
   URN_REG_K32(rt, "SetProcessWorkingSetSize",          k32_SetProcessWorkingSetSize);
   URN_REG_K32(rt, "GetConsoleWindow",                  k32_GetConsoleWindow);
-  rt.register_api("psapi.dll", "EnumProcessModules",     &k32_EnumProcessModules);
-  rt.register_api("psapi.dll", "EnumProcessModulesEx",   &k32_EnumProcessModulesEx);
-  rt.register_api("psapi.dll", "EnumProcesses",          &k32_EnumProcesses);
-  rt.register_api_both("psapi.dll", "GetModuleBaseNameW", &k32_GetModuleBaseNameW);
-  rt.register_api_both("psapi.dll", "GetModuleBaseNameA", &k32_GetModuleBaseNameA);
-  rt.register_api("psapi.dll", "GetModuleFileNameExW",   &k32_GetModuleFileNameExW);
-  rt.register_api("psapi.dll", "GetModuleFileNameExA",   &k32_GetModuleFileNameExA);
-  rt.register_api("psapi.dll", "GetModuleInformation",   &k32_GetModuleInformation);
-  rt.register_api("ntdll.dll", "LdrResolveDelayLoadedAPI", &k32_ResolveDelayLoadedAPI);
-  rt.register_api("ntdll.dll", "RtlPcToFileHeader",        &k32_RtlPcToFileHeader);
+  rt.register_api("psapi.dll", "EnumProcessModules",        &k32_EnumProcessModules);
+  rt.register_api("psapi.dll", "EnumProcessModulesEx",      &k32_EnumProcessModulesEx);
+  rt.register_api_both("psapi.dll", "EnumProcesses",        &k32_EnumProcesses);
+  rt.register_api_both("psapi.dll", "GetModuleBaseNameW",   &k32_GetModuleBaseNameW);
+  rt.register_api_both("psapi.dll", "GetModuleBaseNameA",   &k32_GetModuleBaseNameA);
+  rt.register_api("psapi.dll", "GetModuleFileNameExW",      &k32_GetModuleFileNameExW);
+  rt.register_api_both("psapi.dll", "GetModuleFileNameExA", &k32_GetModuleFileNameExA);
+  rt.register_api("psapi.dll", "GetModuleInformation",      &k32_GetModuleInformation);
+  rt.register_api_both<&k32_ResolveDelayLoadedAPI>("ntdll.dll", "LdrResolveDelayLoadedAPI");
+  rt.register_api_both<&k32_RtlPcToFileHeader>("ntdll.dll",     "RtlPcToFileHeader");
+  rt.register_api_both<&k32_RtlPcToFileHeader>("kernel32.dll",  "RtlPcToFileHeader");
 }
 
 } // namespace urn::win32

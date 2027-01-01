@@ -829,8 +829,14 @@ VTBL_NAME_MAP: Dict[str, str] = {
 REG32_RE = re.compile(
     r'\b(reg32_fwd|reg32_custom)\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*(\d+)\b'
 )
+REG_WITH32_RE = re.compile(
+    r'\bregister_api_with_32\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*[^,]+\s*,\s*(\d+)\b'
+)
 REG_BOTH_RE = re.compile(
     r'\bregister_api_both\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*&?([A-Za-z0-9_:]+)\s*\)'
+)
+REG_BOTH_NTTP_RE = re.compile(
+    r'\bregister_api_both\s*<\s*&?([A-Za-z0-9_:]+)\s*>\s*\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)'
 )
 URN_FN_DEF_RE = re.compile(
     r'\bURN_MS_ABI\s+[^()\n;]+?\b([A-Za-z0-9_]+)\s*\(([^)]*)\)'
@@ -842,16 +848,26 @@ def count_cpp_params(param_str: str) -> int:
     if not s or s == "void":
         return 0
     # Split on top-level commas (outside <...> or (...))
+    parts: List[str] = []
     depth = 0
-    count = 1
-    for ch in s:
+    start = 0
+    for idx, ch in enumerate(s):
         if ch in "(<":
             depth += 1
         elif ch in ")>":
             depth -= 1
         elif ch == "," and depth == 0:
-            count += 1
-    return count
+            parts.append(s[start:idx].strip())
+            start = idx + 1
+    parts.append(s[start:].strip())
+    total = 0
+    for p in parts:
+        # `double` (non-pointer) occupies 2 DWORDs on x86-32 stdcall stack
+        if re.search(r'\bdouble\b', p) and '*' not in p:
+            total += 2
+        else:
+            total += 1
+    return total
 
 VTBL_START_RE = re.compile(
     r'\b(?:build_com_vtbl32|build_d3d9_vtbl32)\s*\(\s*(?:"([^"]+)"\s*,\s*)?"([^"]+)"\s*,\s*(\d+)\s*,\s*\{'
@@ -899,8 +915,43 @@ def verify_exports(md: WinMD, src_dir: Path) -> Tuple[int, int, List[str]]:
                     mismatches.append(
                         f"  [EXPORT] {rel}:{lineno}  {dll}!{fn}  got={nargs} expected={exp_dw}  | {sig}"
                     )
+            for m in REG_WITH32_RE.finditer(code):
+                dll, fn, nargs_s = m.groups()
+                if fn.startswith("__") or fn in CDECL_VARIADIC_EXPORTS:
+                    continue
+                nargs = int(nargs_s)
+                res = md.lookup_api(fn, dll)
+                if res is None:
+                    skipped += 1
+                    continue
+                exp_dw, sig, _, _ = res
+                checked += 1
+                if nargs != exp_dw:
+                    rel = cpp.relative_to(REPO_ROOT)
+                    mismatches.append(
+                        f"  [EXPORT] {rel}:{lineno}  {dll}!{fn}  got={nargs} expected={exp_dw}  | {sig}"
+                    )
             for m in REG_BOTH_RE.finditer(code):
                 dll, fn, cpp_fn = m.groups()
+                if fn.startswith("__") or fn in CDECL_VARIADIC_EXPORTS:
+                    continue
+                base_fn = cpp_fn.rsplit("::", 1)[-1]
+                if base_fn not in fn_params:
+                    continue
+                nargs = fn_params[base_fn]
+                res = md.lookup_api(fn, dll)
+                if res is None:
+                    skipped += 1
+                    continue
+                exp_dw, sig, _, _ = res
+                checked += 1
+                if nargs != exp_dw:
+                    rel = cpp.relative_to(REPO_ROOT)
+                    mismatches.append(
+                        f"  [EXPORT] {rel}:{lineno}  {dll}!{fn}  got={nargs} expected={exp_dw}  | {sig}"
+                    )
+            for m in REG_BOTH_NTTP_RE.finditer(code):
+                cpp_fn, dll, fn = m.groups()
                 if fn.startswith("__") or fn in CDECL_VARIADIC_EXPORTS:
                     continue
                 base_fn = cpp_fn.rsplit("::", 1)[-1]

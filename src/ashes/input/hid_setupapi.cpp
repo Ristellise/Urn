@@ -1,6 +1,6 @@
 #include "ashes/input/input_sdl.hpp"
+#include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
-#include "runtime/wow32_bridge.hpp"
 #include "runtime/win32_types.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "common/utf.hpp"
@@ -92,7 +92,8 @@ URN_MS_ABI BOOL hid_GetRawString(HANDLE h, void* buf, ULONG bytes) {
 
 URN_MS_ABI BOOL hid_GetPreparsedData(HANDLE, void** ppd) {
   if (!ppd) return 0;
-  auto* caps = new HIDP_CAPS_W{};
+  auto* caps = static_cast<HIDP_CAPS_W*>(low32_calloc(1, sizeof(HIDP_CAPS_W)));
+  if (!caps) return 0;
   caps->UsagePage = 0x01; caps->Usage = 0x05; // Generic Desktop / Gamepad
   caps->InputReportByteLength = 64;
   caps->OutputReportByteLength = 64;
@@ -101,7 +102,7 @@ URN_MS_ABI BOOL hid_GetPreparsedData(HANDLE, void** ppd) {
 }
 
 URN_MS_ABI BOOL hid_FreePreparsedData(void* ppd) {
-  delete static_cast<HIDP_CAPS_W*>(ppd);
+  if (ppd) low32_free(ppd);
   return 1;
 }
 
@@ -177,10 +178,6 @@ URN_MS_ABI DWORD cm_Open_DevNode_Key(DWORD /*inst*/, DWORD /*acc*/, DWORD /*hw*/
   if (out_key) *out_key = nullptr;
   return 0x2Eu; // CR_NO_SUCH_REGISTRY_KEY
 }
-uint32_t w32_cm_Open_DevNode_Key(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
-  return 0x2Eu;
-}
 
 } // namespace
 
@@ -193,20 +190,20 @@ void register_hid_setupapi(Runtime& rt) {
   rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", &sp_SetupDiGetDeviceInterfaceDetailW);
   rt.register_api("setupapi.dll", "SetupDiGetDeviceInterfaceDetailA", &sp_SetupDiGetDeviceInterfaceDetailW);
   rt.register_api("setupapi.dll", "SetupDiGetDeviceInstanceIdW",      &sp_SetupDiGetDeviceInstanceIdW);
-  rt.register_api("hid.dll",      "HidD_GetHidGuid",                  &hid_GetHidGuid);
-  rt.register_api("hid.dll",      "HidD_GetAttributes",               &hid_GetAttributes);
-  rt.register_api("hid.dll",      "HidD_GetManufacturerString",       &hid_GetRawString);
-  rt.register_api("hid.dll",      "HidD_GetProductString",            &hid_GetRawString);
-  rt.register_api("hid.dll",      "HidD_GetSerialNumberString",       &hid_GetRawString);
-  rt.register_api("hid.dll",      "HidD_GetPreparsedData",            &hid_GetPreparsedData);
-  rt.register_api("hid.dll",      "HidD_FreePreparsedData",           &hid_FreePreparsedData);
-  rt.register_api("hid.dll",      "HidP_GetCaps",                     &hidp_GetCaps);
-  rt.register_api("hid.dll",      "HidP_GetButtonCaps",               &hidp_GetButtonCaps);
-  rt.register_api("hid.dll",      "HidP_GetValueCaps",                &hidp_GetValueCaps);
-  rt.register_api("hid.dll",      "HidP_MaxDataListLength",           &hidp_MaxDataListLength);
-  rt.register_api("hid.dll",      "HidP_GetData",                     &hidp_GetData);
-  rt.register_api("hid.dll",      "HidP_SetUsages",                   &hidp_SetUsages);
-  rt.register_api("hid.dll",      "HidP_SetUsageValue",               &hidp_SetUsageValue);
+  rt.register_api_both("hid.dll",    "HidD_GetHidGuid",            &hid_GetHidGuid);
+  rt.register_api_both("hid.dll",    "HidD_GetAttributes",         &hid_GetAttributes);
+  rt.register_api_both("hid.dll",    "HidD_GetManufacturerString", &hid_GetRawString);
+  rt.register_api_both("hid.dll",    "HidD_GetProductString",      &hid_GetRawString);
+  rt.register_api_both("hid.dll",    "HidD_GetSerialNumberString", &hid_GetRawString);
+  rt.register_api_both<&hid_GetPreparsedData>("hid.dll",          "HidD_GetPreparsedData");
+  rt.register_api_both("hid.dll",    "HidD_FreePreparsedData",     &hid_FreePreparsedData);
+  rt.register_api_both("hid.dll",    "HidP_GetCaps",               &hidp_GetCaps);
+  rt.register_api_both("hid.dll",    "HidP_GetButtonCaps",         &hidp_GetButtonCaps);
+  rt.register_api_both("hid.dll",    "HidP_GetValueCaps",          &hidp_GetValueCaps);
+  rt.register_api_both("hid.dll",    "HidP_MaxDataListLength",     &hidp_MaxDataListLength);
+  rt.register_api_both("hid.dll",    "HidP_GetData",               &hidp_GetData);
+  rt.register_api_both("hid.dll",    "HidP_SetUsages",             &hidp_SetUsages);
+  rt.register_api_both("hid.dll",    "HidP_SetUsageValue",         &hidp_SetUsageValue);
 
   for (const char* dll : {"setupapi.dll", "cfgmgr32.dll"}) {
     rt.register_api_both(dll, "CM_Locate_DevNodeW",                &cm_Locate_DevNodeW);
@@ -217,8 +214,7 @@ void register_hid_setupapi(Runtime& rt) {
     rt.register_api_both(dll, "CM_Get_Device_ID_List_SizeW",       &cm_Get_Device_ID_List_SizeW);
     rt.register_api_both(dll, "CM_Get_Device_ID_ListW",            &cm_Get_Device_ID_ListW);
     rt.register_api_both(dll, "CM_Get_DevNode_Registry_PropertyW", &cm_Get_DevNode_Registry_PropertyW);
-    rt.register_api(dll,      "CM_Open_DevNode_Key",               &cm_Open_DevNode_Key);
-    reg32_custom(dll,         "CM_Open_DevNode_Key",               6, w32_cm_Open_DevNode_Key);
+    rt.register_api_both<&cm_Open_DevNode_Key>(dll, "CM_Open_DevNode_Key");
   }
 }
 

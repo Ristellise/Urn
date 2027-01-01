@@ -805,7 +805,6 @@ void register_wow32_ole() {
   reg_oa32("SafeArrayCreateVector", "ord_411", 3, w32_SafeArrayCreateVector);
   reg_oa32("OleLoadPicture",        "ord_420", 5, w32_OleLoadPicture);
 
-  reg32_custom("urlmon.dll", "CoInternetGetSession", 3, w32_out0_notimpl);
 }
 
 } // namespace urn::win32

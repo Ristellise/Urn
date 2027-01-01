@@ -305,12 +305,12 @@ void register_version_dbghelp_apis(Runtime& rt) {
   rt.register_api("version.dll",  "VerQueryValueA",              &ver_VerQueryValueA);
   rt.register_api("version.dll",  "GetFileVersionInfoSizeW",     &ver_GetFileVersionInfoSizeW);
   rt.register_api("version.dll",  "GetFileVersionInfoW",         &ver_GetFileVersionInfoW);
-  rt.register_api("version.dll",  "GetFileVersionInfoSizeExW",   &ver_GetFileVersionInfoSizeExW);
-  rt.register_api("version.dll",  "GetFileVersionInfoExW",       &ver_GetFileVersionInfoExW);
-  rt.register_api("version.dll",  "VerQueryValueW",              &ver_VerQueryValueW);
-  rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsA",   &avrt_SetMmThreadCharacteristicsA);
-  rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsW",   &avrt_SetMmThreadCharacteristicsW);
-  rt.register_api("avrt.dll",     "AvRevertMmThreadCharacteristics", &avrt_RevertMmThreadCharacteristics);
+  rt.register_api_both("version.dll", "GetFileVersionInfoSizeExW",      &ver_GetFileVersionInfoSizeExW);
+  rt.register_api_both("version.dll", "GetFileVersionInfoExW",          &ver_GetFileVersionInfoExW);
+  rt.register_api("version.dll",      "VerQueryValueW",                 &ver_VerQueryValueW);
+  rt.register_api_both("avrt.dll",    "AvSetMmThreadCharacteristicsA",  &avrt_SetMmThreadCharacteristicsA);
+  rt.register_api_both("avrt.dll",    "AvSetMmThreadCharacteristicsW",  &avrt_SetMmThreadCharacteristicsW);
+  rt.register_api_both("avrt.dll",    "AvRevertMmThreadCharacteristics",&avrt_RevertMmThreadCharacteristics);
   rt.register_api_both("avrt.dll", "AvSetMmThreadPriority",          &avrt_SetMmThreadPriority);
   rt.register_api_both("dbghelp.dll", "SymInitialize",            &dbg_SymInitialize);
   rt.register_api_both("dbghelp.dll", "SymCleanup",               &dbg_SymCleanup);

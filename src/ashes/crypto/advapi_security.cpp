@@ -312,81 +312,91 @@ URN_MS_ABI LONG powr_CallNtPowerInformation(DWORD /*level*/, void* /*in*/, DWORD
 }
 
 // Thin 32-bit wrappers for T** out-params & 64-bit REGHANDLE params
-uint32_t w32_adv_GetSecurityInfo(const uint32_t* a, cpu::Guest32Regs*) {
-  void* dacl = nullptr;
-  void* sacl = nullptr;
-  void* sd = nullptr;
-  adv_GetSecurityInfo(p32(a[0]), a[1], a[2], nullptr, nullptr, &dacl, &sacl, &sd);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
-  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
-  if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = to32(dacl);
-  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = to32(sacl);
-  if (a[7]) *static_cast<uint32_t*>(p32(a[7])) = to32(sd);
-  return 0;
-}
-uint32_t w32_adv_GetAce(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
-  cpu::set_last_error(87);
-  return 0;
-}
-uint32_t w32_adv_GetSecurityDescriptorSacl(const uint32_t* a, cpu::Guest32Regs*) {
-  BOOL pres = 1, def = 0;
-  void* acl = nullptr;
-  adv_GetSecurityDescriptorSacl(p32(a[0]), &pres, &acl, &def);
-  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = static_cast<uint32_t>(pres);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(acl);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(def);
-  return 1;
-}
-uint32_t w32_adv_GetSecurityDescriptorDacl(const uint32_t* a, cpu::Guest32Regs*) {
-  BOOL pres = 1, def = 0;
-  void* acl = nullptr;
-  adv_GetSecurityDescriptorDacl(p32(a[0]), &pres, &acl, &def);
-  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = static_cast<uint32_t>(pres);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(acl);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(def);
-  return 1;
-}
-uint32_t w32_adv_SetEntriesInAclW(const uint32_t* a, cpu::Guest32Regs*) {
-  void* acl = nullptr;
-  adv_SetEntriesInAclW(a[0], p32(a[1]), p32(a[2]), &acl);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = to32(acl);
-  return 0;
-}
-uint32_t w32_adv_ConvertSddlW(const uint32_t* a, cpu::Guest32Regs*) {
-  void* sd = nullptr;
-  DWORD sz = 0;
-  BOOL ok = adv_ConvertStringSecurityDescriptorToSecurityDescriptorW(
-      static_cast<LPCWSTR>(p32(a[0])), a[1], &sd, &sz);
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = to32(sd);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = sz;
-  return static_cast<uint32_t>(ok);
-}
-uint32_t w32_adv_ConvertStringSidW(const uint32_t* a, cpu::Guest32Regs*) {
-  void* sid = nullptr;
-  BOOL ok = adv_ConvertStringSidToSidW(static_cast<LPCWSTR>(p32(a[0])), &sid);
-  if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = to32(sid);
-  return static_cast<uint32_t>(ok);
-}
-uint32_t w32_adv_OutToken(const uint32_t* a, uint32_t out_idx) {
-  if (!a[out_idx]) return 0;
-  *static_cast<uint32_t*>(p32(a[out_idx])) = static_cast<uint32_t>(g_next_tok.fetch_add(4));
-  return 1;
-}
-uint32_t w32_adv_DuplicateToken(const uint32_t* a, cpu::Guest32Regs*)       { return w32_adv_OutToken(a, 2); }
-uint32_t w32_adv_DuplicateTokenEx(const uint32_t* a, cpu::Guest32Regs*)     { return w32_adv_OutToken(a, 5); }
-uint32_t w32_adv_CreateRestrictedToken(const uint32_t* a, cpu::Guest32Regs*){ return w32_adv_OutToken(a, 8); }
-uint32_t w32_adv_CryptGetUserKey(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
-  cpu::set_last_error(0x8009000Du);
-  return 0;
-}
-uint32_t w32_adv_EventRegister(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[3]) { uint64_t h = 0xE7E00001ULL; std::memcpy(p32(a[3]), &h, 8); }
-  return 0;
-}
 uint32_t w32_adv_EventUnregister(const uint32_t*, cpu::Guest32Regs*) { return 0; }
 uint32_t w32_adv_EventWrite(const uint32_t*, cpu::Guest32Regs*)      { return 0; }
+
+// Promoted dual-ABI advapi32 Security / Account / SCM APIs
+URN_MS_ABI BOOL adv_ConvertSidToStringSidA(void*, LPSTR* out_str) {
+  if (!out_str) return 0;
+  static constexpr char kSid[] = "S-1-5-21-1000-1000-1000-1000";
+  auto* mem = static_cast<char*>(low32_calloc(1, sizeof(kSid)));
+  if (mem) std::memcpy(mem, kSid, sizeof(kSid));
+  *out_str = mem;
+  return mem ? 1 : 0;
+}
+URN_MS_ABI BOOL adv_ConvertSidToStringSidW(void*, LPWSTR* out_str) {
+  if (!out_str) return 0;
+  static constexpr char16_t kSid[] = u"S-1-5-21-1000-1000-1000-1000";
+  auto* mem = static_cast<char16_t*>(low32_calloc(1, sizeof(kSid)));
+  if (mem) std::memcpy(mem, kSid, sizeof(kSid));
+  *out_str = mem;
+  return mem ? 1 : 0;
+}
+URN_MS_ABI BOOL adv_GetSecurityDescriptorOwner(void*, void** pOwner, BOOL* defaulted) {
+  if (pOwner) *pOwner = nullptr;
+  if (defaulted) *defaulted = 0;
+  return 1;
+}
+URN_MS_ABI BOOL adv_LookupAccountNameA(LPCSTR, LPCSTR, void* sid, DWORD* cbSid,
+                                       LPSTR dom, DWORD* cchDom, DWORD* use) {
+  if (cbSid && *cbSid < 12) { *cbSid = 12; if (cchDom) *cchDom = 8; cpu::set_last_error(122); return 0; }
+  if (sid && cbSid && *cbSid >= 12) {
+    auto* b = static_cast<uint8_t*>(sid);
+    std::memset(b, 0, 12);
+    b[0] = 1; b[1] = 1; b[7] = 5; b[8] = 32;
+    *cbSid = 12;
+  }
+  if (dom && cchDom && *cchDom >= 4) { std::memcpy(dom, "URN", 4); *cchDom = 3; }
+  if (use) *use = 1;
+  return 1;
+}
+URN_MS_ABI BOOL adv_LookupAccountNameW(LPCWSTR, LPCWSTR, void* sid, DWORD* cbSid,
+                                       LPWSTR dom, DWORD* cchDom, DWORD* use) {
+  if (cbSid && *cbSid < 12) { *cbSid = 12; if (cchDom) *cchDom = 8; cpu::set_last_error(122); return 0; }
+  if (sid && cbSid && *cbSid >= 12) {
+    auto* b = static_cast<uint8_t*>(sid);
+    std::memset(b, 0, 12);
+    b[0] = 1; b[1] = 1; b[7] = 5; b[8] = 32;
+    *cbSid = 12;
+  }
+  if (dom && cchDom && *cchDom >= 4) { std::memcpy(dom, u"URN", 8); *cchDom = 3; }
+  if (use) *use = 1;
+  return 1;
+}
+URN_MS_ABI BOOL adv_LookupAccountSidA(LPCSTR, void*, LPSTR name, DWORD* cchName,
+                                      LPSTR dom, DWORD* cchDom, DWORD* use) {
+  if (name && cchName && *cchName >= 5) { std::memcpy(name, "user", 5); *cchName = 4; }
+  if (dom && cchDom && *cchDom >= 4) { std::memcpy(dom, "URN", 4); *cchDom = 3; }
+  if (use) *use = 1;
+  return 1;
+}
+URN_MS_ABI BOOL adv_LookupAccountSidW(LPCWSTR, void*, LPWSTR name, DWORD* cchName,
+                                      LPWSTR dom, DWORD* cchDom, DWORD* use) {
+  if (name && cchName && *cchName >= 5) { std::memcpy(name, u"user", 10); *cchName = 4; }
+  if (dom && cchDom && *cchDom >= 4) { std::memcpy(dom, u"URN", 8); *cchDom = 3; }
+  if (use) *use = 1;
+  return 1;
+}
+URN_MS_ABI BOOL adv_GetFileSecurityA(LPCSTR, DWORD, void*, DWORD, DWORD* needed) {
+  if (needed) *needed = 0;
+  return 0;
+}
+URN_MS_ABI BOOL adv_GetFileSecurityW(LPCWSTR, DWORD, void*, DWORD, DWORD* needed) {
+  if (needed) *needed = 0;
+  return 0;
+}
+URN_MS_ABI BOOL adv_SetFileSecurityA(LPCSTR, DWORD, void*) { return 1; }
+URN_MS_ABI BOOL adv_SetFileSecurityW(LPCWSTR, DWORD, void*) { return 1; }
+URN_MS_ABI DWORD adv_SetEntriesInAclA(ULONG n, void* ea, void* old_acl, void** new_acl) {
+  return adv_SetEntriesInAclW(n, ea, old_acl, new_acl);
+}
+URN_MS_ABI HANDLE adv_OpenSCManagerA(LPCSTR, LPCSTR, DWORD) { return nullptr; }
+URN_MS_ABI BOOL adv_EnumServicesStatusW(HANDLE, DWORD, DWORD, void*, DWORD, DWORD* needed, DWORD* ret, DWORD*) {
+  if (needed) *needed = 0;
+  if (ret) *ret = 0;
+  return 0;
+}
+URN_MS_ABI BOOL adv_CloseServiceHandle(HANDLE) { return 1; }
 
 } // namespace
 
@@ -424,38 +434,38 @@ void register_advapi_security_apis(Runtime& rt) {
   rt.register_api_both("advapi32.dll", "CryptSignHashW",            &adv_CryptSignHashW);
   rt.register_api_both("powrprof.dll", "CallNtPowerInformation",    &powr_CallNtPowerInformation);
 
-  // 64-bit native + thin 32-bit wrappers (T** out-params / 64-bit REGHANDLE)
-  rt.register_api("advapi32.dll", "GetSecurityInfo",                &adv_GetSecurityInfo);
-  rt.register_api("advapi32.dll", "GetNamedSecurityInfoW",          &adv_GetNamedSecurityInfoW);
-  rt.register_api("advapi32.dll", "GetAce",                         &adv_GetAce);
-  rt.register_api("advapi32.dll", "GetSecurityDescriptorSacl",      &adv_GetSecurityDescriptorSacl);
-  rt.register_api("advapi32.dll", "GetSecurityDescriptorDacl",      &adv_GetSecurityDescriptorDacl);
-  rt.register_api("advapi32.dll", "SetEntriesInAclW",               &adv_SetEntriesInAclW);
-  rt.register_api("advapi32.dll", "ConvertStringSecurityDescriptorToSecurityDescriptorW", &adv_ConvertStringSecurityDescriptorToSecurityDescriptorW);
-  rt.register_api("advapi32.dll", "ConvertStringSidToSidW",         &adv_ConvertStringSidToSidW);
-  rt.register_api("advapi32.dll", "DuplicateToken",                 &adv_DuplicateToken);
-  rt.register_api("advapi32.dll", "DuplicateTokenEx",               &adv_DuplicateTokenEx);
-  rt.register_api("advapi32.dll", "CreateRestrictedToken",          &adv_CreateRestrictedToken);
-  rt.register_api("advapi32.dll", "CryptGetUserKey",                &adv_CryptGetUserKey);
-  rt.register_api("advapi32.dll", "EventRegister",                  &adv_EventRegister);
-  rt.register_api("advapi32.dll", "EventUnregister",                &adv_EventUnregister);
-  rt.register_api("advapi32.dll", "EventWrite",                     &adv_EventWrite);
-
-  reg32_custom("advapi32.dll", "GetSecurityInfo",                   8, w32_adv_GetSecurityInfo);
-  reg32_custom("advapi32.dll", "GetNamedSecurityInfoW",             8, w32_adv_GetSecurityInfo);
-  reg32_custom("advapi32.dll", "GetAce",                            3, w32_adv_GetAce);
-  reg32_custom("advapi32.dll", "GetSecurityDescriptorSacl",         4, w32_adv_GetSecurityDescriptorSacl);
-  reg32_custom("advapi32.dll", "GetSecurityDescriptorDacl",         4, w32_adv_GetSecurityDescriptorDacl);
-  reg32_custom("advapi32.dll", "SetEntriesInAclW",                  4, w32_adv_SetEntriesInAclW);
-  reg32_custom("advapi32.dll", "ConvertStringSecurityDescriptorToSecurityDescriptorW", 4, w32_adv_ConvertSddlW);
-  reg32_custom("advapi32.dll", "ConvertStringSidToSidW",            2, w32_adv_ConvertStringSidW);
-  reg32_custom("advapi32.dll", "DuplicateToken",                    3, w32_adv_DuplicateToken);
-  reg32_custom("advapi32.dll", "DuplicateTokenEx",                  6, w32_adv_DuplicateTokenEx);
-  reg32_custom("advapi32.dll", "CreateRestrictedToken",             9, w32_adv_CreateRestrictedToken);
-  reg32_custom("advapi32.dll", "CryptGetUserKey",                   3, w32_adv_CryptGetUserKey);
-  reg32_custom("advapi32.dll", "EventRegister",                     4, w32_adv_EventRegister);
-  reg32_custom("advapi32.dll", "EventUnregister",                   2, w32_adv_EventUnregister);
-  reg32_custom("advapi32.dll", "EventWrite",                        5, w32_adv_EventWrite);
+  // Auto-marshaled T** out-param APIs (zero manual 32-bit adapters!)
+  rt.register_api_both<&adv_GetSecurityInfo>("advapi32.dll",           "GetSecurityInfo");
+  rt.register_api_both<&adv_GetNamedSecurityInfoW>("advapi32.dll",     "GetNamedSecurityInfoW");
+  rt.register_api_both<&adv_GetAce>("advapi32.dll",                    "GetAce");
+  rt.register_api_both<&adv_GetSecurityDescriptorSacl>("advapi32.dll", "GetSecurityDescriptorSacl");
+  rt.register_api_both<&adv_GetSecurityDescriptorDacl>("advapi32.dll", "GetSecurityDescriptorDacl");
+  rt.register_api_both<&adv_SetEntriesInAclW>("advapi32.dll",          "SetEntriesInAclW");
+  rt.register_api_both<&adv_SetEntriesInAclA>("advapi32.dll",          "SetEntriesInAclA");
+  rt.register_api_both<&adv_ConvertStringSecurityDescriptorToSecurityDescriptorW>(
+      "advapi32.dll", "ConvertStringSecurityDescriptorToSecurityDescriptorW");
+  rt.register_api_both<&adv_ConvertStringSidToSidW>("advapi32.dll",    "ConvertStringSidToSidW");
+  rt.register_api_both<&adv_ConvertSidToStringSidA>("advapi32.dll",    "ConvertSidToStringSidA");
+  rt.register_api_both<&adv_ConvertSidToStringSidW>("advapi32.dll",    "ConvertSidToStringSidW");
+  rt.register_api_both<&adv_GetSecurityDescriptorOwner>("advapi32.dll","GetSecurityDescriptorOwner");
+  rt.register_api_both<&adv_DuplicateToken>("advapi32.dll",            "DuplicateToken");
+  rt.register_api_both<&adv_DuplicateTokenEx>("advapi32.dll",          "DuplicateTokenEx");
+  rt.register_api_both<&adv_CreateRestrictedToken>("advapi32.dll",     "CreateRestrictedToken");
+  rt.register_api_both<&adv_CryptGetUserKey>("advapi32.dll",           "CryptGetUserKey");
+  rt.register_api_both<&adv_EventRegister>("advapi32.dll",             "EventRegister");
+  rt.register_api_with_32("advapi32.dll", "EventUnregister",           &adv_EventUnregister, 2, w32_adv_EventUnregister);
+  rt.register_api_with_32("advapi32.dll", "EventWrite",                &adv_EventWrite,      5, w32_adv_EventWrite);
+  rt.register_api_both("advapi32.dll",    "LookupAccountNameA",        &adv_LookupAccountNameA);
+  rt.register_api_both("advapi32.dll",    "LookupAccountNameW",        &adv_LookupAccountNameW);
+  rt.register_api_both("advapi32.dll",    "LookupAccountSidA",         &adv_LookupAccountSidA);
+  rt.register_api_both("advapi32.dll",    "LookupAccountSidW",         &adv_LookupAccountSidW);
+  rt.register_api_both("advapi32.dll",    "GetFileSecurityA",          &adv_GetFileSecurityA);
+  rt.register_api_both("advapi32.dll",    "GetFileSecurityW",          &adv_GetFileSecurityW);
+  rt.register_api_both("advapi32.dll",    "SetFileSecurityA",          &adv_SetFileSecurityA);
+  rt.register_api_both("advapi32.dll",    "SetFileSecurityW",          &adv_SetFileSecurityW);
+  rt.register_api_both("advapi32.dll",    "OpenSCManagerA",            &adv_OpenSCManagerA);
+  rt.register_api_both("advapi32.dll",    "EnumServicesStatusW",       &adv_EnumServicesStatusW);
+  rt.register_api_both("advapi32.dll",    "CloseServiceHandle",        &adv_CloseServiceHandle);
 }
 
 } // namespace urn::win32

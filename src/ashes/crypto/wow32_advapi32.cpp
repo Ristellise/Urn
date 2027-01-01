@@ -255,56 +255,6 @@ uint32_t adv32_AllocateAndInitializeSid(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 uint32_t adv32_FreeSid(const uint32_t* a, cpu::Guest32Regs*) { low32_free(p32(a[0])); return 0; }
-uint32_t adv32_ConvertSidToStringSidA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 0;
-  const char kSid[] = "S-1-5-21-0-0-0-1000";
-  auto* p = static_cast<char*>(low32_malloc(sizeof(kSid)));
-  if (!p) return 0;
-  std::memcpy(p, kSid, sizeof(kSid));
-  *static_cast<uint32_t*>(p32(a[1])) = to32(p);
-  return 1;
-}
-uint32_t adv32_ConvertSidToStringSidW(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return 0;
-  const char16_t kSid[] = u"S-1-5-21-0-0-0-1000";
-  auto* p = static_cast<char16_t*>(low32_malloc(sizeof(kSid)));
-  if (!p) return 0;
-  std::memcpy(p, kSid, sizeof(kSid));
-  *static_cast<uint32_t*>(p32(a[1])) = to32(p);
-  return 1;
-}
-uint32_t adv32_LookupAccountNameA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[3]) {
-    auto* cbs = static_cast<uint32_t*>(p32(a[3]));
-    if (!a[2] || *cbs < 16) {
-      *cbs = 16;
-      if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 8;
-      cpu::set_last_error(122);
-      return 0;
-    }
-    std::memset(p32(a[2]), 0, 16);
-    static_cast<uint8_t*>(p32(a[2]))[0] = 1;
-    *cbs = 16;
-  }
-  if (a[4] && a[5] && *static_cast<uint32_t*>(p32(a[5])) >= 7) {
-    std::strcpy(static_cast<char*>(p32(a[4])), "URN-PC");
-    *static_cast<uint32_t*>(p32(a[5])) = 6;
-  }
-  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = 1;
-  return 1;
-}
-uint32_t adv32_LookupAccountSidA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[2] && a[3] && *static_cast<uint32_t*>(p32(a[3])) >= 4) {
-    std::strcpy(static_cast<char*>(p32(a[2])), "urn");
-    *static_cast<uint32_t*>(p32(a[3])) = 3;
-  }
-  if (a[4] && a[5] && *static_cast<uint32_t*>(p32(a[5])) >= 7) {
-    std::strcpy(static_cast<char*>(p32(a[4])), "URN-PC");
-    *static_cast<uint32_t*>(p32(a[5])) = 6;
-  }
-  if (a[6]) *static_cast<uint32_t*>(p32(a[6])) = 1;
-  return 1;
-}
 
 uint32_t adv32_CryptAcquireContext(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) *static_cast<uint32_t*>(p32(a[0])) = 0x00C87001u;
@@ -416,11 +366,6 @@ void register_wow32_advapi32() {
     if (a[5]) *static_cast<uint32_t*>(p32(a[5])) = 0xCAFE0001u;
     return 1u;
   });
-  reg32_custom("advapi32.dll", "GetSecurityDescriptorOwner", 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    if (a[1]) *static_cast<uint32_t*>(p32(a[1])) = 0u;
-    if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0u;
-    return 1u;
-  });
   reg32_custom("advapi32.dll", "ImpersonateLoggedOnUser",    1, adv32_Ret1);
   reg32_custom("advapi32.dll", "IsValidSid",                 1, adv32_Ret1);
   reg32_custom("advapi32.dll", "LookupPrivilegeValueA",      3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
@@ -435,22 +380,8 @@ void register_wow32_advapi32() {
   reg32_custom("advapi32.dll", "AllocateAndInitializeSid",  11, adv32_AllocateAndInitializeSid);
   reg32_custom("advapi32.dll", "EqualSid",                   2, adv32_Ret0);
   reg32_custom("advapi32.dll", "FreeSid",                    1, adv32_FreeSid);
-  reg32_custom("advapi32.dll", "ConvertSidToStringSidA",     2, adv32_ConvertSidToStringSidA);
-  reg32_custom("advapi32.dll", "ConvertSidToStringSidW",     2, adv32_ConvertSidToStringSidW);
-  reg32_custom("advapi32.dll", "LookupAccountNameA",         7, adv32_LookupAccountNameA);
-  reg32_custom("advapi32.dll", "LookupAccountNameW",         7, adv32_LookupAccountNameA);
-  reg32_custom("advapi32.dll", "LookupAccountSidA",          7, adv32_LookupAccountSidA);
-  reg32_custom("advapi32.dll", "LookupAccountSidW",          7, adv32_LookupAccountSidA);
   reg32_fwd("advapi32.dll",    "GetUserNameW",               2);
   reg32_fwd("advapi32.dll",    "GetUserNameA",               2);
-  reg32_custom("advapi32.dll", "GetFileSecurityA",           5, adv32_Ret0);
-  reg32_custom("advapi32.dll", "GetFileSecurityW",           5, adv32_Ret0);
-  reg32_custom("advapi32.dll", "SetFileSecurityA",           3, adv32_Ret1);
-  reg32_custom("advapi32.dll", "SetFileSecurityW",           3, adv32_Ret1);
-  reg32_custom("advapi32.dll", "SetEntriesInAclA",           4, adv32_Ret0);
-  reg32_custom("advapi32.dll", "OpenSCManagerA",             3, adv32_Ret0);
-  reg32_custom("advapi32.dll", "EnumServicesStatusW",        8, adv32_Ret0);
-  reg32_custom("advapi32.dll", "CloseServiceHandle",         1, adv32_Ret1);
 
   reg32_custom("advapi32.dll", "CryptAcquireContextW",       5, adv32_CryptAcquireContext);
   reg32_custom("advapi32.dll", "CryptAcquireContextA",       5, adv32_CryptAcquireContext);

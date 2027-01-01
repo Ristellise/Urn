@@ -6,6 +6,7 @@
 #include <netdb.h>
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace urn::win32 {
 
@@ -271,6 +272,28 @@ uint32_t w32_WSAGetOverlappedResult(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
+uint32_t w32_WSAPoll(const uint32_t* a, cpu::Guest32Regs*) {
+  struct WSAPOLLFD32 { uint32_t fd; int16_t events; int16_t revents; };
+  struct WSAPOLLFD64 { uint64_t fd; int16_t events; int16_t revents; int32_t pad; };
+  uint32_t count = a[1];
+  if (!a[0] || count == 0) return 0;
+  auto* f32 = static_cast<WSAPOLLFD32*>(p32(a[0]));
+  std::vector<WSAPOLLFD64> f64(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    f64[i].fd = f32[i].fd;
+    f64[i].events = f32[i].events;
+    f64[i].revents = 0;
+  }
+  using Fn = int32_t (URN_MS_ABI *)(WSAPOLLFD64*, uint32_t, int32_t);
+  auto fn = reinterpret_cast<Fn>(dll_host64("ws2_32.dll", "WSAPoll"));
+  if (!fn) return 0xFFFFFFFFu;
+  int32_t rc = fn(f64.data(), count, static_cast<int32_t>(a[2]));
+  if (rc >= 0) {
+    for (uint32_t i = 0; i < count; ++i) f32[i].revents = f64[i].revents;
+  }
+  return static_cast<uint32_t>(rc);
+}
+
 } // namespace
 
 void register_wow32_ws2() {
@@ -314,13 +337,12 @@ void register_wow32_ws2() {
   reg_ws("gethostname",     "ord_57",  2);
   reg_ws("WSAGetLastError", "ord_111", 0);
   reg_ws("WSASetLastError", "ord_112", 1);
-  reg_ws_c("WSACancelBlockingCall", "ord_113", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; });
-  reg_ws_c("WSAIsBlocking",         "ord_114", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0; });
+  reg_ws("WSACancelBlockingCall", "ord_113", 0);
+  reg_ws("WSAIsBlocking",         "ord_114", 0);
   reg_ws_c("WSAStartup",    "ord_115", 2, w32_WSAStartup);
   reg_ws("WSACleanup",      "ord_116", 0);
-  reg_ws_c("WSACancelBlockingCall", "ord_113", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; });
-  reg_ws_c("WSAIsBlocking",         "ord_114", 0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; });
   reg_ws_c("__WSAFDIsSet",  "ord_151", 2, w32_WSAFDIsSet);
+  reg_ws_c("WSAPoll",       nullptr,   3, w32_WSAPoll);
   reg_ws("inet_pton",       nullptr,   3);
   reg_ws("inet_ntop",       nullptr,   4);
   reg_ws("getnameinfo",     nullptr,   7);
@@ -351,19 +373,6 @@ void register_wow32_ws2() {
 
   reg32_fwd("iphlpapi.dll", "if_nametoindex", 1);
   reg32_fwd("iphlpapi.dll", "if_indextoname", 2);
-
-  auto inet_fail0 = [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t {
-    cpu::set_last_error(12007u /*ERROR_INTERNET_NAME_NOT_RESOLVED*/);
-    return 0u;
-  };
-  reg32_custom("wininet.dll", "InternetOpenA",              5, inet_fail0);
-  reg32_custom("wininet.dll", "InternetOpenW",              5, inet_fail0);
-  reg32_custom("wininet.dll", "InternetOpenUrlA",           6, inet_fail0);
-  reg32_custom("wininet.dll", "InternetOpenUrlW",           6, inet_fail0);
-  reg32_custom("wininet.dll", "InternetCloseHandle",        1, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-  reg32_custom("wininet.dll", "InternetQueryDataAvailable", 4, inet_fail0);
-  reg32_custom("wininet.dll", "InternetReadFile",           4, inet_fail0);
-  reg32_custom("wininet.dll", "InternetSetFilePointer",     5, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0xFFFFFFFFu; });
 }
 
 } // namespace urn::win32

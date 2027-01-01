@@ -314,7 +314,6 @@ uint32_t fs_VerQueryValueW(const uint32_t* a, cpu::Guest32Regs*) {
 
 uint32_t fs_SetHandleCount(const uint32_t* a, cpu::Guest32Regs*)   { return a[0]; }
 uint32_t fs_Ret1(const uint32_t*, cpu::Guest32Regs*)               { return 1; }
-uint32_t fs_WNetNoShare(const uint32_t*, cpu::Guest32Regs*)        { return 2250u; }
 
 uint32_t fs_GetWindowsDirectoryA(const uint32_t* a, cpu::Guest32Regs*) {
   const char kWin[] = "C:\\Windows";
@@ -516,11 +515,6 @@ void register_wow32_k32_fs() {
     return 1;
   });
   reg32_custom("imagehlp.dll","MakeSureDirectoryPathExists", 1, fs_MakeSureDirectoryPathExists);
-  reg32_custom("mpr.dll",     "WNetGetUniversalNameW",       4, fs_WNetNoShare);
-  reg32_custom("mpr.dll",     "WNetGetUniversalNameA",       4, fs_WNetNoShare);
-  reg32_custom("mpr.dll",     "WNetOpenEnumA",               5, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1222u; /*ERROR_NO_NETWORK*/ });
-  reg32_custom("mpr.dll",     "WNetEnumResourceA",           4, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 259u; /*ERROR_NO_MORE_ITEMS*/ });
-  reg32_custom("mpr.dll",     "WNetCloseEnum",               1, fs_Ret1);
   reg32_custom("version.dll", "GetFileVersionInfoSizeW",     2, fs_GetFileVersionInfoSizeW);
   reg32_custom("version.dll", "GetFileVersionInfoW",        4, fs_GetFileVersionInfoW);
   reg32_custom("version.dll", "VerQueryValueW",             4, fs_VerQueryValueW);

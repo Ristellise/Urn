@@ -5,6 +5,8 @@
 #include "pe/pe_loader.hpp"
 #include "ashes/vfs/vfs.hpp"
 
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -12,9 +14,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace urn::cpu { struct Guest32Regs; }
@@ -25,17 +29,11 @@ namespace urn::win32 {
 void reg32_fwd_from_both(std::string_view dll, std::string_view fn, uint32_t nargs, bool ret64);
 void reg32_custom_from_both(std::string_view dll, std::string_view fn, uint32_t nargs,
                             uint32_t (*impl)(const uint32_t*, cpu::Guest32Regs*));
+void set_guest32_edx(cpu::Guest32Regs* regs, uint32_t hi);
 
 namespace detail {
 
 // Compile-time safety check for automatic 32-bit stdcall -> 64-bit ms_abi forwarding.
-// Safe 1-dword Win32 parameters:
-//   - 1/2/4-byte integral or enum types (BOOL, DWORD, LONG, UINT, int32_t, WORD, BYTE)
-//   - Single-level pointers T* where T is NOT a pointer (LPCWSTR, LPWSTR, DWORD*, HANDLE=void*, const void*)
-// Explicitly rejected at compile time:
-//   - Double-pointers T** (e.g. HANDLE*, void**) where Win64 writes 8 bytes into a 4-byte Win32 slot
-//   - 64-bit integers (uint64_t, size_t, uintptr_t) where Win32 width may be 1 or 2 dwords
-//   - Floating-point args (float, double) passed in XMM on Win64 vs stack on Win32
 template <typename T>
 struct IsSafeFwd32Arg {
   using U = std::remove_cv_t<T>;
@@ -43,6 +41,113 @@ struct IsSafeFwd32Arg {
       ((std::is_integral_v<U> || std::is_enum_v<U>) && sizeof(U) <= 4) ||
       (std::is_pointer_v<U> && !std::is_pointer_v<std::remove_cv_t<std::remove_pointer_t<U>>>);
 };
+
+// Compile-time auto-marshaling traits for `register_api_both<&fn>(dll, name)`:
+// Supports 1-dword ints/enums, single pointers T*, float (1 dword), double (2 dwords),
+// and mutable T** out-parameters (HANDLE*, void**, LPSTR*, LPWSTR*, GpPen**, etc.)!
+template <typename T>
+struct AutoArg32 {
+  using U = std::remove_cv_t<T>;
+  static constexpr bool is_int32 = (std::is_integral_v<U> || std::is_enum_v<U>) && sizeof(U) <= 4;
+  static constexpr bool is_float = std::is_same_v<U, float>;
+  static constexpr bool is_double = std::is_same_v<U, double>;
+  static constexpr bool is_ptr1 =
+      std::is_pointer_v<U> && !std::is_pointer_v<std::remove_cv_t<std::remove_pointer_t<U>>>;
+  static constexpr bool is_ptr2_out =
+      std::is_pointer_v<U> &&
+      std::is_pointer_v<std::remove_cv_t<std::remove_pointer_t<U>>> &&
+      !std::is_const_v<std::remove_pointer_t<U>> &&
+      !std::is_pointer_v<std::remove_cv_t<std::remove_pointer_t<std::remove_pointer_t<U>>>>;
+
+  static constexpr bool supported = is_int32 || is_float || is_double || is_ptr1 || is_ptr2_out;
+  static constexpr bool needs_thunk = is_float || is_double || is_ptr2_out;
+  static constexpr uint32_t slots = is_double ? 2u : 1u;
+};
+
+template <typename T>
+struct AutoArgHolder32 {
+  using Trait = AutoArg32<T>;
+  using U = std::remove_cv_t<T>;
+
+  struct Empty {};
+  using StorageT = std::conditional_t<Trait::is_ptr2_out, std::remove_pointer_t<U>, U>;
+
+  StorageT val{};
+  uint32_t* guest_slot = nullptr;
+
+  explicit AutoArgHolder32(const uint32_t* a) {
+    if constexpr (Trait::is_int32) {
+      val = static_cast<U>(a[0]);
+    } else if constexpr (Trait::is_ptr1) {
+      val = reinterpret_cast<U>(static_cast<uintptr_t>(a[0]));
+    } else if constexpr (Trait::is_float) {
+      val = std::bit_cast<float>(a[0]);
+    } else if constexpr (Trait::is_double) {
+      uint64_t bits = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
+      val = std::bit_cast<double>(bits);
+    } else if constexpr (Trait::is_ptr2_out) {
+      if (a[0] != 0) {
+        guest_slot = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(a[0]));
+        val = reinterpret_cast<StorageT>(static_cast<uintptr_t>(*guest_slot));
+      }
+    }
+  }
+
+  T get() {
+    if constexpr (Trait::is_ptr2_out) {
+      return guest_slot ? &val : nullptr;
+    } else {
+      return val;
+    }
+  }
+
+  void write_back() const {
+    if constexpr (Trait::is_ptr2_out) {
+      if (guest_slot) {
+        *guest_slot = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(val));
+      }
+    }
+  }
+};
+
+template <typename... Args>
+constexpr std::array<uint32_t, sizeof...(Args) + 1> compute_arg_offsets32() {
+  std::array<uint32_t, sizeof...(Args) + 1> off{};
+  uint32_t cur = 0;
+  size_t i = 0;
+  ((off[i++] = cur, cur += AutoArg32<Args>::slots), ...);
+  off[sizeof...(Args)] = cur;
+  return off;
+}
+
+template <auto Fn64, typename Ret, typename... Args, size_t... Is>
+uint32_t invoke_auto32_impl(const uint32_t* a, cpu::Guest32Regs* regs,
+                            Ret (URN_MS_ABI *)(Args...), std::index_sequence<Is...>) {
+  constexpr auto kOff = compute_arg_offsets32<Args...>();
+  std::tuple<AutoArgHolder32<Args>...> holders{AutoArgHolder32<Args>(a + kOff[Is])...};
+  if constexpr (std::is_void_v<Ret>) {
+    Fn64(std::get<Is>(holders).get()...);
+    (std::get<Is>(holders).write_back(), ...);
+    return 0u;
+  } else {
+    Ret r = Fn64(std::get<Is>(holders).get()...);
+    (std::get<Is>(holders).write_back(), ...);
+    if constexpr (std::is_pointer_v<std::remove_cv_t<Ret>>) {
+      return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(r));
+    } else if constexpr (sizeof(Ret) == 8) {
+      uint64_t u = static_cast<uint64_t>(r);
+      set_guest32_edx(regs, static_cast<uint32_t>(u >> 32));
+      return static_cast<uint32_t>(u & 0xFFFFFFFFu);
+    } else {
+      return static_cast<uint32_t>(r);
+    }
+  }
+}
+
+template <auto Fn64, typename Ret, typename... Args>
+uint32_t auto_thunk32_entry(const uint32_t* a, cpu::Guest32Regs* regs) {
+  return invoke_auto32_impl<Fn64>(a, regs, Fn64, std::index_sequence_for<Args...>{});
+}
 
 template <typename R>
 struct IsSafeFwd32Ret {
@@ -136,6 +241,14 @@ public:
                            &cpu::win64_marshal_trampoline<FnPtr, Ret, Args...>);
   }
 
+  // Registers BOTH Win64 (URN_MS_ABI + ARM64 FEX marshaler) AND Win32 (stdcall) in one call,
+  // automatically generating a compile-time 32-bit marshaling thunk for float, double, T** out-params,
+  // >10 args, and 64-bit returns! Zero manual w32_* boilerplate required.
+  template <auto Fn64>
+  void register_api_both(std::string_view dll_name, std::string_view func_name) {
+    register_api_both_nttp<Fn64>(dll_name, func_name, Fn64);
+  }
+
   // Registers BOTH Win64 (URN_MS_ABI + ARM64 FEX marshaler) AND Win32 (stdcall -> 64-bit forwarder)
   // in one call, with compile-time safety checks rejecting T** out-params, 64-bit/float args, etc.
   template <typename Ret, typename... Args>
@@ -144,7 +257,8 @@ public:
                          Ret (URN_MS_ABI *fn)(Args...)) {
     static_assert((detail::IsSafeFwd32Arg<Args>::value && ...),
                   "register_api_both: parameter type is not 1-dword Win32 stdcall safe "
-                  "(avoid T** out-params, 64-bit ints, or floats; use register_api_with_32)");
+                  "(use register_api_both<&fn>(dll, name) for float/double/T** auto-marshaling, "
+                  "or register_api_with_32 for differing 32/64-bit struct layouts)");
     static_assert(detail::IsSafeFwd32Ret<Ret>::value,
                   "register_api_both: return type is not Win32 stdcall safe");
     register_api(dll_name, func_name, fn);
@@ -239,6 +353,29 @@ public:
 
 private:
   Runtime() = default;
+
+  template <auto Fn64, typename Ret, typename... Args>
+  void register_api_both_nttp(std::string_view dll_name,
+                              std::string_view func_name,
+                              Ret (URN_MS_ABI *)(Args...)) {
+    static_assert((detail::AutoArg32<Args>::supported && ...),
+                  "register_api_both<Fn64>: unsupported parameter type for automatic 32-bit marshaling "
+                  "(only 1-dword ints/enums, T*, float, double, and mutable T** out-params are auto-marshaled; "
+                  "use register_api_with_32 for 64-bit integer args or differing 32/64-bit structs)");
+    static_assert(detail::IsSafeFwd32Ret<Ret>::value,
+                  "register_api_both<Fn64>: return type is not Win32 stdcall safe");
+    register_api(dll_name, func_name, Fn64);
+    constexpr auto kOff = detail::compute_arg_offsets32<Args...>();
+    constexpr uint32_t kTotalSlots = kOff[sizeof...(Args)];
+    constexpr bool kNeedsThunk =
+        (detail::AutoArg32<Args>::needs_thunk || ...) || (sizeof...(Args) > 10);
+    if constexpr (!kNeedsThunk) {
+      reg32_fwd_from_both(dll_name, func_name, kTotalSlots, detail::IsSafeFwd32Ret<Ret>::ret64);
+    } else {
+      reg32_custom_from_both(dll_name, func_name, kTotalSlots,
+                             &detail::auto_thunk32_entry<Fn64, Ret, Args...>);
+    }
+  }
 
   std::string normalize_dll_key(std::string_view raw_name) const;
   pe::LoadedModule* ensure_synthetic_dll(const std::string& dll_lower);

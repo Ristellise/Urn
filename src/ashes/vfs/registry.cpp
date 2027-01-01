@@ -608,7 +608,7 @@ URN_MS_ABI HANDLE adv_RegisterEventSourceW(LPCWSTR, LPCWSTR) { return reinterpre
 URN_MS_ABI HANDLE adv_RegisterEventSourceA(LPCSTR, LPCSTR)   { return reinterpret_cast<HANDLE>(0x00005010ULL); }
 URN_MS_ABI BOOL   adv_DeregisterEventSource(HANDLE)          { return 1; }
 URN_MS_ABI BOOL   adv_ReportEventW(HANDLE, WORD, WORD, DWORD, void*, WORD, DWORD, const LPCWSTR*, void*) { return 1; }
-URN_MS_ABI BOOL   adv_ReportEventA(HANDLE, WORD, WORD, DWORD, void*, WORD, DWORD, const LPCSTR*, void*)  { return 1; }
+URN_MS_ABI BOOL   adv_ReportEventA(HANDLE, WORD, WORD, DWORD, void*, WORD, DWORD, const void*, void*)  { return 1; }
 URN_MS_ABI BOOL   adv_SystemFunction036(void* buf, DWORD len) {
   if (!buf || len == 0) return 1;
   std::ifstream ur("/dev/urandom", std::ios::binary);
@@ -964,7 +964,7 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RevertToSelf",            &adv_RevertToSelf);
   rt.register_api("advapi32.dll", "SetThreadToken",          &adv_SetThreadToken);
   rt.register_api("advapi32.dll", "SetKernelObjectSecurity", &adv_SetKernelObjectSecurity);
-  rt.register_api("advapi32.dll", "GetSidSubAuthorityCount", &adv_GetSidSubAuthorityCount);
+  rt.register_api_both("advapi32.dll", "GetSidSubAuthorityCount", &adv_GetSidSubAuthorityCount);
   rt.register_soft_stub("advapi32.dll", "EventWrite",        StubBehavior::ReturnZero);
   rt.register_api("advapi32.dll", "RegSetValueExW",      &adv_RegSetValueExW);
   rt.register_api("advapi32.dll", "RegSetValueExA",      &adv_RegSetValueExA);
@@ -994,10 +994,10 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "FreeSid",                      &adv_FreeSid);
   rt.register_api("advapi32.dll", "OpenThreadToken",              &adv_OpenThreadToken);
   rt.register_api("advapi32.dll", "RegisterEventSourceW",         &adv_RegisterEventSourceW);
-  rt.register_api("advapi32.dll", "RegisterEventSourceA",         &adv_RegisterEventSourceA);
+  rt.register_api_both("advapi32.dll", "RegisterEventSourceA",    &adv_RegisterEventSourceA);
   rt.register_api("advapi32.dll", "DeregisterEventSource",        &adv_DeregisterEventSource);
   rt.register_api("advapi32.dll", "ReportEventW",                 &adv_ReportEventW);
-  rt.register_api("advapi32.dll", "ReportEventA",                 &adv_ReportEventA);
+  rt.register_api_both("advapi32.dll", "ReportEventA",            &adv_ReportEventA);
   rt.register_api("advapi32.dll", "SystemFunction036",            &adv_SystemFunction036);
   rt.register_soft_stub("advapi32.dll", "EventRegister",          StubBehavior::ReturnZero);
   rt.register_soft_stub("advapi32.dll", "EventUnregister",        StubBehavior::ReturnZero);

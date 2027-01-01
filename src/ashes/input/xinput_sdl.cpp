@@ -276,52 +276,20 @@ void xinput_refresh_gamepads() {
 
 void register_xinput_apis(Runtime& rt) {
   for (const char* dll : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
-    rt.register_api(dll, "XInputGetState",              &xinput_GetState);
-    rt.register_api(dll, "ord_2",                       &xinput_GetState);
-    rt.register_api(dll, "ord_100",                     &xinput_GetStateEx);
-    rt.register_api(dll, "XInputGetStateEx",            &xinput_GetStateEx);
-    rt.register_api(dll, "XInputSetState",              &xinput_SetState);
-    rt.register_api(dll, "ord_3",                       &xinput_SetState);
-    rt.register_api(dll, "XInputGetCapabilities",       &xinput_GetCapabilities);
-    rt.register_api(dll, "ord_4",                       &xinput_GetCapabilities);
-    rt.register_api(dll, "XInputEnable",                &xinput_Enable);
-    rt.register_api(dll, "ord_5",                       &xinput_Enable);
-    rt.register_api(dll, "XInputGetBatteryInformation", &xinput_GetBatteryInformation);
-    rt.register_api(dll, "ord_7",                       &xinput_GetBatteryInformation);
-    rt.register_api(dll, "XInputGetKeystroke",          &xinput_GetKeystroke);
-    rt.register_api(dll, "ord_8",                       &xinput_GetKeystroke);
-  }
-}
-
-void register_wow32_xinput() {
-  for (const char* xi : {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"}) {
-    reg32_fwd(xi, "XInputGetState",              2);
-    reg32_fwd(xi, "XInputSetState",              2);
-    reg32_fwd(xi, "XInputGetCapabilities",       3);
-    reg32_fwd(xi, "XInputEnable",                1);
-    reg32_fwd(xi, "XInputGetBatteryInformation", 3);
-    reg32_fwd(xi, "XInputGetKeystroke",          3);
-    reg32_custom(xi, "ord_2",   2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      return xinput_GetState(a[0], static_cast<XINPUT_STATE*>(p32(a[1])));
-    });
-    reg32_custom(xi, "ord_3",   2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      return xinput_SetState(a[0], static_cast<XINPUT_VIBRATION*>(p32(a[1])));
-    });
-    reg32_custom(xi, "ord_4",   3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      return xinput_GetCapabilities(a[0], a[1], static_cast<XINPUT_CAPABILITIES*>(p32(a[2])));
-    });
-    reg32_custom(xi, "ord_5",   1, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      xinput_Enable(static_cast<BOOL>(a[0])); return 0;
-    });
-    reg32_custom(xi, "ord_7",   3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      return xinput_GetBatteryInformation(a[0], static_cast<uint8_t>(a[1]), static_cast<XINPUT_BATTERY_INFORMATION*>(p32(a[2])));
-    });
-    reg32_custom(xi, "ord_8",   3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      return xinput_GetKeystroke(a[0], a[1], p32(a[2]));
-    });
-    reg32_custom(xi, "ord_100", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-      return xinput_GetStateEx(a[0], static_cast<XINPUT_STATE*>(p32(a[1])));
-    });
+    rt.register_api_both(dll, "XInputGetState",              &xinput_GetState);
+    rt.register_api_both(dll, "ord_2",                       &xinput_GetState);
+    rt.register_api_both(dll, "ord_100",                     &xinput_GetStateEx);
+    rt.register_api_both(dll, "XInputGetStateEx",            &xinput_GetStateEx);
+    rt.register_api_both(dll, "XInputSetState",              &xinput_SetState);
+    rt.register_api_both(dll, "ord_3",                       &xinput_SetState);
+    rt.register_api_both(dll, "XInputGetCapabilities",       &xinput_GetCapabilities);
+    rt.register_api_both(dll, "ord_4",                       &xinput_GetCapabilities);
+    rt.register_api_both(dll, "XInputEnable",                &xinput_Enable);
+    rt.register_api_both(dll, "ord_5",                       &xinput_Enable);
+    rt.register_api_both(dll, "XInputGetBatteryInformation", &xinput_GetBatteryInformation);
+    rt.register_api_both(dll, "ord_7",                       &xinput_GetBatteryInformation);
+    rt.register_api_both(dll, "XInputGetKeystroke",          &xinput_GetKeystroke);
+    rt.register_api_both(dll, "ord_8",                       &xinput_GetKeystroke);
   }
 }
 
