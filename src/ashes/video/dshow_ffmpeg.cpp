@@ -942,11 +942,13 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
       AVPacket* pkt = av_packet_alloc();
       AVFrame* frm = av_frame_alloc();
       auto t0 = std::chrono::steady_clock::now();
+      int64_t base_pos_100ns = g->pos_100ns;
       int64_t first_pts = AV_NOPTS_VALUE;
       int64_t frame_idx = 0;
       const int64_t frame_dur_100ns = std::max<int64_t>(100000, static_cast<int64_t>(std::llround(g->avg_frame_sec * 1e7)));
 
       bool sent_eos = false;
+      bool audio_paused = false;
       while (!g->stop_thread.load()) {
         int64_t req_seek = g->seek_req_100ns.exchange(-1);
         if (req_seek >= 0) {
@@ -962,17 +964,57 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
           if (g->audio_stream) SDL_ClearAudioStream(g->audio_stream);
           first_pts = AV_NOPTS_VALUE;
           t0 = std::chrono::steady_clock::now();
+          base_pos_100ns = req_seek;
           frame_idx = (frame_dur_100ns > 0) ? (req_seek / frame_dur_100ns) : 0;
           g->pos_100ns = req_seek;
           g->completed.store(false);
           sent_eos = false;
         }
-        if (sent_eos || g->state == 1) {
+        if (g->state == 1) {
+          if (!audio_paused && g->audio_stream) {
+            SDL_UnbindAudioStream(g->audio_stream);
+            audio_paused = true;
+          }
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
-          if (g->state == 1) t0 += std::chrono::milliseconds(10);
+          t0 += std::chrono::milliseconds(10);
           continue;
         }
+        if (audio_paused && g->audio_stream) {
+          std::lock_guard<std::mutex> lk(g_dshow_audio_mtx);
+          if (g_dshow_audio_dev != 0) SDL_BindAudioStream(g_dshow_audio_dev, g->audio_stream);
+          audio_paused = false;
+        }
+        if (sent_eos) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          continue;
+        }
+        // Throttle audio-only DirectShow streams (e.g. MP3/WMA/WAV BGM) to ~0.5s lookahead
+        // so we neither decode the entire song into RAM at once nor fire EC_COMPLETE prematurely.
+        if (g->vstream < 0 && g->audio_stream) {
+          constexpr int kMaxQueuedBytes = 48000 * 4 / 2; // 0.5s of 48kHz stereo S16
+          while (!g->stop_thread.load() && g->seek_req_100ns.load() < 0 && g->state != 1 &&
+                 SDL_GetAudioStreamQueued(g->audio_stream) > kMaxQueuedBytes) {
+            auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now() - t0).count();
+            int64_t pos = base_pos_100ns + std::max<int64_t>(0, elapsed_us) * 10;
+            g->pos_100ns = (g->duration_100ns > 0) ? std::min(pos, g->duration_100ns) : pos;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          }
+          if (g->stop_thread.load() || g->seek_req_100ns.load() >= 0 || g->state == 1) continue;
+        }
         if (av_read_frame(g->fmt, pkt) < 0) {
+          // Wait for any queued audio to finish playing before signaling EC_COMPLETE!
+          if (g->vstream < 0 && g->audio_stream) {
+            while (!g->stop_thread.load() && g->seek_req_100ns.load() < 0 && g->state != 1 &&
+                   SDL_GetAudioStreamQueued(g->audio_stream) > 0) {
+              auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
+              int64_t pos = base_pos_100ns + std::max<int64_t>(0, elapsed_us) * 10;
+              g->pos_100ns = (g->duration_100ns > 0) ? std::min(pos, g->duration_100ns) : pos;
+              std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            if (g->stop_thread.load() || g->seek_req_100ns.load() >= 0 || g->state == 1) continue;
+          }
           g->pos_100ns = g->duration_100ns;
           if (has_guest_sink && g->guest_buf_in_pin) {
             call_com32(g->guest_buf_in_pin, 14 /*IPin::EndOfStream*/, nullptr, 0);
@@ -1088,7 +1130,7 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
           }
         }
         av_packet_unref(pkt);
-        if (g->duration_100ns > 0 && g->pos_100ns >= g->duration_100ns && g->seek_req_100ns.load() < 0) {
+        if (g->vstream >= 0 && g->duration_100ns > 0 && g->pos_100ns >= g->duration_100ns && g->seek_req_100ns.load() < 0) {
           g->pos_100ns = g->duration_100ns;
           if (has_guest_sink && g->guest_buf_in_pin) {
             call_com32(g->guest_buf_in_pin, 14 /*IPin::EndOfStream*/, nullptr, 0);
