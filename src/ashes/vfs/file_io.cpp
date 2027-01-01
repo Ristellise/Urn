@@ -835,11 +835,6 @@ URN_MS_ABI BOOL k32_GetFileTime(HANDLE h, FILETIME* ct, FILETIME* at, FILETIME* 
   return 1;
 }
 
-URN_MS_ABI BOOL k32_SetFileTime(HANDLE h, const FILETIME*, const FILETIME*, const FILETIME*) {
-  std::lock_guard<std::mutex> lock(g_file_mtx);
-  return (g_files.find(h) != g_files.end()) ? 1 : 0;
-}
-
 URN_MS_ABI BOOL k32_CloseHandle(HANDLE h) {
   if (!h || h == kInvalidHandle || h == kStdInHandle || h == kStdOutHandle || h == kStdErrHandle) {
     return 1;
@@ -1103,7 +1098,6 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "FindNextFileA",         k32_FindNextFileA);
   URN_REG_K32(rt, "FindClose",             k32_FindClose);
   URN_REG_K32(rt, "GetFileTime",           k32_GetFileTime);
-  URN_REG_K32(rt, "SetFileTime",           k32_SetFileTime);
   URN_REG_K32(rt, "CreatePipe",            k32_CreatePipe);
   URN_REG_K32(rt, "SetHandleInformation",  k32_SetHandleInformation);
   URN_REG_K32(rt, "GetCurrentDirectoryW",  k32_GetCurrentDirectoryW);

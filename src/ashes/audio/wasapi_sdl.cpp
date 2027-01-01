@@ -379,6 +379,170 @@ URN_MS_ABI LONG ac_SetEventHandle(WasapiAudioClient* self, HANDLE h) {
   return 0;
 }
 
+struct WasapiService64 {
+  const void* vtbl;
+  WasapiAudioClient* parent;
+  std::atomic<ULONG> refs{1};
+};
+
+// 64-bit ISimpleAudioVolume (7 slots)
+URN_MS_ABI LONG sav64_SetMasterVolume(WasapiService64* s, float level, const GUID*) {
+  if (s && s->parent) {
+    s->parent->master_vol = std::clamp(level, 0.0f, 1.0f);
+    if (s->parent->stream) SDL_SetAudioStreamGain(s->parent->stream, s->parent->muted ? 0.0f : s->parent->master_vol);
+  }
+  return 0;
+}
+URN_MS_ABI LONG sav64_GetMasterVolume(WasapiService64* s, float* out) {
+  if (out) *out = (s && s->parent) ? s->parent->master_vol : 1.0f;
+  return 0;
+}
+URN_MS_ABI LONG sav64_SetMute(WasapiService64* s, BOOL mute, const GUID*) {
+  if (s && s->parent) {
+    s->parent->muted = mute ? 1 : 0;
+    if (s->parent->stream) SDL_SetAudioStreamGain(s->parent->stream, s->parent->muted ? 0.0f : s->parent->master_vol);
+  }
+  return 0;
+}
+URN_MS_ABI LONG sav64_GetMute(WasapiService64* s, BOOL* out) {
+  if (out) *out = (s && s->parent) ? s->parent->muted : 0;
+  return 0;
+}
+static const void* const* get_kVtblSimpleVol64() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiService64>),
+    reinterpret_cast<const void*>(&com_addref<WasapiService64>),
+    reinterpret_cast<const void*>(&com_release<WasapiService64>),
+    reinterpret_cast<const void*>(&sav64_SetMasterVolume),
+    reinterpret_cast<const void*>(&sav64_GetMasterVolume),
+    reinterpret_cast<const void*>(&sav64_SetMute),
+    reinterpret_cast<const void*>(&sav64_GetMute),
+  };
+  return k;
+#else
+  static void* const k[] = {
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&sav64_SetMasterVolume),
+    ::urn::cpu::wrap_com64_slot(&sav64_GetMasterVolume),
+    ::urn::cpu::wrap_com64_slot(&sav64_SetMute),
+    ::urn::cpu::wrap_com64_slot(&sav64_GetMute),
+  };
+  return k;
+#endif
+}
+
+// 64-bit IAudioStreamVolume (8 slots)
+URN_MS_ABI LONG asv64_GetChannelCount(WasapiService64* s, DWORD* out) {
+  if (out) *out = (s && s->parent && s->parent->channels) ? s->parent->channels : 2u;
+  return 0;
+}
+URN_MS_ABI LONG asv64_SetChannelVolume(WasapiService64* s, DWORD idx, float level) {
+  if (s && s->parent && idx == 0) {
+    s->parent->master_vol = std::clamp(level, 0.0f, 1.0f);
+    if (s->parent->stream) SDL_SetAudioStreamGain(s->parent->stream, s->parent->muted ? 0.0f : s->parent->master_vol);
+  }
+  return 0;
+}
+URN_MS_ABI LONG asv64_GetChannelVolume(WasapiService64* s, DWORD, float* out) {
+  if (out) *out = (s && s->parent) ? s->parent->master_vol : 1.0f;
+  return 0;
+}
+URN_MS_ABI LONG asv64_SetAllVolumes(WasapiService64* s, DWORD cnt, const float* vols) {
+  if (s && s->parent && cnt > 0 && vols) {
+    float avg = 0.0f;
+    for (DWORD i = 0; i < cnt; ++i) avg += vols[i];
+    s->parent->master_vol = std::clamp(avg / static_cast<float>(cnt), 0.0f, 1.0f);
+    if (s->parent->stream) SDL_SetAudioStreamGain(s->parent->stream, s->parent->muted ? 0.0f : s->parent->master_vol);
+  }
+  return 0;
+}
+URN_MS_ABI LONG asv64_GetAllVolumes(WasapiService64* s, DWORD cnt, float* vols) {
+  float v = (s && s->parent) ? s->parent->master_vol : 1.0f;
+  if (vols) for (DWORD i = 0; i < cnt; ++i) vols[i] = v;
+  return 0;
+}
+static const void* const* get_kVtblStreamVol64() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiService64>),
+    reinterpret_cast<const void*>(&com_addref<WasapiService64>),
+    reinterpret_cast<const void*>(&com_release<WasapiService64>),
+    reinterpret_cast<const void*>(&asv64_GetChannelCount),
+    reinterpret_cast<const void*>(&asv64_SetChannelVolume),
+    reinterpret_cast<const void*>(&asv64_GetChannelVolume),
+    reinterpret_cast<const void*>(&asv64_SetAllVolumes),
+    reinterpret_cast<const void*>(&asv64_GetAllVolumes),
+  };
+  return k;
+#else
+  static void* const k[] = {
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&asv64_GetChannelCount),
+    ::urn::cpu::wrap_com64_slot(&asv64_SetChannelVolume),
+    ::urn::cpu::wrap_com64_slot(&asv64_GetChannelVolume),
+    ::urn::cpu::wrap_com64_slot(&asv64_SetAllVolumes),
+    ::urn::cpu::wrap_com64_slot(&asv64_GetAllVolumes),
+  };
+  return k;
+#endif
+}
+
+// 64-bit IAudioClock (6 slots)
+URN_MS_ABI LONG clk64_GetFrequency(WasapiService64* s, uint64_t* freq) {
+  if (!freq) return static_cast<LONG>(0x80004003u);
+  *freq = (s && s->parent) ? (static_cast<uint64_t>(s->parent->sample_rate) * s->parent->frame_bytes) : 384000ULL;
+  return 0;
+}
+URN_MS_ABI LONG clk64_GetPosition(WasapiService64* s, uint64_t* pos_out, uint64_t* qpc_out) {
+  uint64_t pos = 0;
+  if (s && s->parent && s->parent->started.load()) {
+    auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - s->parent->start_time).count();
+    if (elapsed_us > 0) {
+      pos = (static_cast<uint64_t>(elapsed_us) * s->parent->sample_rate / 1000000ULL) * s->parent->frame_bytes;
+    }
+  }
+  if (pos_out) *pos_out = pos;
+  if (qpc_out) {
+    auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  std::chrono::steady_clock::now().time_since_epoch()).count();
+    *qpc_out = static_cast<uint64_t>(ns / 100);
+  }
+  return 0;
+}
+URN_MS_ABI LONG clk64_GetCharacteristics(WasapiService64*, DWORD* ch) {
+  if (ch) *ch = 1u;
+  return 0;
+}
+static const void* const* get_kVtblAudioClock64() {
+#if defined(URN_HOST_X86_64)
+  static const void* const k[] = {
+    reinterpret_cast<const void*>(&com_qi_self<WasapiService64>),
+    reinterpret_cast<const void*>(&com_addref<WasapiService64>),
+    reinterpret_cast<const void*>(&com_release<WasapiService64>),
+    reinterpret_cast<const void*>(&clk64_GetFrequency),
+    reinterpret_cast<const void*>(&clk64_GetPosition),
+    reinterpret_cast<const void*>(&clk64_GetCharacteristics),
+  };
+  return k;
+#else
+  static void* const k[] = {
+    ::urn::cpu::wrap_com64_slot(&com_qi_self<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&com_addref<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&com_release<WasapiService64>),
+    ::urn::cpu::wrap_com64_slot(&clk64_GetFrequency),
+    ::urn::cpu::wrap_com64_slot(&clk64_GetPosition),
+    ::urn::cpu::wrap_com64_slot(&clk64_GetCharacteristics),
+  };
+  return k;
+#endif
+}
+
 URN_MS_ABI LONG ac_GetService(WasapiAudioClient* self, const GUID* riid, void** ppv) {
   if (!ppv) return static_cast<LONG>(0x80004003u);
   if (riid && riid->Data1 == 0xF294ACFCu) { // IID_IAudioRenderClient
@@ -387,6 +551,18 @@ URN_MS_ABI LONG ac_GetService(WasapiAudioClient* self, const GUID* riid, void** 
     }
     self->render_client->refs.fetch_add(1);
     *ppv = self->render_client;
+    return 0;
+  }
+  if (riid && riid->Data1 == 0x87CE5498u) { // IID_ISimpleAudioVolume
+    *ppv = new WasapiService64{get_kVtblSimpleVol64(), self};
+    return 0;
+  }
+  if (riid && riid->Data1 == 0x93014887u) { // IID_IAudioStreamVolume
+    *ppv = new WasapiService64{get_kVtblStreamVol64(), self};
+    return 0;
+  }
+  if (riid && riid->Data1 == 0xCD63314Fu) { // IID_IAudioClock
+    *ppv = new WasapiService64{get_kVtblAudioClock64(), self};
     return 0;
   }
   *ppv = nullptr;

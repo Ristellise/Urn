@@ -198,7 +198,12 @@ URN_MS_ABI BOOL adv_EqualSid(const void* s1, const void* s2) {
   return (l1 == l2 && std::memcmp(s1, s2, l1) == 0) ? 1 : 0;
 }
 
-URN_MS_ABI void* adv_FreeSid(void* /*sid*/) { return nullptr; }
+URN_MS_ABI void* adv_FreeSid(void* sid) {
+  if (!sid) return nullptr;
+  if (is_low32_ptr(sid)) low32_free(sid);
+  else std::free(sid);
+  return nullptr;
+}
 
 URN_MS_ABI BOOL adv_CreateWellKnownSid(DWORD well_known_type, void* /*domain*/, void* out_sid, DWORD* cb_sid) {
   if (!cb_sid) return 0;
@@ -304,12 +309,6 @@ URN_MS_ABI BOOL adv_CryptGetUserKey(HANDLE, DWORD, HANDLE* out) { if (out) *out 
 URN_MS_ABI BOOL adv_CryptExportKey(HANDLE, HANDLE, DWORD, DWORD, void*, DWORD* cb) { if (cb) *cb = 0; return 0; }
 URN_MS_ABI BOOL adv_CryptSetHashParam(HANDLE, DWORD, const void*, DWORD) { return 1; }
 URN_MS_ABI BOOL adv_CryptSignHashW(HANDLE, DWORD, LPCWSTR, DWORD, void*, DWORD* cb) { if (cb) *cb = 0; return 0; }
-
-// powrprof.dll
-URN_MS_ABI LONG powr_CallNtPowerInformation(DWORD /*level*/, void* /*in*/, DWORD /*in_len*/, void* out, DWORD out_len) {
-  if (out && out_len > 0) std::memset(out, 0, out_len);
-  return 0; // STATUS_SUCCESS
-}
 
 // Thin 32-bit wrappers for T** out-params & 64-bit REGHANDLE params
 uint32_t w32_adv_EventUnregister(const uint32_t*, cpu::Guest32Regs*) { return 0; }
@@ -528,7 +527,6 @@ void register_advapi_security_apis(Runtime& rt) {
   rt.register_api_both("advapi32.dll", "CryptExportKey",            &adv_CryptExportKey);
   rt.register_api_both("advapi32.dll", "CryptSetHashParam",         &adv_CryptSetHashParam);
   rt.register_api_both("advapi32.dll", "CryptSignHashW",            &adv_CryptSignHashW);
-  rt.register_api_both("powrprof.dll", "CallNtPowerInformation",    &powr_CallNtPowerInformation);
 
   // Auto-marshaled T** out-param APIs (zero manual 32-bit adapters!)
   rt.register_api_both<&adv_GetSecurityInfo>("advapi32.dll",           "GetSecurityInfo");

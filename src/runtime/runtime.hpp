@@ -204,6 +204,10 @@ std::string compute_save_id(const std::filesystem::path& root_dir,
 // Writes compact urn_meta.json metadata into the resolved save directory.
 void write_save_metadata(const std::filesystem::path& save_dir, const LaunchTarget& tgt);
 
+// Effective logical CPU count exposed to the guest (honors URN_CPU_CORES and caps
+// emulated ARM64 hosts to min(host_cores, 4) to prevent spinning worker contention).
+unsigned effective_guest_cores(unsigned max_cap = 64u);
+
 // Resolves either a game folder or a specific `.exe` path into a LaunchTarget
 // without engine heuristics or recursive DLL import scanning.
 std::optional<LaunchTarget> resolve_launch_target(const std::filesystem::path& folder_or_exe,

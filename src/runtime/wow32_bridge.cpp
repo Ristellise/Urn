@@ -473,13 +473,7 @@ uint32_t w32_GetSystemInfo(const uint32_t* a, cpu::Guest32Regs*) {
   si->dwPageSize = static_cast<uint32_t>(sysconf(_SC_PAGESIZE));
   si->lpMinimumApplicationAddress = 0x00010000u;
   si->lpMaximumApplicationAddress = 0x7FFEFFFFu;
-  unsigned cores = std::max(1u, std::thread::hardware_concurrency());
-  if (const char* env = std::getenv("URN_CPU_CORES"); env && *env) {
-    int n = std::atoi(env);
-    if (n > 0) cores = std::clamp<unsigned>(static_cast<unsigned>(n), 1u, 32u);
-  } else if (cpu::backend().is_emulated()) {
-    cores = std::min<unsigned>(cores, 4u);
-  }
+  unsigned cores = effective_guest_cores(32u);
   si->dwNumberOfProcessors = cores;
   si->dwActiveProcessorMask = (cores >= 32) ? 0xFFFFFFFFu : ((1u << cores) - 1u);
   si->dwProcessorType = 586;

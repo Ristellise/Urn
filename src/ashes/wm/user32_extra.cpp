@@ -154,20 +154,6 @@ URN_MS_ABI BOOL u32_GetKeyboardLayoutNameW(LPWSTR out) {
 
 URN_MS_ABI HANDLE u32_GetThreadDesktop(DWORD) { return reinterpret_cast<HANDLE>(0x00DE0001ULL); }
 
-URN_MS_ABI BOOL u32_GetUserObjectInformationA(HANDLE, int32_t idx, void* info, DWORD len, DWORD* needed) {
-  if (idx == 2 /*UOI_NAME*/ || idx == 3 /*UOI_TYPE*/) {
-    const char* s = (idx == 2) ? "Default" : "Desktop";
-    DWORD need = static_cast<DWORD>(std::strlen(s) + 1);
-    if (needed) *needed = need;
-    if (!info || len < need) return 0;
-    std::memcpy(info, s, need);
-    return 1;
-  }
-  if (info && len >= 12) std::memset(info, 0, 12);
-  if (needed) *needed = 12;
-  return 1;
-}
-
 URN_MS_ABI int32_t u32_MessageBoxA(HWND hwnd, LPCSTR text, LPCSTR caption, uint32_t type) {
   std::string cap = caption ? utf::ansi_to_utf8(caption) : "";
   std::string txt = text ? utf::ansi_to_utf8(text) : "";
@@ -186,21 +172,6 @@ URN_MS_ABI DWORD u32_MsgWaitForMultipleObjects(DWORD count, const HANDLE* handle
 URN_MS_ABI DWORD u32_MsgWaitForMultipleObjectsEx(DWORD count, const HANDLE* handles, DWORD ms,
                                                  DWORD /*wake_mask*/, DWORD flags) {
   return wm::msg_wait_multiple(count, const_cast<void* const*>(handles), (flags & 1u) != 0, ms);
-}
-
-URN_MS_ABI uint16_t u32_RegisterClassW(const void* wc_raw) {
-  if (!wc_raw) return 0;
-  struct WNDCLASSW64 {
-    uint32_t style, pad0;
-    void* lpfnWndProc;
-    int32_t cbClsExtra, cbWndExtra;
-    HANDLE hInstance, hIcon, hCursor, hbrBackground;
-    LPCWSTR lpszMenuName, lpszClassName;
-  };
-  const auto* wc = static_cast<const WNDCLASSW64*>(wc_raw);
-  if (!wc->lpszClassName) return 0;
-  std::string cname = utf::wstr_to_lower_utf8(wc->lpszClassName);
-  return wm::register_window_class(cname, reinterpret_cast<uint64_t>(wc->lpfnWndProc), /*is_32bit=*/false);
 }
 
 URN_MS_ABI uint32_t u32_RegisterWindowMessageA(LPCSTR name) {
@@ -408,12 +379,10 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "GetKeyNameTextW",            &u32_GetKeyNameTextW);
   rt.register_api_both("user32.dll", "GetKeyboardLayoutNameW",   &u32_GetKeyboardLayoutNameW);
   rt.register_api_both("user32.dll", "GetThreadDesktop",       &u32_GetThreadDesktop);
-  rt.register_api("user32.dll",  "GetUserObjectInformationA",  &u32_GetUserObjectInformationA);
   rt.register_api("user32.dll",  "MessageBoxA",                &u32_MessageBoxA);
   rt.register_api("user32.dll",  "MessageBoxExA",              &u32_MessageBoxExA);
   rt.register_api("user32.dll",  "MsgWaitForMultipleObjects",   &u32_MsgWaitForMultipleObjects);
   rt.register_api("user32.dll",  "MsgWaitForMultipleObjectsEx", &u32_MsgWaitForMultipleObjectsEx);
-  rt.register_api("user32.dll",  "RegisterClassW",              &u32_RegisterClassW);
   rt.register_api("user32.dll",  "RegisterWindowMessageA",      &u32_RegisterWindowMessageA);
   rt.register_api("user32.dll",  "RegisterWindowMessageW",      &u32_RegisterWindowMessageW);
   rt.register_api("user32.dll",  "SendMessageTimeoutA",        &u32_SendMessageTimeoutA);

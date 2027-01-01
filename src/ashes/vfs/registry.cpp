@@ -687,11 +687,6 @@ URN_MS_ABI BOOL adv_SetSecurityDescriptorDacl(void* pSD, BOOL /*bDaclPresent*/, 
   return 1;
 }
 
-URN_MS_ABI DWORD* adv_GetSidSubAuthority(void* pSid, DWORD nSubAuthority) {
-  if (!pSid) return nullptr;
-  return reinterpret_cast<DWORD*>(static_cast<uint8_t*>(pSid) + 8 + nSubAuthority * 4);
-}
-
 URN_MS_ABI BOOL adv_AllocateAndInitializeSid(const uint8_t* auth, uint8_t sub_count,
                                              DWORD s0, DWORD s1, DWORD s2, DWORD s3,
                                              DWORD s4, DWORD s5, DWORD s6, DWORD s7,
@@ -707,20 +702,12 @@ URN_MS_ABI BOOL adv_AllocateAndInitializeSid(const uint8_t* auth, uint8_t sub_co
   return 1;
 }
 
-URN_MS_ABI void* adv_FreeSid(void* pSid) {
-  std::free(pSid);
-  return nullptr;
-}
-
 URN_MS_ABI BOOL adv_OpenThreadToken(HANDLE, DWORD, BOOL, HANDLE* tok) {
   if (tok) *tok = reinterpret_cast<HANDLE>(0x00005002ULL);
   return 1;
 }
 
-URN_MS_ABI HANDLE adv_RegisterEventSourceW(LPCWSTR, LPCWSTR) { return reinterpret_cast<HANDLE>(0x00005010ULL); }
 URN_MS_ABI HANDLE adv_RegisterEventSourceA(LPCSTR, LPCSTR)   { return reinterpret_cast<HANDLE>(0x00005010ULL); }
-URN_MS_ABI BOOL   adv_DeregisterEventSource(HANDLE)          { return 1; }
-URN_MS_ABI BOOL   adv_ReportEventW(HANDLE, WORD, WORD, DWORD, void*, WORD, DWORD, const LPCWSTR*, void*) { return 1; }
 URN_MS_ABI BOOL   adv_ReportEventA(HANDLE, WORD, WORD, DWORD, void*, WORD, DWORD, const void*, void*)  { return 1; }
 URN_MS_ABI BOOL   adv_SystemFunction036(void* buf, DWORD len) {
   if (!buf || len == 0) return 1;
@@ -833,10 +820,7 @@ URN_MS_ABI LONG adv_RegQueryInfoKeyA(HANDLE hKey, LPSTR lpClass, DWORD* lpcchCla
                               lpcbSecurityDescriptor, lpftLastWriteTime);
 }
 URN_MS_ABI BOOL adv_LookupPrivilegeValueA(LPCSTR, LPCSTR, void*) { return 0; }
-URN_MS_ABI BOOL adv_LookupPrivilegeValueW(LPCWSTR, LPCWSTR, void*) { return 0; }
 URN_MS_ABI BOOL adv_AdjustTokenPrivileges(HANDLE, BOOL, void*, DWORD, void*, DWORD*) { return 1; }
-URN_MS_ABI BOOL adv_RevertToSelf() { return 1; }
-URN_MS_ABI BOOL adv_SetThreadToken(HANDLE*, HANDLE) { return 1; }
 URN_MS_ABI BOOL adv_SetKernelObjectSecurity(HANDLE, DWORD, void*) { return 1; }
 URN_MS_ABI BYTE* adv_GetSidSubAuthorityCount(void* pSid) {
   if (!pSid) return nullptr;
@@ -1127,13 +1111,9 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegQueryValueExW",    &adv_RegQueryValueExW);
   rt.register_api("advapi32.dll", "RegQueryValueExA",    &adv_RegQueryValueExA);
   rt.register_api("advapi32.dll", "RegGetValueW",        &adv_RegGetValueW);
-  rt.register_api("advapi32.dll", "LookupPrivilegeValueW",   &adv_LookupPrivilegeValueW);
   rt.register_api("advapi32.dll", "AdjustTokenPrivileges",   &adv_AdjustTokenPrivileges);
-  rt.register_api("advapi32.dll", "RevertToSelf",            &adv_RevertToSelf);
-  rt.register_api("advapi32.dll", "SetThreadToken",          &adv_SetThreadToken);
   rt.register_api("advapi32.dll", "SetKernelObjectSecurity", &adv_SetKernelObjectSecurity);
   rt.register_api_both("advapi32.dll", "GetSidSubAuthorityCount", &adv_GetSidSubAuthorityCount);
-  rt.register_soft_stub("advapi32.dll", "EventWrite",        StubBehavior::ReturnZero);
   rt.register_api("advapi32.dll", "RegSetValueExW",      &adv_RegSetValueExW);
   rt.register_api("advapi32.dll", "RegSetValueExA",      &adv_RegSetValueExA);
   rt.register_api("advapi32.dll", "RegSetValueA",        &adv_RegSetValueA);
@@ -1160,18 +1140,11 @@ void register_advapi_ntdll_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "RegQueryInfoKeyW",    &adv_RegQueryInfoKeyW);
   rt.register_api("advapi32.dll", "InitializeSecurityDescriptor", &adv_InitializeSecurityDescriptor);
   rt.register_api("advapi32.dll", "SetSecurityDescriptorDacl",    &adv_SetSecurityDescriptorDacl);
-  rt.register_api("advapi32.dll", "GetSidSubAuthority",           &adv_GetSidSubAuthority);
   rt.register_api("advapi32.dll", "AllocateAndInitializeSid",     &adv_AllocateAndInitializeSid);
-  rt.register_api("advapi32.dll", "FreeSid",                      &adv_FreeSid);
   rt.register_api("advapi32.dll", "OpenThreadToken",              &adv_OpenThreadToken);
-  rt.register_api("advapi32.dll", "RegisterEventSourceW",         &adv_RegisterEventSourceW);
   rt.register_api_both("advapi32.dll", "RegisterEventSourceA",    &adv_RegisterEventSourceA);
-  rt.register_api("advapi32.dll", "DeregisterEventSource",        &adv_DeregisterEventSource);
-  rt.register_api("advapi32.dll", "ReportEventW",                 &adv_ReportEventW);
   rt.register_api_both("advapi32.dll", "ReportEventA",            &adv_ReportEventA);
   rt.register_api("advapi32.dll", "SystemFunction036",            &adv_SystemFunction036);
-  rt.register_soft_stub("advapi32.dll", "EventRegister",          StubBehavior::ReturnZero);
-  rt.register_soft_stub("advapi32.dll", "EventUnregister",        StubBehavior::ReturnZero);
   rt.register_soft_stub("advapi32.dll", "EventSetInformation",    StubBehavior::ReturnZero);
   rt.register_soft_stub("advapi32.dll", "EventWriteTransfer",     StubBehavior::ReturnZero);
 }

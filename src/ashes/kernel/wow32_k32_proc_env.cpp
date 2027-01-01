@@ -241,15 +241,6 @@ uint32_t w32_DeviceIoControl(const uint32_t*, cpu::Guest32Regs*) {
   return 0;
 }
 
-uint32_t w32_SetEnvironmentVariableA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  std::u16string wn = utf::utf8_to_utf16(static_cast<const char*>(p32(a[0])));
-  std::u16string wv = a[1] ? utf::utf8_to_utf16(static_cast<const char*>(p32(a[1]))) : std::u16string{};
-  using Fn = BOOL (URN_MS_ABI*)(LPCWSTR, LPCWSTR);
-  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "SetEnvironmentVariableW"));
-  return fn ? static_cast<uint32_t>(fn(wn.c_str(), a[1] ? wv.c_str() : nullptr)) : 0;
-}
-
 uint32_t w32_EnumSystemLocalesA(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0]) return 0;
   auto* buf = static_cast<char*>(low32_malloc(16));
@@ -448,7 +439,7 @@ uint32_t w32_GetThreadGroupAffinity(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   auto* ga = static_cast<GROUP_AFFINITY32*>(p32(a[1]));
   std::memset(ga, 0, sizeof(*ga));
-  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  long ncpu = static_cast<long>(effective_guest_cores(32u));
   ga->Mask = (ncpu >= 32) ? 0xFFFFFFFFu : ((1u << ncpu) - 1u);
   ga->Group = 0;
   return 1;
@@ -470,7 +461,7 @@ uint32_t w32_GetNumaNodeProcessorMaskEx(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t w32_GetLogicalProcessorInformation(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[1]) return 0;
   auto* len = static_cast<uint32_t*>(p32(a[1]));
-  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  long ncpu = static_cast<long>(effective_guest_cores(32u));
   uint32_t count = static_cast<uint32_t>(std::min(ncpu, 32L));
   uint32_t need = count * sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION32);
   if (!a[0] || *len < need) {
@@ -505,7 +496,7 @@ uint32_t w32_GetLogicalProcessorInformationEx(const uint32_t* a, cpu::Guest32Reg
   std::memcpy(out + 4, &kRecSize, 4);
   uint16_t gc = 1;
   std::memcpy(out + 30, &gc, 2);
-  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  long ncpu = static_cast<long>(effective_guest_cores(32u));
   uint32_t mask = (ncpu >= 32) ? 0xFFFFFFFFu : ((1u << ncpu) - 1u);
   std::memcpy(out + 32, &mask, 4);
   *len = kRecSize;
@@ -643,7 +634,6 @@ void register_wow32_k32_proc_env() {
   reg32_custom("kernel32.dll", "SearchPathW",                   6, w32_SearchPathW);
   reg32_custom("kernel32.dll", "SearchPathA",                   6, w32_SearchPathA);
   reg32_custom("kernel32.dll", "DeviceIoControl",               8, w32_DeviceIoControl);
-  reg32_custom("kernel32.dll", "SetEnvironmentVariableA",       2, w32_SetEnvironmentVariableA);
   reg32_custom("kernel32.dll", "EnumSystemLocalesA",            2, w32_EnumSystemLocalesA);
   reg32_custom("kernel32.dll", "EnumSystemLocalesW",            2, w32_EnumSystemLocalesW);
   reg32_custom("kernel32.dll", "IsValidLocale",                 2, w32_IsValidLocale);

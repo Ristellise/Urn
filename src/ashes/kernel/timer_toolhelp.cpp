@@ -422,21 +422,6 @@ URN_MS_ABI BOOL k32_K32GetProcessMemoryInfo(HANDLE /*proc*/, PROCESS_MEMORY_COUN
   return 1;
 }
 
-URN_MS_ABI DWORD k32_K32GetModuleBaseNameW(HANDLE /*proc*/, HMODULE hmod, LPWSTR out, DWORD nsize) {
-  if (!out || nsize == 0) return 0;
-  std::string name;
-  if (auto* m = Runtime::instance().find_module_by_handle(hmod)) {
-    name = m->name;
-  } else if (auto* mm = Runtime::instance().main_module()) {
-    name = mm->name;
-  }
-  std::u16string w = utf::utf8_to_utf16(name);
-  DWORD c = static_cast<DWORD>(std::min<size_t>(w.size(), nsize - 1));
-  std::memcpy(out, w.data(), c * sizeof(char16_t));
-  out[c] = 0;
-  return c;
-}
-
 URN_MS_ABI DWORD k32_K32GetProcessImageFileNameW(HANDLE /*proc*/, LPWSTR out, DWORD nsize) {
   if (!out || nsize == 0) return 0;
   std::string p;
@@ -501,7 +486,7 @@ struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION {
 
 URN_MS_ABI BOOL k32_GetLogicalProcessorInformation(SYSTEM_LOGICAL_PROCESSOR_INFORMATION* buf, DWORD* len) {
   if (!len) return 0;
-  long ncpu = std::max(1L, ::sysconf(_SC_NPROCESSORS_ONLN));
+  long ncpu = static_cast<long>(effective_guest_cores(32u));
   DWORD need = static_cast<DWORD>(ncpu) * sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION);
   if (!buf || *len < need) {
     *len = need;
@@ -767,7 +752,6 @@ void register_k32_timer_toolhelp(Runtime& rt) {
   URN_REG_K32(rt, "Thread32Next",                   k32_Thread32Next);
   URN_REG_K32(rt, "K32GetProcessMemoryInfo",        k32_K32GetProcessMemoryInfo);
   rt.register_api("psapi.dll", "GetProcessMemoryInfo", &k32_K32GetProcessMemoryInfo);
-  URN_REG_K32(rt, "K32GetModuleBaseNameW",          k32_K32GetModuleBaseNameW);
   URN_REG_K32_BOTH(rt, "K32GetProcessImageFileNameW", k32_K32GetProcessImageFileNameW);
   URN_REG_K32(rt, "ReadProcessMemory",              k32_ReadProcessMemory);
   URN_REG_K32(rt, "GetProcessId",                   k32_GetProcessId);

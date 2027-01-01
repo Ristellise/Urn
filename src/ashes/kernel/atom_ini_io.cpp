@@ -90,11 +90,6 @@ URN_MS_ABI BOOL k32_ReadConsoleW(HANDLE /*h*/, void* /*buf*/, DWORD /*n*/, DWORD
 }
 URN_MS_ABI uint32_t k32_GetConsoleCP() { return 65001; }
 
-URN_MS_ABI BOOL k32_GetNumberOfConsoleInputEvents(HANDLE /*h*/, DWORD* out_num) {
-  if (out_num) *out_num = 0;
-  return 1;
-}
-
 URN_MS_ABI BOOL k32_PeekConsoleInput(HANDLE /*h*/, void* /*buf*/, DWORD /*len*/, DWORD* out_read) {
   if (out_read) *out_read = 0;
   return 1;
@@ -413,9 +408,6 @@ URN_MS_ABI BOOL k32_WritePrivateProfileStringA(LPCSTR app, LPCSTR key, LPCSTR va
                                         file ? wfile.c_str() : nullptr);
 }
 
-URN_MS_ABI BOOL k32_AllocConsole() { return 1; }
-URN_MS_ABI BOOL k32_FreeConsole()  { return 1; }
-
 uint16_t atom_from_ptr_a(LPCSTR s) {
   auto v = reinterpret_cast<uintptr_t>(s);
   if (v == 0) return 0;
@@ -581,7 +573,6 @@ void register_k32_atom_ini_io(Runtime& rt) {
   URN_REG_K32(rt, "GetConsoleProcessList",          k32_GetConsoleProcessList);
   URN_REG_K32(rt, "GetConsoleTitleW",               k32_GetConsoleTitleW);
   URN_REG_K32(rt, "GetConsoleTitleA",               k32_GetConsoleTitleA);
-  URN_REG_K32(rt, "GetNumberOfConsoleInputEvents",  k32_GetNumberOfConsoleInputEvents);
   URN_REG_K32(rt, "PeekConsoleInputA",              k32_PeekConsoleInput);
   URN_REG_K32(rt, "PeekConsoleInputW",              k32_PeekConsoleInput);
   URN_REG_K32(rt, "ReadConsoleInputA",              k32_ReadConsoleInput);
@@ -606,8 +597,6 @@ void register_k32_atom_ini_io(Runtime& rt) {
   URN_REG_K32(rt, "GetPrivateProfileSectionA",      k32_GetPrivateProfileSectionA);
   URN_REG_K32(rt, "GetPrivateProfileSectionNamesW", k32_GetPrivateProfileSectionNamesW);
   URN_REG_K32(rt, "GetPrivateProfileSectionNamesA", k32_GetPrivateProfileSectionNamesA);
-  URN_REG_K32(rt, "AllocConsole",                   k32_AllocConsole);
-  URN_REG_K32(rt, "FreeConsole",                    k32_FreeConsole);
   URN_REG_K32(rt, "AddAtomA",                       k32_AddAtomA);
   URN_REG_K32(rt, "AddAtomW",                       k32_AddAtomW);
   URN_REG_K32(rt, "FindAtomA",                      k32_FindAtomA);

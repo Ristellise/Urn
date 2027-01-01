@@ -328,32 +328,114 @@ URN_MS_ABI int32_t u_LoadStringA(HANDLE, uint32_t, LPSTR buf, int32_t max_c) {
 }
 URN_MS_ABI int32_t u_wvsprintfA64(LPSTR dst, LPCSTR fmt, const uint64_t* va) {
   if (!dst || !fmt) return 0;
-  int n = std::snprintf(dst, 1024, "%s", fmt);
-  (void)va;
-  return n > 0 ? n : 0;
+  std::string out;
+  out.reserve(128);
+  size_t arg_idx = 0;
+  auto next_arg = [&]() -> uint64_t { return va ? va[arg_idx++] : 0ULL; };
+  for (const char* p = fmt; *p && out.size() < 1023; ) {
+    if (*p != '%') { out.push_back(*p++); continue; }
+    const char* start = p++;
+    if (*p == '%') { out.push_back('%'); ++p; continue; }
+    while (*p == '-' || *p == '+' || *p == ' ' || *p == '0' || *p == '#') ++p;
+    while (*p >= '0' && *p <= '9') ++p;
+    if (*p == '.') { ++p; while (*p >= '0' && *p <= '9') ++p; }
+    bool is_long = false, is_short = false, is_i64 = false;
+    if (p[0] == 'I' && p[1] == '6' && p[2] == '4') { is_i64 = true; p += 3; }
+    else if (p[0] == 'l' && p[1] == 'l') { is_i64 = true; p += 2; }
+    else if (*p == 'l') { is_long = true; ++p; }
+    else if (*p == 'h') { is_short = true; ++p; }
+    char spec = *p ? *p++ : '\0';
+    if (!spec) break;
+    std::string sub(start, p);
+    char tmp[256]{};
+    uint64_t v = next_arg();
+    if (spec == 's' || spec == 'S') {
+      bool wide = (spec == 'S' && !is_short) || (spec == 's' && is_long);
+      if (!v) out += "(null)";
+      else if (wide) out += utf::utf16_to_utf8(reinterpret_cast<LPCWSTR>(v));
+      else out += reinterpret_cast<const char*>(v);
+    } else if (spec == 'c' || spec == 'C') {
+      out.push_back(static_cast<char>(v & 0xFF));
+    } else if (spec == 'd' || spec == 'i') {
+      if (is_i64) std::snprintf(tmp, sizeof(tmp), "%lld", static_cast<long long>(v));
+      else std::snprintf(tmp, sizeof(tmp), sub.c_str(), static_cast<int>(v));
+      out += tmp;
+    } else if (spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o') {
+      if (is_i64) std::snprintf(tmp, sizeof(tmp), (spec == 'u') ? "%llu" : (spec == 'X') ? "%llX" : "%llx", static_cast<unsigned long long>(v));
+      else std::snprintf(tmp, sizeof(tmp), sub.c_str(), static_cast<unsigned int>(v));
+      out += tmp;
+    } else if (spec == 'p') {
+      std::snprintf(tmp, sizeof(tmp), "%016llX", static_cast<unsigned long long>(v));
+      out += tmp;
+    } else {
+      out.push_back(spec);
+    }
+  }
+  size_t n = std::min<size_t>(out.size(), 1023);
+  std::memcpy(dst, out.data(), n);
+  dst[n] = '\0';
+  return static_cast<int32_t>(n);
 }
-URN_MS_ABI int32_t u_wvsprintfW64(LPWSTR dst, LPCWSTR fmt, const uint64_t*) {
+
+URN_MS_ABI int32_t u_wvsprintfW64(LPWSTR dst, LPCWSTR fmt, const uint64_t* va) {
   if (!dst || !fmt) return 0;
-  size_t n = std::min<size_t>(w16len(fmt), 1023);
-  std::memcpy(dst, fmt, n * 2);
+  std::u16string out;
+  out.reserve(128);
+  size_t arg_idx = 0;
+  auto next_arg = [&]() -> uint64_t { return va ? va[arg_idx++] : 0ULL; };
+  for (const char16_t* p = fmt; *p && out.size() < 1023; ) {
+    if (*p != u'%') { out.push_back(*p++); continue; }
+    const char16_t* start = p++;
+    if (*p == u'%') { out.push_back(u'%'); ++p; continue; }
+    while (*p == u'-' || *p == u'+' || *p == u' ' || *p == u'0' || *p == u'#') ++p;
+    while (*p >= u'0' && *p <= u'9') ++p;
+    if (*p == u'.') { ++p; while (*p >= u'0' && *p <= u'9') ++p; }
+    bool is_short = false, is_i64 = false;
+    if (p[0] == u'I' && p[1] == u'6' && p[2] == u'4') { is_i64 = true; p += 3; }
+    else if (p[0] == u'l' && p[1] == u'l') { is_i64 = true; p += 2; }
+    else if (*p == u'l') { ++p; }
+    else if (*p == u'h') { is_short = true; ++p; }
+    char16_t spec = *p ? *p++ : 0;
+    if (!spec) break;
+    std::string sub;
+    for (const char16_t* q = start; q < p; ++q) sub.push_back(static_cast<char>(*q & 0x7F));
+    char tmp[256]{};
+    uint64_t v = next_arg();
+    if (spec == u's' || spec == u'S') {
+      bool ansi = (spec == u'S') || is_short;
+      if (!v) out += u"(null)";
+      else if (ansi) out += utf::ansi_to_utf16(reinterpret_cast<const char*>(v));
+      else out += reinterpret_cast<LPCWSTR>(v);
+    } else if (spec == u'c' || spec == u'C') {
+      out.push_back(static_cast<char16_t>(v & 0xFFFF));
+    } else if (spec == u'd' || spec == u'i') {
+      if (is_i64) std::snprintf(tmp, sizeof(tmp), "%lld", static_cast<long long>(v));
+      else std::snprintf(tmp, sizeof(tmp), sub.c_str(), static_cast<int>(v));
+      out += utf::utf8_to_utf16(tmp);
+    } else if (spec == u'u' || spec == u'x' || spec == u'X' || spec == u'o') {
+      if (is_i64) std::snprintf(tmp, sizeof(tmp), (spec == u'u') ? "%llu" : (spec == u'X') ? "%llX" : "%llx", static_cast<unsigned long long>(v));
+      else std::snprintf(tmp, sizeof(tmp), sub.c_str(), static_cast<unsigned int>(v));
+      out += utf::utf8_to_utf16(tmp);
+    } else if (spec == u'p') {
+      std::snprintf(tmp, sizeof(tmp), "%016llX", static_cast<unsigned long long>(v));
+      out += utf::utf8_to_utf16(tmp);
+    } else {
+      out.push_back(spec);
+    }
+  }
+  size_t n = std::min<size_t>(out.size(), 1023);
+  std::memcpy(dst, out.data(), n * sizeof(char16_t));
   dst[n] = 0;
   return static_cast<int32_t>(n);
 }
+
 URN_MS_ABI int32_t u_wsprintfA64(LPSTR dst, LPCSTR fmt, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
-  if (!dst || !fmt) return 0;
-  int n = std::snprintf(dst, 1024, fmt, a0, a1, a2, a3);
-  return n > 0 ? n : 0;
+  uint64_t va[4] = {a0, a1, a2, a3};
+  return u_wvsprintfA64(dst, fmt, va);
 }
 URN_MS_ABI int32_t u_wsprintfW64(LPWSTR dst, LPCWSTR fmt, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
-  if (!dst || !fmt) return 0;
-  std::string f8 = utf::wstr_to_utf8(fmt);
-  char buf[1024]{};
-  std::snprintf(buf, sizeof(buf), f8.c_str(), a0, a1, a2, a3);
-  std::u16string w = utf::utf8_to_utf16(buf);
-  size_t n = std::min<size_t>(w.size(), 1023);
-  std::memcpy(dst, w.data(), n * 2);
-  dst[n] = 0;
-  return static_cast<int32_t>(n);
+  uint64_t va[4] = {a0, a1, a2, a3};
+  return u_wvsprintfW64(dst, fmt, va);
 }
 URN_MS_ABI BOOL u_GetIconInfo(HANDLE, void* pinfo) {
   if (pinfo) std::memset(pinfo, 0, 32);

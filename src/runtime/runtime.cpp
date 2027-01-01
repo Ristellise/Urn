@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
 
 namespace urn::win32 {
@@ -1324,6 +1325,15 @@ void write_save_metadata(const std::filesystem::path& save_dir, const LaunchTarg
       << "  \"root_dir\": \"" << json_escape_meta(tgt.root_dir.string()) << "\",\n"
       << "  \"arch\": \"" << arch << "\"\n"
       << "}\n";
+}
+
+unsigned effective_guest_cores(unsigned max_cap) {
+  if (const char* env = std::getenv("URN_CPU_CORES"); env && *env) {
+    int n = std::atoi(env);
+    if (n > 0) return std::clamp<unsigned>(static_cast<unsigned>(n), 1u, max_cap);
+  }
+  unsigned host = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, max_cap);
+  return cpu::backend().is_emulated() ? std::min<unsigned>(host, 4u) : host;
 }
 
 std::optional<LaunchTarget> resolve_launch_target(const std::filesystem::path& folder_or_exe,

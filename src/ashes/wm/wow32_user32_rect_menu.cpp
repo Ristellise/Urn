@@ -14,62 +14,12 @@ namespace {
 
 struct RECT32 { int32_t left, top, right, bottom; };
 
-uint32_t r_SetRect(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* r = static_cast<RECT32*>(p32(a[0]));
-  if (!r) return 0;
-  *r = RECT32{static_cast<int32_t>(a[1]), static_cast<int32_t>(a[2]),
-              static_cast<int32_t>(a[3]), static_cast<int32_t>(a[4])};
-  return 1;
-}
 uint32_t r_OffsetRect(const uint32_t* a, cpu::Guest32Regs*) {
   auto* r = static_cast<RECT32*>(p32(a[0]));
   if (!r) return 0;
   int32_t dx = static_cast<int32_t>(a[1]), dy = static_cast<int32_t>(a[2]);
   r->left += dx; r->right += dx; r->top += dy; r->bottom += dy;
   return 1;
-}
-uint32_t r_InflateRect(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* r = static_cast<RECT32*>(p32(a[0]));
-  if (!r) return 0;
-  int32_t dx = static_cast<int32_t>(a[1]), dy = static_cast<int32_t>(a[2]);
-  r->left -= dx; r->right += dx; r->top -= dy; r->bottom += dy;
-  return 1;
-}
-uint32_t r_IntersectRect(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dst = static_cast<RECT32*>(p32(a[0]));
-  const auto* s1 = static_cast<const RECT32*>(p32(a[1]));
-  const auto* s2 = static_cast<const RECT32*>(p32(a[2]));
-  if (!dst || !s1 || !s2) return 0;
-  dst->left   = std::max(s1->left, s2->left);
-  dst->top    = std::max(s1->top, s2->top);
-  dst->right  = std::min(s1->right, s2->right);
-  dst->bottom = std::min(s1->bottom, s2->bottom);
-  if (dst->left >= dst->right || dst->top >= dst->bottom) {
-    *dst = RECT32{0, 0, 0, 0};
-    return 0;
-  }
-  return 1;
-}
-uint32_t r_UnionRect(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* dst = static_cast<RECT32*>(p32(a[0]));
-  const auto* s1 = static_cast<const RECT32*>(p32(a[1]));
-  const auto* s2 = static_cast<const RECT32*>(p32(a[2]));
-  if (!dst || !s1 || !s2) return 0;
-  dst->left   = std::min(s1->left, s2->left);
-  dst->top    = std::min(s1->top, s2->top);
-  dst->right  = std::max(s1->right, s2->right);
-  dst->bottom = std::max(s1->bottom, s2->bottom);
-  return (dst->left < dst->right && dst->top < dst->bottom) ? 1u : 0u;
-}
-uint32_t r_IsRectEmpty(const uint32_t* a, cpu::Guest32Regs*) {
-  const auto* r = static_cast<const RECT32*>(p32(a[0]));
-  return (!r || r->left >= r->right || r->top >= r->bottom) ? 1u : 0u;
-}
-uint32_t r_EqualRect(const uint32_t* a, cpu::Guest32Regs*) {
-  const auto* r1 = static_cast<const RECT32*>(p32(a[0]));
-  const auto* r2 = static_cast<const RECT32*>(p32(a[1]));
-  return (r1 && r2 && r1->left == r2->left && r1->top == r2->top &&
-          r1->right == r2->right && r1->bottom == r2->bottom) ? 1u : 0u;
 }
 uint32_t r_CopyRect(const uint32_t* a, cpu::Guest32Regs*) {
   if (!a[0] || !a[1]) return 0;
@@ -218,11 +168,6 @@ uint32_t m_SetMenu(const uint32_t* a, cpu::Guest32Regs*) {
   wm::set_prop(a[0], "__urn_hmenu", a[1]);
   return 1;
 }
-uint32_t r_SetRectEmpty(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0]) return 0;
-  std::memset(p32(a[0]), 0, 16);
-  return 1;
-}
 uint32_t m_Ret0(const uint32_t*, cpu::Guest32Regs*)      { return 0; }
 uint32_t m_Ret1(const uint32_t*, cpu::Guest32Regs*)      { return 1; }
 uint32_t m_DblClick(const uint32_t*, cpu::Guest32Regs*)  { return 500; }
@@ -235,14 +180,7 @@ uint32_t m_Accel11(const uint32_t*, cpu::Guest32Regs*)   { return 0x00003011u; }
 } // namespace
 
 void register_wow32_user32_rect_menu() {
-  reg32_custom("user32.dll", "SetRect",                  5, r_SetRect);
-  reg32_custom("user32.dll", "SetRectEmpty",             1, r_SetRectEmpty);
   reg32_custom("user32.dll", "OffsetRect",               3, r_OffsetRect);
-  reg32_custom("user32.dll", "InflateRect",              3, r_InflateRect);
-  reg32_custom("user32.dll", "IntersectRect",            3, r_IntersectRect);
-  reg32_custom("user32.dll", "UnionRect",                3, r_UnionRect);
-  reg32_custom("user32.dll", "IsRectEmpty",              1, r_IsRectEmpty);
-  reg32_custom("user32.dll", "EqualRect",                2, r_EqualRect);
   reg32_custom("user32.dll", "CopyRect",                 2, r_CopyRect);
   reg32_custom("user32.dll", "PtInRect",                 3, r_PtInRect);
   reg32_custom("user32.dll", "AdjustWindowRect",         3, m_Ret1);

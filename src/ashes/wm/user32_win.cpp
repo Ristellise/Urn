@@ -154,13 +154,15 @@ URN_MS_ABI BOOL u32_GetClassInfoExA(HANDLE hinst, LPCSTR cls, WNDCLASSEXA* out) 
 URN_MS_ABI BOOL u32_UnregisterClassW(LPCWSTR name, HANDLE) {
   if (!name) return 1;
   std::string cname = utf::wstr_to_lower_utf8(name);
-  return wm::unregister_window_class(cname) ? 1 : 1;
+  wm::unregister_window_class(cname);
+  return 1;
 }
 
 URN_MS_ABI BOOL u32_UnregisterClassA(LPCSTR name, HANDLE) {
   if (!name) return 1;
   std::string cname = utf::ascii_lower(utf::ansi_to_utf8(name));
-  return wm::unregister_window_class(cname) ? 1 : 1;
+  wm::unregister_window_class(cname);
+  return 1;
 }
 
 URN_MS_ABI int64_t u32_DefWindowProcW(HANDLE hwnd, DWORD msg, uint64_t wp, int64_t lp) {
@@ -269,9 +271,9 @@ URN_MS_ABI BOOL u32_GetUserObjectInformationA(HANDLE, int32_t idx, void* info, D
   return 0;
 }
 
-URN_MS_ABI BOOL u32_DestroyWindow(HANDLE h)          { return wm::destroy_window(hw32(h)) ? 1 : 1; }
-URN_MS_ABI BOOL u32_ShowWindow(HANDLE h, int32_t c)  { return wm::show_window(hw32(h), c) ? 1 : 1; }
-URN_MS_ABI BOOL u32_UpdateWindow(HANDLE)             { return 1; }
+URN_MS_ABI BOOL u32_DestroyWindow(HANDLE h)          { wm::destroy_window(hw32(h)); return 1; }
+URN_MS_ABI BOOL u32_ShowWindow(HANDLE h, int32_t c)  { wm::show_window(hw32(h), c); return 1; }
+URN_MS_ABI BOOL u32_UpdateWindow(HANDLE h)           { wm::update_window_now(hw32(h)); return 1; }
 URN_MS_ABI BOOL u32_IsWindow(HANDLE h)               { return wm::is_window(hw32(h)) ? 1 : 0; }
 URN_MS_ABI BOOL u32_IsWindowVisible(HANDLE h)        { return wm::is_window_visible(hw32(h)) ? 1 : 0; }
 URN_MS_ABI BOOL u32_IsIconic(HANDLE h)               { return wm::is_window_iconic(hw32(h)) ? 1 : 0; }
@@ -463,8 +465,15 @@ URN_MS_ABI HANDLE u32_GetParent(HANDLE h)   { return hw64(wm::get_parent(hw32(h)
 URN_MS_ABI HANDLE u32_GetAncestor(HANDLE h, DWORD) { return h; }
 URN_MS_ABI BOOL u32_IsChild(HANDLE p, HANDLE c)    { return wm::is_child(hw32(p), hw32(c)) ? 1 : 0; }
 URN_MS_ABI BOOL u32_EnableWindow(HANDLE h, BOOL e) { return wm::enable_window(hw32(h), e != 0) ? 1 : 0; }
-URN_MS_ABI BOOL u32_InvalidateRect(HANDLE, const RECT*, BOOL) { return 1; }
-URN_MS_ABI BOOL u32_RedrawWindow(HANDLE, const RECT*, HANDLE, DWORD) { return 1; }
+URN_MS_ABI BOOL u32_InvalidateRect(HANDLE h, const RECT*, BOOL) {
+  wm::invalidate_window(hw32(h));
+  return 1;
+}
+URN_MS_ABI BOOL u32_RedrawWindow(HANDLE h, const RECT*, HANDLE, DWORD flags) {
+  wm::invalidate_window(hw32(h));
+  if (flags & 0x0100u /*RDW_UPDATENOW*/) wm::update_window_now(hw32(h));
+  return 1;
+}
 URN_MS_ABI BOOL u32_MoveWindow(HANDLE h, int32_t x, int32_t y, int32_t w, int32_t hgt, BOOL) {
   return u32_SetWindowPos(h, nullptr, x, y, w, hgt, 0);
 }
@@ -587,13 +596,15 @@ URN_MS_ABI intptr_t u32_SendMessageTimeoutW(HANDLE hwnd, uint32_t msg, uintptr_t
   return 1;
 }
 URN_MS_ABI DWORD u32_WaitForInputIdle(HANDLE, DWORD) { return 0; }
-URN_MS_ABI HANDLE u32_FindWindowW(LPCWSTR cls, LPCWSTR title) {
-  (void)cls; (void)title;
-  return nullptr;
+URN_MS_ABI HANDLE u32_FindWindowW(LPCWSTR cls, LPCWSTR /*title*/) {
+  if (!cls) return nullptr;
+  uint32_t h = wm::find_window_by_class(utf::wstr_to_lower_utf8(cls));
+  return h ? hw64(h) : nullptr;
 }
-URN_MS_ABI HANDLE u32_FindWindowA(LPCSTR cls, LPCSTR title) {
-  (void)cls; (void)title;
-  return nullptr;
+URN_MS_ABI HANDLE u32_FindWindowA(LPCSTR cls, LPCSTR /*title*/) {
+  if (!cls) return nullptr;
+  uint32_t h = wm::find_window_by_class(utf::ascii_lower(utf::ansi_to_utf8(cls)));
+  return h ? hw64(h) : nullptr;
 }
 URN_MS_ABI int32_t u32_LoadStringW(HANDLE, uint32_t, LPWSTR buf, int32_t buf_max) {
   if (buf && buf_max > 0) buf[0] = 0;

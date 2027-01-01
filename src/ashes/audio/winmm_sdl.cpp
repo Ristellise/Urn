@@ -1121,7 +1121,6 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api_both("winmm.dll",    "midiInPrepareHeader",     &mm_ret0_3);
   rt.register_api_both("winmm.dll",    "midiInUnprepareHeader",   &mm_ret0_3);
   rt.register_api_both("winmm.dll",    "midiInAddBuffer",         &mm_ret0_3);
-  rt.register_soft_stub("dsound.dll",  "DirectSoundCreate",       StubBehavior::ReturnZero);
 }
 
 } // namespace urn::win32

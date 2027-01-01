@@ -44,8 +44,13 @@ URN_MS_ABI HANDLE k32_CreateJobObjectA(void* sa, LPCSTR /*name*/) {
 }
 
 URN_MS_ABI BOOL k32_AssignProcessToJobObject(HANDLE hJob, HANDLE /*hProc*/) {
+  if (!hJob) { cpu::set_last_error(6u /*ERROR_INVALID_HANDLE*/); return 0; }
   std::lock_guard<std::mutex> lk(g_job_mtx);
-  return g_job_handles.contains(reinterpret_cast<uintptr_t>(hJob)) ? 1 : 1;
+  if (!g_job_handles.contains(reinterpret_cast<uintptr_t>(hJob))) {
+    cpu::set_last_error(6u /*ERROR_INVALID_HANDLE*/);
+    return 0;
+  }
+  return 1;
 }
 
 URN_MS_ABI BOOL k32_SetInformationJobObject(HANDLE /*hJob*/, DWORD /*info_cls*/, void* /*info*/, DWORD /*len*/) {

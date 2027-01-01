@@ -267,6 +267,7 @@ URN_MS_ABI LONG dinput8_DirectInput8Create64(HANDLE, DWORD dwVersion, const uint
 struct DirectInput8Com32 {
   uint32_t vtbl32;
   std::atomic<uint32_t> refs{1};
+  bool is_wide = true;
 };
 
 struct DirectInputDevice8Com32 {
@@ -429,6 +430,53 @@ uint32_t di8_CreateDevice(const uint32_t* a, cpu::Guest32Regs*) {
 uint32_t di8_GetDeviceStatus(const uint32_t*, cpu::Guest32Regs*) { return 1; }
 uint32_t di8_FindDevice(const uint32_t*, cpu::Guest32Regs*)      { return 0x80070002u; }
 
+uint32_t di8_EnumDevices(const uint32_t* a, cpu::Guest32Regs*) {
+  // HRESULT EnumDevices(this, dwDevType, lpCallback, pvRef, dwFlags)
+  if (!a[2]) return 0x80070057u;
+  auto* self = static_cast<DirectInput8Com32*>(p32(a[0]));
+  uint32_t cls = a[1] & 0xFFu;
+  bool want_mouse = (cls == 0 || cls == 2 || cls == 0x12);
+  bool want_kbd   = (cls == 0 || cls == 3 || cls == 0x13);
+  auto emit = [&](const DiGuid& g, DWORD dev_type, const char* name, WORD usage_page, WORD usage) -> bool {
+    uint32_t cont = 1;
+    if (self && self->is_wide) {
+      auto* inst = static_cast<DIDEVICEINSTANCEW_LOCAL*>(low32_calloc(1, sizeof(DIDEVICEINSTANCEW_LOCAL)));
+      if (!inst) return false;
+      inst->dwSize = sizeof(DIDEVICEINSTANCEW_LOCAL);
+      inst->guidInstance = g;
+      inst->guidProduct = g;
+      inst->dwDevType = dev_type;
+      for (size_t i = 0; name[i] && i < 259; ++i) {
+        inst->tszInstanceName[i] = static_cast<char16_t>(name[i]);
+        inst->tszProductName[i]  = static_cast<char16_t>(name[i]);
+      }
+      inst->wUsagePage = usage_page;
+      inst->wUsage = usage;
+      uint32_t cb_args[2] = {to32(inst), a[3]};
+      cont = cpu::backend().call_guest32(a[2], cb_args, 2);
+      low32_free(inst);
+    } else {
+      auto* inst = static_cast<DIDEVICEINSTANCEA_LOCAL*>(low32_calloc(1, sizeof(DIDEVICEINSTANCEA_LOCAL)));
+      if (!inst) return false;
+      inst->dwSize = sizeof(DIDEVICEINSTANCEA_LOCAL);
+      inst->guidInstance = g;
+      inst->guidProduct = g;
+      inst->dwDevType = dev_type;
+      std::snprintf(inst->tszInstanceName, sizeof(inst->tszInstanceName), "%s", name);
+      std::snprintf(inst->tszProductName, sizeof(inst->tszProductName), "%s", name);
+      inst->wUsagePage = usage_page;
+      inst->wUsage = usage;
+      uint32_t cb_args[2] = {to32(inst), a[3]};
+      cont = cpu::backend().call_guest32(a[2], cb_args, 2);
+      low32_free(inst);
+    }
+    return cont != 0;
+  };
+  if (want_mouse && !emit(kGuidSysMouse, 0x00000112u, "Mouse", 1, 2)) return 0;
+  if (want_kbd   && !emit(kGuidSysKeyboard, 0x00000413u, "Keyboard", 1, 6)) return 0;
+  return 0;
+}
+
 uint32_t get_di8_vtable32() {
   static uint32_t s_vtbl32 = 0;
   if (!s_vtbl32) {
@@ -457,8 +505,14 @@ uint32_t w32_DirectInput8Create(const uint32_t* a, cpu::Guest32Regs*) {
   auto* obj = static_cast<DirectInput8Com32*>(low32_calloc(1, sizeof(DirectInput8Com32)));
   obj->vtbl32 = get_di8_vtable32();
   obj->refs.store(1);
+  if (a[2]) {
+    uint32_t d1 = *static_cast<const uint32_t*>(p32(a[2]));
+    obj->is_wide = (d1 != 0xBF798030u); // IID_IDirectInput8A = 0xBF798030
+  } else {
+    obj->is_wide = true;
+  }
   *static_cast<uint32_t*>(p32(a[3])) = to32(obj);
-  URN_INFO("dinput8", "DirectInput8Create(ver=0x%x) -> 0x%08x", a[1], to32(obj));
+  URN_INFO("dinput8", "DirectInput8Create(ver=0x%x, wide=%d) -> 0x%08x", a[1], obj->is_wide ? 1 : 0, to32(obj));
   return 0;
 }
 
@@ -474,7 +528,7 @@ void register_wow32_dinput() {
   reg32_custom("dinput8.dll", "__di8_AddRef",                    1, di8_AddRef);
   reg32_custom("dinput8.dll", "__di8_Release",                   1, di8_Release);
   reg32_custom("dinput8.dll", "__di8_CreateDevice",              4, di8_CreateDevice);
-  reg32_custom("dinput8.dll", "__di8_EnumDevices",               5, did_Ok);
+  reg32_custom("dinput8.dll", "__di8_EnumDevices",               5, di8_EnumDevices);
   reg32_custom("dinput8.dll", "__di8_GetDeviceStatus",           2, di8_GetDeviceStatus);
   reg32_custom("dinput8.dll", "__di8_RunControlPanel",           3, did_Ok);
   reg32_custom("dinput8.dll", "__di8_Initialize",                3, did_Ok);

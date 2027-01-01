@@ -21,18 +21,6 @@ namespace urn::win32 {
 
 namespace {
 
-// Under FEX-Core ARM64 emulation, advertising 8 mobile big.LITTLE/Oryon cores causes Unity
-// to spawn 7 spinning Job Worker threads that contend on RCPC TSO barriers and heat up the SoC.
-// Default emulated logical core count to min(host_cores, 4), overridable via `URN_CPU_CORES`.
-unsigned effective_guest_cores() {
-  if (const char* env = std::getenv("URN_CPU_CORES"); env && *env) {
-    int n = std::atoi(env);
-    if (n > 0) return std::clamp<unsigned>(static_cast<unsigned>(n), 1u, 64u);
-  }
-  unsigned host = std::clamp<unsigned>(std::thread::hardware_concurrency(), 1u, 64u);
-  return cpu::backend().is_emulated() ? std::min<unsigned>(host, 4u) : host;
-}
-
 struct GROUP_AFFINITY {
   ULONG_PTR Mask;
   WORD      Group;
@@ -324,10 +312,6 @@ URN_MS_ABI BOOL k32_IsProcessInJob(HANDLE, HANDLE, BOOL* in_job) {
   if (in_job) *in_job = 0;
   return 1;
 }
-URN_MS_ABI BOOL k32_QueryInformationJobObject(HANDLE, DWORD, void*, DWORD, DWORD*) {
-  cpu::set_last_error(6); // ERROR_INVALID_HANDLE
-  return 0;
-}
 URN_MS_ABI BOOL k32_GetProcessGroupAffinity(HANDLE, uint16_t* count, uint16_t* groups) {
   if (!count) return 0;
   if (*count < 1 || !groups) {
@@ -465,7 +449,6 @@ void register_k32_sys(Runtime& rt) {
   rt.register_api_both("powrprof.dll", "PowerSetActiveScheme",             &powr_PowerSetActiveScheme);
   rt.register_api_both("kernel32.dll", "IsWow64Process",                   &k32_IsWow64Process);
   rt.register_api_both("kernel32.dll", "IsProcessInJob",                   &k32_IsProcessInJob);
-  rt.register_api_both("kernel32.dll", "QueryInformationJobObject",        &k32_QueryInformationJobObject);
   rt.register_api_both("kernel32.dll", "GetProcessGroupAffinity",          &k32_GetProcessGroupAffinity);
   rt.register_api_both("kernel32.dll", "GetNumaProcessorNodeEx",           &k32_GetNumaProcessorNodeEx);
   rt.register_api_both("kernel32.dll", "GetLargePageMinimum",              &k32_GetLargePageMinimum);
