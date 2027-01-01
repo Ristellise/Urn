@@ -432,4 +432,107 @@ uint32_t emit_x86_32_thiscall1_trampoline() {
   return s_va;
 }
 
+uint32_t emit_x86_32_eh_prolog() {
+  static uint32_t s_va = 0;
+  if (s_va) return s_va;
+  static const uint8_t code[] = {
+    0x6A, 0xFF,                         // push -1
+    0x50,                               // push eax (handler)
+    0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, // mov eax, fs:[0]
+    0x50,                               // push eax
+    0x8B, 0x44, 0x24, 0x0C,             // mov eax, [esp+12]
+    0x64, 0x89, 0x25, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], esp
+    0x89, 0x6C, 0x24, 0x0C,             // mov [esp+12], ebp
+    0x8D, 0x6C, 0x24, 0x0C,             // lea ebp, [esp+12]
+    0x50,                               // push eax
+    0xC3,                               // ret
+  };
+  s_va = emit_x86_32_stub(code, sizeof(code));
+  return s_va;
+}
+
+uint32_t emit_x86_32_ftol() {
+  static uint32_t s_va = 0;
+  if (s_va) return s_va;
+  static const uint8_t code[] = {
+    0x83, 0xEC, 0x0C,                   // sub esp, 12
+    0xD9, 0x3C, 0x24,                   // fnstcw [esp]
+    0x66, 0x8B, 0x04, 0x24,             // mov ax, [esp]
+    0x66, 0x0D, 0x00, 0x0C,             // or ax, 0x0C00 (RC=truncate)
+    0x66, 0x89, 0x44, 0x24, 0x02,       // mov [esp+2], ax
+    0xD9, 0x6C, 0x24, 0x02,             // fldcw [esp+2]
+    0xDF, 0x7C, 0x24, 0x04,             // fistp qword [esp+4]
+    0xD9, 0x2C, 0x24,                   // fldcw [esp]
+    0x8B, 0x44, 0x24, 0x04,             // mov eax, [esp+4]
+    0x8B, 0x54, 0x24, 0x08,             // mov edx, [esp+8]
+    0x83, 0xC4, 0x0C,                   // add esp, 12
+    0xC3,                               // ret
+  };
+  s_va = emit_x86_32_stub(code, sizeof(code));
+  return s_va;
+}
+
+uint32_t emit_x86_32_fpu_round(bool is_ceil) {
+  const uint8_t rc_hi = is_ceil ? 0x08u : 0x04u;
+  const uint8_t code[] = {
+    0x83, 0xEC, 0x04,                   // sub esp, 4
+    0xDD, 0x44, 0x24, 0x08,             // fld qword [esp+8]
+    0xD9, 0x3C, 0x24,                   // fnstcw [esp]
+    0x66, 0x8B, 0x04, 0x24,             // mov ax, [esp]
+    0x66, 0x25, 0xFF, 0xF3,             // and ax, 0xF3FF
+    0x66, 0x0D, 0x00, rc_hi,            // or ax, 0x0400 (floor) / 0x0800 (ceil)
+    0x66, 0x89, 0x44, 0x24, 0x02,       // mov [esp+2], ax
+    0xD9, 0x6C, 0x24, 0x02,             // fldcw [esp+2]
+    0xD9, 0xFC,                         // frndint
+    0xD9, 0x2C, 0x24,                   // fldcw [esp]
+    0x83, 0xC4, 0x04,                   // add esp, 4
+    0xC3,                               // ret
+  };
+  return emit_x86_32_stub(code, sizeof(code));
+}
+
+uint32_t emit_x86_32_ci_unary(uint32_t host_thunk_va) {
+  uint8_t code[19] = {
+    0x83, 0xEC, 0x08,                   // sub esp, 8
+    0xDD, 0x1C, 0x24,                   // fstp qword [esp]
+    0xB8, 0, 0, 0, 0,                   // mov eax, host_thunk_va
+    0xFF, 0xD0,                         // call eax
+    0x83, 0xC4, 0x08,                   // add esp, 8
+    0xDD, 0x00,                         // fld qword [eax]
+    0xC3,                               // ret
+  };
+  std::memcpy(code + 7, &host_thunk_va, 4);
+  return emit_x86_32_stub(code, sizeof(code));
+}
+
+uint32_t emit_x86_32_ci_binary(uint32_t host_thunk_va) {
+  uint8_t code[23] = {
+    0x83, 0xEC, 0x10,                   // sub esp, 16
+    0xDD, 0x5C, 0x24, 0x08,             // fstp qword [esp+8] (exp)
+    0xDD, 0x1C, 0x24,                   // fstp qword [esp]   (base)
+    0xB8, 0, 0, 0, 0,                   // mov eax, host_thunk_va
+    0xFF, 0xD0,                         // call eax
+    0x83, 0xC4, 0x10,                   // add esp, 16
+    0xDD, 0x00,                         // fld qword [eax]
+    0xC3,                               // ret
+  };
+  std::memcpy(code + 11, &host_thunk_va, 4);
+  return emit_x86_32_stub(code, sizeof(code));
+}
+
+uint32_t emit_x86_32_cdecl_ret_double(uint32_t host_thunk_va, uint32_t ndwords) {
+  uint8_t code[64]{};
+  size_t p = 0;
+  uint8_t disp = static_cast<uint8_t>(ndwords * 4u);
+  for (uint32_t i = 0; i < ndwords; ++i) {
+    code[p++] = 0xFF; code[p++] = 0x74; code[p++] = 0x24; code[p++] = disp; // push dword [esp+disp]
+  }
+  code[p++] = 0xB8; std::memcpy(code + p, &host_thunk_va, 4); p += 4;       // mov eax, host_thunk_va
+  code[p++] = 0xFF; code[p++] = 0xD0;                                       // call eax
+  code[p++] = 0x83; code[p++] = 0xC4; code[p++] = disp;                     // add esp, ndwords*4
+  code[p++] = 0xDD; code[p++] = 0x00;                                       // fld qword [eax]
+  code[p++] = 0xC3;                                                         // ret
+  return emit_x86_32_stub(code, p);
+}
+
 } // namespace urn::cpu

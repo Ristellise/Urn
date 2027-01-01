@@ -24,4 +24,13 @@ uint32_t emit_x86_32_fast_api(std::string_view key, uint32_t slow_thunk_va);
 // adapter (`mov eax,[esp+4]; mov ecx,[esp+8]; push [esp+12]; call eax; ret 12`).
 uint32_t emit_x86_32_thiscall1_trampoline();
 
+// Pure-guest x86-32 MSVC CRT helpers (portable across Linux x86_64 & Android FEX-Core ARM64):
+//   _EH_prolog, _ftol, floor/ceil, x87 ST(0) _CI* intrinsics, and cdecl double-return bridges.
+uint32_t emit_x86_32_eh_prolog();
+uint32_t emit_x86_32_ftol();
+uint32_t emit_x86_32_fpu_round(bool is_ceil);
+uint32_t emit_x86_32_ci_unary(uint32_t host_thunk_va);
+uint32_t emit_x86_32_ci_binary(uint32_t host_thunk_va);
+uint32_t emit_x86_32_cdecl_ret_double(uint32_t host_thunk_va, uint32_t ndwords);
+
 } // namespace urn::cpu

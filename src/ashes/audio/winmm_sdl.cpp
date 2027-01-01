@@ -1064,6 +1064,9 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api_with_32("winmm.dll", "mmioSeek",                &mm_mmioSeek,                3, w32_mmioSeek);
   rt.register_api_with_32("winmm.dll", "mmioDescend",             &mm_mmioDescend,             4, w32_mmioDescend);
   rt.register_api_with_32("winmm.dll", "mmioAscend",              &mm_mmioAscend,              3, w32_mmioAscend);
+  rt.register_api_both<&mm_ret0_3>("winmm.dll",                   "mmioGetInfo");
+  rt.register_api_both<&mm_ret0_3>("winmm.dll",                   "mmioSetInfo");
+  rt.register_api_both<&mm_ret0_3>("winmm.dll",                   "mmioAdvance");
   rt.register_api_both("winmm.dll",    "mmioStringToFOURCCA",     &mm_mmioStringToFOURCCA);
   rt.register_api_both("winmm.dll",    "mmioStringToFOURCCW",     &mm_mmioStringToFOURCCW);
   rt.register_api_both("winmm.dll",    "PlaySoundA",              &mm_ret1_3);

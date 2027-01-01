@@ -809,6 +809,7 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("shell32.dll",      "SHGetMalloc",                             &shell_SHGetMalloc);
   rt.register_api("shell32.dll",      "SHGetDesktopFolder",                      &shell_SHGetDesktopFolder);
   rt.register_api("shell32.dll",      "SHBrowseForFolderW",                      &shell_SHBrowseForFolderW);
+  rt.register_api_both<&shell_SHBrowseForFolderW>("shell32.dll",                 "SHBrowseForFolderA");
 
   rt.register_api("comdlg32.dll",      "GetOpenFileNameW",     &cdlg_GetOpenSaveFileName);
   rt.register_api_both("comdlg32.dll", "GetOpenFileNameA",     &cdlg_GetOpenSaveFileName);

@@ -426,6 +426,13 @@ struct GdiWindowSurface {
 
 std::mutex                                      g_present_mtx;
 std::unordered_map<uint32_t, GdiWindowSurface>  g_win_surfaces;
+struct DShowVideoOverlay {
+  bool                 active = false;
+  int32_t              w = 0;
+  int32_t              h = 0;
+  std::vector<uint8_t> bgra;
+};
+DShowVideoOverlay                               g_dshow_overlay;
 std::atomic<bool>                               g_pending_dirty{false};
 
 bool is_window_dc32(uint32_t hdc, uint32_t* out_hwnd) {
@@ -489,6 +496,27 @@ void flush_pending_gdi_present_impl() {
     }
     base->dirty = false;
     base->dx0 = base->dy0 = base->dx1 = base->dy1 = 0;
+
+    // Composite active DirectShow IVideoWindow child overlay on top of parent GDI canvas
+    // (matches Windows WS_CHILD IVideoWindow Z-order and prevents background BitBlt flicker!).
+    if (g_dshow_overlay.active && g_dshow_overlay.w > 0 && g_dshow_overlay.h > 0 &&
+        g_dshow_overlay.bgra.size() >= static_cast<size_t>(g_dshow_overlay.w) * g_dshow_overlay.h * 4) {
+      if (g_dshow_overlay.w == bw && g_dshow_overlay.h == bh) {
+        std::memcpy(s_front.data(), g_dshow_overlay.bgra.data(), need);
+      } else {
+        for (int32_t y = 0; y < bh; ++y) {
+          int32_t sy = static_cast<int32_t>((static_cast<int64_t>(y) * g_dshow_overlay.h) / bh);
+          const uint8_t* srow = g_dshow_overlay.bgra.data() + static_cast<size_t>(sy) * g_dshow_overlay.w * 4;
+          uint8_t* drow = s_front.data() + static_cast<size_t>(y) * bw * 4;
+          for (int32_t x = 0; x < bw; ++x) {
+            int32_t sx = static_cast<int32_t>((static_cast<int64_t>(x) * g_dshow_overlay.w) / bw);
+            std::memcpy(drow + x * 4, srow + sx * 4, 4);
+          }
+        }
+      }
+      dirty_x0 = 0; dirty_y0 = 0; dirty_x1 = bw; dirty_y1 = bh;
+      has_dirty_rect = true;
+    }
 
     // Composite any visible secondary top-level windows (e.g. modal dialogs) in Z-order
     for (const auto& ov : overlays) {
@@ -983,6 +1011,39 @@ void flush_pending_gdi_present() {
   uint32_t main_tid = wm::get_window_owner_tid(wm::primary_hwnd());
   if (main_tid == 0 || cur_tid == main_tid) flush_pending_gdi_present_impl();
   else wm::wake_sdl_event_loop();
+}
+
+void present_gdi_video_frame_bgra(uint32_t hwnd, const uint8_t* bgra, int w, int h) {
+  if (!bgra || w <= 0 || h <= 0) return;
+  uint32_t target = hwnd ? wm::root_toplevel_hwnd(hwnd) : wm::primary_hwnd();
+  if (!target) target = wm::primary_hwnd();
+  size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+  {
+    std::lock_guard<std::mutex> lock(g_present_mtx);
+    auto& base = g_win_surfaces[target];
+    if (base.w <= 0 || base.h <= 0) {
+      base.w = w; base.h = h;
+      base.bgra.assign(bytes, 0);
+    }
+    g_dshow_overlay.w = w;
+    g_dshow_overlay.h = h;
+    g_dshow_overlay.bgra.resize(bytes);
+    std::memcpy(g_dshow_overlay.bgra.data(), bgra, bytes);
+    g_dshow_overlay.active = true;
+  }
+  g_pending_dirty.store(true, std::memory_order_release);
+  flush_pending_gdi_present();
+}
+
+void clear_gdi_video_overlay() {
+  {
+    std::lock_guard<std::mutex> lock(g_present_mtx);
+    if (!g_dshow_overlay.active) return;
+    g_dshow_overlay.active = false;
+    for (auto& [_, surf] : g_win_surfaces) surf.mark_dirty(0, 0, surf.w, surf.h);
+  }
+  g_pending_dirty.store(true, std::memory_order_release);
+  flush_pending_gdi_present();
 }
 
 bool fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush) {

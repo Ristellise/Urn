@@ -71,6 +71,8 @@ void* get_primary_sdl_window32();
 uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32);
 uint32_t create_dshow_renderer_filter32(uint32_t clsid_d1, uint32_t riid32, uint32_t ppv32);
 bool     present_d3d9_video_frame_bgra(const uint8_t* bgra, int w, int h);
+void     present_gdi_video_frame_bgra(uint32_t hwnd, const uint8_t* bgra, int w, int h);
+void     clear_gdi_video_overlay();
 uint32_t create_ddraw7_instance32(uint32_t ppv32);
 uint32_t create_dsound_instance32(uint32_t ppv32);
 

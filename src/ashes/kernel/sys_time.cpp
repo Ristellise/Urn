@@ -307,6 +307,7 @@ URN_MS_ABI DWORD powr_PowerGetActiveScheme(HANDLE, void** ppGuid) {
 }
 URN_MS_ABI DWORD powr_PowerSetActiveScheme(HANDLE, const void*) { return 0; }
 
+URN_MS_ABI BOOL k32_SetLocalTime(const void*) { return 1; }
 URN_MS_ABI DWORD k32_SetThreadIdealProcessor(HANDLE, DWORD) { return 0; }
 URN_MS_ABI BOOL k32_SetProcessAffinityMask(HANDLE, ULONG_PTR) { return 1; }
 URN_MS_ABI BOOL k32_SetProcessAffinityUpdateMode(HANDLE, DWORD) { return 1; }
@@ -459,6 +460,7 @@ void register_k32_sys(Runtime& rt) {
   rt.register_api_both("kernel32.dll", "SetThreadIdealProcessor",          &k32_SetThreadIdealProcessor);
   URN_REG_K32(rt, "SetProcessAffinityMask",           k32_SetProcessAffinityMask);
   rt.register_api_both("powrprof.dll", "CallNtPowerInformation",           &powr_CallNtPowerInformation);
+  URN_REG_K32_BOTH(rt, "SetLocalTime",                         k32_SetLocalTime);
   rt.register_api_both<&powr_PowerGetActiveScheme>("powrprof.dll", "PowerGetActiveScheme");
   rt.register_api_both("powrprof.dll", "PowerSetActiveScheme",             &powr_PowerSetActiveScheme);
   rt.register_api_both("kernel32.dll", "IsWow64Process",                   &k32_IsWow64Process);

@@ -485,6 +485,10 @@ void register_user32_dual_apis(Runtime& rt) {
   reg("IsWindowUnicode",           &u_IsWindowUnicode);
   reg("IsZoomed",                  &u_IsZoomed);
   reg("GetClassLongW",             &u_GetClassLongW);
+  rt.register_api_both<&u_GetClassLongW>("user32.dll", "GetClassLongA");
+  rt.register_api_both<&u_r1_2>("user32.dll",          "ExitWindowsEx");
+  rt.register_api_both<&u_r1_3>("user32.dll",          "AttachThreadInput");
+  rt.register_api_both<&u_r1_8>("user32.dll",          "TabbedTextOutA");
   reg("SetClassLongW",             &u_SetClassLong);
   reg("SetClassLongA",             &u_SetClassLong);
   reg("GetClassInfoW",             &u_GetClassInfo);

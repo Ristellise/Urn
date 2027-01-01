@@ -1045,6 +1045,45 @@ HANDLE register_host_fd_handle(int fd, std::string_view tag) {
   return obj;
 }
 
+static URN_MS_ABI int32_t k32_lopen(LPCSTR path, int32_t mode) {
+  if (!path) return -1;
+  auto hp = Runtime::instance().vfs.to_host_path(utf::ansi_to_utf8(path), (mode & 3) != 0);
+  int fl = ((mode & 3) == 1) ? O_WRONLY : ((mode & 3) == 2) ? O_RDWR : O_RDONLY;
+  return ::open(hp.c_str(), fl);
+}
+static URN_MS_ABI uint32_t k32_lread(int32_t fd, void* buf, uint32_t bytes) {
+  if (fd < 0 || !buf) return 0xFFFFFFFFu;
+  ssize_t r = ::read(fd, buf, bytes);
+  return (r < 0) ? 0xFFFFFFFFu : static_cast<uint32_t>(r);
+}
+static URN_MS_ABI int32_t k32_lclose(int32_t fd) {
+  return (fd >= 0 && ::close(fd) == 0) ? 0 : -1;
+}
+static URN_MS_ABI int32_t lz32_LZOpenFileA(LPSTR path, void*, WORD style) {
+  if (!path) return -1;
+  auto hp = Runtime::instance().vfs.to_host_path(utf::ansi_to_utf8(path), (style & 3) != 0);
+  return ::open(hp.c_str(), ((style & 3) == 1) ? (O_WRONLY | O_CREAT) : O_RDONLY, 0644);
+}
+static URN_MS_ABI int32_t lz32_LZCopy(int32_t src, int32_t dst) {
+  if (src < 0 || dst < 0) return -1;
+  uint8_t buf[8192];
+  int32_t total = 0;
+  for (;;) {
+    ssize_t r = ::read(src, buf, sizeof(buf));
+    if (r <= 0) break;
+    ssize_t w = ::write(dst, buf, static_cast<size_t>(r));
+    if (w < 0) return -1;
+    total += static_cast<int32_t>(w);
+  }
+  return total;
+}
+static URN_MS_ABI void lz32_LZClose(int32_t fd) { if (fd >= 0) ::close(fd); }
+static URN_MS_ABI int32_t lz32_GetExpandedNameA(LPSTR src, LPSTR dst) {
+  if (!src || !dst) return -1;
+  std::strcpy(dst, src);
+  return 1;
+}
+
 void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetStdHandle",          k32_GetStdHandle);
   URN_REG_K32(rt, "SetStdHandle",          k32_SetStdHandle);
@@ -1121,6 +1160,13 @@ void register_k32_file(Runtime& rt) {
   URN_REG_K32(rt, "GetNumberOfConsoleInputEvents", k32_GetNumberOfConsoleInputEvents);
   URN_REG_K32(rt, "GetDiskFreeSpaceW",     k32_GetDiskFreeSpaceW);
   URN_REG_K32(rt, "CloseHandle",           k32_CloseHandle);
+  URN_REG_K32_BOTH(rt, "_lopen",           k32_lopen);
+  URN_REG_K32_BOTH(rt, "_lread",           k32_lread);
+  URN_REG_K32_BOTH(rt, "_lclose",          k32_lclose);
+  rt.register_api_both<&lz32_LZOpenFileA>("lz32.dll",     "LZOpenFileA");
+  rt.register_api_both<&lz32_LZCopy>("lz32.dll",          "LZCopy");
+  rt.register_api_both<&lz32_LZClose>("lz32.dll",         "LZClose");
+  rt.register_api_both<&lz32_GetExpandedNameA>("lz32.dll","GetExpandedNameA");
   rt.register_soft_stub("kernel32.dll", "ReadConsoleA", StubBehavior::ReturnZero);
 }
 

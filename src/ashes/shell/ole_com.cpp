@@ -407,6 +407,35 @@ URN_MS_ABI LONG oa_OleLoadPicture(void*, int32_t, BOOL, const void*, void** ppv)
   if (ppv) *ppv = nullptr;
   return static_cast<LONG>(0x80004001u);
 }
+URN_MS_ABI LONG oa_SafeArrayGetElement(void* psa_raw, const int32_t* indices, void* out) {
+  if (!psa_raw || !indices || !out) return static_cast<LONG>(0x80070057u);
+  if (Runtime::instance().is_32bit_process()) {
+    struct SA32 { uint16_t dims, feat; uint32_t cb, locks, data; uint32_t cnt; int32_t lb; };
+    auto* sa = static_cast<const SA32*>(psa_raw);
+    if (!sa->data) return static_cast<LONG>(0x80070057u);
+    int32_t idx = indices[0] - sa->lb;
+    if (idx < 0 || static_cast<uint32_t>(idx) >= sa->cnt) return static_cast<LONG>(0x8002000Bu);
+    const auto* base = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(sa->data));
+    std::memcpy(out, base + static_cast<size_t>(idx) * sa->cb, sa->cb);
+    return 0;
+  }
+  auto* psa = static_cast<const SAFEARRAY64*>(psa_raw);
+  if (!psa->pvData) return static_cast<LONG>(0x80070057u);
+  int32_t idx = indices[0] - psa->rgsabound[0].lLbound;
+  if (idx < 0 || static_cast<uint32_t>(idx) >= psa->rgsabound[0].cElements) return static_cast<LONG>(0x8002000Bu);
+  std::memcpy(out, static_cast<const uint8_t*>(psa->pvData) + static_cast<size_t>(idx) * psa->cbElements, psa->cbElements);
+  return 0;
+}
+URN_MS_ABI uint32_t oa_SafeArrayGetElemsize(const void* psa_raw) {
+  if (!psa_raw) return 0;
+  uint32_t cb = 0;
+  std::memcpy(&cb, static_cast<const uint8_t*>(psa_raw) + 4, 4);
+  return cb;
+}
+URN_MS_ABI LONG oa_OleCreatePictureIndirect(const void*, const void*, BOOL, void** ppv) {
+  if (ppv) *ppv = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
 
 URN_MS_ABI LONG ole_CLSIDFromString(LPCWSTR str, GUID_W* out) {
   if (!out) return static_cast<LONG>(0x80070057u);
@@ -471,6 +500,7 @@ void register_oleaut_com(Runtime& rt) {
   rt.register_api("ole32.dll", "CoSetProxyBlanket",             &ole_CoSetProxyBlanket);
   rt.register_api_both<&ole_CoCreateFreeThreadedMarshaler>("ole32.dll", "CoCreateFreeThreadedMarshaler");
   rt.register_api("ole32.dll", "CLSIDFromString",               &ole_CLSIDFromString);
+  rt.register_api_both<&ole_CLSIDFromString>("ole32.dll",       "IIDFromString");
   rt.register_api("ole32.dll", "CLSIDFromProgID",               &ole_CLSIDFromProgID);
   rt.register_api("ole32.dll", "CoLoadLibrary",                 &ole_CoLoadLibrary);
   rt.register_api_both("ole32.dll", "CoFreeLibrary",            &ole_CoFreeLibrary);
@@ -504,7 +534,11 @@ void register_oleaut_com(Runtime& rt) {
   reg_oa("SafeArrayGetLBound",    "ord_20", reinterpret_cast<void*>(&oa_SafeArrayGetLBound));
   reg_oa("SafeArrayAccessData",   "ord_23", reinterpret_cast<void*>(&oa_SafeArrayAccessData));
   reg_oa("SafeArrayUnaccessData", "ord_24", reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
+  rt.register_api_both<&oa_SafeArrayGetElement>("oleaut32.dll",    "SafeArrayGetElement");
+  rt.register_api_both<&oa_SafeArrayGetElement>("oleaut32.dll",    "ord_25");
   reg_oa("SafeArrayPutElement",   "ord_26", reinterpret_cast<void*>(&oa_SafeArrayPutElement));
+  rt.register_api_both<&oa_SafeArrayGetElemsize>("oleaut32.dll",   "SafeArrayGetElemsize");
+  rt.register_api_both<&oa_SafeArrayGetElemsize>("oleaut32.dll",   "ord_27");
   reg_oa("SafeArrayPtrOfIndex",   "ord_148",reinterpret_cast<void*>(&oa_SafeArrayPtrOfIndex));
   rt.register_api_both<&oa_SafeArrayGetVartype>("oleaut32.dll",    "SafeArrayGetVartype");
   rt.register_api_both<&oa_SafeArrayGetVartype>("oleaut32.dll",    "ord_77");
@@ -523,6 +557,8 @@ void register_oleaut_com(Runtime& rt) {
   rt.register_api_both("oleaut32.dll", "VarUI4FromStr", &oa_VarUI4FromStr);
   rt.register_api_both("oleaut32.dll", "ord_277",       &oa_VarUI4FromStr);
   reg_oa("SafeArrayCreateVector", "ord_411",reinterpret_cast<void*>(&oa_SafeArrayCreateVector));
+  rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "OleCreatePictureIndirect");
+  rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "ord_418");
   reg_oa("OleLoadPicture",        "ord_420",reinterpret_cast<void*>(&oa_OleLoadPicture));
 }
 

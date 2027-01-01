@@ -258,6 +258,7 @@ void destroy_dshow_audio_stream(SDL_AudioStream*& s) {
 void destroy_dshow_graph(DShowGraph32* g) {
   g->stop_thread.store(true);
   if (g->decode_thread.joinable()) g->decode_thread.join();
+  if (g->vstream >= 0) clear_gdi_video_overlay();
   if (g->guest_allocator) {
     call_com32(g->guest_allocator, 6 /*Decommit*/, nullptr, 0);
     call_com32(g->guest_allocator, 2 /*Release*/, nullptr, 0);
@@ -863,6 +864,7 @@ void push_dshow_event(DShowGraph32* g, int32_t code, uint32_t p1, uint32_t p2) {
 
 void notify_dshow_complete(DShowGraph32* g) {
   g->completed.store(true);
+  if (g->vstream >= 0) clear_gdi_video_overlay();
   push_dshow_event(g, 1 /*EC_COMPLETE*/, 0, 0);
 }
 
@@ -1050,7 +1052,9 @@ uint32_t dsg_ctrl_Run(const uint32_t* a, cpu::Guest32Regs*) {
                   int dst_l[4] = {g->width * 4, 0, 0, 0};
                   sws_scale(g->sws, frm->data, frm->linesize, 0, g->height, dst_s, dst_l);
                   g->pos_100ns = static_cast<int64_t>(std::llround(target_sec * 1e7));
-                  present_d3d9_video_frame_bgra(vbgra.data(), g->width, g->height);
+                  if (!present_d3d9_video_frame_bgra(vbgra.data(), g->width, g->height)) {
+                    present_gdi_video_frame_bgra(g->owner_hwnd, vbgra.data(), g->width, g->height);
+                  }
                 }
                 ++frame_idx;
               }
@@ -1097,6 +1101,7 @@ uint32_t dsg_ctrl_Stop(const uint32_t* a, cpu::Guest32Regs*) {
     g->state = 0;
     g->stop_thread.store(true);
     if (g->decode_thread.joinable()) g->decode_thread.join();
+    if (g->vstream >= 0) clear_gdi_video_overlay();
     if (g->guest_allocator) call_com32(g->guest_allocator, 6 /*IMemAllocator::Decommit*/, nullptr, 0);
     if (g->guest_buf_renderer) call_com32(g->guest_buf_renderer, 4 /*IBaseFilter::Stop*/, nullptr, 0);
   }
@@ -1193,6 +1198,10 @@ uint32_t dsg_bv_get_AvgTimePerFrame(const uint32_t* a, cpu::Guest32Regs*) {
   auto* g = graph_from_any(a[0]);
   double v = (g && g->avg_frame_sec > 0.0) ? g->avg_frame_sec : (1.0 / 30.0);
   if (a[1]) std::memcpy(p32(a[1]), &v, 8);
+  return 0;
+}
+uint32_t dsg_bv_get_Zero(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[1]) *static_cast<int32_t*>(p32(a[1])) = 0;
   return 0;
 }
 uint32_t dsg_bv_get_VideoWidth(const uint32_t* a, cpu::Guest32Regs*) {
@@ -1315,6 +1324,11 @@ uint32_t get_vtbl_dsg_ctrl() {
       {8,  {1, dsg_ctrl_Pause}},
       {9,  {1, dsg_ctrl_Stop}},
       {10, {3, dsg_ctrl_GetState}},
+      {11, {2, dsg_ok0}},
+      {12, {3, dsg_ok0}},
+      {13, {2, dsg_ok0}},
+      {14, {2, dsg_ok0}},
+      {15, {1, dsg_ctrl_Stop}}, // StopWhenReady
     });
   }
   return s_v;
@@ -1370,9 +1384,18 @@ uint32_t get_vtbl_dsg_bvideo() {
       {8,  {2, dsg_ok0}}, {9, {2, dsg_ok0}},
       {10, {2, dsg_bv_get_VideoWidth}},
       {11, {2, dsg_bv_get_VideoHeight}},
+      {12, {2, dsg_ok0}}, {13, {2, dsg_bv_get_Zero}},
+      {14, {2, dsg_ok0}}, {15, {2, dsg_bv_get_VideoWidth}},
+      {16, {2, dsg_ok0}}, {17, {2, dsg_bv_get_Zero}},
+      {18, {2, dsg_ok0}}, {19, {2, dsg_bv_get_VideoHeight}},
+      {20, {2, dsg_ok0}}, {21, {2, dsg_bv_get_Zero}},
+      {22, {2, dsg_ok0}}, {23, {2, dsg_bv_get_VideoWidth}},
+      {24, {2, dsg_ok0}}, {25, {2, dsg_bv_get_Zero}},
+      {26, {2, dsg_ok0}}, {27, {2, dsg_bv_get_VideoHeight}},
       {28, {5, dsg_ok0}}, {29, {5, dsg_bv_GetRectPos}}, {30, {1, dsg_ok0}},
       {31, {5, dsg_ok0}}, {32, {5, dsg_bv_GetRectPos}}, {33, {1, dsg_ok0}},
       {34, {3, dsg_bv_GetVideoSize}},
+      {35, {5, dsg_ok0}}, {36, {3, dsg_ok0}},
       {37, {1, dsg_ok0}}, {38, {1, dsg_ok0}},
     });
   }
@@ -1420,11 +1443,29 @@ uint32_t get_vtbl_dsg_vwin() {
   if (!s_v) {
     s_v = build_dshow_vtbl("vwin", 46, {
       {0,  {3, dsg_sub_QI}}, {1, {1, dsg_sub_AddRef}}, {2, {1, dsg_sub_Release}},
-      {9,  {2, dsg_vwin_ok0}}, // put_WindowStyle
-      {19, {2, dsg_vwin_ok0}}, // put_Visible
-      {29, {2, dsg_vwin_put_Owner}},
-      {31, {2, dsg_vwin_ok0}}, // put_MessageDrain
+      {7,  {2, dsg_vwin_ok0}}, {8,  {2, dsg_bv_get_Zero}},
+      {9,  {2, dsg_vwin_ok0}}, {10, {2, dsg_bv_get_Zero}},
+      {11, {2, dsg_vwin_ok0}}, {12, {2, dsg_bv_get_Zero}},
+      {13, {2, dsg_vwin_ok0}}, {14, {2, dsg_bv_get_Zero}},
+      {15, {2, dsg_vwin_ok0}}, {16, {2, dsg_bv_get_Zero}},
+      {17, {2, dsg_vwin_ok0}}, {18, {2, dsg_bv_get_Zero}},
+      {19, {2, dsg_vwin_ok0}}, {20, {2, dsg_bv_get_Zero}},
+      {21, {2, dsg_vwin_ok0}}, {22, {2, dsg_bv_get_Zero}},
+      {23, {2, dsg_vwin_ok0}}, {24, {2, dsg_bv_get_VideoWidth}},
+      {25, {2, dsg_vwin_ok0}}, {26, {2, dsg_bv_get_Zero}},
+      {27, {2, dsg_vwin_ok0}}, {28, {2, dsg_bv_get_VideoHeight}},
+      {29, {2, dsg_vwin_put_Owner}}, {30, {2, dsg_bv_get_Zero}},
+      {31, {2, dsg_vwin_ok0}}, {32, {2, dsg_bv_get_Zero}},
+      {33, {2, dsg_bv_get_Zero}}, {34, {2, dsg_vwin_ok0}},
+      {35, {2, dsg_bv_get_Zero}}, {36, {2, dsg_vwin_ok0}}, // get/put_FullScreenMode
+      {37, {2, dsg_vwin_ok0}}, // SetWindowForeground
+      {38, {5, dsg_vwin_ok0}}, // NotifyOwnerMessage
       {39, {5, dsg_vwin_ok0}}, // SetWindowPosition
+      {40, {5, dsg_bv_GetRectPos}}, // GetWindowPosition
+      {41, {3, dsg_bv_GetVideoSize}}, // GetMinIdealImageSize
+      {42, {3, dsg_bv_GetVideoSize}}, // GetMaxIdealImageSize
+      {43, {5, dsg_bv_GetRectPos}}, // GetRestorePosition
+      {44, {2, dsg_vwin_ok0}}, {45, {2, dsg_bv_get_Zero}}, // HideCursor / IsCursorHidden
     });
   }
   return s_v;
