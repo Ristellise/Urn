@@ -668,6 +668,58 @@ URN_MS_ABI int32_t ws2_getnameinfo(const void* sa, int32_t salen, char* host, DW
   return 0;
 }
 
+URN_MS_ABI int32_t ws2_GetNameInfoW(const void* sa, int32_t salen, LPWSTR host, DWORD hostlen,
+                                    LPWSTR serv, DWORD servlen, int32_t flags) {
+  char hbuf[1025]{};
+  char sbuf[64]{};
+  int32_t rc = ws2_getnameinfo(sa, salen,
+                               (host && hostlen > 0) ? hbuf : nullptr,
+                               (host && hostlen > 0) ? static_cast<DWORD>(sizeof(hbuf)) : 0,
+                               (serv && servlen > 0) ? sbuf : nullptr,
+                               (serv && servlen > 0) ? static_cast<DWORD>(sizeof(sbuf)) : 0,
+                               flags);
+  if (rc != 0) return rc;
+  if (host && hostlen > 0) {
+    std::u16string w = utf::utf8_to_utf16(hbuf);
+    size_t c = std::min<size_t>(w.size(), hostlen - 1);
+    std::memcpy(host, w.data(), c * 2);
+    host[c] = 0;
+  }
+  if (serv && servlen > 0) {
+    std::u16string w = utf::utf8_to_utf16(sbuf);
+    size_t c = std::min<size_t>(w.size(), servlen - 1);
+    std::memcpy(serv, w.data(), c * 2);
+    serv[c] = 0;
+  }
+  return 0;
+}
+
+URN_MS_ABI int32_t ws2_WSADuplicateSocketW(HANDLE s_raw, DWORD /*pid*/, void* proto_info) {
+  if (!proto_info) { t_wsa_err = 10014; return -1; }
+  std::memset(proto_info, 0, 628); // sizeof(WSAPROTOCOL_INFOW)
+  uint64_t s = reinterpret_cast<uintptr_t>(s_raw);
+  int fd = sock_to_fd(s);
+  int dup_fd = (fd >= 0) ? ::dup(fd) : -1;
+  auto* d = static_cast<uint32_t*>(proto_info);
+  d[18] = static_cast<uint32_t>(dup_fd >= 0 ? dup_fd : static_cast<int>(s)); // dwProviderReserved
+  d[19] = 2;  // iAddressFamily = AF_INET
+  d[22] = 1;  // iSocketType = SOCK_STREAM
+  d[23] = 6;  // iProtocol = IPPROTO_TCP
+  return 0;
+}
+
+URN_MS_ABI int32_t ws2_WSALookupServiceBeginW(void*, DWORD, HANDLE* out_h) {
+  if (out_h) *out_h = nullptr;
+  t_wsa_err = 10108; // WSASERVICE_NOT_FOUND
+  return -1;
+}
+URN_MS_ABI int32_t ws2_WSALookupServiceNextW(HANDLE, DWORD, DWORD*, void*) {
+  t_wsa_err = 10108;
+  return -1;
+}
+URN_MS_ABI int32_t ws2_WSALookupServiceEnd(HANDLE) { return 0; }
+URN_MS_ABI int32_t ws2_WSASetServiceW(void*, int32_t, DWORD) { return 0; }
+
 URN_MS_ABI uint16_t ws2_htons(uint16_t v) { return htons(v); }
 URN_MS_ABI uint16_t ws2_ntohs(uint16_t v) { return ntohs(v); }
 URN_MS_ABI uint32_t ws2_htonl(uint32_t v) { return htonl(v); }
@@ -758,6 +810,30 @@ void net_freeaddrinfo32(uint32_t head32) {
   }
 }
 
+uint32_t net_getaddrinfo_w32(LPCWSTR node, LPCWSTR serv, const void* hints32_raw, uint32_t* out_res32) {
+  if (!out_res32) return 10014u;
+  *out_res32 = 0;
+  std::string n8 = node ? utf::wstr_to_utf8(node) : std::string{};
+  std::string s8 = serv ? utf::wstr_to_utf8(serv) : std::string{};
+  uint32_t head = 0;
+  uint32_t rc = net_getaddrinfo32(node ? n8.c_str() : nullptr, serv ? s8.c_str() : nullptr, hints32_raw, &head);
+  if (rc != 0) return rc;
+  // Convert narrow ai_canonname strings to UTF-16 in-place for ADDRINFOW32
+  for (uint32_t cur = head; cur != 0;) {
+    auto* n = static_cast<ADDRINFOA32*>(p32(cur));
+    if (n->ai_canonname) {
+      std::u16string w = utf::utf8_to_utf16(static_cast<const char*>(p32(n->ai_canonname)));
+      low32_free(p32(n->ai_canonname));
+      void* wn = low32_malloc((w.size() + 1) * 2);
+      if (wn) std::memcpy(wn, w.data(), (w.size() + 1) * 2);
+      n->ai_canonname = to32(wn);
+    }
+    cur = n->ai_next;
+  }
+  *out_res32 = head;
+  return 0;
+}
+
 void register_ws2_apis(Runtime& rt) {
   auto reg = [&](const char* name, const char* ord, auto fn) {
     if (name) rt.register_api("ws2_32.dll", name, fn);
@@ -803,6 +879,12 @@ void register_ws2_apis(Runtime& rt) {
   reg("GetAddrInfoW",    nullptr,   &ws2_GetAddrInfoW);
   reg("FreeAddrInfoW",   nullptr,   &ws2_FreeAddrInfoW);
   reg("getnameinfo",     nullptr,   &ws2_getnameinfo);
+  rt.register_api_both("ws2_32.dll", "GetNameInfoW",          &ws2_GetNameInfoW);
+  rt.register_api_both("ws2_32.dll", "WSADuplicateSocketW",   &ws2_WSADuplicateSocketW);
+  reg("WSALookupServiceBeginW", nullptr, &ws2_WSALookupServiceBeginW);
+  rt.register_api_both("ws2_32.dll", "WSALookupServiceNextW", &ws2_WSALookupServiceNextW);
+  rt.register_api_both("ws2_32.dll", "WSALookupServiceEnd",   &ws2_WSALookupServiceEnd);
+  rt.register_api_both("ws2_32.dll", "WSASetServiceW",        &ws2_WSASetServiceW);
   reg("inet_pton",       nullptr,   &ws2_inet_pton);
   reg("inet_ntop",       nullptr,   &ws2_inet_ntop);
 }

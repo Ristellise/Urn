@@ -394,12 +394,21 @@ class WinMD:
                 if ptag == 3:
                     self.native_typedefs.add(prid)
 
+        # NestedClass: (enclosing_typedef_rid, nested_name) -> nested_typedef_rid
+        self.nested_enclosing: Dict[int, int] = {}
+        for rid in range(1, self.row_counts[T_NESTEDCLASS] + 1):
+            nested_td, enclosing_td = self._row(T_NESTEDCLASS, rid)
+            self.nested_enclosing[nested_td] = enclosing_td
+
         # Index TypeDefs and Apis functions
+        self.nested_by_parent: Dict[Tuple[int, str], int] = {}
         n_td = self.row_counts[T_TYPEDEF]
         for rid in range(1, n_td + 1):
             flags, nidx, nsidx, ext, flist, mlist = self._row(T_TYPEDEF, rid)
             name = self._str(nidx)
             self._typedef_by_name.setdefault(name, []).append(rid)
+            if rid in self.nested_enclosing and self._is_x86_compatible_type(rid):
+                self.nested_by_parent[(self.nested_enclosing[rid], name)] = rid
             if name == "Apis":
                 m_end = self._row(T_TYPEDEF, rid + 1)[5] if rid < n_td else (self.row_counts[T_METHODDEF] + 1)
                 for mrid in range(mlist, m_end):
@@ -414,14 +423,28 @@ class WinMD:
         if tag == 0:
             return rid if rid > 0 else None
         if tag == 1 and rid > 0:
-            _, nidx, nsidx = self._row(T_TYPEREF, rid)
+            res_scope, nidx, nsidx = self._row(T_TYPEREF, rid)
             name = self._str(nidx)
+            # Nested TypeRef: ResolutionScope tag 3 = parent TypeRef!
+            if (res_scope & 3) == 3 and (res_scope >> 2) > 0:
+                parent_td = self._tdor_to_typedef(((res_scope >> 2) << 2) | 1)
+                if parent_td is not None:
+                    hit = self.nested_by_parent.get((parent_td, name))
+                    if hit is not None:
+                        return hit
             ns = self._str(nsidx)
             cands = self._typedef_by_name.get(name, [])
             for c in cands:
+                if c in self.nested_enclosing or not self._is_x86_compatible_type(c):
+                    continue
                 _, _, cns, _, _, _ = self._row(T_TYPEDEF, c)
                 if self._str(cns) == ns:
                     return c
+            for c in cands:
+                if self._is_x86_compatible_type(c):
+                    _, _, cns, _, _, _ = self._row(T_TYPEDEF, c)
+                    if self._str(cns) == ns:
+                        return c
             return cands[0] if cands else None
         return None
 

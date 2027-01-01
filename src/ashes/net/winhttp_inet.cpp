@@ -1,5 +1,7 @@
 #include "runtime/win32_types.hpp"
+#include "runtime/lowmem32.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -34,42 +36,75 @@ struct WsaEventObj {
   int32_t watched_events = 0;
 };
 
+std::mutex g_wsa_ev_mtx;
+std::unordered_map<uint32_t, WsaEventObj*> g_wsa_events;
+std::atomic<uint32_t> g_next_wsa_ev{0x05AE0001u};
+
+WsaEventObj* lookup_wsa_event(HANDLE h) {
+  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
+  std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
+  auto it = g_wsa_events.find(id);
+  return (it != g_wsa_events.end()) ? it->second : nullptr;
+}
+
 struct WSANETWORKEVENTS_W {
   int32_t lNetworkEvents;
   int32_t iErrorCode[10];
 };
 
 URN_MS_ABI HANDLE ws_WSACreateEvent() {
-  return new WsaEventObj{};
+  uint32_t id = g_next_wsa_ev.fetch_add(1);
+  auto* ev = new WsaEventObj{};
+  std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
+  g_wsa_events[id] = ev;
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
 }
 
 URN_MS_ABI BOOL ws_WSACloseEvent(HANDLE h) {
-  if (!h) return 0;
-  delete static_cast<WsaEventObj*>(h);
+  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
+  WsaEventObj* ev = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_wsa_ev_mtx);
+    auto it = g_wsa_events.find(id);
+    if (it != g_wsa_events.end()) { ev = it->second; g_wsa_events.erase(it); }
+  }
+  if (!ev) return 0;
+  delete ev;
+  return 1;
+}
+
+URN_MS_ABI BOOL ws_WSASetEvent(HANDLE h) {
+  auto* ev = lookup_wsa_event(h);
+  if (!ev) return 0;
+  {
+    std::lock_guard<std::mutex> lock(ev->mtx);
+    ev->signaled = true;
+  }
+  ev->cv.notify_all();
   return 1;
 }
 
 URN_MS_ABI BOOL ws_WSAResetEvent(HANDLE h) {
-  if (!h) return 0;
-  auto* ev = static_cast<WsaEventObj*>(h);
+  auto* ev = lookup_wsa_event(h);
+  if (!ev) return 0;
   std::lock_guard<std::mutex> lock(ev->mtx);
   ev->signaled = false;
   return 1;
 }
 
-URN_MS_ABI int32_t ws_WSAEventSelect(uintptr_t sock, HANDLE hEvent, int32_t events) {
-  if (!hEvent) return -1;
-  auto* ev = static_cast<WsaEventObj*>(hEvent);
+URN_MS_ABI int32_t ws_WSAEventSelect(HANDLE sock, HANDLE hEvent, int32_t events) {
+  auto* ev = lookup_wsa_event(hEvent);
+  if (!ev) return -1;
   std::lock_guard<std::mutex> lock(ev->mtx);
-  ev->watched_fd = static_cast<int>(sock);
+  ev->watched_fd = static_cast<int>(reinterpret_cast<uintptr_t>(sock));
   ev->watched_events = events;
   return 0;
 }
 
-URN_MS_ABI int32_t ws_WSAEnumNetworkEvents(uintptr_t sock, HANDLE hEvent, WSANETWORKEVENTS_W* out) {
+URN_MS_ABI int32_t ws_WSAEnumNetworkEvents(HANDLE sock, HANDLE hEvent, WSANETWORKEVENTS_W* out) {
   if (!out) return -1;
   std::memset(out, 0, sizeof(*out));
-  int fd = static_cast<int>(sock);
+  int fd = static_cast<int>(reinterpret_cast<uintptr_t>(sock));
   struct pollfd pfd{fd, static_cast<short>(POLLIN | POLLOUT | POLLHUP | POLLERR), 0};
   if (fd >= 0 && ::poll(&pfd, 1, 0) > 0) {
     if (pfd.revents & POLLIN)  out->lNetworkEvents |= 0x01 /*FD_READ*/ | 0x08 /*FD_ACCEPT*/;
@@ -85,9 +120,11 @@ URN_MS_ABI DWORD ws_WSAWaitForMultipleEvents(DWORD count, const HANDLE* events, 
   if (count == 0 || !events) return 0xFFFFFFFFu;
   std::vector<struct pollfd> pfds;
   std::vector<DWORD> pfd_idx;
+  WsaEventObj* first_ev = nullptr;
   for (DWORD i = 0; i < count; ++i) {
-    auto* ev = static_cast<WsaEventObj*>(events[i]);
+    auto* ev = lookup_wsa_event(events[i]);
     if (!ev) continue;
+    if (!first_ev) first_ev = ev;
     std::lock_guard<std::mutex> lock(ev->mtx);
     if (ev->signaled) return i;
     if (ev->watched_fd >= 0) {
@@ -106,13 +143,21 @@ URN_MS_ABI DWORD ws_WSAWaitForMultipleEvents(DWORD count, const HANDLE* events, 
         if (pfds[k].revents != 0) return pfd_idx[k];
       }
     }
-  } else if (timeout_ms > 0) {
-    auto* ev0 = static_cast<WsaEventObj*>(events[0]);
-    std::unique_lock<std::mutex> lock(ev0->mtx);
+  } else if (timeout_ms > 0 && first_ev) {
+    std::unique_lock<std::mutex> lock(first_ev->mtx);
     auto dur = std::chrono::milliseconds(std::min<DWORD>(timeout_ms, 50u));
-    if (ev0->cv.wait_for(lock, dur, [&] { return ev0->signaled; })) return 0;
+    if (first_ev->cv.wait_for(lock, dur, [&] { return first_ev->signaled; })) return 0;
   }
   return 0x00000102u; // WSA_WAIT_TIMEOUT
+}
+
+uint32_t w32_WSAWaitForMultipleEvents(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[0] == 0 || !a[1]) return 0xFFFFFFFFu;
+  uint32_t n = std::min<uint32_t>(a[0], 64u);
+  const auto* evs32 = static_cast<const uint32_t*>(p32(a[1]));
+  HANDLE evs64[64]{};
+  for (uint32_t i = 0; i < n; ++i) evs64[i] = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(evs32[i]));
+  return ws_WSAWaitForMultipleEvents(n, evs64, static_cast<BOOL>(a[2]), a[3], static_cast<BOOL>(a[4]));
 }
 
 URN_MS_ABI int32_t ws_WSASendDisconnect(uintptr_t sock, void* /*out_data*/) {
@@ -229,8 +274,6 @@ URN_MS_ABI DWORD ip_GetNetworkParams(FIXED_INFO_W* info, ULONG* out_len) {
 // ---------------------------------------------------------------------------
 // winhttp.dll: Proxy discovery from POSIX env vars (4 functions)
 // ---------------------------------------------------------------------------
-struct WinHttpSession { uint32_t magic = 0x57485450u; };
-
 struct WINHTTP_CURRENT_USER_IE_PROXY_CONFIG {
   BOOL   fAutoDetect;
   LPWSTR lpszAutoConfigUrl;
@@ -244,21 +287,79 @@ struct WINHTTP_PROXY_INFO {
   LPWSTR lpszProxyBypass;
 };
 
+std::atomic<uint32_t> g_next_wh_h{0x05B00001u};
+
 LPWSTR alloc_global_u16(const char* u8) {
   if (!u8 || !*u8) return nullptr;
   std::u16string w = utf::utf8_to_utf16(u8);
-  auto* p = static_cast<char16_t*>(std::malloc((w.size() + 1) * sizeof(char16_t)));
-  if (p) std::memcpy(p, w.data(), (w.size() + 1) * sizeof(char16_t));
+  size_t bytes = (w.size() + 1) * sizeof(char16_t);
+  auto* p = static_cast<char16_t*>(Runtime::instance().is_32bit_process() ? low32_malloc(bytes) : std::malloc(bytes));
+  if (p) std::memcpy(p, w.data(), bytes);
   return p;
 }
 
 URN_MS_ABI HANDLE wh_WinHttpOpen(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD) {
-  return new WinHttpSession{};
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(g_next_wh_h.fetch_add(1)));
 }
 
 URN_MS_ABI BOOL wh_WinHttpCloseHandle(HANDLE h) {
-  if (!h) return 0;
-  delete static_cast<WinHttpSession*>(h);
+  return h ? 1 : 0;
+}
+
+URN_MS_ABI BOOL wh_WinHttpSetTimeouts(HANDLE, int32_t, int32_t, int32_t, int32_t) { return 1; }
+URN_MS_ABI HANDLE wh_WinHttpConnect(HANDLE, LPCWSTR, uint32_t, DWORD) {
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(g_next_wh_h.fetch_add(1)));
+}
+URN_MS_ABI HANDLE wh_WinHttpOpenRequest(HANDLE, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, void*, DWORD) {
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(g_next_wh_h.fetch_add(1)));
+}
+URN_MS_ABI BOOL wh_WinHttpAddRequestHeaders(HANDLE, LPCWSTR, DWORD, DWORD) { return 1; }
+URN_MS_ABI BOOL wh_WinHttpSendRequest(HANDLE, LPCWSTR, DWORD, void*, DWORD, DWORD, HANDLE) {
+  cpu::set_last_error(12007 /*ERROR_WINHTTP_NAME_NOT_RESOLVED*/);
+  return 0;
+}
+URN_MS_ABI BOOL wh_WinHttpReceiveResponse(HANDLE, void*) { return 0; }
+URN_MS_ABI BOOL wh_WinHttpQueryHeaders(HANDLE, DWORD, LPCWSTR, void*, DWORD* cb, DWORD*) {
+  if (cb) *cb = 0;
+  return 0;
+}
+URN_MS_ABI BOOL wh_WinHttpReadData(HANDLE, void*, DWORD, DWORD* read_out) {
+  if (read_out) *read_out = 0;
+  return 1;
+}
+URN_MS_ABI BOOL wh_WinHttpWriteData(HANDLE, const void*, DWORD, DWORD* written_out) {
+  if (written_out) *written_out = 0;
+  return 1;
+}
+URN_MS_ABI BOOL wh_WinHttpCrackUrl(LPCWSTR, DWORD, DWORD, void* comp) {
+  if (!comp) return 0;
+  return 0;
+}
+
+uint32_t w32_WinHttpGetIEProxyConfig(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0]) return 0;
+  auto* cfg = static_cast<uint32_t*>(p32(a[0]));
+  std::memset(cfg, 0, 16);
+  const char* p = std::getenv("https_proxy");
+  if (!p || !*p) p = std::getenv("http_proxy");
+  if (p && *p) cfg[2] = to32(alloc_global_u16(p));
+  if (const char* bp = std::getenv("no_proxy"); bp && *bp) cfg[3] = to32(alloc_global_u16(bp));
+  return 1;
+}
+
+uint32_t w32_WinHttpGetProxyForUrl(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[3]) return 0;
+  auto* out = static_cast<uint32_t*>(p32(a[3]));
+  std::memset(out, 0, 12);
+  const char* p = std::getenv("https_proxy");
+  if (!p || !*p) p = std::getenv("http_proxy");
+  if (p && *p) {
+    out[0] = 3;
+    out[1] = to32(alloc_global_u16(p));
+    if (const char* bp = std::getenv("no_proxy"); bp && *bp) out[2] = to32(alloc_global_u16(bp));
+  } else {
+    out[0] = 1;
+  }
   return 1;
 }
 
@@ -290,27 +391,41 @@ URN_MS_ABI BOOL wh_WinHttpGetProxyForUrl(HANDLE, LPCWSTR, const void*, WINHTTP_P
 } // namespace
 
 void register_net_extra(Runtime& rt) {
-  rt.register_api("ws2_32.dll",   "WSACreateEvent",             &ws_WSACreateEvent);
-  rt.register_api("ws2_32.dll",   "WSACloseEvent",              &ws_WSACloseEvent);
-  rt.register_api("ws2_32.dll",   "WSAResetEvent",              &ws_WSAResetEvent);
-  rt.register_api("ws2_32.dll",   "WSAEventSelect",             &ws_WSAEventSelect);
-  rt.register_api("ws2_32.dll",   "WSAEnumNetworkEvents",       &ws_WSAEnumNetworkEvents);
-  rt.register_api("ws2_32.dll",   "WSAWaitForMultipleEvents",   &ws_WSAWaitForMultipleEvents);
-  rt.register_api("ws2_32.dll",   "WSASendDisconnect",          &ws_WSASendDisconnect);
-  rt.register_api("ws2_32.dll",   "ord_51",                     &ws_gethostbyaddr);
-  rt.register_api("ws2_32.dll",   "gethostbyaddr",              &ws_gethostbyaddr);
-  rt.register_api("ws2_32.dll",   "ord_52",                     &ws_gethostbyname);
-  rt.register_api("ws2_32.dll",   "gethostbyname",              &ws_gethostbyname);
-  rt.register_api("ws2_32.dll",   "ord_53",                     &ws_getprotobyname);
-  rt.register_api("ws2_32.dll",   "getprotobyname",             &ws_getprotobyname);
-  rt.register_api("ws2_32.dll",   "ord_103",                    &ws_WSAAsyncGetHostByName);
-  rt.register_api("ws2_32.dll",   "ord_108",                    &ws_WSAAsyncSelect);
-  rt.register_api("iphlpapi.dll", "GetIfEntry",                 &ip_GetIfEntry);
-  rt.register_api("iphlpapi.dll", "GetNetworkParams",           &ip_GetNetworkParams);
-  rt.register_api("winhttp.dll",  "WinHttpOpen",                &wh_WinHttpOpen);
-  rt.register_api("winhttp.dll",  "WinHttpCloseHandle",         &wh_WinHttpCloseHandle);
-  rt.register_api("winhttp.dll",  "WinHttpGetIEProxyConfigForCurrentUser", &wh_WinHttpGetIEProxyConfigForCurrentUser);
-  rt.register_api("winhttp.dll",  "WinHttpGetProxyForUrl",      &wh_WinHttpGetProxyForUrl);
+  rt.register_api_both("ws2_32.dll", "WSACreateEvent",       &ws_WSACreateEvent);
+  rt.register_api_both("ws2_32.dll", "WSACloseEvent",        &ws_WSACloseEvent);
+  rt.register_api_both("ws2_32.dll", "WSASetEvent",          &ws_WSASetEvent);
+  rt.register_api_both("ws2_32.dll", "WSAResetEvent",        &ws_WSAResetEvent);
+  rt.register_api_both("ws2_32.dll", "WSAEventSelect",       &ws_WSAEventSelect);
+  rt.register_api_both("ws2_32.dll", "WSAEnumNetworkEvents", &ws_WSAEnumNetworkEvents);
+  rt.register_api("ws2_32.dll",      "WSAWaitForMultipleEvents", &ws_WSAWaitForMultipleEvents);
+  reg32_custom("ws2_32.dll",         "WSAWaitForMultipleEvents", 5, w32_WSAWaitForMultipleEvents);
+  rt.register_api("ws2_32.dll",      "WSASendDisconnect",    &ws_WSASendDisconnect);
+  rt.register_api("ws2_32.dll",      "ord_51",               &ws_gethostbyaddr);
+  rt.register_api("ws2_32.dll",      "gethostbyaddr",        &ws_gethostbyaddr);
+  rt.register_api("ws2_32.dll",      "ord_52",               &ws_gethostbyname);
+  rt.register_api("ws2_32.dll",      "gethostbyname",        &ws_gethostbyname);
+  rt.register_api("ws2_32.dll",      "ord_53",               &ws_getprotobyname);
+  rt.register_api("ws2_32.dll",      "getprotobyname",       &ws_getprotobyname);
+  rt.register_api("ws2_32.dll",      "ord_103",              &ws_WSAAsyncGetHostByName);
+  rt.register_api("ws2_32.dll",      "ord_108",              &ws_WSAAsyncSelect);
+  rt.register_api("iphlpapi.dll",    "GetIfEntry",           &ip_GetIfEntry);
+  rt.register_api("iphlpapi.dll",    "GetNetworkParams",     &ip_GetNetworkParams);
+  rt.register_api_both("winhttp.dll","WinHttpOpen",          &wh_WinHttpOpen);
+  rt.register_api_both("winhttp.dll","WinHttpCloseHandle",   &wh_WinHttpCloseHandle);
+  rt.register_api_both("winhttp.dll","WinHttpSetTimeouts",   &wh_WinHttpSetTimeouts);
+  rt.register_api_both("winhttp.dll","WinHttpConnect",       &wh_WinHttpConnect);
+  rt.register_api_both("winhttp.dll","WinHttpOpenRequest",   &wh_WinHttpOpenRequest);
+  rt.register_api_both("winhttp.dll","WinHttpAddRequestHeaders", &wh_WinHttpAddRequestHeaders);
+  rt.register_api_both("winhttp.dll","WinHttpSendRequest",   &wh_WinHttpSendRequest);
+  rt.register_api_both("winhttp.dll","WinHttpReceiveResponse",&wh_WinHttpReceiveResponse);
+  rt.register_api_both("winhttp.dll","WinHttpQueryHeaders",  &wh_WinHttpQueryHeaders);
+  rt.register_api_both("winhttp.dll","WinHttpReadData",      &wh_WinHttpReadData);
+  rt.register_api_both("winhttp.dll","WinHttpWriteData",     &wh_WinHttpWriteData);
+  rt.register_api_both("winhttp.dll","WinHttpCrackUrl",      &wh_WinHttpCrackUrl);
+  rt.register_api("winhttp.dll",     "WinHttpGetIEProxyConfigForCurrentUser", &wh_WinHttpGetIEProxyConfigForCurrentUser);
+  rt.register_api("winhttp.dll",     "WinHttpGetProxyForUrl",&wh_WinHttpGetProxyForUrl);
+  reg32_custom("winhttp.dll", "WinHttpGetIEProxyConfigForCurrentUser", 1, w32_WinHttpGetIEProxyConfig);
+  reg32_custom("winhttp.dll", "WinHttpGetProxyForUrl",                 4, w32_WinHttpGetProxyForUrl);
 }
 
 } // namespace urn::win32

@@ -30,6 +30,7 @@ void register_ntdll_fs_apis(Runtime& rt);
 void register_advapi_ntdll_apis(Runtime& rt);
 void register_advapi_security_apis(Runtime& rt);
 void register_crypt32_apis(Runtime& rt);
+void register_crypt32_secur32_apis(Runtime& rt);
 void register_user32_extra(Runtime& rt);
 void register_gdi32_apis(Runtime& rt);
 void register_gdiplus_apis(Runtime& rt);
@@ -47,6 +48,7 @@ void register_net_extra(Runtime& rt);
 void register_version_dbghelp_apis(Runtime& rt);
 void register_vcomp_apis(Runtime& rt);
 void register_msvcrt64_apis(Runtime& rt);
+void register_winspool_uia_userenv_apis(Runtime& rt);
 void register_d3dcompiler_apis(Runtime& rt);
 
 // 32-bit custom struct/COM subsystem registrars (implemented under src/ashes/<domain>/ & src/cpu/)
@@ -99,6 +101,7 @@ void register_misc_apis(Runtime& rt) {
   register_advapi_ntdll_apis(rt);
   register_advapi_security_apis(rt);
   register_crypt32_apis(rt);
+  register_crypt32_secur32_apis(rt);
   register_user32_apis(rt);
   register_user32_input_apis(rt);
   register_user32_extra(rt);
@@ -124,6 +127,7 @@ void register_misc_apis(Runtime& rt) {
   register_version_dbghelp_apis(rt);
   register_vcomp_apis(rt);
   register_msvcrt64_apis(rt);
+  register_winspool_uia_userenv_apis(rt);
   register_d3dcompiler_apis(rt);
   register_steam_condenser(rt);
 }

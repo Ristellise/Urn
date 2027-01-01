@@ -1,6 +1,7 @@
 #include "common/log.hpp"
 #include "common/utf.hpp"
 #include "pe/pe_image.hpp"
+#include "redist/redist_manager.hpp"
 #include "scanner/game_scanner.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/wow32_bridge.hpp"
@@ -225,9 +226,32 @@ int main(int argc, char** argv) {
     std::map<std::string, std::vector<std::string>> missing_by_dll;
     std::map<std::string, std::vector<std::string>> soft_by_dll;
 
+    std::map<std::string, std::set<std::string>> sys32_export_cache;
+    auto has_sys32_export = [&](const std::string& raw_dll, const std::string& sym) -> bool {
+      std::string target = raw_dll.starts_with("api-ms-win-crt-") ? "ucrtbase.dll" : raw_dll;
+      auto it = sys32_export_cache.find(target);
+      if (it == sys32_export_cache.end()) {
+        std::set<std::string> exps;
+        if (fs::path sp = urn::redist::resolve_sys32_dll(target, is_pe32_game); !sp.empty()) {
+          if (auto pm = urn::pe::parse_metadata(sp)) {
+            for (const auto& e : pm->exports) {
+              if (!e.name.empty()) exps.insert(e.name);
+              if (e.ordinal != 0) exps.insert("ord_" + std::to_string(e.ordinal));
+            }
+          }
+        }
+        it = sys32_export_cache.emplace(target, std::move(exps)).first;
+      }
+      return it->second.contains(sym);
+    };
+
     for (const auto& [dll, syms] : p.external_os_imports) {
       size_t n_impl = 0, n_soft = 0, n_miss = 0;
       for (const auto& s : syms) {
+        if (has_sys32_export(dll, s)) {
+          ++n_impl;
+          continue;
+        }
         if (is_pe32_game) {
           if (urn::win32::has_wow32_api(dll, s)) {
             ++n_impl;

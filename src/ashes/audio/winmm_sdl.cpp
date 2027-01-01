@@ -54,6 +54,18 @@ struct WAVEHDR_MM {
   uintptr_t  reserved;
 };
 
+struct WAVEHDR32_MM {
+  uint32_t lpData;
+  uint32_t dwBufferLength;
+  uint32_t dwBytesRecorded;
+  uint32_t dwUser;
+  uint32_t dwFlags;
+  uint32_t dwLoops;
+  uint32_t lpNext;
+  uint32_t reserved;
+};
+static_assert(sizeof(WAVEHDR32_MM) == 32);
+
 struct MMTIME_MM {
   uint32_t wType;
   uint32_t val;
@@ -69,7 +81,20 @@ struct WaveOutDev {
   uintptr_t cb = 0;
   uintptr_t inst = 0;
   DWORD cb_flags = 0;
+  bool is32 = false;
+  bool paused = false;
 };
+
+std::mutex g_wo_mtx;
+SDL_AudioDeviceID g_wo_sdl_dev = 0;
+std::unordered_map<uint32_t, WaveOutDev*> g_wo_devs;
+std::atomic<uint32_t> g_next_wo_id{0x04D60001u};
+
+WaveOutDev* lookup_wo(uint32_t id) {
+  std::lock_guard<std::mutex> lk(g_wo_mtx);
+  auto it = g_wo_devs.find(id);
+  return (it != g_wo_devs.end()) ? it->second : nullptr;
+}
 
 struct WaveInDev {
   SDL_AudioStream* stream = nullptr;
@@ -114,30 +139,86 @@ URN_MS_ABI uint32_t mm_waveOutGetDevCapsW(uintptr_t, void* caps, uint32_t cb) {
   return 0;
 }
 
-URN_MS_ABI uint32_t mm_waveOutOpen(HANDLE* phwo, uint32_t, const WAVEFORMATEX_MM* wf,
-                                   uintptr_t cb, uintptr_t inst, DWORD flags) {
+uint32_t waveout_open_core(uint32_t* out_id, const WAVEFORMATEX_MM* wf,
+                           uintptr_t cb, uintptr_t inst, DWORD flags, bool is32) {
   if (flags & 0x0001u /*WAVE_FORMAT_QUERY*/) return 0;
-  if (!phwo) return 11;
-  SDL_InitSubSystem(SDL_INIT_AUDIO);
+  if (!out_id) return 11;
   auto* dev = new WaveOutDev{};
-  dev->cb = cb; dev->inst = inst; dev->cb_flags = flags & 0x00070000u;
+  dev->cb = cb; dev->inst = inst; dev->cb_flags = flags & 0x00070000u; dev->is32 = is32;
   if (wf) {
     dev->sample_rate = wf->nSamplesPerSec ? wf->nSamplesPerSec : 44100;
     dev->channels = wf->nChannels ? wf->nChannels : 2;
     dev->bits = wf->wBitsPerSample ? wf->wBitsPerSample : 16;
   }
-  SDL_AudioSpec spec{fmt_from_wf(wf), static_cast<int>(dev->channels), static_cast<int>(dev->sample_rate)};
-  dev->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-  if (dev->stream) SDL_ResumeAudioStreamDevice(dev->stream);
-  *phwo = dev;
+  SDL_AudioSpec src_spec{fmt_from_wf(wf), static_cast<int>(dev->channels), static_cast<int>(dev->sample_rate)};
+  SDL_AudioSpec dst_spec{SDL_AUDIO_S16, 2, 48000};
+  uint32_t id = g_next_wo_id.fetch_add(1);
+  {
+    std::lock_guard<std::mutex> lk(g_wo_mtx);
+    if (g_wo_sdl_dev == 0) {
+      if (!SDL_WasInit(SDL_INIT_AUDIO)) SDL_InitSubSystem(SDL_INIT_AUDIO);
+      g_wo_sdl_dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &dst_spec);
+      if (g_wo_sdl_dev != 0) SDL_ResumeAudioDevice(g_wo_sdl_dev);
+    }
+    if (g_wo_sdl_dev != 0) {
+      dev->stream = SDL_CreateAudioStream(&src_spec, &dst_spec);
+      if (dev->stream && !SDL_BindAudioStream(g_wo_sdl_dev, dev->stream)) {
+        SDL_DestroyAudioStream(dev->stream);
+        dev->stream = nullptr;
+      }
+    }
+    g_wo_devs[id] = dev;
+  }
+  *out_id = id;
+  if (dev->cb_flags == 0x00050000u /*CALLBACK_EVENT*/ && dev->cb) {
+    HANDLE evh = is32 ? unwrap_h32(static_cast<uint32_t>(dev->cb)) : reinterpret_cast<HANDLE>(dev->cb);
+    kernel::set_event(evh);
+  }
   return 0;
 }
 
+URN_MS_ABI uint32_t mm_waveOutOpen(HANDLE* phwo, uint32_t, const WAVEFORMATEX_MM* wf,
+                                   uintptr_t cb, uintptr_t inst, DWORD flags) {
+  uint32_t id = 0;
+  uint32_t rc = waveout_open_core(phwo ? &id : nullptr, wf, cb, inst, flags, false);
+  if (rc == 0 && phwo && !(flags & 0x0001u)) {
+    *phwo = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
+  }
+  return rc;
+}
+
 URN_MS_ABI uint32_t mm_waveOutClose(HANDLE hwo) {
-  auto* dev = static_cast<WaveOutDev*>(hwo);
+  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwo));
+  WaveOutDev* dev = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_wo_mtx);
+    auto it = g_wo_devs.find(id);
+    if (it != g_wo_devs.end()) {
+      dev = it->second;
+      g_wo_devs.erase(it);
+      if (dev->stream) {
+        SDL_UnbindAudioStream(dev->stream);
+        SDL_DestroyAudioStream(dev->stream);
+        dev->stream = nullptr;
+      }
+    }
+  }
   if (!dev) return 5;
-  if (dev->stream) SDL_DestroyAudioStream(dev->stream);
   delete dev;
+  return 0;
+}
+
+URN_MS_ABI uint32_t mm_waveOutPause(HANDLE hwo) {
+  auto* dev = lookup_wo(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwo)));
+  if (!dev) return 5;
+  dev->paused = true;
+  return 0;
+}
+
+URN_MS_ABI uint32_t mm_waveOutRestart(HANDLE hwo) {
+  auto* dev = lookup_wo(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwo)));
+  if (!dev) return 5;
+  dev->paused = false;
   return 0;
 }
 
@@ -154,7 +235,8 @@ URN_MS_ABI uint32_t mm_waveOutUnprepareHeader(HANDLE, WAVEHDR_MM* hdr, uint32_t)
 }
 
 URN_MS_ABI uint32_t mm_waveOutWrite(HANDLE hwo, WAVEHDR_MM* hdr, uint32_t) {
-  auto* dev = static_cast<WaveOutDev*>(hwo);
+  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwo));
+  auto* dev = lookup_wo(id);
   if (!dev || !hdr) return 5;
   if (dev->stream && hdr->lpData && hdr->dwBufferLength > 0) {
     SDL_PutAudioStreamData(dev->stream, hdr->lpData, static_cast<int>(hdr->dwBufferLength));
@@ -169,22 +251,60 @@ URN_MS_ABI uint32_t mm_waveOutWrite(HANDLE hwo, WAVEHDR_MM* hdr, uint32_t) {
         static_cast<uint64_t>(dev->inst),
         reinterpret_cast<uint64_t>(hdr),
         0ULL);
+  } else if (dev->cb_flags == 0x00050000u /*CALLBACK_EVENT*/ && dev->cb) {
+    kernel::set_event(reinterpret_cast<HANDLE>(dev->cb));
   }
   return 0;
 }
 
 URN_MS_ABI uint32_t mm_waveOutReset(HANDLE hwo) {
-  auto* dev = static_cast<WaveOutDev*>(hwo);
+  auto* dev = lookup_wo(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwo)));
   if (!dev) return 5;
   if (dev->stream) SDL_ClearAudioStream(dev->stream);
   return 0;
 }
 
 URN_MS_ABI uint32_t mm_waveOutGetPosition(HANDLE hwo, MMTIME_MM* mmt, uint32_t) {
-  auto* dev = static_cast<WaveOutDev*>(hwo);
+  auto* dev = lookup_wo(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hwo)));
   if (!dev || !mmt) return 5;
   mmt->wType = 4; // TIME_BYTES
   mmt->val = static_cast<uint32_t>(dev->bytes_written);
+  return 0;
+}
+
+uint32_t w32_waveOutOpen(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t id = 0;
+  uint32_t rc = waveout_open_core(a[0] ? &id : nullptr,
+                                  static_cast<const WAVEFORMATEX_MM*>(p32(a[2])),
+                                  a[3], a[4], a[5], true);
+  if (rc == 0 && a[0] && !(a[5] & 0x0001u)) *static_cast<uint32_t*>(p32(a[0])) = id;
+  return rc;
+}
+uint32_t w32_waveOutPrepareHeader(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 11;
+  static_cast<WAVEHDR32_MM*>(p32(a[1]))->dwFlags |= 0x00000002u;
+  return 0;
+}
+uint32_t w32_waveOutUnprepareHeader(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[1]) return 11;
+  static_cast<WAVEHDR32_MM*>(p32(a[1]))->dwFlags &= ~0x00000002u;
+  return 0;
+}
+uint32_t w32_waveOutWrite(const uint32_t* a, cpu::Guest32Regs*) {
+  auto* dev = lookup_wo(a[0]);
+  if (!dev || !a[1]) return 5;
+  auto* hdr = static_cast<WAVEHDR32_MM*>(p32(a[1]));
+  if (dev->stream && hdr->lpData && hdr->dwBufferLength > 0) {
+    SDL_PutAudioStreamData(dev->stream, p32(hdr->lpData), static_cast<int>(hdr->dwBufferLength));
+  }
+  dev->bytes_written += hdr->dwBufferLength;
+  hdr->dwFlags |= 0x00000001u; // WHDR_DONE
+  if (dev->cb_flags == 0x00030000u /*CALLBACK_FUNCTION*/ && dev->cb) {
+    uint32_t cb_args[5] = {a[0], 0x3BDu /*WOM_DONE*/, static_cast<uint32_t>(dev->inst), a[1], 0u};
+    cpu::backend().call_guest32(static_cast<uint32_t>(dev->cb), cb_args, 5);
+  } else if (dev->cb_flags == 0x00050000u /*CALLBACK_EVENT*/ && dev->cb) {
+    kernel::set_event(unwrap_h32(static_cast<uint32_t>(dev->cb)));
+  }
   return 0;
 }
 
@@ -759,6 +879,8 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api("winmm.dll", "waveOutGetDevCapsW",      &mm_waveOutGetDevCapsW);
   rt.register_api("winmm.dll", "waveOutOpen",             &mm_waveOutOpen);
   rt.register_api("winmm.dll", "waveOutClose",            &mm_waveOutClose);
+  rt.register_api("winmm.dll", "waveOutPause",            &mm_waveOutPause);
+  rt.register_api("winmm.dll", "waveOutRestart",          &mm_waveOutRestart);
   rt.register_api("winmm.dll", "waveOutPrepareHeader",    &mm_waveOutPrepareHeader);
   rt.register_api("winmm.dll", "waveOutUnprepareHeader",  &mm_waveOutUnprepareHeader);
   rt.register_api("winmm.dll", "waveOutWrite",            &mm_waveOutWrite);
@@ -824,6 +946,17 @@ void register_winmm_sdl(Runtime& rt) {
   rt.register_api("winmm.dll", "midiStreamStop",          &mm_ret0_1);
   rt.register_api("winmm.dll", "midiStreamPause",         &mm_ret0_1);
   rt.register_api("winmm.dll", "midiStreamPosition",      &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiInGetNumDevs",        &mm_ret0_0);
+  rt.register_api("winmm.dll", "midiInGetDevCapsA",       &mm_reterr_3);
+  rt.register_api("winmm.dll", "midiInGetDevCapsW",       &mm_reterr_3);
+  rt.register_api("winmm.dll", "midiInOpen",              &mm_reterr_5);
+  rt.register_api("winmm.dll", "midiInClose",             &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiInStart",             &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiInStop",              &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiInReset",             &mm_ret0_1);
+  rt.register_api("winmm.dll", "midiInPrepareHeader",     &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiInUnprepareHeader",   &mm_ret0_3);
+  rt.register_api("winmm.dll", "midiInAddBuffer",         &mm_ret0_3);
   rt.register_soft_stub("dsound.dll", "DirectSoundCreate", StubBehavior::ReturnZero);
 }
 
@@ -912,6 +1045,26 @@ void register_wow32_winmm_extra() {
   reg32_fwd("winmm.dll",    "waveOutGetNumDevs",        0);
   reg32_fwd("winmm.dll",    "waveOutGetDevCapsA",       3);
   reg32_fwd("winmm.dll",    "waveOutGetDevCapsW",       3);
+  reg32_custom("winmm.dll", "waveOutOpen",              6, w32_waveOutOpen);
+  reg32_fwd("winmm.dll",    "waveOutClose",             1);
+  reg32_fwd("winmm.dll",    "waveOutPause",             1);
+  reg32_fwd("winmm.dll",    "waveOutRestart",           1);
+  reg32_fwd("winmm.dll",    "waveOutReset",             1);
+  reg32_fwd("winmm.dll",    "waveOutGetPosition",       3);
+  reg32_custom("winmm.dll", "waveOutPrepareHeader",     3, w32_waveOutPrepareHeader);
+  reg32_custom("winmm.dll", "waveOutUnprepareHeader",   3, w32_waveOutUnprepareHeader);
+  reg32_custom("winmm.dll", "waveOutWrite",             3, w32_waveOutWrite);
+  reg32_fwd("winmm.dll",    "midiInGetNumDevs",         0);
+  reg32_fwd("winmm.dll",    "midiInGetDevCapsA",        3);
+  reg32_fwd("winmm.dll",    "midiInGetDevCapsW",        3);
+  reg32_fwd("winmm.dll",    "midiInOpen",               5);
+  reg32_fwd("winmm.dll",    "midiInClose",              1);
+  reg32_fwd("winmm.dll",    "midiInStart",              1);
+  reg32_fwd("winmm.dll",    "midiInStop",               1);
+  reg32_fwd("winmm.dll",    "midiInReset",              1);
+  reg32_fwd("winmm.dll",    "midiInPrepareHeader",      3);
+  reg32_fwd("winmm.dll",    "midiInUnprepareHeader",    3);
+  reg32_fwd("winmm.dll",    "midiInAddBuffer",          3);
   reg32_fwd("winmm.dll",    "waveInGetNumDevs",         0);
   reg32_fwd("winmm.dll",    "waveInGetDevCapsA",        3);
   reg32_fwd("winmm.dll",    "waveInGetDevCapsW",        3);

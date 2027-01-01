@@ -5,9 +5,11 @@
 #include "common/utf.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 
 namespace urn::win32 {
@@ -239,6 +241,58 @@ URN_MS_ABI SAFEARRAY64* oa_SafeArrayCreate(uint16_t vt, uint32_t cDims, const SA
   return sa;
 }
 
+URN_MS_ABI SAFEARRAY64* oa_SafeArrayCreateVector(uint16_t vt, int32_t lLbound, uint32_t cElements) {
+  SAFEARRAYBOUND_W b{cElements, lLbound};
+  return oa_SafeArrayCreate(vt, 1, &b);
+}
+
+URN_MS_ABI int32_t oa_SafeArrayPutElement(SAFEARRAY64* sa, const int32_t* indices, void* pv) {
+  if (!sa || !indices || !sa->pvData || sa->cDims == 0) return static_cast<int32_t>(0x80070057u);
+  size_t off = 0;
+  for (int32_t d = static_cast<int32_t>(sa->cDims) - 1; d >= 0; --d) {
+    const auto& b = sa->rgsabound[sa->cDims - 1 - d];
+    int32_t idx = indices[d] - b.lLbound;
+    if (idx < 0 || static_cast<uint32_t>(idx) >= b.cElements) return static_cast<int32_t>(0x8002000Bu);
+    off = off * b.cElements + static_cast<uint32_t>(idx);
+  }
+  uint8_t* dst = static_cast<uint8_t*>(sa->pvData) + off * sa->cbElements;
+  uint32_t vt = 0;
+  std::memcpy(&vt, reinterpret_cast<const uint8_t*>(sa) - 4, 4);
+  if (vt == 8 /*VT_BSTR*/) {
+    auto* copy = oa_SysAllocString(static_cast<const char16_t*>(pv));
+    std::memcpy(dst, &copy, sizeof(copy));
+  } else if (pv) {
+    std::memcpy(dst, pv, sa->cbElements);
+  }
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_VarUI4FromStr(LPCWSTR str_in, DWORD /*lcid*/, DWORD /*flags*/, uint32_t* out) {
+  if (!str_in || !out) return static_cast<int32_t>(0x80070057u);
+  std::string s = utf::wstr_to_utf8(str_in);
+  char* end = nullptr;
+  unsigned long v = std::strtoul(s.c_str(), &end, 0);
+  if (end == s.c_str()) return static_cast<int32_t>(0x80020005u); // DISP_E_TYPEMISMATCH
+  *out = static_cast<uint32_t>(v);
+  return 0;
+}
+
+URN_MS_ABI int32_t oa_VariantTimeToSystemTime(double vtime, SYSTEMTIME* st) {
+  if (!st) return 0;
+  time_t sec = static_cast<time_t>(std::llround((vtime - 25569.0) * 86400.0));
+  struct tm g{};
+  gmtime_r(&sec, &g);
+  st->wYear = static_cast<WORD>(g.tm_year + 1900);
+  st->wMonth = static_cast<WORD>(g.tm_mon + 1);
+  st->wDayOfWeek = static_cast<WORD>(g.tm_wday);
+  st->wDay = static_cast<WORD>(g.tm_mday);
+  st->wHour = static_cast<WORD>(g.tm_hour);
+  st->wMinute = static_cast<WORD>(g.tm_min);
+  st->wSecond = static_cast<WORD>(g.tm_sec);
+  st->wMilliseconds = 0;
+  return 1;
+}
+
 URN_MS_ABI uint32_t oa_SafeArrayGetDim(const SAFEARRAY64* sa) {
   return sa ? sa->cDims : 0;
 }
@@ -337,14 +391,19 @@ void register_oleaut_com(Runtime& rt) {
   reg_oa("SafeArrayGetDim",       "ord_17", reinterpret_cast<void*>(&oa_SafeArrayGetDim));
   reg_oa("SafeArrayGetUBound",    "ord_19", reinterpret_cast<void*>(&oa_SafeArrayGetUBound));
   reg_oa("SafeArrayGetLBound",    "ord_20", reinterpret_cast<void*>(&oa_SafeArrayGetLBound));
-  reg_oa("SafeArrayAccessData",   "ord_23", reinterpret_cast<void*>(&oa_SafeArrayAccessData));
-  reg_oa("SafeArrayUnaccessData", "ord_24", reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
-  reg_oa("SafeArrayGetVartype",   "ord_77", reinterpret_cast<void*>(&oa_SafeArrayGetVartype));
+  reg_oa("SafeArrayAccessData",   "ord_23",  reinterpret_cast<void*>(&oa_SafeArrayAccessData));
+  reg_oa("SafeArrayUnaccessData", "ord_24",  reinterpret_cast<void*>(&oa_SafeArrayUnaccessData));
+  reg_oa("SafeArrayPutElement",   "ord_26",  reinterpret_cast<void*>(&oa_SafeArrayPutElement));
+  reg_oa("SafeArrayGetVartype",   "ord_77",  reinterpret_cast<void*>(&oa_SafeArrayGetVartype));
   reg_oa("SysStringByteLen",      "ord_149", reinterpret_cast<void*>(&oa_SysStringByteLen));
   reg_oa("SysAllocStringByteLen", "ord_150", reinterpret_cast<void*>(&oa_SysAllocStringByteLen));
+  reg_oa("VariantTimeToSystemTime","ord_185",reinterpret_cast<void*>(&oa_VariantTimeToSystemTime));
   reg_oa("GetErrorInfo",          "ord_200", reinterpret_cast<void*>(&oa_GetErrorInfo));
   reg_oa("SetErrorInfo",          "ord_201", reinterpret_cast<void*>(&oa_SetErrorInfo));
   reg_oa("CreateErrorInfo",       "ord_202", reinterpret_cast<void*>(&oa_CreateErrorInfo));
+  rt.register_api_both("oleaut32.dll", "VarUI4FromStr", &oa_VarUI4FromStr);
+  rt.register_api_both("oleaut32.dll", "ord_277",       &oa_VarUI4FromStr);
+  reg_oa("SafeArrayCreateVector", "ord_411", reinterpret_cast<void*>(&oa_SafeArrayCreateVector));
 }
 
 } // namespace urn::win32

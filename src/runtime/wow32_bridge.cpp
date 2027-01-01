@@ -162,6 +162,14 @@ std::string normalize_w32_dll(std::string_view dll_lower) {
     }
     return "kernel32.dll";
   }
+  if (dll_lower.starts_with("api-ms-win-crt-") || dll_lower == "ucrtbase.dll") return "msvcrt.dll";
+  if (dll_lower.starts_with("api-ms-win-shcore-")) return "shcore.dll";
+  if (dll_lower.starts_with("api-ms-win-downlevel-shell32-")) return "shell32.dll";
+  if (dll_lower.starts_with("api-ms-win-downlevel-shlwapi-")) return "shlwapi.dll";
+  if (dll_lower.starts_with("api-ms-win-downlevel-advapi32-")) return "advapi32.dll";
+  if (dll_lower.starts_with("api-ms-win-downlevel-user32-")) return "user32.dll";
+  if (dll_lower.starts_with("api-ms-win-downlevel-ole32-")) return "ole32.dll";
+  if (dll_lower.starts_with("api-ms-win-downlevel-version-")) return "version.dll";
   if (dll_lower == "wsock32.dll") return "ws2_32.dll";
   if (dll_lower == "shfolder.dll") return "shell32.dll";
   return std::string(dll_lower);
@@ -1142,7 +1150,20 @@ void* resolve_wow32_import(std::string_view dll_lower,
     if (auto it = g_thunk_by_key.find(key); it != g_thunk_by_key.end()) {
       return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it->second].stub_addr));
     }
-    if (auto sit = g_specs.find(key); sit != g_specs.end()) {
+    auto sit = g_specs.find(key);
+    if (sit == g_specs.end() && ndll == "msvcrt.dll" && sym.starts_with("_o_")) {
+      std::string alt_sym = sym.substr(3);
+      std::string alt_key = make_key(ndll, alt_sym);
+      sit = g_specs.find(alt_key);
+      if (sit != g_specs.end()) {
+        sym = std::move(alt_sym);
+        key = std::move(alt_key);
+        if (auto it2 = g_thunk_by_key.find(key); it2 != g_thunk_by_key.end()) {
+          return reinterpret_cast<void*>(static_cast<uintptr_t>(g_thunks[it2->second].stub_addr));
+        }
+      }
+    }
+    if (sit != g_specs.end()) {
       spec = sit->second;
       has_spec = true;
     }
@@ -1243,9 +1264,14 @@ void init_wow32_for_audit() {
 }
 
 bool has_wow32_api(std::string_view dll, std::string_view fn) {
-  std::string key = make_key(normalize_w32_dll(utf::ascii_lower(dll)), fn);
+  std::string ndll = normalize_w32_dll(utf::ascii_lower(dll));
+  std::string key = make_key(ndll, fn);
   std::lock_guard<std::mutex> lock(g_w32_mtx);
-  return g_specs.find(key) != g_specs.end();
+  if (g_specs.find(key) != g_specs.end()) return true;
+  if (ndll == "msvcrt.dll" && fn.starts_with("_o_")) {
+    return g_specs.find(make_key(ndll, fn.substr(3))) != g_specs.end();
+  }
+  return false;
 }
 
 bool has_wow32_dll(std::string_view dll) {

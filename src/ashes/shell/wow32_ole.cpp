@@ -440,6 +440,48 @@ uint32_t w32_SafeArrayUnaccessData(const uint32_t* a, cpu::Guest32Regs*) {
   return 0;
 }
 
+uint32_t w32_SafeArrayGetDim(const uint32_t* a, cpu::Guest32Regs*) {
+  return a[0] ? static_cast<SAFEARRAY32*>(p32(a[0]))->cDims : 0u;
+}
+
+uint32_t w32_SafeArrayCreateVector(const uint32_t* a, cpu::Guest32Regs*) {
+  uint32_t bound[2] = {a[2], a[1]}; // cElements, lLbound
+  void* tmp = low32_malloc(8);
+  if (!tmp) return 0;
+  std::memcpy(tmp, bound, 8);
+  uint32_t ca[3] = {a[0], 1u, to32(tmp)};
+  uint32_t res = w32_SafeArrayCreate(ca, nullptr);
+  low32_free(tmp);
+  return res;
+}
+
+uint32_t w32_SafeArrayPutElement(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[0] || !a[1]) return 0x80070057u;
+  auto* sa = static_cast<SAFEARRAY32*>(p32(a[0]));
+  if (!sa->pvData32 || sa->cDims == 0) return 0x80070057u;
+  const auto* indices = static_cast<const int32_t*>(p32(a[1]));
+  size_t off = 0;
+  for (int32_t d = static_cast<int32_t>(sa->cDims) - 1; d >= 0; --d) {
+    const auto& b = sa->rgsabound[sa->cDims - 1 - d];
+    int32_t idx = indices[d] - b.lLbound;
+    if (idx < 0 || static_cast<uint32_t>(idx) >= b.cElements) return 0x8002000Bu;
+    off = off * b.cElements + static_cast<uint32_t>(idx);
+  }
+  if (a[2]) {
+    std::memcpy(static_cast<uint8_t*>(p32(sa->pvData32)) + off * sa->cbElements, p32(a[2]), sa->cbElements);
+  }
+  return 0;
+}
+
+uint32_t w32_VariantTimeToSystemTime(const uint32_t* a, cpu::Guest32Regs*) {
+  if (!a[2]) return 0;
+  double vt = 0.0;
+  std::memcpy(&vt, &a[0], 8);
+  using Fn = int32_t (URN_MS_ABI *)(double, void*);
+  auto fn = reinterpret_cast<Fn>(Runtime::instance().get_host_proc_address("oleaut32.dll", "VariantTimeToSystemTime"));
+  return fn ? static_cast<uint32_t>(fn(vt, p32(a[2]))) : 0u;
+}
+
 uint32_t w32_VariantInit(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) std::memset(p32(a[0]), 0, 16);
   return 0;
@@ -747,16 +789,20 @@ void register_wow32_ole() {
   reg_oa32("VariantChangeTypeEx",   "ord_147", 5, w32_VariantChangeTypeEx);
   reg_oa32("SafeArrayCreate",       "ord_15",  3, w32_SafeArrayCreate);
   reg_oa32("SafeArrayDestroy",      "ord_16",  1, w32_SafeArrayDestroy);
+  reg_oa32("SafeArrayGetDim",       "ord_17",  1, w32_SafeArrayGetDim);
   reg_oa32("SafeArrayGetUBound",    "ord_19",  3, w32_SafeArrayGetUBound);
   reg_oa32("SafeArrayGetLBound",    "ord_20",  3, w32_SafeArrayGetLBound);
   reg_oa32("SafeArrayAccessData",   "ord_23",  2, w32_SafeArrayAccessData);
   reg_oa32("SafeArrayUnaccessData", "ord_24",  1, w32_SafeArrayUnaccessData);
+  reg_oa32("SafeArrayPutElement",   "ord_26",  3, w32_SafeArrayPutElement);
   reg_oa32("SafeArrayPtrOfIndex",   "ord_148", 3, w32_SafeArrayPtrOfIndex);
   reg_oa32("GetErrorInfo",          "ord_200", 2, w32_GetErrorInfo);
   reg_oa32("SysStringByteLen",      "ord_149", 1, w32_SysStringByteLen);
   reg_oa32("LoadTypeLib",           "ord_161", 2, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t { return load_typelib32(a[0], a[1]); });
   reg_oa32("LoadRegTypeLib",        "ord_162", 5, w32_ole_notimpl);
-  reg_oa32("VarCmp",                "ord_277", 4, w32_VarCmp);
+  reg_oa32("VarCmp",                "ord_176", 4, w32_VarCmp);
+  reg_oa32("VariantTimeToSystemTime","ord_185",3, w32_VariantTimeToSystemTime);
+  reg_oa32("SafeArrayCreateVector", "ord_411", 3, w32_SafeArrayCreateVector);
   reg_oa32("OleLoadPicture",        "ord_420", 5, w32_OleLoadPicture);
 
   reg32_custom("urlmon.dll", "CoInternetGetSession", 3, w32_out0_notimpl);

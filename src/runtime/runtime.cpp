@@ -198,6 +198,12 @@ std::string Runtime::normalize_dll_key(std::string_view raw_name) const {
   if (s.starts_with("api-ms-win-shcore-")) {
     return "shcore.dll";
   }
+  if (s.starts_with("api-ms-win-downlevel-shell32-")) return "shell32.dll";
+  if (s.starts_with("api-ms-win-downlevel-shlwapi-")) return "shlwapi.dll";
+  if (s.starts_with("api-ms-win-downlevel-advapi32-")) return "advapi32.dll";
+  if (s.starts_with("api-ms-win-downlevel-user32-")) return "user32.dll";
+  if (s.starts_with("api-ms-win-downlevel-ole32-")) return "ole32.dll";
+  if (s.starts_with("api-ms-win-downlevel-version-")) return "version.dll";
   if (s.starts_with("api-ms-win-core-")) {
     return "kernel32.dll";
   }
@@ -911,16 +917,25 @@ pe::LoadedModule* Runtime::load_module(std::string_view name_or_path, bool run_d
 
   // If not a game-supplied file on disk, treat as an OS / system DLL!
   if (candidate_host.empty()) {
-    // Only return synthetic OS module if it's a known system DLL or explicitly shimmed;
-    // unknown optional DLLs probed via LoadLibrary (like `nvapi64.dll`, `renderdoc.dll`, `steam_api64.dll`)
-    // should cleanly return NULL so Unity falls back gracefully!
-    if (api_table_.contains(key) || soft_stubs_.contains(key) ||
-        (is_32bit_process_ && has_wow32_dll(key))) {
+    // Prefer bootstrapped VC++/UCRT redistributables (`ucrtbase.dll`, `vcruntime*`, `msvcp*`, `concrt*`)
+    // when cached via urn-bootstrap, falling back to synthetic CRT shims when absent (e.g. Android).
+    const bool prefer_redist = (key == "ucrtbase.dll" || key.starts_with("vcruntime") ||
+                                key.starts_with("msvcp") || key.starts_with("concrt") ||
+                                key.starts_with("vccorlib"));
+    if (prefer_redist) {
+      if (fs::path sys32_dll = urn::redist::resolve_sys32_dll(key, is_32bit_process_); !sys32_dll.empty()) {
+        candidate_host = sys32_dll;
+      }
+    }
+    if (candidate_host.empty() &&
+        (api_table_.contains(key) || soft_stubs_.contains(key) ||
+         (is_32bit_process_ && has_wow32_dll(key)))) {
       return ensure_synthetic_dll(key);
     }
-    // Fall back to bootstrapped sys32 redistributables (msvcp140.dll, vcruntime140.dll, etc.)
-    if (fs::path sys32_dll = urn::redist::resolve_sys32_dll(key, is_32bit_process_); !sys32_dll.empty()) {
-      candidate_host = sys32_dll;
+    if (candidate_host.empty()) {
+      if (fs::path sys32_dll = urn::redist::resolve_sys32_dll(key, is_32bit_process_); !sys32_dll.empty()) {
+        candidate_host = sys32_dll;
+      }
     }
   }
 

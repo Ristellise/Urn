@@ -1,5 +1,6 @@
 #include "ashes/input/input_sdl.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/wow32_bridge.hpp"
 #include "runtime/win32_types.hpp"
 #include "cpu/win64_ctx.hpp"
 #include "common/utf.hpp"
@@ -130,6 +131,57 @@ URN_MS_ABI int32_t hidp_SetUsageValue(int, uint16_t, uint16_t, uint16_t, ULONG, 
   return 0x00110000;
 }
 
+// Configuration Manager (cfgmgr32.dll + setupapi.dll forwarded exports)
+URN_MS_ABI DWORD cm_Locate_DevNodeW(DWORD* out_inst, LPCWSTR /*dev_id*/, DWORD /*flags*/) {
+  if (!out_inst) return 3u; // CR_INVALID_POINTER
+  *out_inst = 1u;
+  return 0u; // CR_SUCCESS
+}
+URN_MS_ABI DWORD cm_Get_Child(DWORD* out_inst, DWORD /*parent*/, DWORD /*flags*/) {
+  if (out_inst) *out_inst = 0;
+  return 0x0Du; // CR_NO_SUCH_DEVNODE
+}
+URN_MS_ABI DWORD cm_Get_Sibling(DWORD* out_inst, DWORD /*inst*/, DWORD /*flags*/) {
+  if (out_inst) *out_inst = 0;
+  return 0x0Du; // CR_NO_SUCH_DEVNODE
+}
+URN_MS_ABI DWORD cm_Get_DevNode_Status(DWORD* status, DWORD* problem, DWORD /*inst*/, DWORD /*flags*/) {
+  if (status) *status = 0x0000000Au; // DN_DRIVER_LOADED | DN_STARTED
+  if (problem) *problem = 0;
+  return 0u;
+}
+URN_MS_ABI DWORD cm_Get_Device_IDW(DWORD /*inst*/, LPWSTR buf, DWORD len, DWORD /*flags*/) {
+  const char16_t kId[] = u"HTREE\\ROOT\\0";
+  if (!buf || len < 13) return 0x1Au; // CR_BUFFER_SMALL
+  std::memcpy(buf, kId, sizeof(kId));
+  return 0u;
+}
+URN_MS_ABI DWORD cm_Get_Device_ID_List_SizeW(DWORD* out_len, LPCWSTR /*filter*/, DWORD /*flags*/) {
+  if (!out_len) return 3u;
+  *out_len = 2; // empty multi-SZ "\0\0"
+  return 0u;
+}
+URN_MS_ABI DWORD cm_Get_Device_ID_ListW(LPCWSTR /*filter*/, LPWSTR buf, DWORD len, DWORD /*flags*/) {
+  if (!buf || len < 2) return 0x1Au;
+  buf[0] = 0; buf[1] = 0;
+  return 0u;
+}
+URN_MS_ABI DWORD cm_Get_DevNode_Registry_PropertyW(DWORD /*inst*/, DWORD /*prop*/, DWORD* type,
+                                                   void* /*buf*/, DWORD* len, DWORD /*flags*/) {
+  if (type) *type = 0;
+  if (len) *len = 0;
+  return 0x25u; // CR_NO_SUCH_VALUE
+}
+URN_MS_ABI DWORD cm_Open_DevNode_Key(DWORD /*inst*/, DWORD /*acc*/, DWORD /*hw*/, DWORD /*disp*/,
+                                     HANDLE* out_key, DWORD /*flags*/) {
+  if (out_key) *out_key = nullptr;
+  return 0x2Eu; // CR_NO_SUCH_REGISTRY_KEY
+}
+uint32_t w32_cm_Open_DevNode_Key(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[4]) *static_cast<uint32_t*>(p32(a[4])) = 0;
+  return 0x2Eu;
+}
+
 } // namespace
 
 void register_hid_setupapi(Runtime& rt) {
@@ -155,6 +207,19 @@ void register_hid_setupapi(Runtime& rt) {
   rt.register_api("hid.dll",      "HidP_GetData",                     &hidp_GetData);
   rt.register_api("hid.dll",      "HidP_SetUsages",                   &hidp_SetUsages);
   rt.register_api("hid.dll",      "HidP_SetUsageValue",               &hidp_SetUsageValue);
+
+  for (const char* dll : {"setupapi.dll", "cfgmgr32.dll"}) {
+    rt.register_api_both(dll, "CM_Locate_DevNodeW",                &cm_Locate_DevNodeW);
+    rt.register_api_both(dll, "CM_Get_Child",                      &cm_Get_Child);
+    rt.register_api_both(dll, "CM_Get_Sibling",                    &cm_Get_Sibling);
+    rt.register_api_both(dll, "CM_Get_DevNode_Status",             &cm_Get_DevNode_Status);
+    rt.register_api_both(dll, "CM_Get_Device_IDW",                 &cm_Get_Device_IDW);
+    rt.register_api_both(dll, "CM_Get_Device_ID_List_SizeW",       &cm_Get_Device_ID_List_SizeW);
+    rt.register_api_both(dll, "CM_Get_Device_ID_ListW",            &cm_Get_Device_ID_ListW);
+    rt.register_api_both(dll, "CM_Get_DevNode_Registry_PropertyW", &cm_Get_DevNode_Registry_PropertyW);
+    rt.register_api(dll,      "CM_Open_DevNode_Key",               &cm_Open_DevNode_Key);
+    reg32_custom(dll,         "CM_Open_DevNode_Key",               6, w32_cm_Open_DevNode_Key);
+  }
 }
 
 } // namespace urn::win32

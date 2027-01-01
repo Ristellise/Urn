@@ -244,9 +244,56 @@ URN_MS_ABI HANDLE avrt_SetMmThreadCharacteristicsW(LPCWSTR, DWORD* task_idx) {
 URN_MS_ABI BOOL avrt_RevertMmThreadCharacteristics(HANDLE) { return 1; }
 URN_MS_ABI BOOL avrt_SetMmThreadPriority(HANDLE, int32_t) { return 1; }
 
+DWORD g_sym_options = 0x00000012u; // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS
+
+URN_MS_ABI BOOL  dbg_SymCleanup(HANDLE) { return 1; }
+URN_MS_ABI DWORD dbg_SymSetOptions(DWORD opts) { g_sym_options = opts; return g_sym_options; }
+URN_MS_ABI DWORD dbg_SymGetOptions() { return g_sym_options; }
+URN_MS_ABI BOOL  dbg_SymGetSearchPathW(HANDLE, LPWSTR buf, DWORD len) {
+  if (!buf || len == 0) return 0;
+  buf[0] = u'.'; if (len > 1) buf[1] = 0;
+  return 1;
+}
+URN_MS_ABI BOOL  dbg_SymSetSearchPathW(HANDLE, LPCWSTR) { return 1; }
+URN_MS_ABI DWORD dbg_UnDecorateSymbolName(LPCSTR name, LPSTR out, DWORD max_len, DWORD) {
+  if (!name || !out || max_len == 0) return 0;
+  DWORD copy = static_cast<DWORD>(std::min<size_t>(std::strlen(name), max_len - 1));
+  std::memcpy(out, name, copy);
+  out[copy] = '\0';
+  return copy;
+}
+URN_MS_ABI BOOL  dbg_StackWalk64(DWORD, HANDLE, HANDLE, void*, void*, void*, void*, void*, void*) { return 0; }
+URN_MS_ABI void* dbg_SymFunctionTableAccess64(HANDLE, uint64_t) { return nullptr; }
+URN_MS_ABI uint64_t dbg_SymGetModuleBase64(HANDLE, uint64_t addr) {
+  auto* m = Runtime::instance().find_module_containing_address(addr);
+  return m ? reinterpret_cast<uint64_t>(m->base) : 0ULL;
+}
+URN_MS_ABI BOOL dbg_SymGetLineFromAddr64(HANDLE, uint64_t, DWORD* disp, void*) {
+  if (disp) *disp = 0;
+  cpu::set_last_error(487 /*ERROR_INVALID_ADDRESS*/);
+  return 0;
+}
+
 uint32_t w32_MiniDumpWriteDump(const uint32_t* a, cpu::Guest32Regs*) {
   return static_cast<uint32_t>(dbg_MiniDumpWriteDump(
       unwrap_h32(a[0]), a[1], unwrap_h32(a[2]), static_cast<int>(a[3]), p32(a[4]), p32(a[5]), p32(a[6])));
+}
+uint32_t w32_SymFromAddr(const uint32_t* a, cpu::Guest32Regs*) {
+  uint64_t addr = (static_cast<uint64_t>(a[2]) << 32) | a[1];
+  return static_cast<uint32_t>(dbg_SymFromAddr(
+      unwrap_h32(a[0]), addr, static_cast<uint64_t*>(p32(a[3])), static_cast<SYMBOL_INFO_A*>(p32(a[4]))));
+}
+uint32_t w32_SymFunctionTableAccess64(const uint32_t*, cpu::Guest32Regs*) { return 0; }
+uint32_t w32_SymGetModuleBase64(const uint32_t* a, cpu::Guest32Regs* regs) {
+  uint64_t addr = (static_cast<uint64_t>(a[2]) << 32) | a[1];
+  uint64_t base = dbg_SymGetModuleBase64(unwrap_h32(a[0]), addr);
+  if (regs) regs->edx = static_cast<uint32_t>(base >> 32);
+  return static_cast<uint32_t>(base & 0xFFFFFFFFu);
+}
+uint32_t w32_SymGetLineFromAddr64(const uint32_t* a, cpu::Guest32Regs*) {
+  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 0;
+  cpu::set_last_error(487);
+  return 0;
 }
 
 } // namespace
@@ -265,13 +312,27 @@ void register_version_dbghelp_apis(Runtime& rt) {
   rt.register_api("avrt.dll",     "AvSetMmThreadCharacteristicsW",   &avrt_SetMmThreadCharacteristicsW);
   rt.register_api("avrt.dll",     "AvRevertMmThreadCharacteristics", &avrt_RevertMmThreadCharacteristics);
   rt.register_api_both("avrt.dll", "AvSetMmThreadPriority",          &avrt_SetMmThreadPriority);
-  rt.register_api("dbghelp.dll",  "SymInitialize",               &dbg_SymInitialize);
-  rt.register_api("dbghelp.dll",  "SymFromAddr",                 &dbg_SymFromAddr);
-  rt.register_api("dbghelp.dll",  "MiniDumpWriteDump",           &dbg_MiniDumpWriteDump);
+  rt.register_api_both("dbghelp.dll", "SymInitialize",            &dbg_SymInitialize);
+  rt.register_api_both("dbghelp.dll", "SymCleanup",               &dbg_SymCleanup);
+  rt.register_api_both("dbghelp.dll", "SymSetOptions",            &dbg_SymSetOptions);
+  rt.register_api_both("dbghelp.dll", "SymGetOptions",            &dbg_SymGetOptions);
+  rt.register_api_both("dbghelp.dll", "SymGetSearchPathW",        &dbg_SymGetSearchPathW);
+  rt.register_api_both("dbghelp.dll", "SymSetSearchPathW",        &dbg_SymSetSearchPathW);
+  rt.register_api_both("dbghelp.dll", "UnDecorateSymbolName",     &dbg_UnDecorateSymbolName);
+  rt.register_api_both("dbghelp.dll", "StackWalk64",              &dbg_StackWalk64);
+  rt.register_api("dbghelp.dll",      "SymFromAddr",              &dbg_SymFromAddr);
+  rt.register_api("dbghelp.dll",      "SymFunctionTableAccess64", &dbg_SymFunctionTableAccess64);
+  rt.register_api("dbghelp.dll",      "SymGetModuleBase64",       &dbg_SymGetModuleBase64);
+  rt.register_api("dbghelp.dll",      "SymGetLineFromAddr64",     &dbg_SymGetLineFromAddr64);
+  rt.register_api("dbghelp.dll",      "MiniDumpWriteDump",        &dbg_MiniDumpWriteDump);
 }
 
 void register_wow32_version_dbghelp() {
-  reg32_custom("dbghelp.dll", "MiniDumpWriteDump", 7, w32_MiniDumpWriteDump);
+  reg32_custom("dbghelp.dll", "MiniDumpWriteDump",        7, w32_MiniDumpWriteDump);
+  reg32_custom("dbghelp.dll", "SymFromAddr",              5, w32_SymFromAddr);
+  reg32_custom("dbghelp.dll", "SymFunctionTableAccess64", 3, w32_SymFunctionTableAccess64);
+  reg32_custom("dbghelp.dll", "SymGetModuleBase64",       3, w32_SymGetModuleBase64);
+  reg32_custom("dbghelp.dll", "SymGetLineFromAddr64",     5, w32_SymGetLineFromAddr64);
 }
 
 } // namespace urn::win32

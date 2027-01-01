@@ -2,6 +2,7 @@
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <openssl/evp.h>
@@ -392,6 +393,7 @@ struct CERT_CHAIN_POLICY_STATUS {
 
 std::mutex g_store_mtx;
 std::unordered_map<HANDLE, CertStoreObj*> g_stores;
+std::atomic<uint32_t> g_next_store_id{0x0C320001u};
 
 DWORD map_openssl_err_to_trust_status(int err) {
   switch (err) {
@@ -423,7 +425,7 @@ DWORD map_openssl_err_to_policy_error(int err) {
   }
 }
 
-URN_MS_ABI HANDLE crypt32_CertOpenStore(LPCSTR /*prov*/, DWORD /*enc*/, uintptr_t /*hProv*/,
+URN_MS_ABI HANDLE crypt32_CertOpenStore(LPCSTR /*prov*/, DWORD /*enc*/, HANDLE /*hProv*/,
                                         DWORD /*flags*/, const void* /*para*/) {
   auto* obj = new CertStoreObj();
   obj->store = X509_STORE_new();
@@ -431,17 +433,18 @@ URN_MS_ABI HANDLE crypt32_CertOpenStore(LPCSTR /*prov*/, DWORD /*enc*/, uintptr_
     X509_STORE_set_default_paths(obj->store);
   }
   obj->untrusted = sk_X509_new_null();
+  HANDLE h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(g_next_store_id.fetch_add(1)));
   std::lock_guard<std::mutex> lock(g_store_mtx);
-  g_stores[obj] = obj;
-  return obj;
+  g_stores[h] = obj;
+  return h;
 }
 
-URN_MS_ABI HANDLE crypt32_CertOpenSystemStoreA(uintptr_t /*hProv*/, LPCSTR /*szSystemStore*/) {
-  return crypt32_CertOpenStore(nullptr, 0, 0, 0, nullptr);
+URN_MS_ABI HANDLE crypt32_CertOpenSystemStoreA(HANDLE /*hProv*/, LPCSTR /*szSystemStore*/) {
+  return crypt32_CertOpenStore(nullptr, 0, nullptr, 0, nullptr);
 }
 
-URN_MS_ABI HANDLE crypt32_CertOpenSystemStoreW(uintptr_t /*hProv*/, LPCWSTR /*szSystemStore*/) {
-  return crypt32_CertOpenStore(nullptr, 0, 0, 0, nullptr);
+URN_MS_ABI HANDLE crypt32_CertOpenSystemStoreW(HANDLE /*hProv*/, LPCWSTR /*szSystemStore*/) {
+  return crypt32_CertOpenStore(nullptr, 0, nullptr, 0, nullptr);
 }
 
 URN_MS_ABI void* crypt32_CertEnumCertificatesInStore(HANDLE /*hStore*/, void* /*pPrevCertContext*/) {
@@ -822,12 +825,12 @@ void register_crypt32_apis(Runtime& rt) {
   rt.register_api("advapi32.dll", "CryptEncrypt",                     &adv_CryptEncrypt);
   rt.register_api("advapi32.dll", "CryptDestroyKey",                  &adv_CryptDestroyKey);
   rt.register_api("advapi32.dll", "IsTextUnicode",                    &adv_IsTextUnicode);
-  rt.register_api("crypt32.dll",  "CertOpenStore",                    &crypt32_CertOpenStore);
-  rt.register_api("crypt32.dll",  "CertOpenSystemStoreA",             &crypt32_CertOpenSystemStoreA);
-  rt.register_api("crypt32.dll",  "CertOpenSystemStoreW",             &crypt32_CertOpenSystemStoreW);
-  rt.register_api("crypt32.dll",  "CertEnumCertificatesInStore",      &crypt32_CertEnumCertificatesInStore);
-  rt.register_api("crypt32.dll",  "CertFindCertificateInStore",       &crypt32_CertFindCertificateInStore);
-  rt.register_api("crypt32.dll",  "CertCloseStore",                   &crypt32_CertCloseStore);
+  rt.register_api_both("crypt32.dll", "CertOpenStore",               &crypt32_CertOpenStore);
+  rt.register_api_both("crypt32.dll", "CertOpenSystemStoreA",        &crypt32_CertOpenSystemStoreA);
+  rt.register_api_both("crypt32.dll", "CertOpenSystemStoreW",        &crypt32_CertOpenSystemStoreW);
+  rt.register_api_both("crypt32.dll", "CertEnumCertificatesInStore", &crypt32_CertEnumCertificatesInStore);
+  rt.register_api_both("crypt32.dll", "CertFindCertificateInStore",  &crypt32_CertFindCertificateInStore);
+  rt.register_api_both("crypt32.dll", "CertCloseStore",              &crypt32_CertCloseStore);
   rt.register_api("crypt32.dll",  "CertAddEncodedCertificateToStore", &crypt32_CertAddEncodedCertificateToStore);
   rt.register_api("crypt32.dll",  "CertFreeCertificateContext",       &crypt32_CertFreeCertificateContext);
   rt.register_api("crypt32.dll",  "CertGetCertificateChain",          &crypt32_CertGetCertificateChain);

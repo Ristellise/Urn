@@ -10,6 +10,7 @@
 namespace urn::win32 {
 
 uint32_t net_getaddrinfo32(const char* node, const char* serv, const void* hints32_raw, uint32_t* out_res32);
+uint32_t net_getaddrinfo_w32(LPCWSTR node, LPCWSTR serv, const void* hints32_raw, uint32_t* out_res32);
 void     net_freeaddrinfo32(uint32_t head32);
 
 namespace {
@@ -322,8 +323,26 @@ void register_wow32_ws2() {
   reg_ws_c("__WSAFDIsSet",  "ord_151", 2, w32_WSAFDIsSet);
   reg_ws("inet_pton",       nullptr,   3);
   reg_ws("inet_ntop",       nullptr,   4);
+  reg_ws("getnameinfo",     nullptr,   7);
+  reg_ws("WSASocketW",      nullptr,   6);
+  reg_ws("WSASocketA",      nullptr,   6);
+  reg_ws("WSAIoctl",        nullptr,   9);
   reg_ws_c("getaddrinfo",   nullptr,   4, w32_getaddrinfo);
   reg_ws_c("freeaddrinfo",  nullptr,   1, w32_freeaddrinfo);
+  reg_ws_c("GetAddrInfoW",  nullptr,   4, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (!a[3]) return 10014u;
+    uint32_t head = 0;
+    uint32_t rc = net_getaddrinfo_w32(static_cast<LPCWSTR>(p32(a[0])), static_cast<LPCWSTR>(p32(a[1])), p32(a[2]), &head);
+    *static_cast<uint32_t*>(p32(a[3])) = head;
+    return rc;
+  });
+  reg_ws_c("FreeAddrInfoW", nullptr,   1, w32_freeaddrinfo);
+  reg_ws_c("WSALookupServiceBeginW", nullptr, 3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
+    if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
+    using SetErrFn = void (URN_MS_ABI *)(int32_t);
+    if (auto fn = reinterpret_cast<SetErrFn>(dll_host64("ws2_32.dll", "WSASetLastError"))) fn(10108);
+    return 0xFFFFFFFFu;
+  });
   reg_ws_c("WSASend",                nullptr, 7, w32_WSASend);
   reg_ws_c("WSASendTo",              nullptr, 9, w32_WSASendTo);
   reg_ws_c("WSARecv",                nullptr, 7, w32_WSARecv);
