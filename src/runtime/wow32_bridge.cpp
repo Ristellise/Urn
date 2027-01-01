@@ -302,15 +302,43 @@ uint32_t w32_VirtualAlloc(const uint32_t* a, cpu::Guest32Regs*) {
   if (addr != 0 && !(fl_type & 0x2000u /*MEM_RESERVE*/)) {
     uintptr_t lo = static_cast<uintptr_t>(addr) & ~(ps - 1);
     size_t len = ((static_cast<uintptr_t>(addr) + size - lo) + ps - 1) & ~(ps - 1);
-    mprotect(reinterpret_cast<void*>(lo), len, prot);
-    return addr;
+    if (len == 0) len = ps;
+    if (mprotect(reinterpret_cast<void*>(lo), len, prot) != 0) {
+      cpu::set_last_error(487u /*ERROR_INVALID_ADDRESS*/);
+      return 0;
+    }
+    return static_cast<uint32_t>(lo);
   }
-  size_t map_sz = ((size ? static_cast<size_t>(size) : ps) + ps - 1) & ~(ps - 1);
+  size_t req_sz = size ? static_cast<size_t>(size) : ps;
+  if (addr != 0) {
+    // Win32 MEM_RESERVE with explicit lpAddress MUST reserve strictly at the 64 KB-aligned
+    // address and fail with ERROR_INVALID_ADDRESS if any part of that range is already mapped
+    // (required by Borland/Delphi/Kirikiri contiguous arena expanders).
+    uintptr_t lo = static_cast<uintptr_t>(addr) & ~uintptr_t(0xFFFFu);
+    size_t map_sz = ((static_cast<uintptr_t>(addr) + req_sz - lo) + ps - 1) & ~(ps - 1);
+    if (lo < 0x10000ULL || lo + map_sz > 0x7FFF0000ULL || lo + map_sz < lo) {
+      cpu::set_last_error(487u /*ERROR_INVALID_ADDRESS*/);
+      return 0;
+    }
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
+    if (!(fl_type & 0x1000u /*MEM_COMMIT*/)) flags |= MAP_NORESERVE;
+    void* mem = mmap(reinterpret_cast<void*>(lo), map_sz, prot, flags, -1, 0);
+    if (mem == MAP_FAILED) {
+      cpu::set_last_error(487u /*ERROR_INVALID_ADDRESS*/);
+      return 0;
+    }
+    uint32_t res = to32(mem);
+    {
+      std::lock_guard<std::mutex> lock(g_vm32_mtx);
+      g_vm32_regions[res] = map_sz;
+    }
+    return res;
+  }
+  size_t map_sz = (req_sz + ps - 1) & ~(ps - 1);
   // Pad anonymous VirtualAlloc mappings by one trailing page so JIT x86 frontends (FEX-Core)
   // never fault when prefetching 16-byte instruction windows near page end (e.g. VCL MakeObjectInstance @ 0xFEF)!
-  size_t alloc_sz = (addr == 0) ? (map_sz + ps) : map_sz;
-  void* mem = (addr == 0) ? alloc_low32_aligned_64k(alloc_sz, 0, prot)
-                          : alloc_low32_pages(alloc_sz, addr, prot);
+  size_t alloc_sz = map_sz + ps;
+  void* mem = alloc_low32_aligned_64k(alloc_sz, 0, prot);
   uint32_t res = to32(mem);
   if (res) {
     std::lock_guard<std::mutex> lock(g_vm32_mtx);

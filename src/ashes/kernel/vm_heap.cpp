@@ -184,6 +184,16 @@ URN_MS_ABI LPVOID k32_VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllo
       if (rend > tail) ::munmap(reinterpret_cast<void*>(tail), rend - tail);
       mem = reinterpret_cast<void*>(al);
     }
+  } else if (lpAddress && (flAllocationType & kMemReserve)) {
+    constexpr uintptr_t kAlign64K = 0x10000;
+    uintptr_t lo = reinterpret_cast<uintptr_t>(lpAddress) & ~(kAlign64K - 1);
+    size_t span = ((reinterpret_cast<uintptr_t>(lpAddress) + (dwSize ? dwSize : page_sz) - lo) + page_sz - 1) & ~(page_sz - 1);
+    aligned_sz = span;
+    mem = mmap(reinterpret_cast<void*>(lo), span, prot, flags | MAP_FIXED_NOREPLACE, -1, 0);
+    if (mem == MAP_FAILED) {
+      cpu::set_last_error(487u /*ERROR_INVALID_ADDRESS*/);
+      return nullptr;
+    }
   } else {
     void* hint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(lpAddress) & ~(page_sz - 1));
     mem = mmap(hint, aligned_sz, prot, flags, -1, 0);
