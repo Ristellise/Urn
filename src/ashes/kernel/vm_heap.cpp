@@ -419,15 +419,23 @@ URN_MS_ABI LPVOID k32_LocalReAlloc(HANDLE hMem, SIZE_T dwBytes, DWORD uFlags) {
 
 URN_MS_ABI HANDLE k32_LocalFree(HANDLE hMem) {
   if (!hMem) return nullptr;
+  uintptr_t addr = reinterpret_cast<uintptr_t>(hMem);
+  if (addr < 0x10000ULL || (addr & (alignof(HeapAllocHeader) - 1)) != 0) return hMem;
   {
     std::lock_guard<std::mutex> lock(g_vm_mtx);
-    uintptr_t addr = reinterpret_cast<uintptr_t>(hMem);
     for (const auto& [base, reg] : g_vm_regions) {
       if (addr >= base && addr < base + reg.size) return hMem;
     }
   }
-  if (Runtime::instance().find_module_containing_address(reinterpret_cast<uint64_t>(hMem))) {
+  if (Runtime::instance().find_module_containing_address(static_cast<uint64_t>(addr))) {
     return hMem;
+  }
+  // Never dereference hMem - sizeof(HeapAllocHeader) across a page boundary without verifying
+  // the preceding page is mapped & readable (e.g. page-aligned mmap/VirtualAlloc pointers!).
+  const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  if ((addr & (page_sz - 1)) < sizeof(HeapAllocHeader)) {
+    ProcMapsHit prev = query_proc_maps_region(addr - sizeof(HeapAllocHeader), ~uintptr_t(0));
+    if (!prev.found || prev.prot == kPageNoAccess) return hMem;
   }
   auto* hdr = static_cast<HeapAllocHeader*>(hMem) - 1;
   if (hdr->magic == kHeapMagic) {
