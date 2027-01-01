@@ -137,6 +137,7 @@ void* pooled_guest32_pthread(void* raw) {
         s->exit_code = code;
         s->signaled = true;
       }
+      unregister_live_thread(s);
       s->cv.notify_all();
       notify_wait_bus();
       put_sync_object(s);
@@ -184,6 +185,7 @@ void* guest_pthread_entry(void* raw) {
     sync->tid_ready = true;
     sync_fast_thread_metadata(sync);
   }
+  register_live_thread(sync);
   ctx->boot_cv.notify_all();
   // Note: `ctx` is stack-owned by `create_guest_thread` until `tid_ready == true`; do not touch `ctx` after!
 
@@ -262,6 +264,7 @@ void* create_guest_thread(const GuestThreadSpec& spec, uint32_t* out_tid) {
       sync->tid_ready = true;
       sync_fast_thread_metadata(sync);
     }
+    register_live_thread(sync);
     // Add worker's internal reference BEFORE waking worker so immediate CloseHandle by parent is safe!
     sync->refs.fetch_add(1, std::memory_order_relaxed);
     if (out_tid) *out_tid = w->win_tid;
@@ -308,6 +311,7 @@ void* duplicate_current_thread_handle() {
   obj->win_tid = static_cast<uint32_t>(cpu::current_teb()->ClientIdUniqueThread);
   obj->tid_ready = true;
   sync_fast_thread_metadata(obj);
+  register_live_thread(obj);
   obj->refs.fetch_add(1, std::memory_order_relaxed);
   t_self_sync = obj;
   return id_to_handle(id);
@@ -332,6 +336,7 @@ void on_current_guest_thread_exit(uint32_t exit_code) {
       s->exit_code = exit_code;
       s->signaled = true;
     }
+    unregister_live_thread(s);
     s->cv.notify_all();
     notify_wait_bus();
     put_sync_object(s);

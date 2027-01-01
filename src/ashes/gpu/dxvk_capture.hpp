@@ -1,8 +1,12 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace urn::gpu {
+
+// Unpacks a DXGI_FORMAT_R10G10B10A2_UNORM pixel (bits 0..9=R, 10..19=G, 20..29=B) into RGBA8.
+void unpack_r10g10b10a2_pixel(uint32_t px, uint8_t* rgba);
 
 // Captures the current backbuffer of a real DXVK-Native IDXGISwapChain* to a PNG file via SDL_SavePNG.
 bool save_swapchain_png(void* real_swapchain, const std::string& png_path);

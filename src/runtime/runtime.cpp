@@ -286,6 +286,15 @@ void Runtime::register_soft_stub(std::string_view dll_name,
   soft_stubs_[key][std::string(func_name)] = behavior;
 }
 
+void Runtime::register_data_api(std::string_view dll_name,
+                                std::string_view func_name,
+                                void* storage) {
+  if (!storage) return;
+  std::lock_guard<std::recursive_mutex> lock(mtx_);
+  std::string key = normalize_dll_key(dll_name);
+  api_table_[key][std::string(func_name)] = storage;
+}
+
 void Runtime::register_forced_builtin_dll(std::string_view dll_name) {
   std::lock_guard<std::recursive_mutex> lock(mtx_);
   forced_builtin_dlls_.insert(normalize_dll_key(dll_name));

@@ -153,6 +153,11 @@ public:
                           std::string_view func_name,
                           StubBehavior behavior);
 
+  // Registers a host data symbol (e.g., msvcrt!_acmdln) directly into guest IAT / GetProcAddress.
+  void register_data_api(std::string_view dll_name,
+                         std::string_view func_name,
+                         void* storage);
+
   // Forces a DLL name (e.g. `steam_api64.dll`) to always resolve to Urn's built-in
   // synthetic module even when a copy of the DLL exists on disk in the game folder.
   void register_forced_builtin_dll(std::string_view dll_name);
