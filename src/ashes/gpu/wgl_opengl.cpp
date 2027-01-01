@@ -319,11 +319,11 @@ URN_MS_ABI void* wgl_GetProcAddress(LPCSTR name) {
 } // namespace
 
 void register_wgl_opengl(Runtime& rt) {
-  rt.register_api("gdi32.dll",    "ChoosePixelFormat",    &gdi_ChoosePixelFormat);
-  rt.register_api("gdi32.dll",    "GetPixelFormat",       &gdi_GetPixelFormat);
-  rt.register_api("gdi32.dll",    "DescribePixelFormat",  &gdi_DescribePixelFormat);
-  rt.register_api("gdi32.dll",    "SetPixelFormat",       &gdi_SetPixelFormat);
-  rt.register_api("gdi32.dll",    "SwapBuffers",          &gdi_SwapBuffers);
+  rt.register_api_both("gdi32.dll", "ChoosePixelFormat",   &gdi_ChoosePixelFormat);
+  rt.register_api_both("gdi32.dll", "GetPixelFormat",      &gdi_GetPixelFormat);
+  rt.register_api_both("gdi32.dll", "DescribePixelFormat", &gdi_DescribePixelFormat);
+  rt.register_api_both("gdi32.dll", "SetPixelFormat",      &gdi_SetPixelFormat);
+  rt.register_api_both("gdi32.dll", "SwapBuffers",         &gdi_SwapBuffers);
   rt.register_api("opengl32.dll", "wglCreateContext",     &wgl_CreateContext);
   rt.register_api("opengl32.dll", "wglDeleteContext",     &wgl_DeleteContext);
   rt.register_api("opengl32.dll", "wglMakeCurrent",       &wgl_MakeCurrent);

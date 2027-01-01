@@ -685,6 +685,7 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api("ole32.dll",   "CoTaskMemRealloc",     &ole_CoTaskMemRealloc);
   rt.register_api("ole32.dll",   "CoTaskMemFree",        &ole_CoTaskMemFree);
   rt.register_api("ole32.dll",   "CoCreateGuid",         &ole_CoCreateGuid);
+  rt.register_api_both("rpcrt4.dll", "UuidCreate",       &ole_CoCreateGuid);
   rt.register_api("ole32.dll",   "CoCreateInstance",     &ole_CoCreateInstance);
   rt.register_api("ole32.dll",   "PropVariantClear",     &ole_PropVariantClear);
   rt.register_api("ole32.dll",   "CoGetContextToken",    &ole_CoGetContextToken);

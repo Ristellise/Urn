@@ -240,6 +240,11 @@ URN_MS_ABI LPSTR u32_CharPrevA(LPCSTR start, LPCSTR cur) {
   return const_cast<LPSTR>((cur && start && cur > start) ? (cur - 1) : start);
 }
 URN_MS_ABI HANDLE u32_GetProcessWindowStation() { return reinterpret_cast<HANDLE>(0x00020001ULL); }
+URN_MS_ABI HANDLE u32_CreateWindowStationW(LPCWSTR, DWORD, DWORD, void*) { return reinterpret_cast<HANDLE>(0x00020002ULL); }
+URN_MS_ABI BOOL   u32_CloseWindowStation(HANDLE) { return 1; }
+URN_MS_ABI BOOL   u32_SetProcessWindowStation(HANDLE) { return 1; }
+URN_MS_ABI HANDLE u32_CreateDesktopW(LPCWSTR, LPCWSTR, void*, DWORD, DWORD, void*) { return reinterpret_cast<HANDLE>(0x00DE0002ULL); }
+URN_MS_ABI BOOL   u32_CloseDesktop(HANDLE) { return 1; }
 URN_MS_ABI BOOL u32_GetUserObjectInformationW(HANDLE, int32_t idx, void* info, DWORD len, DWORD* needed) {
   if (idx == 1 /*UOI_FLAGS*/) {
     if (needed) *needed = 12;
@@ -732,7 +737,12 @@ void register_user32_apis(Runtime& rt) {
   reg("CharNextA",                 &u32_CharNextA);
   reg("CharPrevW",                 &u32_CharPrevW);
   reg("CharPrevA",                 &u32_CharPrevA);
-  reg("GetProcessWindowStation",   &u32_GetProcessWindowStation);
+  rt.register_api_both("user32.dll", "GetProcessWindowStation", &u32_GetProcessWindowStation);
+  rt.register_api_both("user32.dll", "CreateWindowStationW",    &u32_CreateWindowStationW);
+  rt.register_api_both("user32.dll", "CloseWindowStation",      &u32_CloseWindowStation);
+  rt.register_api_both("user32.dll", "SetProcessWindowStation", &u32_SetProcessWindowStation);
+  rt.register_api_both("user32.dll", "CreateDesktopW",          &u32_CreateDesktopW);
+  rt.register_api_both("user32.dll", "CloseDesktop",            &u32_CloseDesktop);
   reg("GetUserObjectInformationW", &u32_GetUserObjectInformationW);
   reg("GetUserObjectInformationA", &u32_GetUserObjectInformationA);
   reg("DestroyWindow",             &u32_DestroyWindow);

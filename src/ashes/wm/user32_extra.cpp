@@ -384,7 +384,7 @@ void register_user32_extra(Runtime& rt) {
   rt.register_api("user32.dll",  "GetCaretBlinkTime",          &u32_GetCaretBlinkTime);
   rt.register_api("user32.dll",  "GetKeyNameTextW",            &u32_GetKeyNameTextW);
   rt.register_api("user32.dll",  "GetKeyboardLayoutNameW",     &u32_GetKeyboardLayoutNameW);
-  rt.register_api("user32.dll",  "GetThreadDesktop",           &u32_GetThreadDesktop);
+  rt.register_api_both("user32.dll", "GetThreadDesktop",       &u32_GetThreadDesktop);
   rt.register_api("user32.dll",  "GetUserObjectInformationA",  &u32_GetUserObjectInformationA);
   rt.register_api("user32.dll",  "MessageBoxA",                &u32_MessageBoxA);
   rt.register_api("user32.dll",  "MessageBoxExA",              &u32_MessageBoxExA);

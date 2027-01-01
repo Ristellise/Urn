@@ -28,6 +28,7 @@ void register_k32_sys(Runtime& rt);
 
 void register_ntdll_fs_apis(Runtime& rt);
 void register_advapi_ntdll_apis(Runtime& rt);
+void register_advapi_security_apis(Runtime& rt);
 void register_crypt32_apis(Runtime& rt);
 void register_user32_extra(Runtime& rt);
 void register_gdi32_apis(Runtime& rt);
@@ -96,6 +97,7 @@ void register_kernel32_apis(Runtime& rt) {
 void register_misc_apis(Runtime& rt) {
   register_ntdll_fs_apis(rt);
   register_advapi_ntdll_apis(rt);
+  register_advapi_security_apis(rt);
   register_crypt32_apis(rt);
   register_user32_apis(rt);
   register_user32_input_apis(rt);

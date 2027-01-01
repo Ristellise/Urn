@@ -215,6 +215,7 @@ urn_core_sources = files(
   'src/ashes/vfs/nt_file.cpp',
   'src/ashes/vfs/registry.cpp',
   'src/ashes/crypto/openssl_crypto.cpp',
+  'src/ashes/crypto/advapi_security.cpp',
   'src/ashes/net/winsock_posix.cpp',
   'src/ashes/net/iphlpapi_posix.cpp',
   'src/ashes/net/winhttp_inet.cpp',
