@@ -479,6 +479,16 @@ URN_MS_ABI BOOL k32_VirtualUnlock(LPVOID, SIZE_T) { return 1; }
 URN_MS_ABI BOOL k32_HeapLock(HANDLE)   { return 1; }
 URN_MS_ABI BOOL k32_HeapUnlock(HANDLE) { return 1; }
 
+URN_MS_ABI void rtl_ZeroMemory(void* dst, HANDLE len_h) {
+  if (dst && len_h) std::memset(dst, 0, reinterpret_cast<size_t>(len_h));
+}
+URN_MS_ABI void rtl_MoveMemory(void* dst, const void* src, HANDLE len_h) {
+  if (dst && src && len_h) std::memmove(dst, src, reinterpret_cast<size_t>(len_h));
+}
+URN_MS_ABI void rtl_FillMemory(void* dst, HANDLE len_h, BYTE fill) {
+  if (dst && len_h) std::memset(dst, fill, reinterpret_cast<size_t>(len_h));
+}
+
 } // namespace
 
 void register_k32_mem(Runtime& rt) {
@@ -512,6 +522,12 @@ void register_k32_mem(Runtime& rt) {
   rt.register_api("ntdll.dll", "RtlAllocateHeap",   &k32_HeapAlloc);
   rt.register_api("ntdll.dll", "RtlReAllocateHeap", &k32_HeapReAlloc);
   rt.register_api("ntdll.dll", "RtlFreeHeap",       &k32_HeapFree);
+  for (const char* dll : {"kernel32.dll", "ntdll.dll"}) {
+    rt.register_api_both<&rtl_ZeroMemory>(dll, "RtlZeroMemory");
+    rt.register_api_both<&rtl_MoveMemory>(dll, "RtlMoveMemory");
+    rt.register_api_both<&rtl_MoveMemory>(dll, "RtlCopyMemory");
+    rt.register_api_both<&rtl_FillMemory>(dll, "RtlFillMemory");
+  }
 }
 
 } // namespace urn::win32
