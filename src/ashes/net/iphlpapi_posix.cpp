@@ -470,6 +470,55 @@ URN_MS_ABI DWORD net_NetUserGetInfo(LPCWSTR /*server*/, LPCWSTR username, DWORD 
   return 124u; // ERROR_INVALID_LEVEL
 }
 
+// IP_ADAPTER_INFO (640 bytes on Win32, 704 bytes on Win64)
+URN_MS_ABI DWORD iphlp_GetAdaptersInfo(void* out_buf, DWORD* pOutBufLen) {
+  if (!pOutBufLen) return 87u; // ERROR_INVALID_PARAMETER
+  std::vector<HostIf> ifs;
+  if (!collect_host_interfaces(AF_INET, &ifs)) {
+    *pOutBufLen = 0;
+    return 232u; // ERROR_NO_DATA
+  }
+  const bool is32 = Runtime::instance().is_32bit_process();
+  const size_t rec_sz = is32 ? 640u : 704u;
+  const DWORD need = static_cast<DWORD>(ifs.size() * rec_sz);
+  if (!out_buf || *pOutBufLen < need) {
+    *pOutBufLen = need;
+    return 111u; // ERROR_BUFFER_OVERFLOW
+  }
+  auto* base = static_cast<uint8_t*>(out_buf);
+  std::memset(base, 0, need);
+  for (size_t i = 0; i < ifs.size(); ++i) {
+    uint8_t* rec = base + i * rec_sz;
+    if (i + 1 < ifs.size()) {
+      uint8_t* nxt = base + (i + 1) * rec_sz;
+      if (is32) { uint32_t np = to32(nxt); std::memcpy(rec, &np, 4); }
+      else      { std::memcpy(rec, &nxt, 8); }
+    }
+    const size_t off_combo = is32 ? 4u : 8u;
+    uint32_t idx = ifs[i].index;
+    std::memcpy(rec + off_combo, &idx, 4);
+    std::snprintf(reinterpret_cast<char*>(rec + off_combo + 4), 260, "%s", ifs[i].name.c_str());
+    std::snprintf(reinterpret_cast<char*>(rec + off_combo + 264), 132, "%s", ifs[i].name.c_str());
+    const size_t off_addr_len = off_combo + 396;
+    uint32_t mac_len = 6;
+    std::memcpy(rec + off_addr_len, &mac_len, 4);
+    std::memcpy(rec + off_addr_len + 12, &idx, 4);
+    uint32_t if_type = ifs[i].loopback ? 24u : 6u;
+    std::memcpy(rec + off_addr_len + 16, &if_type, 4);
+    const size_t off_ip_str = is32 ? (off_addr_len + 28 + 4) : (off_addr_len + 32 + 8);
+    if (!ifs[i].addrs.empty() && ifs[i].addrs[0].size() >= sizeof(sockaddr_in)) {
+      const auto* sin = reinterpret_cast<const sockaddr_in*>(ifs[i].addrs[0].data());
+      char ip_s[16]{};
+      if (::inet_ntop(AF_INET, &sin->sin_addr, ip_s, sizeof(ip_s))) {
+        std::snprintf(reinterpret_cast<char*>(rec + off_ip_str), 16, "%s", ip_s);
+        std::snprintf(reinterpret_cast<char*>(rec + off_ip_str + 16), 16, "255.255.255.0");
+      }
+    }
+  }
+  *pOutBufLen = need;
+  return 0u; // ERROR_SUCCESS
+}
+
 } // namespace
 
 void register_iphlpapi_apis(Runtime& rt) {
@@ -477,6 +526,7 @@ void register_iphlpapi_apis(Runtime& rt) {
   rt.register_api("iphlpapi.dll",      "if_indextoname",              &iphlp_if_indextoname);
   rt.register_api("iphlpapi.dll",      "GetAdaptersAddresses",        &iphlp_GetAdaptersAddresses);
   reg32_custom("iphlpapi.dll",         "GetAdaptersAddresses",        5, w32_GetAdaptersAddresses);
+  rt.register_api_both<&iphlp_GetAdaptersInfo>("iphlpapi.dll",        "GetAdaptersInfo");
   rt.register_api_both("iphlpapi.dll", "ConvertInterfaceIndexToLuid", &iphlp_ConvertInterfaceIndexToLuid);
   rt.register_api("iphlpapi.dll",      "ConvertInterfaceLuidToNameW", &iphlp_ConvertInterfaceLuidToNameW);
   reg32_fwd("iphlpapi.dll",            "ConvertInterfaceLuidToNameW", 3);
