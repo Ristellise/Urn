@@ -1369,6 +1369,21 @@ URN_MS_ABI uint32_t default_com64_notimpl() { return 0x80004001u; }
 ComVtblDual build_com_vtbl_dual(const char* dll, const char* iface, int num_slots,
                                 const std::vector<std::pair<int, ComSlotDualSpec>>& methods,
                                 uint32_t default_hr) {
+  if (win32::Runtime::instance().is_32bit_process()) {
+    auto* v32 = static_cast<uint32_t*>(win32::low32_calloc(static_cast<size_t>(num_slots), sizeof(uint32_t)));
+    for (int i = 0; i < num_slots; ++i) {
+      std::string nm = std::string("__") + iface + "_slot" + std::to_string(i);
+      v32[i] = win32::to32(win32::resolve_wow32_import(dll, nm, 0, false, true));
+    }
+    for (const auto& [slot, spec] : methods) {
+      if (slot < 0 || slot >= num_slots) continue;
+      std::string nm = std::string("__") + iface + "_m" + std::to_string(slot);
+      win32::reg32_custom(dll, nm, spec.nargs_dwords, spec.fn32);
+      v32[slot] = win32::to32(win32::resolve_wow32_import(dll, nm, 0, false, true));
+    }
+    return ComVtblDual{nullptr, win32::to32(v32)};
+  }
+
   auto** v64 = new const void*[static_cast<size_t>(num_slots)];
   void* def64 = (default_hr == 0u)
       ? ::urn::cpu::wrap_com64_slot(&default_com64_ok)
@@ -1376,22 +1391,11 @@ ComVtblDual build_com_vtbl_dual(const char* dll, const char* iface, int num_slot
   for (int i = 0; i < num_slots; ++i) {
     v64[i] = def64;
   }
-
-  auto* v32 = static_cast<uint32_t*>(win32::low32_calloc(static_cast<size_t>(num_slots), sizeof(uint32_t)));
-  for (int i = 0; i < num_slots; ++i) {
-    std::string nm = std::string("__") + iface + "_slot" + std::to_string(i);
-    v32[i] = win32::to32(win32::resolve_wow32_import(dll, nm, 0, false, true));
-  }
-
   for (const auto& [slot, spec] : methods) {
     if (slot < 0 || slot >= num_slots) continue;
     v64[slot] = spec.slot64;
-    std::string nm = std::string("__") + iface + "_m" + std::to_string(slot);
-    win32::reg32_custom(dll, nm, spec.nargs_dwords, spec.fn32);
-    v32[slot] = win32::to32(win32::resolve_wow32_import(dll, nm, 0, false, true));
   }
-
-  return ComVtblDual{v64, win32::to32(v32)};
+  return ComVtblDual{v64, 0u};
 }
 
 bool read_com_istream(void* istream, std::vector<uint8_t>& out,

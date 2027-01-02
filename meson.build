@@ -241,7 +241,6 @@ urn_core_sources = files(
   'src/ashes/gpu/wow32_d2d1.cpp',
   'src/ashes/gpu/wow32_wic.cpp',
   'src/ashes/gpu/wow32_dwrite.cpp',
-  'src/ashes/gpu/dwrite64.cpp',
   'src/ashes/gpu/wow32_d2d1_dxgi.cpp',
   'src/ashes/gpu/dxvk_d3d11_32.cpp',
   'src/ashes/gpu/wow32_ddraw7.cpp',

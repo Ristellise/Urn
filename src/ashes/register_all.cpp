@@ -39,6 +39,7 @@ void register_gdiplus_apis(Runtime& rt);
 void register_wic64_apis(Runtime& rt);
 void register_dwrite64_apis(Runtime& rt);
 void register_d2d1_apis(Runtime& rt);
+void register_ddraw7_apis(Runtime& rt);
 void register_d3dx9_apis(Runtime& rt);
 void register_wgl_opengl(Runtime& rt);
 void register_shell_ole_apis(Runtime& rt);
@@ -116,6 +117,7 @@ void register_misc_apis(Runtime& rt) {
   register_wic64_apis(rt);
   register_dwrite64_apis(rt);
   register_d2d1_apis(rt);
+  register_ddraw7_apis(rt);
   register_d3dx9_apis(rt);
   register_wgl_opengl(rt);
   register_shell_ole_apis(rt);

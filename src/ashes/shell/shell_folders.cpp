@@ -4,6 +4,8 @@
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "ashes/audio/wasapi_sdl.hpp"
+#include "ashes/audio/xaudio2_sdl.hpp"
+#include "ashes/gpu/wow32_wic.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
@@ -22,6 +24,7 @@ namespace urn::win32 {
 
 bool try_read_guest_hooked_nt_file(std::string_view win_path, std::vector<uint8_t>* out_bytes);
 bool try_create_dsound_instance64(const void* clsid_guid, void** ppv);
+int32_t create_ddraw_instance(bool is_v7, void** ppv_out);
 
 namespace {
 
@@ -216,6 +219,17 @@ URN_MS_ABI LONG ole_CoCreateInstance(const GUID* clsid, void* /*outer*/, DWORD /
   }
   if (urn::win32::try_create_dsound_instance64(clsid, ppv)) {
     return 0; // S_OK
+  }
+  if (audio::try_create_xaudio27_com64(clsid, ppv)) {
+    return 0; // S_OK
+  }
+  if (clsid) {
+    if (clsid->Data1 == 0xCACAF262u || clsid->Data1 == 0x317D06E8u) {
+      return create_wic_factory(ppv);
+    }
+    if (clsid->Data1 == 0x3C305196u || clsid->Data1 == 0xD7B70EE0u) {
+      return create_ddraw_instance(clsid->Data1 == 0x3C305196u, ppv);
+    }
   }
   if (clsid && riid) {
     URN_INFO("com", "CoCreateInstance(CLSID={%08x-%04x-%04x-...}, IID={%08x-%04x-%04x-...}) -> REGDB_E_CLASSNOTREG",

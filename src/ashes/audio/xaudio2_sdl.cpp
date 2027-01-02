@@ -929,6 +929,21 @@ URN_MS_ABI void xa2_GetProcessor(XA2Engine64*, uint32_t* proc) {
   if (proc) *proc = FAUDIO_DEFAULT_PROCESSOR;
 }
 
+void* g_vt_xaudio2_27[16]{};
+
+URN_MS_ABI LONG xa27_GetDeviceCount64(XA2Engine64* eng, uint32_t* count) {
+  return (eng && eng->real && count) ? static_cast<LONG>(FAudio_GetDeviceCount(eng->real, count)) : 0;
+}
+URN_MS_ABI LONG xa27_GetDeviceDetails64(XA2Engine64* eng, uint32_t idx, FAudioDeviceDetails* details) {
+  return (eng && eng->real && details) ? static_cast<LONG>(FAudio_GetDeviceDetails(eng->real, idx, details)) : 0;
+}
+URN_MS_ABI LONG xa27_Initialize64(XA2Engine64*, uint32_t, uint32_t) { return 0; }
+URN_MS_ABI LONG xa27_CreateMasteringVoice64(XA2Engine64* eng, XA2Voice64** ppVoice,
+                                            uint32_t ch, uint32_t sr, uint32_t flags,
+                                            uint32_t /*devIdx*/, const XA2_EFFECT_CHAIN* effects) {
+  return xa2_CreateMasteringVoice(eng, ppVoice, ch, sr, flags, nullptr, effects, 0);
+}
+
 void init_xaudio2_vtables() {
   if (g_xa2_vt_inited) return;
   g_xa2_vt_inited = true;
@@ -964,6 +979,23 @@ void init_xaudio2_vtables() {
   g_vt_xaudio2[12] = ::urn::cpu::wrap_com64_slot(&xa2_SetDebugConfiguration);
   g_vt_xaudio2[13] = ::urn::cpu::wrap_com64_slot(&xa2_GetProcessingQuantum);
   g_vt_xaudio2[14] = ::urn::cpu::wrap_com64_slot(&xa2_GetProcessor);
+
+  g_vt_xaudio2_27[0]  = g_vt_xaudio2[0];
+  g_vt_xaudio2_27[1]  = g_vt_xaudio2[1];
+  g_vt_xaudio2_27[2]  = g_vt_xaudio2[2];
+  g_vt_xaudio2_27[3]  = ::urn::cpu::wrap_com64_slot(&xa27_GetDeviceCount64);
+  g_vt_xaudio2_27[4]  = ::urn::cpu::wrap_com64_slot(&xa27_GetDeviceDetails64);
+  g_vt_xaudio2_27[5]  = ::urn::cpu::wrap_com64_slot(&xa27_Initialize64);
+  g_vt_xaudio2_27[6]  = g_vt_xaudio2[3];
+  g_vt_xaudio2_27[7]  = g_vt_xaudio2[4];
+  g_vt_xaudio2_27[8]  = g_vt_xaudio2[5];
+  g_vt_xaudio2_27[9]  = g_vt_xaudio2[6];
+  g_vt_xaudio2_27[10] = ::urn::cpu::wrap_com64_slot(&xa27_CreateMasteringVoice64);
+  g_vt_xaudio2_27[11] = g_vt_xaudio2[8];
+  g_vt_xaudio2_27[12] = g_vt_xaudio2[9];
+  g_vt_xaudio2_27[13] = g_vt_xaudio2[10];
+  g_vt_xaudio2_27[14] = g_vt_xaudio2[11];
+  g_vt_xaudio2_27[15] = g_vt_xaudio2[12];
 }
 
 URN_MS_ABI LONG xaudio2_Create(XA2Engine64** ppXAudio2, uint32_t flags, uint32_t /*processor*/) {
@@ -1030,6 +1062,31 @@ URN_MS_ABI void x3daudio_Calculate64(const uint8_t* instance,
 }
 
 } // namespace
+
+bool try_create_xaudio27_com64(const void* clsid_raw, void** ppv) {
+  if (!clsid_raw || !ppv) return false;
+  uint32_t d1 = *static_cast<const uint32_t*>(clsid_raw);
+  if (d1 == 0x5A508685u || d1 == 0xDB05EA35u || d1 == 0x3EDA9B49u || d1 == 0x4C5E637Au) {
+    init_xaudio2_vtables();
+    FAudio* real = nullptr;
+    uint32_t hr = FAudioCreate(&real, 0, FAUDIO_DEFAULT_PROCESSOR);
+    if (hr != 0 || !real) return false;
+    auto* eng = new XA2Engine64();
+    eng->vtable = g_vt_xaudio2_27;
+    eng->real = real;
+    *ppv = eng;
+    URN_INFO("xaudio2", "CoCreateInstance(CLSID_XAudio2_7) -> %p (FAudio %u.%u.%u SDL3)",
+             static_cast<void*>(eng), FAUDIO_MAJOR_VERSION, FAUDIO_MINOR_VERSION, FAUDIO_PATCH_VERSION);
+    return true;
+  }
+  if (d1 == 0xC2633B16u || d1 == 0x6F6EA3A9u || d1 == 0xF4769300u) {
+    return xaudio2_CreateReverb(ppv) == 0;
+  }
+  if (d1 == 0xCAC1105Fu || d1 == 0x4FC3B166u) {
+    return xaudio2_CreateVolumeMeter(ppv) == 0;
+  }
+  return false;
+}
 
 void register_xaudio2_apis(Runtime& rt) {
   for (const char* dll : {"xaudio2_9.dll", "xaudio2_9redist.dll", "xaudio2_8.dll"}) {

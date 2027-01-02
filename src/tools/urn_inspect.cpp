@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
       return d == "ucrtbase.dll" || d == "msvcrt.dll" || d.starts_with("api-ms-win-crt-");
     };
     auto is_exempt_dll_32 = [](const std::string& d) {
-      return d == "ddraw.dll" || d == "d3d8.dll" || d == "msvcrt.dll" ||
+      return d == "d3d8.dll" || d == "msvcrt.dll" ||
              d == "ucrtbase.dll" || d.starts_with("msvcr") || d.starts_with("msvcp") ||
              d.starts_with("vcruntime");
     };

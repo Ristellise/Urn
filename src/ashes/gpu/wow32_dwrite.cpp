@@ -1,6 +1,6 @@
 #include "ashes/gpu/wow32_dwrite.hpp"
-#include "ashes/gpu/wow32_d2d1_internal.hpp"
 #include "omg64/bridge.hpp"
+#include "omg64/com.hpp"
 #include "omg64/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "common/log.hpp"
@@ -21,14 +21,9 @@
 namespace urn::win32 {
 namespace {
 
-using d2d32::bits_to_f32;
-using d2d32::build_com_vtbl32;
-using d2d32::com_AddRef;
-using d2d32::com_QI_self;
-
-constexpr uint32_t kSOk = 0x00000000u;
-constexpr uint32_t kEInvalidArg = 0x80070057u;
-constexpr uint32_t kEPointer = 0x80004003u;
+constexpr int32_t kSOk        = 0;
+constexpr int32_t kEInvalidArg = static_cast<int32_t>(0x80070057u);
+constexpr int32_t kEPointer    = static_cast<int32_t>(0x80004003u);
 
 std::mutex& dw_mutex() {
   static std::mutex m;
@@ -36,18 +31,16 @@ std::mutex& dw_mutex() {
 }
 
 FT_Library g_dw_ft = nullptr;
-FT_Face g_dw_default_face = nullptr;
+FT_Face    g_dw_default_face = nullptr;
 
 std::string find_any_host_font() {
   static const char* kCandidates[] = {
-    // Linux desktop CJK / Latin fonts
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    // Android system CJK / Latin fonts
     "/system/fonts/NotoSansCJK-Regular.ttc",
     "/system/fonts/DroidSansFallback.ttf",
     "/system/fonts/Roboto-Regular.ttf",
@@ -72,14 +65,10 @@ std::string find_any_host_font() {
 }
 
 FT_Face ensure_dw_face() {
-  if (!g_dw_ft) {
-    FT_Init_FreeType(&g_dw_ft);
-  }
+  if (!g_dw_ft) FT_Init_FreeType(&g_dw_ft);
   if (!g_dw_default_face && g_dw_ft) {
     std::string p = find_any_host_font();
-    if (!p.empty()) {
-      FT_New_Face(g_dw_ft, p.c_str(), 0, &g_dw_default_face);
-    }
+    if (!p.empty()) FT_New_Face(g_dw_ft, p.c_str(), 0, &g_dw_default_face);
   }
   return g_dw_default_face;
 }
@@ -101,25 +90,26 @@ std::vector<uint32_t> utf16_to_codepoints(const std::u16string& s) {
   return cps;
 }
 
-uint32_t get_vtbl_dw_factory32();
-uint32_t get_vtbl_dw_text_format32();
-uint32_t get_vtbl_dw_text_layout32();
-uint32_t get_vtbl_dw_font_collection32();
-uint32_t get_vtbl_dw_font_family32();
-uint32_t get_vtbl_dw_font32();
-uint32_t get_vtbl_dw_font_face32();
-uint32_t get_vtbl_dw_loc_strings32();
-uint32_t get_vtbl_dw_font_file32();
-uint32_t get_vtbl_dw_rendering_params32();
+const omg64::ComVtblDual& get_vtbl_dw_factory();
+const omg64::ComVtblDual& get_vtbl_dw_text_format();
+const omg64::ComVtblDual& get_vtbl_dw_text_layout();
+const omg64::ComVtblDual& get_vtbl_dw_font_collection();
+const omg64::ComVtblDual& get_vtbl_dw_font_family();
+const omg64::ComVtblDual& get_vtbl_dw_font();
+const omg64::ComVtblDual& get_vtbl_dw_font_face();
+const omg64::ComVtblDual& get_vtbl_dw_loc_strings();
+const omg64::ComVtblDual& get_vtbl_dw_font_file();
+const omg64::ComVtblDual& get_vtbl_dw_rendering_params();
 
-struct DWFactory32 {
-  uint32_t vtbl32 = 0;
+struct DWBase {
+  omg64::ComHeader vt{};
   std::atomic<uint32_t> refs{1};
 };
 
-struct DWTextFormat32 {
-  uint32_t vtbl32 = 0;
-  std::atomic<uint32_t> refs{1};
+struct DWFactory : DWBase {};
+struct DWSimpleObj : DWBase {};
+
+struct DWTextFormat : DWBase {
   std::u16string family = u"Sans";
   std::u16string locale = u"en-us";
   float font_size = 16.0f;
@@ -129,22 +119,40 @@ struct DWTextFormat32 {
   uint32_t text_align = 0;
   uint32_t para_align = 0;
   uint32_t word_wrap = 0;
-  // Layout-only fields:
   std::u16string text;
   float max_w = 1000.0f;
   float max_h = 1000.0f;
 };
 
-struct DWSimpleObj32 {
-  uint32_t vtbl32 = 0;
-  std::atomic<uint32_t> refs{1};
-};
-
 template <typename T>
-uint32_t dw_release(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* o = static_cast<T*>(p32(a[0]));
-  uint32_t r = o->refs.fetch_sub(1) - 1;
-  if (r == 0) { o->~T(); low32_free(o); }
+T* alloc_dw(const omg64::ComVtblDual& vt) {
+  auto* o = new (low32_calloc(1, sizeof(T))) T();
+  vt.bind(&o->vt, Runtime::instance().is_32bit_process());
+  return o;
+}
+
+URN_MS_ABI int32_t dw_QI_self(DWBase* self, const void*, void** ppv) {
+  if (!ppv) return kEPointer;
+  self->refs.fetch_add(1);
+  *ppv = self;
+  return kSOk;
+}
+URN_MS_ABI uint32_t dw_AddRef(DWBase* self) {
+  return self->refs.fetch_add(1) + 1;
+}
+URN_MS_ABI uint32_t dw_ReleaseSimple(DWSimpleObj* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) { self->~DWSimpleObj(); low32_free(self); }
+  return r;
+}
+URN_MS_ABI uint32_t dw_ReleaseFactory(DWFactory* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) { self->~DWFactory(); low32_free(self); }
+  return r;
+}
+URN_MS_ABI uint32_t dw_ReleaseTextFormat(DWTextFormat* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) { self->~DWTextFormat(); low32_free(self); }
   return r;
 }
 
@@ -161,8 +169,7 @@ void measure_text_lines(const std::u16string& text, float font_size, float max_w
   std::vector<uint32_t> cur_line;
   float cur_w = 0.0f;
   out_w = 0.0f;
-  for (size_t i = 0; i < cps.size(); ++i) {
-    uint32_t cp = cps[i];
+  for (uint32_t cp : cps) {
     if (cp == '\r') continue;
     if (cp == '\n') {
       lines.push_back(std::move(cur_line));
@@ -190,86 +197,57 @@ void measure_text_lines(const std::u16string& text, float font_size, float max_w
 }
 
 // --- IDWriteTextFormat & IDWriteTextLayout ---
-uint32_t dwtf_SetTextAlignment(const uint32_t* a, cpu::Guest32Regs*) {
-  static_cast<DWTextFormat32*>(p32(a[0]))->text_align = a[1];
+URN_MS_ABI int32_t dwtf_SetTextAlignment(DWTextFormat* self, uint32_t v) { self->text_align = v; return kSOk; }
+URN_MS_ABI int32_t dwtf_SetParagraphAlignment(DWTextFormat* self, uint32_t v) { self->para_align = v; return kSOk; }
+URN_MS_ABI int32_t dwtf_SetWordWrapping(DWTextFormat* self, uint32_t v) { self->word_wrap = v; return kSOk; }
+URN_MS_ABI int32_t dwtf_Ok2u(DWBase*, uint32_t) { return kSOk; }
+URN_MS_ABI int32_t dwtf_Ok2p(DWBase*, void*) { return kSOk; }
+URN_MS_ABI int32_t dwtf_OkFloat(DWBase*, float) { return kSOk; }
+URN_MS_ABI int32_t dwtf_OkTrimming(DWBase*, const void*, void*) { return kSOk; }
+URN_MS_ABI int32_t dwtf_OkLineSpacing(DWBase*, uint32_t, float, float) { return kSOk; }
+URN_MS_ABI uint32_t dwtf_GetTextAlignment(DWTextFormat* self) { return self->text_align; }
+URN_MS_ABI uint32_t dwtf_GetParagraphAlignment(DWTextFormat* self) { return self->para_align; }
+URN_MS_ABI uint32_t dwtf_GetWordWrapping(DWTextFormat* self) { return self->word_wrap; }
+URN_MS_ABI int32_t dwtf_GetFontCollection(DWTextFormat*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_collection());
   return kSOk;
 }
-uint32_t dwtf_SetParagraphAlignment(const uint32_t* a, cpu::Guest32Regs*) {
-  static_cast<DWTextFormat32*>(p32(a[0]))->para_align = a[1];
-  return kSOk;
+URN_MS_ABI uint32_t dwtf_GetFontFamilyNameLength(DWTextFormat* self) {
+  return static_cast<uint32_t>(self->family.size());
 }
-uint32_t dwtf_SetWordWrapping(const uint32_t* a, cpu::Guest32Regs*) {
-  static_cast<DWTextFormat32*>(p32(a[0]))->word_wrap = a[1];
-  return kSOk;
-}
-uint32_t dwtf_Ok0(const uint32_t*, cpu::Guest32Regs*) { return kSOk; }
-uint32_t dwtf_GetTextAlignment(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<DWTextFormat32*>(p32(a[0]))->text_align;
-}
-uint32_t dwtf_GetParagraphAlignment(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<DWTextFormat32*>(p32(a[0]))->para_align;
-}
-uint32_t dwtf_GetWordWrapping(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<DWTextFormat32*>(p32(a[0]))->word_wrap;
-}
-uint32_t dwtf_GetFontCollection(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return kEPointer;
-  auto* fc = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  fc->vtbl32 = get_vtbl_dw_font_collection32();
-  *static_cast<uint32_t*>(p32(a[1])) = to32(fc);
-  return kSOk;
-}
-uint32_t dwtf_GetFontFamilyNameLength(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<DWTextFormat32*>(p32(a[0]))->family.size());
-}
-uint32_t dwtf_GetFontFamilyName(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* tf = static_cast<DWTextFormat32*>(p32(a[0]));
-  if (!a[1] || a[2] == 0) return kEInvalidArg;
-  size_t n = std::min<size_t>(tf->family.size(), a[2] - 1);
-  auto* dst = static_cast<char16_t*>(p32(a[1]));
-  std::memcpy(dst, tf->family.data(), n * 2);
+URN_MS_ABI int32_t dwtf_GetFontFamilyName(DWTextFormat* self, char16_t* dst, uint32_t sz) {
+  if (!dst || sz == 0) return kEInvalidArg;
+  size_t n = std::min<size_t>(self->family.size(), sz - 1);
+  std::memcpy(dst, self->family.data(), n * 2);
   dst[n] = 0;
   return kSOk;
 }
-uint32_t dwtf_GetFontWeight(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<DWTextFormat32*>(p32(a[0]))->weight;
-}
-uint32_t dwtf_GetFontStyle(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<DWTextFormat32*>(p32(a[0]))->style;
-}
-uint32_t dwtf_GetFontStretch(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<DWTextFormat32*>(p32(a[0]))->stretch;
-}
-uint32_t dwtf_GetFontSize(const uint32_t* a, cpu::Guest32Regs*) {
-  float sz = static_cast<DWTextFormat32*>(p32(a[0]))->font_size;
+URN_MS_ABI uint32_t dwtf_GetFontWeight(DWTextFormat* self) { return self->weight; }
+URN_MS_ABI uint32_t dwtf_GetFontStyle(DWTextFormat* self) { return self->style; }
+URN_MS_ABI uint32_t dwtf_GetFontStretch(DWTextFormat* self) { return self->stretch; }
+URN_MS_ABI float dwtf_GetFontSize64(DWTextFormat* self) { return self->font_size; }
+uint32_t dwtf32_GetFontSize(const uint32_t* a, cpu::Guest32Regs*) {
+  float sz = static_cast<DWTextFormat*>(p32(a[0]))->font_size;
   uint32_t bits = 0;
   std::memcpy(&bits, &sz, 4);
   return bits;
 }
-uint32_t dwtf_GetLocaleNameLength(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<DWTextFormat32*>(p32(a[0]))->locale.size());
+URN_MS_ABI uint32_t dwtf_GetLocaleNameLength(DWTextFormat* self) {
+  return static_cast<uint32_t>(self->locale.size());
 }
-uint32_t dwtf_GetLocaleName(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* tf = static_cast<DWTextFormat32*>(p32(a[0]));
-  if (!a[1] || a[2] == 0) return kEInvalidArg;
-  size_t n = std::min<size_t>(tf->locale.size(), a[2] - 1);
-  auto* dst = static_cast<char16_t*>(p32(a[1]));
-  std::memcpy(dst, tf->locale.data(), n * 2);
+URN_MS_ABI int32_t dwtf_GetLocaleName(DWTextFormat* self, char16_t* dst, uint32_t sz) {
+  if (!dst || sz == 0) return kEInvalidArg;
+  size_t n = std::min<size_t>(self->locale.size(), sz - 1);
+  std::memcpy(dst, self->locale.data(), n * 2);
   dst[n] = 0;
   return kSOk;
 }
 
-uint32_t dwtl_SetMaxWidth(const uint32_t* a, cpu::Guest32Regs*) {
-  static_cast<DWTextFormat32*>(p32(a[0]))->max_w = bits_to_f32(a[1]);
-  return kSOk;
-}
-uint32_t dwtl_SetMaxHeight(const uint32_t* a, cpu::Guest32Regs*) {
-  static_cast<DWTextFormat32*>(p32(a[0]))->max_h = bits_to_f32(a[1]);
-  return kSOk;
-}
-uint32_t dwtl_GetMetrics(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* tl = static_cast<DWTextFormat32*>(p32(a[0]));
-  if (!a[1]) return kEPointer;
+URN_MS_ABI int32_t dwtl_SetMaxWidth(DWTextFormat* self, float w) { self->max_w = w; return kSOk; }
+URN_MS_ABI int32_t dwtl_SetMaxHeight(DWTextFormat* self, float h) { self->max_h = h; return kSOk; }
+URN_MS_ABI int32_t dwtl_GetMetrics(DWTextFormat* tl, void* out_raw) {
+  if (!out_raw) return kEPointer;
   std::vector<std::vector<uint32_t>> lines;
   float w = 0, h = 0, lh = 0;
   measure_text_lines(tl->text, tl->font_size, tl->word_wrap == 1 ? 0.0f : tl->max_w, lines, w, h, lh);
@@ -278,367 +256,328 @@ uint32_t dwtl_GetMetrics(const uint32_t* a, cpu::Guest32Regs*) {
     uint32_t maxBidiDepth, lineCount;
   };
   DWMetrics m{0.0f, 0.0f, w, w, h, tl->max_w, tl->max_h, 1, static_cast<uint32_t>(lines.size())};
-  std::memcpy(p32(a[1]), &m, sizeof(m));
+  std::memcpy(out_raw, &m, sizeof(m));
   return kSOk;
 }
-uint32_t dwtl_GetLineMetrics(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* tl = static_cast<DWTextFormat32*>(p32(a[0]));
+URN_MS_ABI int32_t dwtl_GetLineMetrics(DWTextFormat* tl, void* out_raw, uint32_t max_cnt, uint32_t* actual_cnt) {
   std::vector<std::vector<uint32_t>> lines;
   float w = 0, h = 0, lh = 0;
   measure_text_lines(tl->text, tl->font_size, tl->word_wrap == 1 ? 0.0f : tl->max_w, lines, w, h, lh);
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = static_cast<uint32_t>(lines.size());
-  if (a[1] && a[2] > 0) {
+  if (actual_cnt) *actual_cnt = static_cast<uint32_t>(lines.size());
+  if (out_raw && max_cnt > 0) {
     struct DWLineMetrics { uint32_t length, trailingWs, newlineLen; float height, baseline; uint32_t isTrimmed; };
-    uint32_t cnt = std::min<uint32_t>(a[2], static_cast<uint32_t>(lines.size()));
-    auto* out = static_cast<DWLineMetrics*>(p32(a[1]));
+    uint32_t cnt = std::min<uint32_t>(max_cnt, static_cast<uint32_t>(lines.size()));
+    auto* out = static_cast<DWLineMetrics*>(out_raw);
     for (uint32_t i = 0; i < cnt; ++i) {
       out[i] = DWLineMetrics{static_cast<uint32_t>(lines[i].size()), 0, 0, lh, tl->font_size, 0};
     }
   }
-  return (a[1] && a[2] >= lines.size()) ? kSOk : 0x8007007Au /*ERROR_INSUFFICIENT_BUFFER*/;
+  return (out_raw && max_cnt >= lines.size()) ? kSOk : static_cast<int32_t>(0x8007007Au);
 }
-uint32_t dwtl_GetOverhangMetrics(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) std::memset(p32(a[1]), 0, 16);
+URN_MS_ABI int32_t dwtl_GetOverhangMetrics(DWTextFormat*, void* out_raw) {
+  if (out_raw) std::memset(out_raw, 0, 16);
   return kSOk;
 }
-uint32_t dwtl_DetermineMinWidth(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* tl = static_cast<DWTextFormat32*>(p32(a[0]));
+URN_MS_ABI int32_t dwtl_DetermineMinWidth(DWTextFormat* tl, float* min_w) {
   std::vector<std::vector<uint32_t>> lines;
   float w = 0, h = 0, lh = 0;
   measure_text_lines(tl->text, tl->font_size, 0.0f, lines, w, h, lh);
-  if (a[1]) std::memcpy(p32(a[1]), &w, 4);
+  if (min_w) *min_w = w;
   return kSOk;
 }
 
-uint32_t get_vtbl_dw_text_format32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteTextFormat", 28, {
-      {0,  {3, com_QI_self}},
-      {1,  {1, com_AddRef}},
-      {2,  {1, dw_release<DWTextFormat32>}},
-      {3,  {2, dwtf_SetTextAlignment}},
-      {4,  {2, dwtf_SetParagraphAlignment}},
-      {5,  {2, dwtf_SetWordWrapping}},
-      {6,  {2, dwtf_Ok0}},
-      {7,  {2, dwtf_Ok0}},
-      {8,  {2, dwtf_Ok0}},
-      {9,  {3, dwtf_Ok0}},
-      {10, {4, dwtf_Ok0}},
-      {11, {1, dwtf_GetTextAlignment}},
-      {12, {1, dwtf_GetParagraphAlignment}},
-      {13, {1, dwtf_GetWordWrapping}},
-      {19, {2, dwtf_GetFontCollection}},
-      {20, {1, dwtf_GetFontFamilyNameLength}},
-      {21, {3, dwtf_GetFontFamilyName}},
-      {22, {1, dwtf_GetFontWeight}},
-      {23, {1, dwtf_GetFontStyle}},
-      {24, {1, dwtf_GetFontStretch}},
-      {25, {1, dwtf_GetFontSize}},
-      {26, {1, dwtf_GetLocaleNameLength}},
-      {27, {3, dwtf_GetLocaleName}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_text_format() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteTextFormat", 28, {
+    {0,  omg64::com_slot_dual<&dw_QI_self>()},
+    {1,  omg64::com_slot_dual<&dw_AddRef>()},
+    {2,  omg64::com_slot_dual<&dw_ReleaseTextFormat>()},
+    {3,  omg64::com_slot_dual<&dwtf_SetTextAlignment>()},
+    {4,  omg64::com_slot_dual<&dwtf_SetParagraphAlignment>()},
+    {5,  omg64::com_slot_dual<&dwtf_SetWordWrapping>()},
+    {6,  omg64::com_slot_dual<&dwtf_Ok2u>()},
+    {7,  omg64::com_slot_dual<&dwtf_Ok2u>()},
+    {8,  omg64::com_slot_dual<&dwtf_OkFloat>()},
+    {9,  omg64::com_slot_dual<&dwtf_OkTrimming>()},
+    {10, omg64::com_slot_dual<&dwtf_OkLineSpacing>()},
+    {11, omg64::com_slot_dual<&dwtf_GetTextAlignment>()},
+    {12, omg64::com_slot_dual<&dwtf_GetParagraphAlignment>()},
+    {13, omg64::com_slot_dual<&dwtf_GetWordWrapping>()},
+    {19, omg64::com_slot_dual<&dwtf_GetFontCollection>()},
+    {20, omg64::com_slot_dual<&dwtf_GetFontFamilyNameLength>()},
+    {21, omg64::com_slot_dual<&dwtf_GetFontFamilyName>()},
+    {22, omg64::com_slot_dual<&dwtf_GetFontWeight>()},
+    {23, omg64::com_slot_dual<&dwtf_GetFontStyle>()},
+    {24, omg64::com_slot_dual<&dwtf_GetFontStretch>()},
+    {25, omg64::com_slot_dual_custom<&dwtf_GetFontSize64>(1, dwtf32_GetFontSize)},
+    {26, omg64::com_slot_dual<&dwtf_GetLocaleNameLength>()},
+    {27, omg64::com_slot_dual<&dwtf_GetLocaleName>()},
+  });
   return s_v;
 }
 
-uint32_t get_vtbl_dw_text_layout32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteTextLayout", 68, {
-      {0,  {3, com_QI_self}},
-      {1,  {1, com_AddRef}},
-      {2,  {1, dw_release<DWTextFormat32>}},
-      {3,  {2, dwtf_SetTextAlignment}},
-      {4,  {2, dwtf_SetParagraphAlignment}},
-      {5,  {2, dwtf_SetWordWrapping}},
-      {6,  {2, dwtf_Ok0}},
-      {7,  {2, dwtf_Ok0}},
-      {8,  {2, dwtf_Ok0}},
-      {9,  {3, dwtf_Ok0}},
-      {10, {4, dwtf_Ok0}},
-      {11, {1, dwtf_GetTextAlignment}},
-      {12, {1, dwtf_GetParagraphAlignment}},
-      {13, {1, dwtf_GetWordWrapping}},
-      {19, {2, dwtf_GetFontCollection}},
-      {20, {1, dwtf_GetFontFamilyNameLength}},
-      {21, {3, dwtf_GetFontFamilyName}},
-      {22, {1, dwtf_GetFontWeight}},
-      {23, {1, dwtf_GetFontStyle}},
-      {24, {1, dwtf_GetFontStretch}},
-      {25, {1, dwtf_GetFontSize}},
-      {26, {1, dwtf_GetLocaleNameLength}},
-      {27, {3, dwtf_GetLocaleName}},
-      {28, {2, dwtl_SetMaxWidth}},
-      {29, {2, dwtl_SetMaxHeight}},
-      {59, {4, dwtl_GetLineMetrics}},
-      {60, {2, dwtl_GetMetrics}},
-      {61, {2, dwtl_GetOverhangMetrics}},
-      {63, {2, dwtl_DetermineMinWidth}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_text_layout() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteTextLayout", 68, {
+    {0,  omg64::com_slot_dual<&dw_QI_self>()},
+    {1,  omg64::com_slot_dual<&dw_AddRef>()},
+    {2,  omg64::com_slot_dual<&dw_ReleaseTextFormat>()},
+    {3,  omg64::com_slot_dual<&dwtf_SetTextAlignment>()},
+    {4,  omg64::com_slot_dual<&dwtf_SetParagraphAlignment>()},
+    {5,  omg64::com_slot_dual<&dwtf_SetWordWrapping>()},
+    {6,  omg64::com_slot_dual<&dwtf_Ok2u>()},
+    {7,  omg64::com_slot_dual<&dwtf_Ok2u>()},
+    {8,  omg64::com_slot_dual<&dwtf_OkFloat>()},
+    {9,  omg64::com_slot_dual<&dwtf_OkTrimming>()},
+    {10, omg64::com_slot_dual<&dwtf_OkLineSpacing>()},
+    {11, omg64::com_slot_dual<&dwtf_GetTextAlignment>()},
+    {12, omg64::com_slot_dual<&dwtf_GetParagraphAlignment>()},
+    {13, omg64::com_slot_dual<&dwtf_GetWordWrapping>()},
+    {19, omg64::com_slot_dual<&dwtf_GetFontCollection>()},
+    {20, omg64::com_slot_dual<&dwtf_GetFontFamilyNameLength>()},
+    {21, omg64::com_slot_dual<&dwtf_GetFontFamilyName>()},
+    {22, omg64::com_slot_dual<&dwtf_GetFontWeight>()},
+    {23, omg64::com_slot_dual<&dwtf_GetFontStyle>()},
+    {24, omg64::com_slot_dual<&dwtf_GetFontStretch>()},
+    {25, omg64::com_slot_dual_custom<&dwtf_GetFontSize64>(1, dwtf32_GetFontSize)},
+    {26, omg64::com_slot_dual<&dwtf_GetLocaleNameLength>()},
+    {27, omg64::com_slot_dual<&dwtf_GetLocaleName>()},
+    {28, omg64::com_slot_dual<&dwtl_SetMaxWidth>()},
+    {29, omg64::com_slot_dual<&dwtl_SetMaxHeight>()},
+    {59, omg64::com_slot_dual<&dwtl_GetLineMetrics>()},
+    {60, omg64::com_slot_dual<&dwtl_GetMetrics>()},
+    {61, omg64::com_slot_dual<&dwtl_GetOverhangMetrics>()},
+    {63, omg64::com_slot_dual<&dwtl_DetermineMinWidth>()},
+  });
   return s_v;
 }
 
-// --- Font collection / family / font / strings stubs ---
-uint32_t dwfc_GetCount(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t dwfc_GetFontFamily(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return kEPointer;
-  auto* ff = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ff->vtbl32 = get_vtbl_dw_font_family32();
-  *static_cast<uint32_t*>(p32(a[2])) = to32(ff);
+// --- Font collection / family / font / strings ---
+URN_MS_ABI uint32_t dwfc_GetFontFamilyCount(DWSimpleObj*) { return 1; }
+URN_MS_ABI int32_t dwfc_GetFontFamily(DWSimpleObj*, uint32_t, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_family());
   return kSOk;
 }
-uint32_t dwfc_FindFamilyName(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 1;
+URN_MS_ABI int32_t dwfc_FindFamilyName(DWSimpleObj*, const char16_t*, uint32_t* idx, int32_t* exists) {
+  if (idx) *idx = 0;
+  if (exists) *exists = 1;
   return kSOk;
 }
-uint32_t dwfc_GetFontFromFace(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return kEPointer;
-  auto* f = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  f->vtbl32 = get_vtbl_dw_font32();
-  *static_cast<uint32_t*>(p32(a[2])) = to32(f);
+URN_MS_ABI int32_t dwfc_GetFontFromFontFace(DWSimpleObj*, void*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font());
   return kSOk;
 }
-uint32_t get_vtbl_dw_font_collection32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteFontCollection", 7, {
-      {0, {3, com_QI_self}},
-      {1, {1, com_AddRef}},
-      {2, {1, dw_release<DWSimpleObj32>}},
-      {3, {1, dwfc_GetCount}},
-      {4, {3, dwfc_GetFontFamily}},
-      {5, {4, dwfc_FindFamilyName}},
-      {6, {3, dwfc_GetFontFromFace}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_font_collection() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteFontCollection", 7, {
+    {0, omg64::com_slot_dual<&dw_QI_self>()},
+    {1, omg64::com_slot_dual<&dw_AddRef>()},
+    {2, omg64::com_slot_dual<&dw_ReleaseSimple>()},
+    {3, omg64::com_slot_dual<&dwfc_GetFontFamilyCount>()},
+    {4, omg64::com_slot_dual<&dwfc_GetFontFamily>()},
+    {5, omg64::com_slot_dual<&dwfc_FindFamilyName>()},
+    {6, omg64::com_slot_dual<&dwfc_GetFontFromFontFace>()},
+  });
   return s_v;
 }
 
-uint32_t dwls_GetCount(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t dwls_FindLocaleName(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
-  if (a[3]) *static_cast<uint32_t*>(p32(a[3])) = 1;
+URN_MS_ABI uint32_t dwls_GetCount(DWSimpleObj*) { return 1; }
+URN_MS_ABI int32_t dwls_FindLocaleName(DWSimpleObj*, const char16_t*, uint32_t* idx, int32_t* exists) {
+  if (idx) *idx = 0;
+  if (exists) *exists = 1;
   return kSOk;
 }
-uint32_t dwls_GetStringLength(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 4;
+URN_MS_ABI int32_t dwls_GetStringLength(DWSimpleObj*, uint32_t, uint32_t* len) {
+  if (len) *len = 4;
   return kSOk;
 }
-uint32_t dwls_GetString(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2] || a[3] == 0) return kEInvalidArg;
+URN_MS_ABI int32_t dwls_GetLocaleNameLength(DWSimpleObj* s, uint32_t i, uint32_t* len) {
+  return dwls_GetStringLength(s, i, len);
+}
+URN_MS_ABI int32_t dwls_GetString(DWSimpleObj*, uint32_t, char16_t* dst, uint32_t sz) {
+  if (!dst || sz == 0) return kEInvalidArg;
   const char16_t s[] = u"Sans";
-  size_t n = std::min<size_t>(4, a[3] - 1);
-  std::memcpy(p32(a[2]), s, n * 2);
-  static_cast<char16_t*>(p32(a[2]))[n] = 0;
+  size_t n = std::min<size_t>(4, sz - 1);
+  std::memcpy(dst, s, n * 2);
+  dst[n] = 0;
   return kSOk;
 }
-uint32_t get_vtbl_dw_loc_strings32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteLocalizedStrings", 9, {
-      {0, {3, com_QI_self}},
-      {1, {1, com_AddRef}},
-      {2, {1, dw_release<DWSimpleObj32>}},
-      {3, {1, dwls_GetCount}},
-      {4, {4, dwls_FindLocaleName}},
-      {5, {3, dwls_GetStringLength}},
-      {6, {4, dwls_GetString}},
-      {7, {3, dwls_GetStringLength}},
-      {8, {4, dwls_GetString}},
-    });
-  }
+URN_MS_ABI int32_t dwls_GetLocaleName(DWSimpleObj* s, uint32_t i, char16_t* dst, uint32_t sz) {
+  return dwls_GetString(s, i, dst, sz);
+}
+const omg64::ComVtblDual& get_vtbl_dw_loc_strings() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteLocalizedStrings", 9, {
+    {0, omg64::com_slot_dual<&dw_QI_self>()},
+    {1, omg64::com_slot_dual<&dw_AddRef>()},
+    {2, omg64::com_slot_dual<&dw_ReleaseSimple>()},
+    {3, omg64::com_slot_dual<&dwls_GetCount>()},
+    {4, omg64::com_slot_dual<&dwls_FindLocaleName>()},
+    {5, omg64::com_slot_dual<&dwls_GetLocaleNameLength>()},
+    {6, omg64::com_slot_dual<&dwls_GetLocaleName>()},
+    {7, omg64::com_slot_dual<&dwls_GetStringLength>()},
+    {8, omg64::com_slot_dual<&dwls_GetString>()},
+  });
   return s_v;
 }
 
-uint32_t dwff_GetFont(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return kEPointer;
-  auto* f = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  f->vtbl32 = get_vtbl_dw_font32();
-  *static_cast<uint32_t*>(p32(a[2])) = to32(f);
+URN_MS_ABI uint32_t dwff_GetFontCount(DWSimpleObj*) { return 1; }
+URN_MS_ABI int32_t dwff_GetFont(DWSimpleObj*, uint32_t, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font());
   return kSOk;
 }
-uint32_t dwff_GetFamilyNames(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return kEPointer;
-  auto* ls = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ls->vtbl32 = get_vtbl_dw_loc_strings32();
-  *static_cast<uint32_t*>(p32(a[1])) = to32(ls);
+URN_MS_ABI int32_t dwff_GetFamilyNames(DWSimpleObj*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_loc_strings());
   return kSOk;
 }
-uint32_t dwff_GetFirstMatchingFont(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[4]) return kEPointer;
-  auto* f = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  f->vtbl32 = get_vtbl_dw_font32();
-  *static_cast<uint32_t*>(p32(a[4])) = to32(f);
+URN_MS_ABI int32_t dwff_GetFirstMatchingFont(DWSimpleObj*, uint32_t, uint32_t, uint32_t, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font());
   return kSOk;
 }
-uint32_t get_vtbl_dw_font_family32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteFontFamily", 9, {
-      {0, {3, com_QI_self}},
-      {1, {1, com_AddRef}},
-      {2, {1, dw_release<DWSimpleObj32>}},
-      {4, {1, dwfc_GetCount}},
-      {5, {3, dwff_GetFont}},
-      {6, {2, dwff_GetFamilyNames}},
-      {7, {5, dwff_GetFirstMatchingFont}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_font_family() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteFontFamily", 9, {
+    {0, omg64::com_slot_dual<&dw_QI_self>()},
+    {1, omg64::com_slot_dual<&dw_AddRef>()},
+    {2, omg64::com_slot_dual<&dw_ReleaseSimple>()},
+    {4, omg64::com_slot_dual<&dwff_GetFontCount>()},
+    {5, omg64::com_slot_dual<&dwff_GetFont>()},
+    {6, omg64::com_slot_dual<&dwff_GetFamilyNames>()},
+    {7, omg64::com_slot_dual<&dwff_GetFirstMatchingFont>()},
+  });
   return s_v;
 }
 
-uint32_t dwfont_GetFaceNames(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return kEPointer;
-  auto* ls = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ls->vtbl32 = get_vtbl_dw_loc_strings32();
-  *static_cast<uint32_t*>(p32(a[1])) = to32(ls);
+URN_MS_ABI int32_t dwfont_GetFaceNames(DWSimpleObj*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_loc_strings());
   return kSOk;
 }
-uint32_t dwfont_CreateFontFace(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return kEPointer;
-  auto* ff = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ff->vtbl32 = get_vtbl_dw_font_face32();
-  *static_cast<uint32_t*>(p32(a[1])) = to32(ff);
+URN_MS_ABI int32_t dwfont_CreateFontFace(DWSimpleObj*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_face());
   return kSOk;
 }
-uint32_t dwfont_GetMetrics(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[1]) {
-    auto* m = static_cast<uint16_t*>(p32(a[1]));
+URN_MS_ABI void dwfont_GetMetrics(DWSimpleObj*, uint16_t* m) {
+  if (m) {
     m[0] = 1000; m[1] = 800; m[2] = 200; m[3] = 0; m[4] = 800; m[5] = 400;
     m[6] = 80; m[7] = 300; m[8] = 80; m[9] = 0;
   }
-  return kSOk;
 }
-uint32_t get_vtbl_dw_font32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteFont", 14, {
-      {0,  {3, com_QI_self}},
-      {1,  {1, com_AddRef}},
-      {2,  {1, dw_release<DWSimpleObj32>}},
-      {8,  {2, dwfont_GetFaceNames}},
-      {11, {2, dwfont_GetMetrics}},
-      {13, {2, dwfont_CreateFontFace}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_font() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteFont", 14, {
+    {0,  omg64::com_slot_dual<&dw_QI_self>()},
+    {1,  omg64::com_slot_dual<&dw_AddRef>()},
+    {2,  omg64::com_slot_dual<&dw_ReleaseSimple>()},
+    {8,  omg64::com_slot_dual<&dwfont_GetFaceNames>()},
+    {11, omg64::com_slot_dual<&dwfont_GetMetrics>()},
+    {13, omg64::com_slot_dual<&dwfont_CreateFontFace>()},
+  });
   return s_v;
 }
 
-uint32_t get_vtbl_dw_font_face32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteFontFace", 20, {
-      {0, {3, com_QI_self}},
-      {1, {1, com_AddRef}},
-      {2, {1, dw_release<DWSimpleObj32>}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_font_face() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteFontFace", 20, {
+    {0, omg64::com_slot_dual<&dw_QI_self>()},
+    {1, omg64::com_slot_dual<&dw_AddRef>()},
+    {2, omg64::com_slot_dual<&dw_ReleaseSimple>()},
+  });
   return s_v;
 }
-uint32_t get_vtbl_dw_font_file32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteFontFile", 7, {
-      {0, {3, com_QI_self}},
-      {1, {1, com_AddRef}},
-      {2, {1, dw_release<DWSimpleObj32>}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_font_file() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteFontFile", 7, {
+    {0, omg64::com_slot_dual<&dw_QI_self>()},
+    {1, omg64::com_slot_dual<&dw_AddRef>()},
+    {2, omg64::com_slot_dual<&dw_ReleaseSimple>()},
+  });
   return s_v;
 }
-uint32_t dwrp_GetGamma(const uint32_t*, cpu::Guest32Regs*) { return 0x400CCCCDu; }
-uint32_t dwrp_GetHalf(const uint32_t*, cpu::Guest32Regs*) { return 0x3F000000u; }
-uint32_t dwrp_GetPixelGeometry(const uint32_t*, cpu::Guest32Regs*) { return 1u; }
-uint32_t dwrp_GetRenderingMode(const uint32_t*, cpu::Guest32Regs*) { return 0u; }
-uint32_t get_vtbl_dw_rendering_params32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteRenderingParams", 8, {
-      {0, {3, com_QI_self}},
-      {1, {1, com_AddRef}},
-      {2, {1, dw_release<DWSimpleObj32>}},
-      {3, {1, dwrp_GetGamma}},
-      {4, {1, dwrp_GetHalf}},
-      {5, {1, dwrp_GetHalf}},
-      {6, {1, dwrp_GetPixelGeometry}},
-      {7, {1, dwrp_GetRenderingMode}},
-    });
-  }
+
+URN_MS_ABI float dwrp_GetGamma64(DWSimpleObj*) { return 2.2f; }
+URN_MS_ABI float dwrp_GetHalf64(DWSimpleObj*)  { return 0.5f; }
+uint32_t dwrp32_GetGamma(const uint32_t*, cpu::Guest32Regs*) { return 0x400CCCCDu; }
+uint32_t dwrp32_GetEnhancedContrast(const uint32_t*, cpu::Guest32Regs*) { return 0x3F000000u; }
+uint32_t dwrp32_GetClearTypeLevel(const uint32_t*, cpu::Guest32Regs*) { return 0x3F000000u; }
+URN_MS_ABI uint32_t dwrp_GetPixelGeometry(DWSimpleObj*) { return 1u; }
+URN_MS_ABI uint32_t dwrp_GetRenderingMode(DWSimpleObj*) { return 0u; }
+const omg64::ComVtblDual& get_vtbl_dw_rendering_params() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteRenderingParams", 8, {
+    {0, omg64::com_slot_dual<&dw_QI_self>()},
+    {1, omg64::com_slot_dual<&dw_AddRef>()},
+    {2, omg64::com_slot_dual<&dw_ReleaseSimple>()},
+    {3, omg64::com_slot_dual_custom<&dwrp_GetGamma64>(1, dwrp32_GetGamma)},
+    {4, omg64::com_slot_dual_custom<&dwrp_GetHalf64>(1, dwrp32_GetEnhancedContrast)},
+    {5, omg64::com_slot_dual_custom<&dwrp_GetHalf64>(1, dwrp32_GetClearTypeLevel)},
+    {6, omg64::com_slot_dual<&dwrp_GetPixelGeometry>()},
+    {7, omg64::com_slot_dual<&dwrp_GetRenderingMode>()},
+  });
   return s_v;
 }
 
 // --- IDWriteFactory ---
-uint32_t dwfac_GetSystemFontCollection(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return kEPointer;
-  auto* fc = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  fc->vtbl32 = get_vtbl_dw_font_collection32();
-  *static_cast<uint32_t*>(p32(a[1])) = to32(fc);
+URN_MS_ABI int32_t dwfac_QI(DWFactory* self, const uint32_t* g, void** ppv) {
+  if (!ppv) return kEPointer;
+  if (g && g[0] != 0x00000000u && g[0] != 0xb859ee5au) {
+    *ppv = nullptr;
+    return static_cast<int32_t>(0x80004002u); // E_NOINTERFACE for IDWriteFactory1/2/3+
+  }
+  return dw_QI_self(self, g, ppv);
+}
+URN_MS_ABI int32_t dwfac_GetSystemFontCollection(DWFactory*, void** out, int32_t) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_collection());
   return kSOk;
 }
-uint32_t dwfac_CreateCustomFontCollection(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[4]) return kEPointer;
-  auto* fc = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  fc->vtbl32 = get_vtbl_dw_font_collection32();
-  *static_cast<uint32_t*>(p32(a[4])) = to32(fc);
+URN_MS_ABI int32_t dwfac_CreateCustomFontCollection(DWFactory*, void*, const void*, uint32_t, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_collection());
   return kSOk;
 }
-uint32_t dwfac_CreateFontFileReference(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[3]) return kEPointer;
-  auto* ff = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ff->vtbl32 = get_vtbl_dw_font_file32();
-  *static_cast<uint32_t*>(p32(a[3])) = to32(ff);
+URN_MS_ABI int32_t dwfac_CreateFontFileReference(DWFactory*, const char16_t*, const void*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_file());
   return kSOk;
 }
-uint32_t dwfac_CreateCustomFontFileReference(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[4]) return kEPointer;
-  auto* ff = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ff->vtbl32 = get_vtbl_dw_font_file32();
-  *static_cast<uint32_t*>(p32(a[4])) = to32(ff);
+URN_MS_ABI int32_t dwfac_CreateCustomFontFileReference(DWFactory*, const void*, uint32_t, void*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_file());
   return kSOk;
 }
-uint32_t dwfac_CreateFontFace(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[6]) return kEPointer;
-  auto* ff = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  ff->vtbl32 = get_vtbl_dw_font_face32();
-  *static_cast<uint32_t*>(p32(a[6])) = to32(ff);
+URN_MS_ABI int32_t dwfac_CreateFontFace(DWFactory*, uint32_t, uint32_t, const void*, uint32_t, uint32_t, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_font_face());
   return kSOk;
 }
-uint32_t dwfac_CreateRenderingParams(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[1]) return kEPointer;
-  auto* rp = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  rp->vtbl32 = get_vtbl_dw_rendering_params32();
-  *static_cast<uint32_t*>(p32(a[1])) = to32(rp);
+URN_MS_ABI int32_t dwfac_CreateRenderingParams(DWFactory*, void** out) {
+  if (!out) return kEPointer;
+  *out = alloc_dw<DWSimpleObj>(get_vtbl_dw_rendering_params());
   return kSOk;
 }
-uint32_t dwfac_CreateCustomRenderingParams(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[6]) return kEPointer;
-  auto* rp = new (low32_calloc(1, sizeof(DWSimpleObj32))) DWSimpleObj32();
-  rp->vtbl32 = get_vtbl_dw_rendering_params32();
-  *static_cast<uint32_t*>(p32(a[6])) = to32(rp);
+URN_MS_ABI int32_t dwfac_CreateMonitorRenderingParams(DWFactory*, void*, void** out) {
+  return dwfac_CreateRenderingParams(nullptr, out);
+}
+URN_MS_ABI int32_t dwfac_CreateCustomRenderingParams(DWFactory*, float, float, float, uint32_t, uint32_t, void** out) {
+  return dwfac_CreateRenderingParams(nullptr, out);
+}
+URN_MS_ABI int32_t dwfac_CreateTextFormat(DWFactory*, const char16_t* family, void*,
+                                          uint32_t weight, uint32_t style, uint32_t stretch,
+                                          float font_size, const char16_t* locale, void** out) {
+  if (!out) return kEPointer;
+  auto* tf = alloc_dw<DWTextFormat>(get_vtbl_dw_text_format());
+  if (family) tf->family = family;
+  tf->weight = weight;
+  tf->style = style;
+  tf->stretch = stretch;
+  tf->font_size = (font_size > 0.0f) ? font_size : 16.0f;
+  if (locale) tf->locale = locale;
+  *out = tf;
   return kSOk;
 }
-uint32_t dwfac_CreateTextFormat(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[8]) return kEPointer;
-  auto* tf = new (low32_calloc(1, sizeof(DWTextFormat32))) DWTextFormat32();
-  tf->vtbl32 = get_vtbl_dw_text_format32();
-  if (a[1]) tf->family = static_cast<const char16_t*>(p32(a[1]));
-  tf->weight = a[3];
-  tf->style = a[4];
-  tf->stretch = a[5];
-  tf->font_size = bits_to_f32(a[6]);
-  if (tf->font_size <= 0.0f) tf->font_size = 16.0f;
-  if (a[7]) tf->locale = static_cast<const char16_t*>(p32(a[7]));
-  *static_cast<uint32_t*>(p32(a[8])) = to32(tf);
-  return kSOk;
-}
-uint32_t dwfac_CreateTextLayout(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[6]) return kEPointer;
-  auto* tl = new (low32_calloc(1, sizeof(DWTextFormat32))) DWTextFormat32();
-  if (a[3]) {
-    auto* src = static_cast<const DWTextFormat32*>(p32(a[3]));
+URN_MS_ABI int32_t dwfac_CreateTextLayout(DWFactory*, const char16_t* str, uint32_t len,
+                                          DWTextFormat* src, float max_w, float max_h, void** out) {
+  if (!out) return kEPointer;
+  auto* tl = alloc_dw<DWTextFormat>(get_vtbl_dw_text_layout());
+  if (src) {
     tl->family = src->family;
     tl->locale = src->locale;
     tl->font_size = src->font_size;
@@ -649,86 +588,72 @@ uint32_t dwfac_CreateTextLayout(const uint32_t* a, cpu::Guest32Regs*) {
     tl->para_align = src->para_align;
     tl->word_wrap = src->word_wrap;
   }
-  tl->vtbl32 = get_vtbl_dw_text_layout32();
-  if (a[1] && a[2] > 0) {
-    const auto* w = static_cast<const char16_t*>(p32(a[1]));
-    tl->text.assign(w, w + a[2]);
-  }
-  tl->max_w = bits_to_f32(a[4]);
-  tl->max_h = bits_to_f32(a[5]);
-  *static_cast<uint32_t*>(p32(a[6])) = to32(tl);
+  if (str && len > 0) tl->text.assign(str, str + len);
+  tl->max_w = max_w;
+  tl->max_h = max_h;
+  *out = tl;
   return kSOk;
 }
-uint32_t dwfac_CreateGdiTextLayout(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[9]) return kEPointer;
-  uint32_t fwd[7] = {a[0], a[1], a[2], a[3], a[4], a[5], a[9]};
-  return dwfac_CreateTextLayout(fwd, nullptr);
+URN_MS_ABI int32_t dwfac_CreateGdiCompatibleTextLayout(DWFactory* f, const char16_t* str, uint32_t len,
+                                                       DWTextFormat* src, float max_w, float max_h,
+                                                       float, const void*, int32_t, void** out) {
+  return dwfac_CreateTextLayout(f, str, len, src, max_w, max_h, out);
 }
 
-uint32_t dwfac_QI(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return kEPointer;
-  if (a[1]) {
-    const auto* g = static_cast<const uint32_t*>(p32(a[1]));
-    // Accept IUnknown {00000000-...} and IDWriteFactory {b859ee5a-d838-4b5b-a2e8-1adc7d93db48} only;
-    // reject IDWriteFactory1/2/3+ with E_NOINTERFACE so callers don't index past slot 23!
-    if (g[0] != 0x00000000u && g[0] != 0xb859ee5au) {
-      *static_cast<uint32_t*>(p32(a[2])) = 0;
-      return 0x80004002u; // E_NOINTERFACE
-    }
-  }
-  return com_QI_self(a, nullptr);
-}
-
-uint32_t get_vtbl_dw_factory32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = build_com_vtbl32("dwrite.dll", "IDWriteFactory", 24, {
-      {0,  {3, dwfac_QI}},
-      {1,  {1, com_AddRef}},
-      {2,  {1, dw_release<DWFactory32>}},
-      {3,  {3, dwfac_GetSystemFontCollection}},
-      {4,  {5, dwfac_CreateCustomFontCollection}},
-      {5,  {2, dwtf_Ok0}},
-      {6,  {2, dwtf_Ok0}},
-      {7,  {4, dwfac_CreateFontFileReference}},
-      {8,  {5, dwfac_CreateCustomFontFileReference}},
-      {9,  {7, dwfac_CreateFontFace}},
-      {10, {2, dwfac_CreateRenderingParams}},
-      {11, {3, dwfac_CreateRenderingParams}},
-      {12, {7, dwfac_CreateCustomRenderingParams}},
-      {13, {2, dwtf_Ok0}},
-      {14, {2, dwtf_Ok0}},
-      {15, {9, dwfac_CreateTextFormat}},
-      {18, {7, dwfac_CreateTextLayout}},
-      {19, {10, dwfac_CreateGdiTextLayout}},
-    });
-  }
+const omg64::ComVtblDual& get_vtbl_dw_factory() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("dwrite.dll", "IDWriteFactory", 24, {
+    {0,  omg64::com_slot_dual<&dwfac_QI>()},
+    {1,  omg64::com_slot_dual<&dw_AddRef>()},
+    {2,  omg64::com_slot_dual<&dw_ReleaseFactory>()},
+    {3,  omg64::com_slot_dual<&dwfac_GetSystemFontCollection>()},
+    {4,  omg64::com_slot_dual<&dwfac_CreateCustomFontCollection>()},
+    {5,  omg64::com_slot_dual<&dwtf_Ok2p>()},
+    {6,  omg64::com_slot_dual<&dwtf_Ok2p>()},
+    {7,  omg64::com_slot_dual<&dwfac_CreateFontFileReference>()},
+    {8,  omg64::com_slot_dual<&dwfac_CreateCustomFontFileReference>()},
+    {9,  omg64::com_slot_dual<&dwfac_CreateFontFace>()},
+    {10, omg64::com_slot_dual<&dwfac_CreateRenderingParams>()},
+    {11, omg64::com_slot_dual<&dwfac_CreateMonitorRenderingParams>()},
+    {12, omg64::com_slot_dual<&dwfac_CreateCustomRenderingParams>()},
+    {13, omg64::com_slot_dual<&dwtf_Ok2p>()},
+    {14, omg64::com_slot_dual<&dwtf_Ok2p>()},
+    {15, omg64::com_slot_dual<&dwfac_CreateTextFormat>()},
+    {18, omg64::com_slot_dual<&dwfac_CreateTextLayout>()},
+    {19, omg64::com_slot_dual<&dwfac_CreateGdiCompatibleTextLayout>()},
+  }, 0x80004001u);
   return s_v;
 }
 
-uint32_t w32_DWriteCreateFactory(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return kEPointer;
-  auto* fac = new (low32_calloc(1, sizeof(DWFactory32))) DWFactory32();
-  fac->vtbl32 = get_vtbl_dw_factory32();
-  *static_cast<uint32_t*>(p32(a[2])) = to32(fac);
-  URN_INFO("dwrite", "DWriteCreateFactory(type=%u) -> 0x%08x", a[0], to32(fac));
+URN_MS_ABI int32_t dw_DWriteCreateFactory(uint32_t factory_type, const uint32_t* iid, void** ppv) {
+  if (!ppv) return kEPointer;
+  if (iid && iid[0] != 0x00000000u && iid[0] != 0xb859ee5au) {
+    *ppv = nullptr;
+    return static_cast<int32_t>(0x80004002u);
+  }
+  auto* fac = alloc_dw<DWFactory>(get_vtbl_dw_factory());
+  *ppv = fac;
+  URN_INFO("dwrite", "DWriteCreateFactory(type=%u) -> %p", factory_type, static_cast<void*>(fac));
   return kSOk;
 }
 
 } // namespace
 
-void register_wow32_dwrite() {
-  reg32_custom("dwrite.dll", "DWriteCreateFactory", 3, w32_DWriteCreateFactory);
+void register_dwrite64_apis(Runtime& rt) {
+  rt.register_api_both<&dw_DWriteCreateFactory>("dwrite.dll", "DWriteCreateFactory");
 }
 
-bool dwrite_render_text_pbgra(uint32_t format_or_layout32,
+void register_wow32_dwrite() {
+  // Registered dual-ABI via register_dwrite64_apis(rt).
+}
+
+bool dwrite_render_text_pbgra(const void* format_or_layout,
                               const char16_t* text, uint32_t text_len,
                               float max_w, float max_h,
                               uint8_t r, uint8_t g, uint8_t b, uint8_t a,
                               uint32_t& out_w, uint32_t& out_h,
                               std::vector<uint8_t>& out_pbgra) {
-  if (!format_or_layout32 || a == 0) return false;
-  auto* tf = static_cast<const DWTextFormat32*>(p32(format_or_layout32));
+  if (!format_or_layout || a == 0) return false;
+  auto* tf = static_cast<const DWTextFormat*>(format_or_layout);
   std::u16string s = text ? std::u16string(text, text + text_len) : tf->text;
   if (s.empty()) return false;
   float wrap_w = (max_w > 0.0f) ? max_w : tf->max_w;
@@ -772,7 +697,7 @@ bool dwrite_render_text_pbgra(uint32_t format_or_layout32,
           out_pbgra[idx + 0] = static_cast<uint8_t>(std::min<uint32_t>(255, out_pbgra[idx + 0] + pb));
           out_pbgra[idx + 1] = static_cast<uint8_t>(std::min<uint32_t>(255, out_pbgra[idx + 1] + pg));
           out_pbgra[idx + 2] = static_cast<uint8_t>(std::min<uint32_t>(255, out_pbgra[idx + 2] + pr));
-          out_pbgra[idx + 3] = static_cast<uint8_t>(std::min<uint32_t>(255, out_pbgra[idx + 3] + pa));
+          out_pbgra[idx + 3] = static_cast<uint32_t>(std::min<uint32_t>(255, out_pbgra[idx + 3] + pa));
         }
       }
       pen_x += static_cast<int>(gs->advance.x >> 6);
