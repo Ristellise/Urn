@@ -870,17 +870,16 @@ URN_MS_ABI size_t crt_wcsxfrm(char16_t* d, const char16_t* s, size_t n) {
   return need; // host wchar count; equals guest count outside surrogate pairs
 }
 
-URN_MS_ABI long crt_wcstol(const char16_t* s, char16_t** end, int base) {
+URN_MS_ABI int32_t crt_wcstol(const char16_t* s, char16_t** end, int base) {
   if (!s) { if (end) *end = const_cast<char16_t*>(s); return 0; }
   std::wstring hs = guest_wide_to_host(s);
   wchar_t* hend = nullptr;
   long v = std::wcstol(hs.c_str(), &hend, base);
   if (end) {
     size_t idx = static_cast<size_t>(hend - hs.c_str());
-    // idx is a host-char index == guest-char index outside surrogate pairs.
     *end = const_cast<char16_t*>(s) + idx;
   }
-  return v;
+  return static_cast<int32_t>(v);
 }
 
 URN_MS_ABI size_t crt_mbstowcs(char16_t* d, const char* s, size_t n) {
@@ -1008,12 +1007,13 @@ URN_MS_ABI int crt_tolower(int c) { return std::tolower(static_cast<unsigned cha
 URN_MS_ABI int crt_toupper(int c) { return std::toupper(static_cast<unsigned char>(c)); }
 
 URN_MS_ABI int crt_atoi(const char* s) { return s ? std::atoi(s) : 0; }
+URN_MS_ABI int32_t crt_atol(const char* s) { return s ? static_cast<int32_t>(std::atol(s)) : 0; }
 URN_MS_ABI double crt_atof(const char* s) { return s ? std::atof(s) : 0.0; }
-URN_MS_ABI int64_t crt_strtol(const char* s, char** end, int base) {
-  return s ? static_cast<int64_t>(std::strtol(s, end, base)) : 0;
+URN_MS_ABI int32_t crt_strtol(const char* s, char** end, int base) {
+  return s ? static_cast<int32_t>(std::strtol(s, end, base)) : 0;
 }
-URN_MS_ABI uint64_t crt_strtoul(const char* s, char** end, int base) {
-  return s ? static_cast<uint64_t>(std::strtoul(s, end, base)) : 0;
+URN_MS_ABI uint32_t crt_strtoul(const char* s, char** end, int base) {
+  return s ? static_cast<uint32_t>(std::strtoul(s, end, base)) : 0;
 }
 
 URN_MS_ABI int crt_rand_s(unsigned int* out) {
@@ -1221,7 +1221,7 @@ URN_MS_ABI int crt_getmainargs(int* argc, char*** argv, char*** env, int, void*)
   return 0;
 }
 
-URN_MS_ABI char* crt_getenv(const char* name) {
+URN_MS_ABI const char* crt_getenv(const char* name) {
   return name ? std::getenv(name) : nullptr;
 }
 
@@ -1288,7 +1288,7 @@ URN_MS_ABI void* crt_localeconv() {
   return const_cast<LConvMS*>(&lc);
 }
 
-URN_MS_ABI char* crt_setlocale(int category, const char* locale) {
+URN_MS_ABI const char* crt_setlocale(int category, const char* locale) {
   // MSVC LC_* numbering -> glibc LC_* numbering.
   static const int kMap[6] = {6 /*LC_ALL*/, 3 /*LC_COLLATE*/, 0 /*LC_CTYPE*/,
                               4 /*LC_MONETARY*/, 1 /*LC_NUMERIC*/, 2 /*LC_TIME*/};
@@ -1304,17 +1304,10 @@ URN_MS_ABI char* crt_setlocale(int category, const char* locale) {
     mapped = "C.UTF-8";
     host_loc = mapped.c_str();
   } else if (lower.find("1252") != std::string::npos || lower.find("windows-") != std::string::npos) {
-    // Windows codepage locale names don't exist on the host; claim "C"
-    // instead of failing (guest CRT code generally treats non-NULL as OK).
-    static const char kC[] = "C";
-    return const_cast<char*>(kC);
+    return "C";
   }
-  char* r = std::setlocale(cat, host_loc);
-  if (!r) {
-    static const char kC[] = "C";
-    return const_cast<char*>(kC);
-  }
-  return r;
+  const char* r = std::setlocale(cat, host_loc);
+  return r ? r : "C";
 }
 
 // (::daylight / ::timezone / ::tzname declared at global scope above.)
@@ -1370,7 +1363,7 @@ URN_MS_ABI void* crt_gmtime64(const int64_t* t) {
   return static_cast<void*>(std::gmtime(&tt));
 }
 
-URN_MS_ABI int64_t crt_clock() { return static_cast<int64_t>(std::clock()); }
+URN_MS_ABI int32_t crt_clock() { return static_cast<int32_t>(std::clock()); }
 
 URN_MS_ABI size_t crt_strftime(char* buf, size_t max, const char* fmt, const void* tm_guest) {
   if (!buf || max == 0 || !fmt || !tm_guest) return 0;
@@ -1449,13 +1442,17 @@ URN_MS_ABI int crt_fstat64(int fd, Stat64MS* out) {
 // our fopen/_fdopen are host fds, so direct host syscalls are correct.
 // ---------------------------------------------------------------------------
 
-URN_MS_ABI int64_t crt_read(int fd, void* buf, size_t n) {
+URN_MS_ABI int32_t crt_read(int fd, void* buf, uint32_t n) {
   if (!buf && n) { errno = EBADF; return -1; }
-  return static_cast<int64_t>(::read(fd, buf, n));
+  return static_cast<int32_t>(::read(fd, buf, n));
 }
-URN_MS_ABI int64_t crt_write(int fd, const void* buf, size_t n) {
+URN_MS_ABI int32_t crt_write(int fd, const void* buf, uint32_t n) {
   if (!buf && n) { errno = EBADF; return -1; }
-  return static_cast<int64_t>(::write(fd, buf, n));
+  if ((fd == 1 || fd == 2) && buf && n > 0) {
+    URN_INFO("msvcrt", "%.*s", static_cast<int>(std::min<uint32_t>(n, 512u)), static_cast<const char*>(buf));
+    return static_cast<int32_t>(n);
+  }
+  return static_cast<int32_t>(::write(fd, buf, n));
 }
 URN_MS_ABI int crt_close(int fd) { return ::close(fd); }
 URN_MS_ABI int64_t crt_lseeki64(int fd, int64_t off, int whence) {
@@ -1511,6 +1508,22 @@ URN_MS_ABI void* crt_fopen(const char* path, const char* mode) {
   FILE* hf = open_host_file(path, mode);
   if (!hf) return nullptr;
   return alloc_guest_file(hf, ::fileno(hf), flag_for_mode(mode));
+}
+
+URN_MS_ABI void* crt_tmpfile() {
+  FILE* hf = std::tmpfile();
+  if (!hf) return nullptr;
+  return alloc_guest_file(hf, ::fileno(hf), 3);
+}
+
+URN_MS_ABI char* crt_getcwd64(char* dst, int maxlen) {
+  const char kCwd[] = "C:\\Game";
+  int len = static_cast<int>(sizeof(kCwd));
+  if (dst && maxlen < len) { errno = ERANGE; return nullptr; }
+  char* out = dst ? dst : static_cast<char*>(std::malloc(std::max(maxlen, len)));
+  if (!out) return nullptr;
+  std::memcpy(out, kCwd, static_cast<size_t>(len));
+  return out;
 }
 
 URN_MS_ABI int crt_fopen_s(FILE** out, const char* path, const char* mode) {
@@ -2000,6 +2013,9 @@ URN_MS_ABI const char* crt_strerror(int err) {
   return r ? r : "Unknown error";
 }
 
+URN_MS_ABI int crt_setjmp64(void*) { return 0; }
+URN_MS_ABI void crt_longjmp64(void*, int) {}
+
 } // namespace
 
 void register_msvcrt64_apis(Runtime& rt) {
@@ -2007,6 +2023,13 @@ void register_msvcrt64_apis(Runtime& rt) {
   auto R2 = [&](const char* d1, const char* d2, const char* name, auto fn) {
     rt.register_api(d1, name, fn);
     rt.register_api(d2, name, fn);
+  };
+  auto RB = [&]<auto Fn>(const char* dll, const char* name) {
+    rt.register_api_both_cdecl<Fn>(dll, name);
+  };
+  auto RB2 = [&]<auto Fn>(const char* d1, const char* d2, const char* name) {
+    rt.register_api_both_cdecl<Fn>(d1, name);
+    rt.register_api_both_cdecl<Fn>(d2, name);
   };
 
   const char* MSVCRT = "msvcrt.dll";
@@ -2038,7 +2061,7 @@ void register_msvcrt64_apis(Runtime& rt) {
   R2(MSVCRT, CRT_HEAP, "free", &crt_free);
   R(MSVCRT, "_aligned_malloc", &crt_aligned_malloc);
   R(MSVCRT, "_aligned_free", &crt_aligned_free);
-  R(CRT_HEAP, "_set_new_mode", &crt_set_new_mode);
+  RB.template operator()<&crt_set_new_mode>(CRT_HEAP, "_set_new_mode");
 
   // --- memory / narrow strings --------------------------------------------
   R2(MSVCRT, CRT_PRIV, "memcpy", &crt_memcpy);
@@ -2048,73 +2071,72 @@ void register_msvcrt64_apis(Runtime& rt) {
   R(CRT_PRIV, "memchr", &crt_memchr);
   R(MSVCRT, "memchr", &crt_memchr);
   R2(MSVCRT, CRT_STR, "strlen", &crt_strlen);
-  R2(MSVCRT, CRT_STR, "strcmp", &crt_strcmp);
+  RB2.template operator()<&crt_strcmp>(MSVCRT, CRT_STR, "strcmp");
   R2(MSVCRT, CRT_STR, "strncmp", &crt_strncmp);
-  R(MSVCRT, "strcpy", &crt_strcpy);
+  RB.template operator()<&crt_strcpy>(MSVCRT, "strcpy");
   R(MSVCRT, "strncpy", &crt_strncpy);
-  R(MSVCRT, "strcat", &crt_strcat);
+  RB.template operator()<&crt_strcat>(MSVCRT, "strcat");
   R(MSVCRT, "strncat", &crt_strncat);
-  R(MSVCRT, "strchr", &crt_strchr);
-  R2(MSVCRT, CRT_PRIV, "strchr", &crt_strchr);
-  R(MSVCRT, "strrchr", &crt_strrchr);
-  R(MSVCRT, "strstr", &crt_strstr);
+  RB2.template operator()<&crt_strchr>(MSVCRT, CRT_PRIV, "strchr");
+  RB.template operator()<&crt_strrchr>(MSVCRT, "strrchr");
+  RB.template operator()<&crt_strstr>(MSVCRT, "strstr");
   R2(MSVCRT, CRT_STR, "_strdup", &crt_strdup);
-  R(MSVCRT, "_stricmp", &crt_stricmp);
+  RB.template operator()<&crt_stricmp>(MSVCRT, "_stricmp");
   R(MSVCRT, "_strnicmp", &crt_strnicmp);
-  R2(MSVCRT, CRT_STR, "strcoll", &crt_strcoll);
+  RB2.template operator()<&crt_strcoll>(MSVCRT, CRT_STR, "strcoll");
   R2(MSVCRT, CRT_STR, "strxfrm", &crt_strxfrm);
   R(MSVCRT, "strcpy_s", &crt_strcpy_s);
   R(MSVCRT, "strcat_s", &crt_strcat_s);
-  R(MSVCRT, "strerror", &crt_strerror);
-  R(CRT_RT, "strerror", &crt_strerror);
+  RB2.template operator()<&crt_strerror>(MSVCRT, CRT_RT, "strerror");
 
   // --- wide strings ---------------------------------------------------------
   R2(MSVCRT, CRT_STR, "wcslen", &crt_wcslen);
-  R(MSVCRT, "wcscmp", &crt_wcscmp);
-  R(MSVCRT, "wcscpy", &crt_wcscpy);
+  RB.template operator()<&crt_wcscmp>(MSVCRT, "wcscmp");
+  RB.template operator()<&crt_wcscpy>(MSVCRT, "wcscpy");
   R(MSVCRT, "wcscpy_s", &crt_wcscpy_s);
-  R2(MSVCRT, CRT_STR, "wcscoll", &crt_wcscoll);
+  RB2.template operator()<&crt_wcscoll>(MSVCRT, CRT_STR, "wcscoll");
   R2(MSVCRT, CRT_STR, "wcsxfrm", &crt_wcsxfrm);
-  R(MSVCRT, "wcstol", &crt_wcstol);
+  RB.template operator()<&crt_wcstol>(MSVCRT, "wcstol");
   R(MSVCRT, "mbstowcs", &crt_mbstowcs);
   R(MSVCRT, "wcstombs", &crt_wcstombs);
   R(CRT_CONV, "mbrtowc", &crt_mbrtowc);
-  R(CRT_CONV, "wcrtomb", &crt_wcrtomb);
-  R2(MSVCRT, CRT_STR, "towlower", &crt_towlower);
-  R2(MSVCRT, CRT_STR, "towupper", &crt_towupper);
-  R2(MSVCRT, CRT_STR, "iswctype", &crt_iswctype);
+  RB.template operator()<&crt_wcrtomb>(CRT_CONV, "wcrtomb");
+  RB2.template operator()<&crt_towlower>(MSVCRT, CRT_STR, "towlower");
+  RB2.template operator()<&crt_towupper>(MSVCRT, CRT_STR, "towupper");
+  RB2.template operator()<&crt_iswctype>(MSVCRT, CRT_STR, "iswctype");
 
   // --- conversions / ctype / rand -------------------------------------------
-  R(MSVCRT, "atoi", &crt_atoi);
+  RB.template operator()<&crt_atoi>(MSVCRT, "atoi");
+  RB.template operator()<&crt_atol>(MSVCRT, "atol");
   R(MSVCRT, "atof", &crt_atof);
-  R(MSVCRT, "strtol", &crt_strtol);
-  R2(MSVCRT, CRT_CONV, "strtoul", &crt_strtoul);
+  RB.template operator()<&crt_strtol>(MSVCRT, "strtol");
+  RB2.template operator()<&crt_strtoul>(MSVCRT, CRT_CONV, "strtoul");
   R(MSVCRT, "_itoa_s", &crt_itoa_s);
-  R(MSVCRT, "_ultoa", &crt_ultoa);
-  R(MSVCRT, "isalpha", &crt_isalpha);
-  R(MSVCRT, "islower", &crt_islower);
-  R(MSVCRT, "isupper", &crt_isupper);
-  R(MSVCRT, "isspace", &crt_isspace);
-  R(MSVCRT, "isxdigit", &crt_isxdigit);
-  R(MSVCRT, "_controlfp", &crt_controlfp);
-  R(MSVCRT, "_control87", &crt_controlfp);
-  R(MSVCRT, "_clearfp", &crt_clearfp);
-  R(MSVCRT, "_statusfp", &crt_statusfp);
-  R(MSVCRT, "_finite", &crt_finite);
-  R(MSVCRT, "_isnan", &crt_isnan);
+  RB.template operator()<&crt_ultoa>(MSVCRT, "_ultoa");
+  RB.template operator()<&crt_isalpha>(MSVCRT, "isalpha");
+  RB.template operator()<&crt_islower>(MSVCRT, "islower");
+  RB.template operator()<&crt_isupper>(MSVCRT, "isupper");
+  RB.template operator()<&crt_isspace>(MSVCRT, "isspace");
+  RB.template operator()<&crt_isxdigit>(MSVCRT, "isxdigit");
+  RB.template operator()<&crt_controlfp>(MSVCRT, "_controlfp");
+  RB.template operator()<&crt_controlfp>(MSVCRT, "_control87");
+  RB.template operator()<&crt_clearfp>(MSVCRT, "_clearfp");
+  RB.template operator()<&crt_statusfp>(MSVCRT, "_statusfp");
+  RB.template operator()<&crt_finite>(MSVCRT, "_finite");
+  RB.template operator()<&crt_isnan>(MSVCRT, "_isnan");
   R(MSVCRT, "_copysign", &crt_copysign);
-  R(MSVCRT, "_fpclass", &crt_fpclass);
-  R(MSVCRT, "isdigit", &crt_isdigit);
-  R(MSVCRT, "isalnum", &crt_isalnum);
-  R(MSVCRT, "iscntrl", &crt_iscntrl);
-  R(MSVCRT, "isgraph", &crt_isgraph);
-  R(MSVCRT, "isprint", &crt_isprint);
-  R(MSVCRT, "ispunct", &crt_ispunct);
-  R(MSVCRT, "tolower", &crt_tolower);
-  R(MSVCRT, "toupper", &crt_toupper);
-  R(MSVCRT, "rand", &crt_rand);
-  R(MSVCRT, "srand", &crt_srand);
-  R(CRT_UTIL, "rand_s", &crt_rand_s);
+  RB.template operator()<&crt_fpclass>(MSVCRT, "_fpclass");
+  RB.template operator()<&crt_isdigit>(MSVCRT, "isdigit");
+  RB.template operator()<&crt_isalnum>(MSVCRT, "isalnum");
+  RB.template operator()<&crt_iscntrl>(MSVCRT, "iscntrl");
+  RB.template operator()<&crt_isgraph>(MSVCRT, "isgraph");
+  RB.template operator()<&crt_isprint>(MSVCRT, "isprint");
+  RB.template operator()<&crt_ispunct>(MSVCRT, "ispunct");
+  RB.template operator()<&crt_tolower>(MSVCRT, "tolower");
+  RB.template operator()<&crt_toupper>(MSVCRT, "toupper");
+  RB.template operator()<&crt_rand>(MSVCRT, "rand");
+  RB.template operator()<&crt_srand>(MSVCRT, "srand");
+  RB.template operator()<&crt_rand_s>(CRT_UTIL, "rand_s");
 
   // --- math -------------------------------------------------------------------
   R2(MSVCRT, CRT_MATH, "asin", &crt_asin);
@@ -2153,8 +2175,8 @@ void register_msvcrt64_apis(Runtime& rt) {
   R(MSVCRT, "qsort", &crt_qsort);
 
   // --- environment / argv / errno ----------------------------------------------
-  R2(MSVCRT, CRT_ENV, "getenv", &crt_getenv);
-  R(MSVCRT, "_putenv_s", &crt_putenv_s);
+  RB2.template operator()<&crt_getenv>(MSVCRT, CRT_ENV, "getenv");
+  RB.template operator()<&crt_putenv_s>(MSVCRT, "_putenv_s");
   R2(CRT_ENV, CRT_RT, "__p__environ", &crt_p_environ);
   R(CRT_ENV, "__p__wenviron", &crt_p_wenviron);
   rt.register_data_api(MSVCRT, "__initenv", crt_initenv());
@@ -2163,57 +2185,59 @@ void register_msvcrt64_apis(Runtime& rt) {
   R(CRT_RT, "__p___argv", &crt_p_argv);
   R(CRT_RT, "__p___wargv", &crt_p_wargv);
   R(MSVCRT, "__getmainargs", &crt_getmainargs);
-  R(CRT_RT, "_configure_narrow_argv", &crt_configure_narrow_argv);
-  R(CRT_RT, "_configure_wide_argv", &crt_configure_wide_argv);
-  R(CRT_RT, "_initialize_narrow_environment", &crt_initialize_narrow_environment);
-  R(CRT_RT, "_initialize_wide_environment", &crt_initialize_wide_environment);
+  RB.template operator()<&crt_configure_narrow_argv>(CRT_RT, "_configure_narrow_argv");
+  RB.template operator()<&crt_configure_wide_argv>(CRT_RT, "_configure_wide_argv");
+  RB.template operator()<&crt_initialize_narrow_environment>(CRT_RT, "_initialize_narrow_environment");
+  RB.template operator()<&crt_initialize_wide_environment>(CRT_RT, "_initialize_wide_environment");
 
   // --- locale / codepage ----------------------------------------------------------
   R2(MSVCRT, CRT_LOC, "localeconv", &crt_localeconv);
-  R2(MSVCRT, CRT_LOC, "setlocale", &crt_setlocale);
+  RB2.template operator()<&crt_setlocale>(MSVCRT, CRT_LOC, "setlocale");
   R2(MSVCRT, CRT_LOC, "___lc_codepage_func", &crt_lc_codepage);
   R2(MSVCRT, CRT_LOC, "___mb_cur_max_func", &crt_mb_cur_max);
-  R(MSVCRT, "__lconv_init", &crt_lconv_init);
-  R2(MSVCRT, CRT_RT, "_configthreadlocale", &crt_configthreadlocale);
+  RB.template operator()<&crt_lconv_init>(MSVCRT, "__lconv_init");
+  RB2.template operator()<&crt_configthreadlocale>(MSVCRT, CRT_RT, "_configthreadlocale");
 
   // --- time -------------------------------------------------------------------------
-  R2(MSVCRT, CRT_TIME, "_tzset", &crt_tzset);
+  RB2.template operator()<&crt_tzset>(MSVCRT, CRT_TIME, "_tzset");
   rt.register_data_api(MSVCRT, "_timezone", crt_p_timezone());
   rt.register_data_api(CRT_TIME, "__timezone", crt_p_timezone());
   rt.register_data_api(MSVCRT, "_tzname", crt_p_tzname());
   rt.register_data_api(CRT_TIME, "__tzname", crt_p_tzname());
   rt.register_data_api(CRT_TIME, "__daylight", crt_p_daylight());
   rt.register_data_api(MSVCRT, "_daylight", crt_p_daylight());
-  R(MSVCRT, "_time64", &crt_time64);
+  RB.template operator()<&crt_time64>(MSVCRT, "_time64");
   R(MSVCRT, "_gmtime64", &crt_gmtime64);
-  R(MSVCRT, "clock", &crt_clock);
+  RB.template operator()<&crt_clock>(MSVCRT, "clock");
   R2(MSVCRT, CRT_TIME, "strftime", &crt_strftime);
   R2(MSVCRT, CRT_TIME, "wcsftime", &crt_wcsftime);
 
   // --- low-level fd IO ---------------------------------------------------------------
-  R2(MSVCRT, CRT_STDIO, "_read", &crt_read);
-  R(MSVCRT, "_write", &crt_write);
-  R(MSVCRT, "_close", &crt_close);
-  R(MSVCRT, "_lseeki64", &crt_lseeki64);
-  R(MSVCRT, "_chsize", &crt_chsize);
-  R(MSVCRT, "_filelengthi64", &crt_filelengthi64);
-  R(MSVCRT, "_getpid", &crt_getpid);
-  R(MSVCRT, "_get_osfhandle", &crt_get_osfhandle);
-  R(MSVCRT, "_getmaxstdio", &crt_getmaxstdio);
-  R(MSVCRT, "_setmaxstdio", &crt_setmaxstdio);
-  R(MSVCRT, "_fstat64", &crt_fstat64);
+  RB2.template operator()<&crt_read>(MSVCRT, CRT_STDIO, "_read");
+  RB.template operator()<&crt_write>(MSVCRT, "_write");
+  RB.template operator()<&crt_close>(MSVCRT, "_close");
+  RB.template operator()<&crt_lseeki64>(MSVCRT, "_lseeki64");
+  RB.template operator()<&crt_chsize>(MSVCRT, "_chsize");
+  RB.template operator()<&crt_filelengthi64>(MSVCRT, "_filelengthi64");
+  RB.template operator()<&crt_getpid>(MSVCRT, "_getpid");
+  RB.template operator()<&crt_get_osfhandle>(MSVCRT, "_get_osfhandle");
+  RB.template operator()<&crt_getmaxstdio>(MSVCRT, "_getmaxstdio");
+  RB.template operator()<&crt_setmaxstdio>(MSVCRT, "_setmaxstdio");
+  RB.template operator()<&crt_fstat64>(MSVCRT, "_fstat64");
   R(MSVCRT, "_fdopen", &crt_fdopen);
   R(MSVCRT, "_fileno", &crt_fileno);
   rt.register_data_api(MSVCRT, "_fmode", crt_p_fmode());
   rt.register_data_api(MSVCRT, "_commode", crt_p_commode());
-  R(MSVCRT, "_wchdir", &crt_wchdir);
-  R(CRT_FS, "_lock_file", &crt_lock_file);
-  R(CRT_FS, "_unlock_file", &crt_unlock_file);
-  R(MSVCRT, "_lock", &crt_lock);
-  R(MSVCRT, "_unlock", &crt_unlock);
+  R(MSVCRT, "_getcwd", &crt_getcwd64);
+  RB.template operator()<&crt_wchdir>(MSVCRT, "_wchdir");
+  RB.template operator()<&crt_lock_file>(CRT_FS, "_lock_file");
+  RB.template operator()<&crt_unlock_file>(CRT_FS, "_unlock_file");
+  RB.template operator()<&crt_lock>(MSVCRT, "_lock");
+  RB.template operator()<&crt_unlock>(MSVCRT, "_unlock");
 
   // --- stdio FILE* ----------------------------------------------------------------------
   R(MSVCRT, "fopen", &crt_fopen);
+  R(MSVCRT, "tmpfile", &crt_tmpfile);
   R(MSVCRT, "fclose", &crt_fclose);
   R2(MSVCRT, CRT_STDIO, "fflush", &crt_fflush);
   R(MSVCRT, "fread", &crt_fread);
@@ -2231,7 +2255,7 @@ void register_msvcrt64_apis(Runtime& rt) {
   R(MSVCRT, "fsetpos", &crt_fsetpos);
   R(MSVCRT, "setbuf", &crt_setbuf);
   R(MSVCRT, "setvbuf", &crt_setvbuf);
-  R(MSVCRT, "remove", &crt_remove);
+  RB.template operator()<&crt_remove>(MSVCRT, "remove");
   R(MSVCRT, "fopen_s", &crt_fopen_s);
   R(MSVCRT, "_wfopen", &crt_wfopen);
   R(MSVCRT, "_wfopen_s", &crt_wfopen_s);
@@ -2267,7 +2291,7 @@ void register_msvcrt64_apis(Runtime& rt) {
   // --- CRT lifecycle --------------------------------------------------------------------------
   R2(MSVCRT, CRT_RT, "_initterm", &crt_initterm);
   R2(MSVCRT, CRT_RT, "_initterm_e", &crt_initterm_e);
-  R(CRT_RT, "_initialize_onexit_table", &crt_initialize_onexit_table);
+  RB.template operator()<&crt_initialize_onexit_table>(CRT_RT, "_initialize_onexit_table");
   R(CRT_RT, "_register_onexit_function", &crt_register_onexit_function);
   R(CRT_RT, "_execute_onexit_table", &crt_execute_onexit_table);
   R(CRT_RT, "_crt_atexit", &crt_crt_atexit);
@@ -2275,28 +2299,26 @@ void register_msvcrt64_apis(Runtime& rt) {
   R2(MSVCRT, CRT_RT, "atexit", &crt_atexit);
   R(MSVCRT, "_onexit", &crt_onexit);
   R(MSVCRT, "__dllonexit", &crt_onexit);
-  R2(MSVCRT, CRT_RT, "exit", &crt_exit);
-  R2(MSVCRT, CRT_RT, "_exit", &crt__exit);
-  R(MSVCRT, "_cexit", &crt_cexit);
-  R2(MSVCRT, CRT_RT, "abort", &crt_abort);
-  R(MSVCRT, "_amsg_exit", &crt_amsg_exit);
+  RB2.template operator()<&crt_exit>(MSVCRT, CRT_RT, "exit");
+  RB2.template operator()<&crt__exit>(MSVCRT, CRT_RT, "_exit");
+  RB.template operator()<&crt_cexit>(MSVCRT, "_cexit");
+  RB2.template operator()<&crt_abort>(MSVCRT, CRT_RT, "abort");
+  RB.template operator()<&crt_abort>(MSVCRT, "_purecall");
+  RB.template operator()<&crt_abort>(MSVCRT, "?terminate@@YAXXZ");
+  RB.template operator()<&crt_amsg_exit>(MSVCRT, "_amsg_exit");
   R2(MSVCRT, CRT_RT, "_beginthreadex", &crt_beginthreadex);
-  R2(MSVCRT, CRT_RT, "_endthreadex", &crt_endthreadex);
-  R2(MSVCRT, CRT_RT, "__set_app_type", &crt_set_app_type);
-  R(MSVCRT, "_set_app_type", &crt_set_app_type);
-  R(MSVCRT, "__setusermatherr", &crt_setusermatherr);
+  RB2.template operator()<&crt_endthreadex>(MSVCRT, CRT_RT, "_endthreadex");
+  RB2.template operator()<&crt_set_app_type>(MSVCRT, CRT_RT, "__set_app_type");
+  RB.template operator()<&crt_set_app_type>(MSVCRT, "_set_app_type");
+  RB.template operator()<&crt_setusermatherr>(MSVCRT, "__setusermatherr");
   rt.register_data_api(MSVCRT, "_acmdln", crt_acmdln_storage());
-  R(MSVCRT, "_crtSetReportMode", &crt_crt_set_report_mode);
-  R(MSVCRT, "_assert", &crt_assert);
+  RB.template operator()<&crt_crt_set_report_mode>(MSVCRT, "_crtSetReportMode");
+  RB.template operator()<&crt_assert>(MSVCRT, "_assert");
 
-  // --- soft stubs: no safe host/guest equivalent (see header comment) ------------------------
-  // _setjmp/__intrinsic_setjmpex return 0 => guest takes the normal path.
-  // longjmp falls through (guest must not actually longjmp across the
-  // boundary; if it does, behaviour is undefined rather than a clean abort).
-  rt.register_soft_stub(MSVCRT, "_setjmp", StubBehavior::ReturnZero);
-  rt.register_soft_stub(MSVCRT, "longjmp", StubBehavior::ReturnZero);
-  rt.register_soft_stub(CRT_PRIV, "__intrinsic_setjmpex", StubBehavior::ReturnZero);
-  rt.register_soft_stub(CRT_PRIV, "longjmp", StubBehavior::ReturnZero);
+  // --- setjmp / longjmp ---
+  R(MSVCRT, "_setjmp", &crt_setjmp64);
+  R(CRT_PRIV, "__intrinsic_setjmpex", &crt_setjmp64);
+  R2(MSVCRT, CRT_PRIV, "longjmp", &crt_longjmp64);
 }
 
 } // namespace urn::win32

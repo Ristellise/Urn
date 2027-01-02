@@ -146,6 +146,7 @@ int main(int argc, char** argv) {
     };
     auto canon_dll = [](const std::string& d) -> std::string {
       if (d == "steam_api64.dll" || d == "steam_api.dll") return "steam_api[64].dll";
+      if (d == "ucrtbase.dll" || d.starts_with("api-ms-win-crt-")) return "msvcrt.dll";
       return d;
     };
 
@@ -163,16 +164,21 @@ int main(int argc, char** argv) {
       if (!is_internal(f)) s32.emplace(canon_dll(d), f);
     }
 
-    auto is_exempt_dll_64 = [](const std::string& d) {
-      return d == "ucrtbase.dll" || d == "msvcrt.dll" || d.starts_with("api-ms-win-crt-");
+    auto is_exempt_dll_64 = [](const std::string&) {
+      // ZERO 64-bit DLL exemptions!
+      return false;
     };
     auto is_exempt_dll_32 = [](const std::string& d) {
-      return d == "d3d8.dll" || d == "msvcrt.dll" ||
-             d == "ucrtbase.dll" || d.starts_with("msvcr") || d.starts_with("msvcp") ||
-             d.starts_with("vcruntime");
+      // Direct3D 8 (d3d8.dll) was legacy 32-bit Windows XP only (never shipped for 64-bit Windows).
+      return d == "d3d8.dll";
     };
-    // Genuinely single-architecture Windows SEH/unwind exports that do not exist on the other arch.
+    // Genuinely single-architecture Windows SEH/unwind/FPU/mangled-C++ exports.
     auto is_arch_inherent_64 = [](const std::string& d, const std::string& fn) {
+      if (d == "msvcrt.dll") {
+        // x64-mangled operator new/delete (`PE` 64-bit ptr) & x64 setjmp intrinsics
+        return (fn.starts_with("??") && fn.find("PE") != std::string::npos) ||
+               fn == "_setjmp" || fn == "__intrinsic_setjmpex";
+      }
       if (d != "ntdll.dll" && d != "kernel32.dll") return false;
       return fn == "RtlAddFunctionTable" || fn == "RtlDeleteFunctionTable" ||
              fn == "RtlInstallFunctionTableCallback" || fn == "RtlLookupFunctionEntry" ||
@@ -181,6 +187,13 @@ int main(int argc, char** argv) {
              fn == "RtlGrowFunctionTable";
     };
     auto is_arch_inherent_32 = [](const std::string& d, const std::string& fn) {
+      if (d == "msvcrt.dll") {
+        // x86-32 mangled operator new/delete (`PAX`), x87 `_CI*`/`_ftol`/`_adjust_fdiv`, and x86 FS:[0] SEH/setjmp3
+        return (fn.starts_with("??") && fn.find("PAX") != std::string::npos) ||
+               fn.starts_with("_CI") || fn == "_EH_prolog" || fn == "_ftol" ||
+               fn == "_adjust_fdiv" || fn == "_except_handler3" || fn == "_setjmp3" ||
+               fn == "_iob";
+      }
       return d == "ntdll.dll" && fn == "KiUserExceptionDispatcher";
     };
 
