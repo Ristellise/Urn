@@ -39,6 +39,28 @@ void* find_or_create_interface(std::string_view version);
 void* get_steam_client_interface();
 void  register_steam_flat_apis(Runtime& rt, const char* dll);
 
+// Shared host-native Steam Condenser core (used by both 64-bit steam_api64.dll and 32-bit steam_api.dll)
+uint32_t seconds_since_app_active();
+uint32_t server_real_time();
+
+bool stats_request_current();
+bool stats_get_int(const char* name, int32_t* out);
+bool stats_get_float(const char* name, float* out);
+bool stats_set_int(const char* name, int32_t val);
+bool stats_set_float(const char* name, float val);
+bool stats_get_achievement(const char* name, uint8_t* out);
+bool stats_set_achievement(const char* name);
+bool stats_clear_achievement(const char* name);
+bool stats_store();
+
+bool        cloud_write(const char* file, const void* data, int32_t len);
+int32_t     cloud_read(const char* file, void* data, int32_t max_len);
+bool        cloud_delete(const char* file);
+bool        cloud_exists(const char* file);
+int32_t     cloud_file_size(const char* file);
+int32_t     cloud_file_count();
+std::string cloud_file_name_and_size(int32_t index, int32_t* out_size);
+
 } // namespace steam_detail
 
 void register_steam_condenser(Runtime& rt);

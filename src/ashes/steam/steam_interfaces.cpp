@@ -94,19 +94,12 @@ void* g_vt_apps[kVtableSlots];
 SteamObj g_obj_apps{g_vt_apps, "ISteamApps"};
 
 // ============================================================================
-// ISteamUtils (SteamUtils010)
+// ISteamUtils (SteamUtils010) — Shared steam_detail core
 // ============================================================================
-auto g_start_tp = std::chrono::steady_clock::now();
-
-URN_MS_ABI uint32_t sut_GetSecondsSinceAppActive(void*) {
-  auto elapsed = std::chrono::steady_clock::now() - g_start_tp;
-  return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count());
-}
+URN_MS_ABI uint32_t sut_GetSecondsSinceAppActive(void*) { return seconds_since_app_active(); }
 URN_MS_ABI uint32_t sut_GetSecondsSinceComputerActive(void*) { return 3600u; }
 URN_MS_ABI int32_t sut_GetConnectedUniverse(void*) { return 1; } // k_EUniversePublic
-URN_MS_ABI uint32_t sut_GetServerRealTime(void*) {
-  return static_cast<uint32_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
-}
+URN_MS_ABI uint32_t sut_GetServerRealTime(void*) { return server_real_time(); }
 URN_MS_ABI const char* sut_GetIPCountry(void*) { return "JP"; }
 URN_MS_ABI uint8_t sut_GetImageSize(void*, int32_t, uint32_t* w, uint32_t* h) {
   if (w) *w = 0;
@@ -148,127 +141,21 @@ void* g_vt_friends[kVtableSlots];
 SteamObj g_obj_friends{g_vt_friends, "ISteamFriends"};
 
 // ============================================================================
-// ISteamUserStats (STEAMUSERSTATS_INTERFACE_VERSION013) — Local INI persistence
+// ISteamUserStats (STEAMUSERSTATS_INTERFACE_VERSION013) — Shared steam_detail core
 // ============================================================================
-std::mutex g_stats_mtx;
-bool g_stats_loaded = false;
-std::unordered_map<std::string, bool> g_achievements;
-std::unordered_map<std::string, int32_t> g_int_stats;
-std::unordered_map<std::string, float> g_float_stats;
-
-void load_stats_locked() {
-  if (g_stats_loaded) return;
-  g_stats_loaded = true;
-  std::ifstream ifs(get_stats_file_host());
-  std::string line;
-  while (std::getline(ifs, line)) {
-    auto eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    std::string k = line.substr(0, eq);
-    std::string v = line.substr(eq + 1);
-    if (k.starts_with("ach:")) g_achievements[k.substr(4)] = (v == "1");
-    else if (k.starts_with("int:")) g_int_stats[k.substr(4)] = std::atoi(v.c_str());
-    else if (k.starts_with("flt:")) g_float_stats[k.substr(4)] = std::strtof(v.c_str(), nullptr);
-  }
-}
-
-void save_stats_locked() {
-  fs::path p = get_stats_file_host();
-  std::error_code ec;
-  fs::create_directories(p.parent_path(), ec);
-  std::ofstream ofs(p, std::ios::trunc);
-  if (!ofs) return;
-  for (const auto& [k, v] : g_achievements) ofs << "ach:" << k << "=" << (v ? 1 : 0) << "\n";
-  for (const auto& [k, v] : g_int_stats) ofs << "int:" << k << "=" << v << "\n";
-  for (const auto& [k, v] : g_float_stats) ofs << "flt:" << k << "=" << v << "\n";
-}
-
-#pragma pack(push, 4)
-struct UserStatsReceived_t {
-  uint64_t m_nGameID;
-  int32_t  m_eResult; // 1 = k_EResultOK
-  uint64_t m_steamIDUser;
-};
-struct UserStatsStored_t {
-  uint64_t m_nGameID;
-  int32_t  m_eResult;
-};
-#pragma pack(pop)
-
-URN_MS_ABI uint8_t sus_RequestCurrentStats(void*) {
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  UserStatsReceived_t ev{get_app_id(), 1, get_steam_id()};
-  queue_callback(1101, &ev, sizeof(ev));
-  return 1;
-}
-URN_MS_ABI uint8_t sus_GetStatInt(void*, const char* name, int32_t* pData) {
-  if (!name || !pData) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  auto it = g_int_stats.find(name);
-  *pData = (it != g_int_stats.end()) ? it->second : 0;
-  return 1;
-}
-URN_MS_ABI uint8_t sus_GetStatFloat(void*, const char* name, float* pData) {
-  if (!name || !pData) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  auto it = g_float_stats.find(name);
-  *pData = (it != g_float_stats.end()) ? it->second : 0.0f;
-  return 1;
-}
-URN_MS_ABI uint8_t sus_SetStatInt(void*, const char* name, int32_t nData) {
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  g_int_stats[name] = nData;
-  return 1;
-}
-URN_MS_ABI uint8_t sus_SetStatFloat(void*, const char* name, float fData) {
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  g_float_stats[name] = fData;
-  return 1;
-}
+URN_MS_ABI uint8_t sus_RequestCurrentStats(void*) { return stats_request_current() ? 1 : 0; }
+URN_MS_ABI uint8_t sus_GetStatInt(void*, const char* name, int32_t* pData) { return stats_get_int(name, pData) ? 1 : 0; }
+URN_MS_ABI uint8_t sus_GetStatFloat(void*, const char* name, float* pData) { return stats_get_float(name, pData) ? 1 : 0; }
+URN_MS_ABI uint8_t sus_SetStatInt(void*, const char* name, int32_t nData) { return stats_set_int(name, nData) ? 1 : 0; }
+URN_MS_ABI uint8_t sus_SetStatFloat(void*, const char* name, float fData) { return stats_set_float(name, fData) ? 1 : 0; }
 URN_MS_ABI uint8_t sus_UpdateAvgRateStat(void*, const char*, float, double) { return 1; }
-URN_MS_ABI uint8_t sus_GetAchievement(void*, const char* name, uint8_t* pbAchieved) {
-  if (!name || !pbAchieved) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  auto it = g_achievements.find(name);
-  *pbAchieved = (it != g_achievements.end() && it->second) ? 1 : 0;
-  return 1;
-}
-URN_MS_ABI uint8_t sus_SetAchievement(void*, const char* name) {
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  if (!g_achievements[name]) {
-    URN_INFO("steam", "Achievement unlocked locally: %s", name);
-  }
-  g_achievements[name] = true;
-  return 1;
-}
-URN_MS_ABI uint8_t sus_ClearAchievement(void*, const char* name) {
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  g_achievements[name] = false;
-  return 1;
-}
-URN_MS_ABI uint8_t sus_StoreStats(void*) {
-  std::lock_guard<std::mutex> lk(g_stats_mtx);
-  load_stats_locked();
-  save_stats_locked();
-  UserStatsStored_t ev{get_app_id(), 1};
-  queue_callback(1102, &ev, sizeof(ev));
-  return 1;
-}
+URN_MS_ABI uint8_t sus_GetAchievement(void*, const char* name, uint8_t* pbAchieved) { return stats_get_achievement(name, pbAchieved) ? 1 : 0; }
+URN_MS_ABI uint8_t sus_SetAchievement(void*, const char* name) { return stats_set_achievement(name) ? 1 : 0; }
+URN_MS_ABI uint8_t sus_ClearAchievement(void*, const char* name) { return stats_clear_achievement(name) ? 1 : 0; }
+URN_MS_ABI uint8_t sus_StoreStats(void*) { return stats_store() ? 1 : 0; }
 URN_MS_ABI uint8_t sus_GetAchievementAndUnlockTime(void*, const char* name, uint8_t* pbAchieved, uint32_t* punUnlockTime) {
   if (punUnlockTime) *punUnlockTime = 0;
-  return sus_GetAchievement(nullptr, name, pbAchieved);
+  return stats_get_achievement(name, pbAchieved) ? 1 : 0;
 }
 URN_MS_ABI int32_t sus_GetAchievementIcon(void*, const char*) { return 0; }
 URN_MS_ABI const char* sus_GetAchievementDisplayAttribute(void*, const char* /*pchName*/, const char* pchKey) {
@@ -286,78 +173,25 @@ void* g_vt_userstats13[kVtableSlots];
 SteamObj g_obj_userstats13{g_vt_userstats13, "ISteamUserStats013"};
 
 // ============================================================================
-// ISteamRemoteStorage (STEAMREMOTESTORAGE_INTERFACE_VERSION016) — Local cloud dir
+// ISteamRemoteStorage (STEAMREMOTESTORAGE_INTERFACE_VERSION016) — Shared steam_detail core
 // ============================================================================
-fs::path cloud_file_path(const char* pchFile) {
-  std::string rel = pchFile ? pchFile : "";
-  std::replace(rel.begin(), rel.end(), '\\', '/');
-  while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
-  return fs::path(get_cloud_dir_host()) / rel;
-}
-
 URN_MS_ABI uint8_t srs_FileWrite(void*, const char* pchFile, const void* pvData, int32_t cubData) {
-  if (!pchFile || (!pvData && cubData > 0) || cubData < 0) return 0;
-  fs::path p = cloud_file_path(pchFile);
-  std::error_code ec;
-  fs::create_directories(p.parent_path(), ec);
-  std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-  if (!ofs) return 0;
-  if (cubData > 0) ofs.write(static_cast<const char*>(pvData), cubData);
-  return ofs.good() ? 1 : 0;
+  return cloud_write(pchFile, pvData, cubData) ? 1 : 0;
 }
 URN_MS_ABI int32_t srs_FileRead(void*, const char* pchFile, void* pvData, int32_t cubDataToRead) {
-  if (!pchFile || !pvData || cubDataToRead <= 0) return 0;
-  std::ifstream ifs(cloud_file_path(pchFile), std::ios::binary);
-  if (!ifs) return 0;
-  ifs.read(static_cast<char*>(pvData), cubDataToRead);
-  return static_cast<int32_t>(ifs.gcount());
+  return cloud_read(pchFile, pvData, cubDataToRead);
 }
 URN_MS_ABI uint8_t srs_FileForget(void*, const char*) { return 1; }
-URN_MS_ABI uint8_t srs_FileDelete(void*, const char* pchFile) {
-  if (!pchFile) return 0;
-  std::error_code ec;
-  return fs::remove(cloud_file_path(pchFile), ec) ? 1 : 0;
-}
-URN_MS_ABI uint8_t srs_FileExists(void*, const char* pchFile) {
-  if (!pchFile) return 0;
-  std::error_code ec;
-  return fs::is_regular_file(cloud_file_path(pchFile), ec) ? 1 : 0;
-}
-URN_MS_ABI uint8_t srs_FilePersisted(void*, const char* pchFile) {
-  return srs_FileExists(nullptr, pchFile);
-}
-URN_MS_ABI int32_t srs_GetFileSize(void*, const char* pchFile) {
-  if (!pchFile) return 0;
-  std::error_code ec;
-  auto sz = fs::file_size(cloud_file_path(pchFile), ec);
-  return ec ? 0 : static_cast<int32_t>(sz);
-}
+URN_MS_ABI uint8_t srs_FileDelete(void*, const char* pchFile) { return cloud_delete(pchFile) ? 1 : 0; }
+URN_MS_ABI uint8_t srs_FileExists(void*, const char* pchFile) { return cloud_exists(pchFile) ? 1 : 0; }
+URN_MS_ABI uint8_t srs_FilePersisted(void*, const char* pchFile) { return cloud_exists(pchFile) ? 1 : 0; }
+URN_MS_ABI int32_t srs_GetFileSize(void*, const char* pchFile) { return cloud_file_size(pchFile); }
 URN_MS_ABI int64_t srs_GetFileTimestamp(void*, const char*) { return 1700000000LL; }
-URN_MS_ABI int32_t srs_GetFileCount(void*) {
-  std::error_code ec;
-  fs::path root = get_cloud_dir_host();
-  if (!fs::is_directory(root, ec)) return 0;
-  int32_t n = 0;
-  for (auto& ent : fs::recursive_directory_iterator(root, ec)) {
-    if (ent.is_regular_file(ec)) ++n;
-  }
-  return n;
-}
+URN_MS_ABI int32_t srs_GetFileCount(void*) { return cloud_file_count(); }
 URN_MS_ABI const char* srs_GetFileNameAndSize(void*, int32_t iFile, int32_t* pnFileSizeInBytes) {
   static thread_local std::string s_name;
-  std::error_code ec;
-  fs::path root = get_cloud_dir_host();
-  if (!fs::is_directory(root, ec)) return "";
-  int32_t idx = 0;
-  for (auto& ent : fs::recursive_directory_iterator(root, ec)) {
-    if (!ent.is_regular_file(ec)) continue;
-    if (idx++ == iFile) {
-      s_name = fs::relative(ent.path(), root, ec).generic_string();
-      if (pnFileSizeInBytes) *pnFileSizeInBytes = static_cast<int32_t>(ent.file_size(ec));
-      return s_name.c_str();
-    }
-  }
-  return "";
+  s_name = cloud_file_name_and_size(iFile, pnFileSizeInBytes);
+  return s_name.c_str();
 }
 URN_MS_ABI uint8_t srs_GetQuota(void*, uint64_t* pnTotalBytes, uint64_t* puAvailableBytes) {
   if (pnTotalBytes) *pnTotalBytes = 100ULL * 1024 * 1024;

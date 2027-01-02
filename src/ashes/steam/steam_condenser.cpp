@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace urn::win32 {
@@ -281,6 +283,198 @@ std::vector<QueuedCallback> drain_queued_callbacks() {
 void clear_queued_callbacks() {
   std::lock_guard<std::mutex> lk(g_cb_mtx);
   g_queued_callbacks.clear();
+}
+
+namespace {
+
+auto g_steam_start_tp = std::chrono::steady_clock::now();
+std::mutex g_stats_core_mtx;
+bool g_stats_core_loaded = false;
+std::unordered_map<std::string, bool> g_ach_core;
+std::unordered_map<std::string, int32_t> g_int_core;
+std::unordered_map<std::string, float> g_flt_core;
+
+void load_stats_core_locked() {
+  if (g_stats_core_loaded) return;
+  g_stats_core_loaded = true;
+  std::ifstream ifs(get_stats_file_host());
+  std::string line;
+  while (std::getline(ifs, line)) {
+    auto eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string k = line.substr(0, eq);
+    std::string v = line.substr(eq + 1);
+    if (k.starts_with("ach:"))      g_ach_core[k.substr(4)] = (v == "1");
+    else if (k.starts_with("int:")) g_int_core[k.substr(4)] = std::atoi(v.c_str());
+    else if (k.starts_with("flt:")) g_flt_core[k.substr(4)] = std::strtof(v.c_str(), nullptr);
+  }
+}
+
+void save_stats_core_locked() {
+  fs::path p = get_stats_file_host();
+  std::error_code ec;
+  fs::create_directories(p.parent_path(), ec);
+  std::ofstream ofs(p, std::ios::trunc);
+  if (!ofs) return;
+  for (const auto& [k, v] : g_ach_core) ofs << "ach:" << k << "=" << (v ? 1 : 0) << "\n";
+  for (const auto& [k, v] : g_int_core) ofs << "int:" << k << "=" << v << "\n";
+  for (const auto& [k, v] : g_flt_core) ofs << "flt:" << k << "=" << v << "\n";
+}
+
+#pragma pack(push, 4)
+struct UserStatsReceivedCore_t {
+  uint64_t m_nGameID;
+  int32_t  m_eResult;
+  uint64_t m_steamIDUser;
+};
+struct UserStatsStoredCore_t {
+  uint64_t m_nGameID;
+  int32_t  m_eResult;
+};
+#pragma pack(pop)
+
+fs::path cloud_file_host_path(const char* pchFile) {
+  std::string rel = pchFile ? pchFile : "";
+  std::replace(rel.begin(), rel.end(), '\\', '/');
+  while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
+  return fs::path(get_cloud_dir_host()) / rel;
+}
+
+} // namespace
+
+uint32_t seconds_since_app_active() {
+  auto d = std::chrono::steady_clock::now() - g_steam_start_tp;
+  return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(d).count());
+}
+uint32_t server_real_time() {
+  return static_cast<uint32_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+}
+
+bool stats_request_current() {
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  UserStatsReceivedCore_t ev{get_app_id(), 1, get_steam_id()};
+  queue_callback(1101, &ev, sizeof(ev));
+  return true;
+}
+bool stats_get_int(const char* name, int32_t* out) {
+  if (!name || !out) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  auto it = g_int_core.find(name);
+  *out = (it != g_int_core.end()) ? it->second : 0;
+  return true;
+}
+bool stats_get_float(const char* name, float* out) {
+  if (!name || !out) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  auto it = g_flt_core.find(name);
+  *out = (it != g_flt_core.end()) ? it->second : 0.0f;
+  return true;
+}
+bool stats_set_int(const char* name, int32_t val) {
+  if (!name) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  g_int_core[name] = val;
+  return true;
+}
+bool stats_set_float(const char* name, float val) {
+  if (!name) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  g_flt_core[name] = val;
+  return true;
+}
+bool stats_get_achievement(const char* name, uint8_t* out) {
+  if (!name || !out) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  auto it = g_ach_core.find(name);
+  *out = (it != g_ach_core.end() && it->second) ? 1 : 0;
+  return true;
+}
+bool stats_set_achievement(const char* name) {
+  if (!name) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  if (!g_ach_core[name]) URN_INFO("steam", "Achievement unlocked locally: %s", name);
+  g_ach_core[name] = true;
+  return true;
+}
+bool stats_clear_achievement(const char* name) {
+  if (!name) return false;
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  g_ach_core[name] = false;
+  return true;
+}
+bool stats_store() {
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  save_stats_core_locked();
+  UserStatsStoredCore_t ev{get_app_id(), 1};
+  queue_callback(1102, &ev, sizeof(ev));
+  return true;
+}
+
+bool cloud_write(const char* file, const void* data, int32_t len) {
+  if (!file || (!data && len > 0) || len < 0) return false;
+  fs::path p = cloud_file_host_path(file);
+  std::error_code ec;
+  fs::create_directories(p.parent_path(), ec);
+  std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+  if (!ofs) return false;
+  if (len > 0) ofs.write(static_cast<const char*>(data), len);
+  return ofs.good();
+}
+int32_t cloud_read(const char* file, void* data, int32_t max_len) {
+  if (!file || !data || max_len <= 0) return 0;
+  std::ifstream ifs(cloud_file_host_path(file), std::ios::binary);
+  if (!ifs) return 0;
+  ifs.read(static_cast<char*>(data), max_len);
+  return static_cast<int32_t>(ifs.gcount());
+}
+bool cloud_delete(const char* file) {
+  if (!file) return false;
+  std::error_code ec;
+  return fs::remove(cloud_file_host_path(file), ec);
+}
+bool cloud_exists(const char* file) {
+  if (!file) return false;
+  std::error_code ec;
+  return fs::is_regular_file(cloud_file_host_path(file), ec);
+}
+int32_t cloud_file_size(const char* file) {
+  if (!file) return 0;
+  std::error_code ec;
+  auto sz = fs::file_size(cloud_file_host_path(file), ec);
+  return ec ? 0 : static_cast<int32_t>(sz);
+}
+int32_t cloud_file_count() {
+  std::error_code ec;
+  fs::path root = get_cloud_dir_host();
+  if (!fs::is_directory(root, ec)) return 0;
+  int32_t n = 0;
+  for (auto& ent : fs::recursive_directory_iterator(root, ec)) {
+    if (ent.is_regular_file(ec)) ++n;
+  }
+  return n;
+}
+std::string cloud_file_name_and_size(int32_t index, int32_t* out_size) {
+  std::error_code ec;
+  fs::path root = get_cloud_dir_host();
+  if (!fs::is_directory(root, ec)) return {};
+  int32_t idx = 0;
+  for (auto& ent : fs::recursive_directory_iterator(root, ec)) {
+    if (!ent.is_regular_file(ec)) continue;
+    if (idx++ == index) {
+      if (out_size) *out_size = static_cast<int32_t>(ent.file_size(ec));
+      return fs::relative(ent.path(), root, ec).generic_string();
+    }
+  }
+  return {};
 }
 
 } // namespace steam_detail

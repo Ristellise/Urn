@@ -45,41 +45,6 @@ std::mutex g_s32_mtx;
 std::unordered_map<std::string, uint32_t> g_low_strings;
 std::vector<uint32_t> g_cb32_list;
 std::atomic<uint32_t> g_ctx32_counter{1};
-auto g_start_tp32 = std::chrono::steady_clock::now();
-
-// Local INI-backed stats & achievements (mirrors steam_interfaces.cpp on same save_root file)
-std::mutex g_stats32_mtx;
-bool g_stats32_loaded = false;
-std::unordered_map<std::string, bool> g_ach32;
-std::unordered_map<std::string, int32_t> g_int32;
-std::unordered_map<std::string, float> g_flt32;
-
-void load_stats32_locked() {
-  if (g_stats32_loaded) return;
-  g_stats32_loaded = true;
-  std::ifstream ifs(steam_detail::get_stats_file_host());
-  std::string line;
-  while (std::getline(ifs, line)) {
-    auto eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    std::string k = line.substr(0, eq);
-    std::string v = line.substr(eq + 1);
-    if (k.starts_with("ach:")) g_ach32[k.substr(4)] = (v == "1");
-    else if (k.starts_with("int:")) g_int32[k.substr(4)] = std::atoi(v.c_str());
-    else if (k.starts_with("flt:")) g_flt32[k.substr(4)] = std::strtof(v.c_str(), nullptr);
-  }
-}
-
-void save_stats32_locked() {
-  fs::path p = steam_detail::get_stats_file_host();
-  std::error_code ec;
-  fs::create_directories(p.parent_path(), ec);
-  std::ofstream ofs(p, std::ios::trunc);
-  if (!ofs) return;
-  for (const auto& [k, v] : g_ach32) ofs << "ach:" << k << "=" << (v ? 1 : 0) << "\n";
-  for (const auto& [k, v] : g_int32) ofs << "int:" << k << "=" << v << "\n";
-  for (const auto& [k, v] : g_flt32) ofs << "flt:" << k << "=" << v << "\n";
-}
 
 uint32_t intern_low32_str(const std::string& s) {
   std::lock_guard<std::mutex> lk(g_s32_mtx);
@@ -161,15 +126,14 @@ uint32_t sa32_GetAppInstallDir(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 // ============================================================================
-// ISteamUtils (32-bit __thiscall)
+// ISteamUtils (32-bit __thiscall) — Shared steam_detail core
 // ============================================================================
 uint32_t sut32_GetSecondsSinceAppActive(const uint32_t*, cpu::Guest32Regs*) {
-  auto d = std::chrono::steady_clock::now() - g_start_tp32;
-  return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::seconds>(d).count());
+  return steam_detail::seconds_since_app_active();
 }
 uint32_t sut32_GetSecondsSinceComputerActive(const uint32_t*, cpu::Guest32Regs*) { return 3600u; }
 uint32_t sut32_GetServerRealTime(const uint32_t*, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+  return steam_detail::server_real_time();
 }
 uint32_t sut32_GetIPCountry(const uint32_t*, cpu::Guest32Regs*) { return intern_low32_str("JP"); }
 uint32_t sut32_GetImageSize(const uint32_t* a, cpu::Guest32Regs*) {
@@ -194,103 +158,39 @@ uint32_t sut32_GetSteamUILanguage(const uint32_t*, cpu::Guest32Regs*) {
 uint32_t sf32_GetPersonaName(const uint32_t*, cpu::Guest32Regs*) { return intern_low32_str("UrnUser"); }
 
 // ============================================================================
-// ISteamUserStats (32-bit __thiscall)
+// ISteamUserStats (32-bit __thiscall) — Shared steam_detail core
 // ============================================================================
-#pragma pack(push, 4)
-struct UserStatsReceived32_t {
-  uint64_t m_nGameID;
-  int32_t  m_eResult;
-  uint64_t m_steamIDUser;
-};
-struct UserStatsStored32_t {
-  uint64_t m_nGameID;
-  int32_t  m_eResult;
-};
-#pragma pack(pop)
-
 uint32_t sus32_RequestCurrentStats(const uint32_t*, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  UserStatsReceived32_t ev{steam_detail::get_app_id(), 1, steam_detail::get_steam_id()};
-  steam_detail::queue_callback(1101, &ev, sizeof(ev));
-  return 1;
+  return steam_detail::stats_request_current() ? 1 : 0;
 }
 uint32_t sus32_GetStatInt(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  auto* out = static_cast<int32_t*>(p32(a[1]));
-  if (!name || !out) return 0;
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  auto it = g_int32.find(name);
-  *out = (it != g_int32.end()) ? it->second : 0;
-  return 1;
+  return steam_detail::stats_get_int(static_cast<const char*>(p32(a[0])), static_cast<int32_t*>(p32(a[1]))) ? 1 : 0;
 }
 uint32_t sus32_GetStatFloat(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  auto* out = static_cast<float*>(p32(a[1]));
-  if (!name || !out) return 0;
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  auto it = g_flt32.find(name);
-  *out = (it != g_flt32.end()) ? it->second : 0.0f;
-  return 1;
+  return steam_detail::stats_get_float(static_cast<const char*>(p32(a[0])), static_cast<float*>(p32(a[1]))) ? 1 : 0;
 }
 uint32_t sus32_SetStatInt(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  g_int32[name] = static_cast<int32_t>(a[1]);
-  return 1;
+  return steam_detail::stats_set_int(static_cast<const char*>(p32(a[0])), static_cast<int32_t>(a[1])) ? 1 : 0;
 }
 uint32_t sus32_SetStatFloat(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  if (!name) return 0;
-  float v = 0.0f;
-  std::memcpy(&v, &a[1], 4);
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  g_flt32[name] = v;
-  return 1;
+  float v = 0.0f; std::memcpy(&v, &a[1], 4);
+  return steam_detail::stats_set_float(static_cast<const char*>(p32(a[0])), v) ? 1 : 0;
 }
 uint32_t sus32_GetAchievement(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  auto* out = static_cast<uint8_t*>(p32(a[1]));
-  if (!name || !out) return 0;
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  auto it = g_ach32.find(name);
-  *out = (it != g_ach32.end() && it->second) ? 1 : 0;
-  return 1;
+  return steam_detail::stats_get_achievement(static_cast<const char*>(p32(a[0])), static_cast<uint8_t*>(p32(a[1]))) ? 1 : 0;
 }
 uint32_t sus32_SetAchievement(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  if (!g_ach32[name]) URN_INFO("steam", "Achievement unlocked locally: %s", name);
-  g_ach32[name] = true;
-  return 1;
+  return steam_detail::stats_set_achievement(static_cast<const char*>(p32(a[0]))) ? 1 : 0;
 }
 uint32_t sus32_ClearAchievement(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* name = static_cast<const char*>(p32(a[0]));
-  if (!name) return 0;
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  g_ach32[name] = false;
-  return 1;
+  return steam_detail::stats_clear_achievement(static_cast<const char*>(p32(a[0]))) ? 1 : 0;
 }
 uint32_t sus32_GetAchievementAndUnlockTime(const uint32_t* a, cpu::Guest32Regs* r) {
   if (a[2]) *static_cast<uint32_t*>(p32(a[2])) = 0;
   return sus32_GetAchievement(a, r);
 }
 uint32_t sus32_StoreStats(const uint32_t*, cpu::Guest32Regs*) {
-  std::lock_guard<std::mutex> lk(g_stats32_mtx);
-  load_stats32_locked();
-  save_stats32_locked();
-  UserStatsStored32_t ev{steam_detail::get_app_id(), 1};
-  steam_detail::queue_callback(1102, &ev, sizeof(ev));
-  return 1;
+  return steam_detail::stats_store() ? 1 : 0;
 }
 uint32_t sus32_GetAchievementDisplayAttr(const uint32_t* a, cpu::Guest32Regs*) {
   const char* key = static_cast<const char*>(p32(a[1]));
@@ -299,85 +199,33 @@ uint32_t sus32_GetAchievementDisplayAttr(const uint32_t* a, cpu::Guest32Regs*) {
 }
 
 // ============================================================================
-// ISteamRemoteStorage (32-bit __thiscall)
+// ISteamRemoteStorage (32-bit __thiscall) — Shared steam_detail core
 // ============================================================================
-fs::path cloud32_path(const char* pchFile) {
-  std::string rel = pchFile ? pchFile : "";
-  std::replace(rel.begin(), rel.end(), '\\', '/');
-  while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
-  return fs::path(steam_detail::get_cloud_dir_host()) / rel;
-}
 uint32_t srs32_FileWrite(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* f = static_cast<const char*>(p32(a[0]));
-  const void* d = p32(a[1]);
-  int32_t n = static_cast<int32_t>(a[2]);
-  if (!f || (!d && n > 0) || n < 0) return 0;
-  fs::path p = cloud32_path(f);
-  std::error_code ec;
-  fs::create_directories(p.parent_path(), ec);
-  std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-  if (!ofs) return 0;
-  if (n > 0) ofs.write(static_cast<const char*>(d), n);
-  return ofs.good() ? 1 : 0;
+  return steam_detail::cloud_write(static_cast<const char*>(p32(a[0])), p32(a[1]), static_cast<int32_t>(a[2])) ? 1 : 0;
 }
 uint32_t srs32_FileRead(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* f = static_cast<const char*>(p32(a[0]));
-  void* d = p32(a[1]);
-  int32_t n = static_cast<int32_t>(a[2]);
-  if (!f || !d || n <= 0) return 0;
-  std::ifstream ifs(cloud32_path(f), std::ios::binary);
-  if (!ifs) return 0;
-  ifs.read(static_cast<char*>(d), n);
-  return static_cast<uint32_t>(ifs.gcount());
+  return static_cast<uint32_t>(steam_detail::cloud_read(static_cast<const char*>(p32(a[0])), p32(a[1]), static_cast<int32_t>(a[2])));
 }
 uint32_t srs32_FileDelete(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* f = static_cast<const char*>(p32(a[0]));
-  if (!f) return 0;
-  std::error_code ec;
-  return fs::remove(cloud32_path(f), ec) ? 1 : 0;
+  return steam_detail::cloud_delete(static_cast<const char*>(p32(a[0]))) ? 1 : 0;
 }
 uint32_t srs32_FileExists(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* f = static_cast<const char*>(p32(a[0]));
-  if (!f) return 0;
-  std::error_code ec;
-  return fs::is_regular_file(cloud32_path(f), ec) ? 1 : 0;
+  return steam_detail::cloud_exists(static_cast<const char*>(p32(a[0]))) ? 1 : 0;
 }
 uint32_t srs32_GetFileSize(const uint32_t* a, cpu::Guest32Regs*) {
-  const char* f = static_cast<const char*>(p32(a[0]));
-  if (!f) return 0;
-  std::error_code ec;
-  auto sz = fs::file_size(cloud32_path(f), ec);
-  return ec ? 0 : static_cast<uint32_t>(sz);
+  return static_cast<uint32_t>(steam_detail::cloud_file_size(static_cast<const char*>(p32(a[0]))));
 }
 uint32_t srs32_GetFileTimestamp(const uint32_t*, cpu::Guest32Regs* r) {
   if (r) r->edx = 0;
   return 1700000000u;
 }
 uint32_t srs32_GetFileCount(const uint32_t*, cpu::Guest32Regs*) {
-  std::error_code ec;
-  fs::path root = steam_detail::get_cloud_dir_host();
-  if (!fs::is_directory(root, ec)) return 0;
-  uint32_t n = 0;
-  for (auto& ent : fs::recursive_directory_iterator(root, ec)) {
-    if (ent.is_regular_file(ec)) ++n;
-  }
-  return n;
+  return static_cast<uint32_t>(steam_detail::cloud_file_count());
 }
 uint32_t srs32_GetFileNameAndSize(const uint32_t* a, cpu::Guest32Regs*) {
-  int32_t target = static_cast<int32_t>(a[0]);
-  auto* out_sz = static_cast<int32_t*>(p32(a[1]));
-  std::error_code ec;
-  fs::path root = steam_detail::get_cloud_dir_host();
-  if (!fs::is_directory(root, ec)) return intern_low32_str("");
-  int32_t idx = 0;
-  for (auto& ent : fs::recursive_directory_iterator(root, ec)) {
-    if (!ent.is_regular_file(ec)) continue;
-    if (idx++ == target) {
-      if (out_sz) *out_sz = static_cast<int32_t>(ent.file_size(ec));
-      return intern_low32_str(fs::relative(ent.path(), root, ec).generic_string());
-    }
-  }
-  return intern_low32_str("");
+  return intern_low32_str(steam_detail::cloud_file_name_and_size(
+      static_cast<int32_t>(a[0]), static_cast<int32_t*>(p32(a[1]))));
 }
 uint32_t srs32_GetQuota(const uint32_t* a, cpu::Guest32Regs*) {
   if (a[0]) *static_cast<uint64_t*>(p32(a[0])) = 100ULL * 1024 * 1024;
