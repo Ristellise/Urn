@@ -418,6 +418,15 @@ bool stats_store() {
   queue_callback(1102, &ev, sizeof(ev));
   return true;
 }
+bool stats_reset_all(bool achievements_too) {
+  std::lock_guard<std::mutex> lk(g_stats_core_mtx);
+  load_stats_core_locked();
+  g_int_core.clear();
+  g_flt_core.clear();
+  if (achievements_too) g_ach_core.clear();
+  save_stats_core_locked();
+  return true;
+}
 
 bool cloud_write(const char* file, const void* data, int32_t len) {
   if (!file || (!data && len > 0) || len < 0) return false;

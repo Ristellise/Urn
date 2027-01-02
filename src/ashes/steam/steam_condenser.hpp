@@ -52,6 +52,7 @@ bool stats_get_achievement(const char* name, uint8_t* out);
 bool stats_set_achievement(const char* name);
 bool stats_clear_achievement(const char* name);
 bool stats_store();
+bool stats_reset_all(bool achievements_too);
 
 bool        cloud_write(const char* file, const void* data, int32_t len);
 int32_t     cloud_read(const char* file, void* data, int32_t max_len);

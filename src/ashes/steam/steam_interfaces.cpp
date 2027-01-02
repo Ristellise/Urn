@@ -153,6 +153,7 @@ URN_MS_ABI uint8_t sus_GetAchievement(void*, const char* name, uint8_t* pbAchiev
 URN_MS_ABI uint8_t sus_SetAchievement(void*, const char* name) { return stats_set_achievement(name) ? 1 : 0; }
 URN_MS_ABI uint8_t sus_ClearAchievement(void*, const char* name) { return stats_clear_achievement(name) ? 1 : 0; }
 URN_MS_ABI uint8_t sus_StoreStats(void*) { return stats_store() ? 1 : 0; }
+URN_MS_ABI uint8_t sus_ResetAllStats(void*, uint8_t bAchievementsToo) { return stats_reset_all(bAchievementsToo != 0) ? 1 : 0; }
 URN_MS_ABI uint8_t sus_GetAchievementAndUnlockTime(void*, const char* name, uint8_t* pbAchieved, uint32_t* punUnlockTime) {
   if (punUnlockTime) *punUnlockTime = 0;
   return stats_get_achievement(name, pbAchieved) ? 1 : 0;
@@ -547,11 +548,44 @@ void register_steam_flat_apis(Runtime& rt, const char* dll) {
   rt.register_api(dll, "SteamAPI_ISteamUserStats_ClearAchievement", &sus_ClearAchievement);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementAndUnlockTime", &sus_GetAchievementAndUnlockTime);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_StoreStats", &sus_StoreStats);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_ResetAllStats", &sus_ResetAllStats);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementIcon", &sus_GetAchievementIcon);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute", &sus_GetAchievementDisplayAttribute);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_IndicateAchievementProgress", &sus_IndicateAchievementProgress);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_GetNumAchievements", &sus_GetNumAchievements);
   rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementName", &sus_GetAchievementName);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_RequestUserStats", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetUserStatInt32", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetUserStatFloat", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetUserAchievement", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_FindOrCreateLeaderboard", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_FindLeaderboard", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetLeaderboardName", &sus_GetAchievementName);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetLeaderboardEntryCount", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetLeaderboardSortMethod", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetLeaderboardDisplayType", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_DownloadLeaderboardEntries", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_UploadLeaderboardScore", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_AttachLeaderboardUGCHandle", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetNumberOfCurrentPlayers", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_RequestGlobalAchievementPercentages", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetMostAchievedAchievementInfo", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetNextMostAchievedAchievementInfo", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementAchievedPercent", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_RequestGlobalStats", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetGlobalStatInt64", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetGlobalStatDouble", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetGlobalStatHistoryInt64", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetGlobalStatHistoryDouble", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementProgressLimitsInt32", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamUserStats_GetAchievementProgressLimitsFloat", &sf_ret_false);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_ActivateGameOverlay", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToUser", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage", &sf_ret0);
+  rt.register_api(dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToStore", &sf_ret0);
 
   // Flat ISteamRemoteStorage_*
   rt.register_api(dll, "SteamAPI_ISteamRemoteStorage_FileWrite", &srs_FileWrite);
