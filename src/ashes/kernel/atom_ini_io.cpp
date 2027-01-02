@@ -558,10 +558,6 @@ URN_MS_ABI DWORD k32_GetShortPathNameA(LPCSTR src, LPSTR dst, DWORD cch) {
   return static_cast<DWORD>(n);
 }
 URN_MS_ABI DWORD k32_WinExec(LPCSTR, DWORD) { return 33u; }
-URN_MS_ABI BOOL  k32_CreateProcessA(LPCSTR, LPSTR, void*, void*, BOOL, DWORD, void*, LPCSTR, void*, void*) {
-  cpu::set_last_error(kErrorFileNotFound);
-  return 0;
-}
 
 } // namespace
 
@@ -617,7 +613,6 @@ void register_k32_atom_ini_io(Runtime& rt) {
   URN_REG_K32(rt, "GetShortPathNameA",              k32_GetShortPathNameA);
   URN_REG_K32(rt, "GetLongPathNameA",               k32_GetShortPathNameA);
   URN_REG_K32(rt, "WinExec",                        k32_WinExec);
-  URN_REG_K32(rt, "CreateProcessA",                 k32_CreateProcessA);
 }
 
 } // namespace urn::win32

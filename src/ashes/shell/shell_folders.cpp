@@ -1,6 +1,8 @@
 #include "runtime/win32_types.hpp"
 #include "omg64/lowmem32.hpp"
 #include "omg64/bridge.hpp"
+#include "omg64/com.hpp"
+#include "ashes/wm/wm_core.hpp"
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "ashes/audio/wasapi_sdl.hpp"
@@ -845,11 +847,141 @@ URN_MS_ABI uint32_t shell_SHGetFileInfoW(LPCWSTR, DWORD, void* psfi, uint32_t cb
   if (psfi && cb > 0) std::memset(psfi, 0, cb);
   return 1;
 }
-URN_MS_ABI LONG   shell_SHGetMalloc(void** pp) { if (pp) *pp = nullptr; return static_cast<LONG>(0x80004001u); }
-URN_MS_ABI LONG   shell_SHGetDesktopFolder(void** pp) { if (pp) *pp = nullptr; return static_cast<LONG>(0x80004001u); }
-URN_MS_ABI void*  shell_SHBrowseForFolderW(void*) { return nullptr; }
-URN_MS_ABI BOOL   cdlg_GetOpenSaveFileName(void*) { return 0; }
-URN_MS_ABI DWORD  cdlg_CommDlgExtendedError64() { return 0; }
+
+// Dual-ABI IMalloc singleton for shell32!SHGetMalloc
+struct ShellMallocObj {
+  omg64::ComHeader vt{};
+};
+URN_MS_ABI int32_t imalloc_QI(ShellMallocObj* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(0x80004003u);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI uint32_t imalloc_AddRef(ShellMallocObj*)  { return 1; }
+URN_MS_ABI uint32_t imalloc_Release(ShellMallocObj*) { return 1; }
+URN_MS_ABI void* imalloc_Alloc(ShellMallocObj*, const void* cb_raw) {
+  size_t cb = reinterpret_cast<uintptr_t>(cb_raw);
+  return Runtime::instance().is_32bit_process() ? low32_malloc(cb ? cb : 1) : std::malloc(cb ? cb : 1);
+}
+URN_MS_ABI void* imalloc_Realloc(ShellMallocObj*, void* pv, const void* cb_raw) {
+  size_t cb = reinterpret_cast<uintptr_t>(cb_raw);
+  return Runtime::instance().is_32bit_process() ? low32_realloc(pv, cb) : std::realloc(pv, cb);
+}
+URN_MS_ABI void imalloc_Free(ShellMallocObj*, void* pv) {
+  if (!pv) return;
+  if (is_low32_ptr(pv)) low32_free(pv);
+  else std::free(pv);
+}
+URN_MS_ABI void* imalloc_GetSize(ShellMallocObj*, void* pv) {
+  if (!pv) return nullptr;
+  size_t sz = is_low32_ptr(pv) ? low32_msize(pv) : 0;
+  return reinterpret_cast<void*>(sz);
+}
+URN_MS_ABI int32_t imalloc_DidAlloc(ShellMallocObj*, void* pv) {
+  if (!pv) return -1;
+  return is_low32_ptr(pv) ? 1 : -1;
+}
+URN_MS_ABI void imalloc_HeapMinimize(ShellMallocObj*) {}
+
+URN_MS_ABI LONG shell_SHGetMalloc(void** pp) {
+  if (!pp) return static_cast<LONG>(0x80070057u);
+  static ShellMallocObj* s_obj = nullptr;
+  if (!s_obj) {
+    static omg64::ComVtblDual s_vt = omg64::build_com_vtbl_dual("shell32.dll", "IMalloc", 9, {
+      {0, omg64::com_slot_dual<&imalloc_QI>()},
+      {1, omg64::com_slot_dual<&imalloc_AddRef>()},
+      {2, omg64::com_slot_dual<&imalloc_Release>()},
+      {3, omg64::com_slot_dual<&imalloc_Alloc>()},
+      {4, omg64::com_slot_dual<&imalloc_Realloc>()},
+      {5, omg64::com_slot_dual<&imalloc_Free>()},
+      {6, omg64::com_slot_dual<&imalloc_GetSize>()},
+      {7, omg64::com_slot_dual<&imalloc_DidAlloc>()},
+      {8, omg64::com_slot_dual<&imalloc_HeapMinimize>()},
+    });
+    s_obj = new (low32_calloc(1, sizeof(ShellMallocObj))) ShellMallocObj();
+    s_vt.bind(&s_obj->vt, Runtime::instance().is_32bit_process());
+  }
+  *pp = s_obj;
+  return 0;
+}
+
+URN_MS_ABI LONG shell_SHGetDesktopFolder(void** pp) {
+  if (pp) *pp = nullptr;
+  return static_cast<LONG>(0x80004001u);
+}
+
+struct SdlDlgSync {
+  std::atomic<bool> done{false};
+  std::string chosen;
+};
+void SDLCALL on_sdl_file_dlg(void* userdata, const char* const* filelist, int) {
+  auto* st = static_cast<SdlDlgSync*>(userdata);
+  if (filelist && filelist[0]) st->chosen = filelist[0];
+  st->done.store(true);
+}
+
+std::string run_sdl_dialog_common(int mode /*0=open, 1=save, 2=folder*/) {
+  const char* drv = SDL_GetCurrentVideoDriver();
+  if (!drv || std::strcmp(drv, "dummy") == 0 || std::strcmp(drv, "offscreen") == 0) return {};
+  SdlDlgSync sync;
+  SDL_Window* win = wm::primary_sdl_window();
+  std::string def_dir = Runtime::instance().vfs.save_root.string();
+  if (mode == 2)      SDL_ShowOpenFolderDialog(on_sdl_file_dlg, &sync, win, def_dir.c_str(), false);
+  else if (mode == 1) SDL_ShowSaveFileDialog(on_sdl_file_dlg, &sync, win, nullptr, 0, def_dir.c_str());
+  else                SDL_ShowOpenFileDialog(on_sdl_file_dlg, &sync, win, nullptr, 0, def_dir.c_str(), false);
+  while (!sync.done.load()) SDL_WaitEventTimeout(nullptr, 16);
+  return sync.chosen;
+}
+
+URN_MS_ABI void* shell_SHBrowseForFolderW(void* bi) {
+  if (!bi) return nullptr;
+  std::string chosen = run_sdl_dialog_common(2);
+  if (chosen.empty()) return nullptr;
+  auto* idl = static_cast<uint32_t*>(low32_calloc(2, 4));
+  idl[0] = 0x5049444Cu;
+  idl[1] = 0x0005u;
+  return idl;
+}
+
+BOOL cdlg_open_save_common(void* ofn_raw, bool is_save, bool is_wide) {
+  if (!ofn_raw) return 0;
+  bool is32 = Runtime::instance().is_32bit_process();
+  const auto* b = static_cast<const uint8_t*>(ofn_raw);
+  void*    dst_ptr = nullptr;
+  uint32_t max_cch = 0;
+  if (is32) {
+    uint32_t p32_va = 0;
+    std::memcpy(&p32_va,  b + 28, 4);
+    std::memcpy(&max_cch, b + 32, 4);
+    dst_ptr = p32(p32_va);
+  } else {
+    std::memcpy(&dst_ptr, b + 48, 8);
+    std::memcpy(&max_cch, b + 56, 4);
+  }
+  if (!dst_ptr || max_cch == 0) return 0;
+  std::string chosen = run_sdl_dialog_common(is_save ? 1 : 0);
+  if (chosen.empty()) return 0;
+  std::string win_path = Runtime::instance().vfs.to_win_path(chosen);
+  if (is_wide) {
+    std::u16string w = utf::utf8_to_utf16(win_path);
+    uint32_t c = std::min<uint32_t>(static_cast<uint32_t>(w.size()), max_cch - 1);
+    auto* dst = static_cast<char16_t*>(dst_ptr);
+    if (c > 0) std::memcpy(dst, w.data(), c * 2);
+    dst[c] = 0;
+  } else {
+    uint32_t c = std::min<uint32_t>(static_cast<uint32_t>(win_path.size()), max_cch - 1);
+    auto* dst = static_cast<char*>(dst_ptr);
+    if (c > 0) std::memcpy(dst, win_path.data(), c);
+    dst[c] = '\0';
+  }
+  return 1;
+}
+
+URN_MS_ABI BOOL  cdlg_GetOpenFileNameW(void* ofn) { return cdlg_open_save_common(ofn, false, true); }
+URN_MS_ABI BOOL  cdlg_GetSaveFileNameW(void* ofn) { return cdlg_open_save_common(ofn, true,  true); }
+URN_MS_ABI BOOL  cdlg_GetOpenFileNameA(void* ofn) { return cdlg_open_save_common(ofn, false, false); }
+URN_MS_ABI BOOL  cdlg_GetSaveFileNameA(void* ofn) { return cdlg_open_save_common(ofn, true,  false); }
+URN_MS_ABI DWORD cdlg_CommDlgExtendedError64() { return 0; }
 URN_MS_ABI int16_t cdlg_GetFileTitleA64(LPCSTR s, LPSTR buf, uint16_t cb) {
   if (!s) return -1;
   const char* base = s;
@@ -896,16 +1028,16 @@ void register_shell_ole_apis(Runtime& rt) {
   rt.register_api_both("shell32.dll", "ExtractAssociatedIconW",                  &shell_ExtractAssociatedIconW);
   rt.register_api_both("shell32.dll", "ExtractIconW",                            &shell_ExtractIconW);
   rt.register_api_both("shell32.dll", "DuplicateIcon",                           &shell_DuplicateIcon);
-  rt.register_api("shell32.dll",      "SHGetFileInfoW",                          &shell_SHGetFileInfoW);
-  rt.register_api("shell32.dll",      "SHGetMalloc",                             &shell_SHGetMalloc);
-  rt.register_api("shell32.dll",      "SHGetDesktopFolder",                      &shell_SHGetDesktopFolder);
-  rt.register_api("shell32.dll",      "SHBrowseForFolderW",                      &shell_SHBrowseForFolderW);
-  rt.register_api_both<&shell_SHBrowseForFolderW>("shell32.dll",                 "SHBrowseForFolderA");
+  rt.register_api_both<&shell_SHGetFileInfoW>("shell32.dll",  "SHGetFileInfoW");
+  rt.register_api_both<&shell_SHGetMalloc>("shell32.dll",     "SHGetMalloc");
+  rt.register_api_both<&shell_SHGetDesktopFolder>("shell32.dll", "SHGetDesktopFolder");
+  rt.register_api_both<&shell_SHBrowseForFolderW>("shell32.dll", "SHBrowseForFolderW");
+  rt.register_api_both<&shell_SHBrowseForFolderW>("shell32.dll", "SHBrowseForFolderA");
 
-  rt.register_api("comdlg32.dll",      "GetOpenFileNameW",     &cdlg_GetOpenSaveFileName);
-  rt.register_api_both("comdlg32.dll", "GetOpenFileNameA",     &cdlg_GetOpenSaveFileName);
-  rt.register_api("comdlg32.dll",      "GetSaveFileNameW",     &cdlg_GetOpenSaveFileName);
-  rt.register_api_both("comdlg32.dll", "GetSaveFileNameA",     &cdlg_GetOpenSaveFileName);
+  rt.register_api_both<&cdlg_GetOpenFileNameW>("comdlg32.dll", "GetOpenFileNameW");
+  rt.register_api_both<&cdlg_GetOpenFileNameA>("comdlg32.dll", "GetOpenFileNameA");
+  rt.register_api_both<&cdlg_GetSaveFileNameW>("comdlg32.dll", "GetSaveFileNameW");
+  rt.register_api_both<&cdlg_GetSaveFileNameA>("comdlg32.dll", "GetSaveFileNameA");
   rt.register_api_both("comdlg32.dll", "GetFileTitleA",        &cdlg_GetFileTitleA64);
   rt.register_api_both("comdlg32.dll", "CommDlgExtendedError", &cdlg_CommDlgExtendedError64);
 

@@ -1,20 +1,26 @@
 #include "runtime/win32_types.hpp"
+#include "ashes/kernel/object_table.hpp"
 #include "cpu/exec_backend.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 #include "common/win_clock.hpp"
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <mutex>
 #include <sched.h>
+#include <spawn.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
+
+extern char** environ;
 
 namespace urn::win32 {
 
@@ -689,13 +695,66 @@ URN_MS_ABI BOOL  k32_SetThreadErrorMode(DWORD mode, DWORD* old_mode) {
   t_thread_error_mode = mode;
   return 1;
 }
+struct PROCESS_INFORMATION64 {
+  HANDLE hProcess;
+  HANDLE hThread;
+  DWORD  dwProcessId;
+  DWORD  dwThreadId;
+};
+static_assert(sizeof(PROCESS_INFORMATION64) == 24);
+
 URN_MS_ABI BOOL k32_CreateProcessW(LPCWSTR app, LPWSTR cmdline, void*, void*, BOOL,
-                                   DWORD, void*, LPCWSTR, void*, void*) {
-  std::string a = utf::wstr_to_utf8(app);
-  std::string c = utf::wstr_to_utf8(cmdline);
-  URN_INFO("proc", "CreateProcessW(app='%s', cmd='%s') -> skipped (returning 0)", a.c_str(), c.c_str());
+                                   DWORD, void*, LPCWSTR, void*, void* pi_raw) {
+  std::string a = app ? utf::wstr_to_utf8(app) : "";
+  std::string c = cmdline ? utf::wstr_to_utf8(cmdline) : a;
+  URN_INFO("proc", "CreateProcessW(app='%s', cmd='%s')", a.c_str(), c.c_str());
+
+  auto url_pos = c.find("http://");
+  if (url_pos == std::string::npos) url_pos = c.find("https://");
+  if (url_pos != std::string::npos) {
+    std::string url = c.substr(url_pos);
+    while (!url.empty() && (url.back() == '"' || url.back() == ' ')) url.pop_back();
+    SDL_OpenURL(url.c_str());
+    if (pi_raw) {
+      HANDLE sig_h = kernel::create_event(true, true);
+      *static_cast<PROCESS_INFORMATION64*>(pi_raw) = PROCESS_INFORMATION64{sig_h, sig_h, 1000, 1001};
+    }
+    return 1;
+  }
+
+  std::string target = !a.empty() ? a : c;
+  if (!target.empty() && target.front() == '"') {
+    size_t q = target.find('"', 1);
+    target = (q != std::string::npos) ? target.substr(1, q - 1) : target.substr(1);
+  }
+  std::filesystem::path hp = Runtime::instance().vfs.to_host_path(target, false);
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(hp, ec) && ::access(hp.c_str(), X_OK) == 0) {
+    pid_t pid = 0;
+    std::string hp_s = hp.string();
+    char* argv[] = {hp_s.data(), nullptr};
+    if (::posix_spawn(&pid, hp_s.c_str(), nullptr, nullptr, argv, environ) == 0) {
+      if (pi_raw) {
+        HANDLE sig_h = kernel::create_event(true, true);
+        *static_cast<PROCESS_INFORMATION64*>(pi_raw) =
+            PROCESS_INFORMATION64{sig_h, sig_h, static_cast<DWORD>(pid), static_cast<DWORD>(pid)};
+      }
+      return 1;
+    }
+  }
   cpu::set_last_error(kErrorFileNotFound);
   return 0;
+}
+
+URN_MS_ABI BOOL k32_CreateProcessA(LPCSTR app, LPSTR cmdline, void* psa, void* tsa, BOOL inh,
+                                   DWORD flags, void* env, LPCSTR cwd, void* si, void* pi) {
+  std::u16string wa = app ? utf::ansi_to_utf16(app) : u"";
+  std::u16string wc = cmdline ? utf::ansi_to_utf16(cmdline) : u"";
+  std::u16string wd = cwd ? utf::ansi_to_utf16(cwd) : u"";
+  return k32_CreateProcessW(app ? wa.c_str() : nullptr,
+                            cmdline ? wc.data() : nullptr,
+                            psa, tsa, inh, flags, env,
+                            cwd ? wd.c_str() : nullptr, si, pi);
 }
 
 URN_MS_ABI BOOL k32_TerminateProcess(HANDLE /*hProc*/, DWORD code) {
@@ -928,6 +987,7 @@ void register_k32_proc(Runtime& rt) {
   URN_REG_K32(rt, "ExitProcess",                k32_ExitProcess);
   URN_REG_K32(rt, "TerminateProcess",           k32_TerminateProcess);
   URN_REG_K32(rt, "CreateProcessW",             k32_CreateProcessW);
+  URN_REG_K32(rt, "CreateProcessA",             k32_CreateProcessA);
   URN_REG_K32(rt, "InitializeProcThreadAttributeList", k32_InitializeProcThreadAttributeList);
   URN_REG_K32(rt, "UpdateProcThreadAttribute",         k32_UpdateProcThreadAttribute);
   URN_REG_K32(rt, "DeleteProcThreadAttributeList",     k32_DeleteProcThreadAttributeList);

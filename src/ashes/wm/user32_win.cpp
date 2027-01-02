@@ -412,7 +412,7 @@ URN_MS_ABI HANDLE u32_SetCursor(HANDLE h) {
       apply_cursor_handle(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h)))));
 }
 URN_MS_ABI int32_t u32_ShowCursor(BOOL bShow)   { return wm::show_cursor(bShow != 0); }
-URN_MS_ABI HANDLE u32_GetDC(HANDLE)             { return reinterpret_cast<HANDLE>(0xDC01); }
+URN_MS_ABI HANDLE u32_GetDC(HANDLE h)           { return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(make_window_dc32(hw32(h)))); }
 URN_MS_ABI int32_t u32_ReleaseDC(HANDLE, HANDLE){ return 1; }
 URN_MS_ABI HANDLE u32_GetDesktopWindow()        { return reinterpret_cast<HANDLE>(0xDE50); }
 
@@ -606,8 +606,33 @@ URN_MS_ABI HANDLE u32_FindWindowA(LPCSTR cls, LPCSTR /*title*/) {
   uint32_t h = wm::find_window_by_class(utf::ascii_lower(utf::ansi_to_utf8(cls)));
   return h ? hw64(h) : nullptr;
 }
-URN_MS_ABI int32_t u32_LoadStringW(HANDLE, uint32_t, LPWSTR buf, int32_t buf_max) {
-  if (buf && buf_max > 0) buf[0] = 0;
+URN_MS_ABI int32_t u32_LoadStringW(HANDLE hmod, uint32_t id, LPWSTR buf, int32_t buf_max) {
+  if (!buf || buf_max < 0) return 0;
+  if (buf_max > 0) buf[0] = 0;
+  uint32_t bundle = (id >> 4) + 1;
+  uint32_t idx    = id & 0xFu;
+  const uint8_t* data = nullptr;
+  uint32_t sz = 0;
+  if (!find_pe_rsrc_data(hmod, 6 /*RT_STRING*/, bundle, &data, &sz)) return 0;
+  size_t off = 0;
+  for (uint32_t i = 0; i <= idx && off + 2 <= sz; ++i) {
+    uint16_t cch = 0;
+    std::memcpy(&cch, data + off, 2);
+    off += 2;
+    if (off + static_cast<size_t>(cch) * 2 > sz) return 0;
+    if (i == idx) {
+      if (buf_max == 0) {
+        const void* ptr = data + off;
+        std::memcpy(buf, &ptr, sizeof(void*));
+        return static_cast<int32_t>(cch);
+      }
+      int32_t n = std::min<int32_t>(static_cast<int32_t>(cch), buf_max - 1);
+      if (n > 0) std::memcpy(buf, data + off, static_cast<size_t>(n) * 2);
+      buf[n] = 0;
+      return n;
+    }
+    off += static_cast<size_t>(cch) * 2;
+  }
   return 0;
 }
 URN_MS_ABI uint32_t u32_GetDpiForSystem() { return 96u; }

@@ -60,9 +60,15 @@ bool     has_wow32_queued_messages();
 uint32_t invoke_wow32_user32_w(std::string_view fn_name, const uint32_t* args, cpu::Guest32Regs* regs);
 bool     fill_wow32_gdi_rect(uint32_t hdc, const int32_t* rect4, uint32_t hbrush);
 
-// Shared PE .rsrc lookup helper (used by FindResourceW and LoadStringW)
-bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
+// Shared PE .rsrc lookup helper (used by FindResourceW and LoadStringW on both PE64 & PE32)
+bool find_pe_rsrc_data(void* hmod, uint32_t type_id, uint32_t name_id,
                        const uint8_t** out_data, uint32_t* out_size);
+inline bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
+                              const uint8_t** out_data, uint32_t* out_size) {
+  return find_pe_rsrc_data(p32(hmod32), type_id, name_id, out_data, out_size);
+}
+uint32_t make_window_dc32(uint32_t hwnd);
+void     flush_pending_gdi_present();
 
 // Returns the primary 32-bit guest SDL_Window* (for GDI32 BitBlt / D3D9 presentation).
 void* get_primary_sdl_window32();

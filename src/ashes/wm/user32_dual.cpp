@@ -2,6 +2,7 @@
 // Icons, SysColors, Text/Dialog/MDI/Touch/Class/Window/Clipboard/String helpers.
 #include "runtime/win32_types.hpp"
 #include "runtime/runtime.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "ashes/input/input_sdl.hpp"
 #include "common/utf.hpp"
@@ -322,8 +323,29 @@ URN_MS_ABI uint32_t u_GetDlgItemTextA(HANDLE hwnd, int32_t id, LPSTR buf, int32_
 URN_MS_ABI int64_t u_SendDlgItemMessageA(HANDLE hwnd, int32_t id, uint32_t msg, uint64_t wp, int64_t lp) {
   return wm::dlg_send_item_message(h32(hwnd), id, msg, static_cast<uint32_t>(wp), static_cast<int32_t>(lp));
 }
-URN_MS_ABI int32_t u_LoadStringA(HANDLE, uint32_t, LPSTR buf, int32_t max_c) {
-  if (buf && max_c > 0) buf[0] = '\0';
+URN_MS_ABI int32_t u_LoadStringA(HANDLE hmod, uint32_t id, LPSTR buf, int32_t max_c) {
+  if (!buf || max_c <= 0) return 0;
+  buf[0] = '\0';
+  uint32_t bundle = (id >> 4) + 1;
+  uint32_t idx    = id & 0xFu;
+  const uint8_t* data = nullptr;
+  uint32_t sz = 0;
+  if (!find_pe_rsrc_data(hmod, 6 /*RT_STRING*/, bundle, &data, &sz)) return 0;
+  size_t off = 0;
+  for (uint32_t i = 0; i <= idx && off + 2 <= sz; ++i) {
+    uint16_t cch = 0;
+    std::memcpy(&cch, data + off, 2);
+    off += 2;
+    if (off + static_cast<size_t>(cch) * 2 > sz) return 0;
+    if (i == idx) {
+      std::string u8 = utf::utf16_to_utf8(std::u16string_view(reinterpret_cast<const char16_t*>(data + off), cch));
+      size_t n = std::min<size_t>(u8.size(), static_cast<size_t>(max_c - 1));
+      std::memcpy(buf, u8.data(), n);
+      buf[n] = '\0';
+      return static_cast<int32_t>(n);
+    }
+    off += static_cast<size_t>(cch) * 2;
+  }
   return 0;
 }
 URN_MS_ABI int32_t u_wvsprintfA64(LPSTR dst, LPCSTR fmt, const uint64_t* va) {

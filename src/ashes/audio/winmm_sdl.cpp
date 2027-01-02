@@ -525,9 +525,13 @@ struct MmioObj32 {
   uint32_t io_proc = 0;     // Guest 32-bit stdcall LPMMIOPROC
   uint32_t info32_copy = 0; // Persistent <2GB copy of 72-byte 32-bit MMIOINFO for io_proc
   uint32_t owned_h32 = 0;   // Pre-opened Win32 HANDLE passed via adwInfo[0]; closed by mmioClose unless MMIO_FHOPEN
+  uint64_t io_proc64 = 0;   // Guest 64-bit LPMMIOPROC
+  uint8_t* info64_copy = nullptr; // Persistent copy of 100-byte packed-1 64-bit MMIOINFO
+  HANDLE   owned_h64 = nullptr;
   ~MmioObj32() {
     if (fd >= 0) ::close(fd);
     if (info32_copy) low32_free(p32(info32_copy));
+    if (info64_copy) std::free(info64_copy);
   }
 };
 std::mutex g_mmio_mtx;
@@ -867,33 +871,93 @@ URN_MS_ABI uint32_t mm_timeGetDevCaps(uint32_t* ptc, uint32_t cbtc) {
   return 0;
 }
 
+#pragma pack(push, 1)
+struct MMIOINFO64 {
+  uint32_t dwFlags;      // +0
+  uint32_t fccIOProc;    // +4
+  uint64_t pIOProc;      // +8
+  uint32_t wErrorRet;    // +16
+  uint64_t htask;        // +20
+  int32_t  cchBuffer;    // +28
+  uint8_t* pchBuffer;    // +32
+  uint8_t* pchNext;      // +40
+  uint8_t* pchEndRead;   // +48
+  uint8_t* pchEndWrite;  // +56
+  int32_t  lBufOffset;   // +64
+  int32_t  lDiskOffset;  // +68
+  uint32_t adwInfo[3];   // +72
+  uint32_t dwReserved1;  // +84
+  uint32_t dwReserved2;  // +88
+  uint64_t hmmio;        // +92
+};
+static_assert(sizeof(MMIOINFO64) == 100);
+#pragma pack(pop)
+
 URN_MS_ABI HANDLE mm_mmioOpenW(LPCWSTR fname, void* pmmioinfo, DWORD fdw) {
-  if (!fname) {
-    if (!pmmioinfo) return nullptr;
-    auto* info = static_cast<uint8_t*>(pmmioinfo);
-    uint32_t fcc = *reinterpret_cast<uint32_t*>(info + 4);
-    if (fcc == 0x204D454Du /*FOURCC_MEM*/) {
-      // MMIOINFO on Win64: pchBuffer is at offset 40, cchBuffer at offset 32
-      int32_t cch = *reinterpret_cast<int32_t*>(info + 32);
-      auto* pch = *reinterpret_cast<uint8_t**>(info + 40);
-      if (pch && cch > 0) {
+  auto* inf = static_cast<MMIOINFO64*>(pmmioinfo);
+  if (inf) inf->wErrorRet = 0;
+  if (inf) {
+    if (inf->pIOProc != 0) {
+      auto* copy = static_cast<MMIOINFO64*>(std::calloc(1, sizeof(MMIOINFO64)));
+      if (!copy) return nullptr;
+      *copy = *inf;
+      uint32_t h = g_next_mmio.fetch_add(1);
+      copy->dwFlags = fdw;
+      copy->hmmio   = h;
+      uint64_t rc = cpu::backend().call_guest64(
+          inf->pIOProc, reinterpret_cast<uint64_t>(copy), 3ULL /*MMIOM_OPEN*/,
+          reinterpret_cast<uint64_t>(fname), 0ULL);
+      if (rc != 0) {
+        inf->wErrorRet = static_cast<uint32_t>(rc);
+        std::free(copy);
+        return nullptr;
+      }
+      auto* m = new MmioObj32{};
+      m->io_proc64   = inf->pIOProc;
+      m->info64_copy = reinterpret_cast<uint8_t*>(copy);
+      std::lock_guard<std::mutex> lock(g_mmio_mtx);
+      g_mmio_objs[h] = m;
+      return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h));
+    }
+    if (!fname) {
+      if (inf->pchBuffer && inf->cchBuffer > 0) {
         auto* m = new MmioObj32{};
-        m->mem_ptr = pch;
-        m->mem_len = static_cast<size_t>(cch);
+        m->mem_ptr = inf->pchBuffer;
+        m->mem_len = static_cast<size_t>(inf->cchBuffer);
         uint32_t h = g_next_mmio.fetch_add(1);
         std::lock_guard<std::mutex> lock(g_mmio_mtx);
         g_mmio_objs[h] = m;
         return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h));
       }
+      if (inf->adwInfo[0] != 0) {
+        HANDLE hfile = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(inf->adwInfo[0]));
+        int src_fd = get_fd_for_file_handle(hfile);
+        if (src_fd >= 0) {
+          int dup_fd = ::dup(src_fd);
+          if (dup_fd >= 0) {
+            auto* m = new MmioObj32{};
+            m->fd = dup_fd;
+            m->owned_h64 = hfile;
+            uint32_t h = g_next_mmio.fetch_add(1);
+            std::lock_guard<std::mutex> lock(g_mmio_mtx);
+            g_mmio_objs[h] = m;
+            return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(h));
+          }
+        }
+      }
+      return nullptr;
     }
-    return nullptr;
   }
+  if (!fname) return nullptr;
   std::string upath = utf::wstr_to_utf8(fname);
   auto hp = Runtime::instance().vfs.to_host_path(upath, (fdw & 0x1003u) != 0);
   int flags = ((fdw & 3u) == 1u) ? (O_WRONLY | O_CREAT) : ((fdw & 3u) == 2u) ? (O_RDWR | O_CREAT) : O_RDONLY;
   if (fdw & 0x1000u) flags = O_RDWR | O_CREAT | O_TRUNC;
   int fd = ::open(hp.c_str(), flags, 0644);
-  if (fd < 0) return nullptr;
+  if (fd < 0) {
+    if (inf) inf->wErrorRet = 257u; // MMIOERR_FILENOTFOUND
+    return nullptr;
+  }
   if (fdw & 0x4000u) { ::close(fd); return reinterpret_cast<HANDLE>(1); }
   auto* m = new MmioObj32{};
   m->fd = fd;
@@ -907,7 +971,7 @@ URN_MS_ABI HANDLE mm_mmioOpenA(LPCSTR fname, void* pmmioinfo, DWORD fdw) {
   std::u16string w = utf::ansi_to_utf16(fname);
   return mm_mmioOpenW(w.c_str(), pmmioinfo, fdw);
 }
-URN_MS_ABI uint32_t mm_mmioClose(HANDLE hmmio, uint32_t) {
+URN_MS_ABI uint32_t mm_mmioClose(HANDLE hmmio, uint32_t flags) {
   uint32_t hid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hmmio));
   MmioObj32* m = nullptr;
   {
@@ -915,40 +979,73 @@ URN_MS_ABI uint32_t mm_mmioClose(HANDLE hmmio, uint32_t) {
     auto it = g_mmio_objs.find(hid);
     if (it != g_mmio_objs.end()) { m = it->second; g_mmio_objs.erase(it); }
   }
+  if (m && m->io_proc64) {
+    cpu::backend().call_guest64(m->io_proc64, reinterpret_cast<uint64_t>(m->info64_copy),
+                                4ULL /*MMIOM_CLOSE*/, flags, 0ULL);
+  }
+  if (m && m->owned_h64 && (flags & 0x0010u /*MMIO_FHOPEN*/) == 0) {
+    using CloseFn = BOOL (URN_MS_ABI *)(HANDLE);
+    if (auto fn = reinterpret_cast<CloseFn>(Runtime::instance().get_host_proc_address("kernel32.dll", "CloseHandle"))) {
+      fn(m->owned_h64);
+    }
+  }
   delete m;
   return 0;
 }
 URN_MS_ABI int32_t mm_mmioRead(HANDLE hmmio, char* pch, int32_t cch) {
   uint32_t hid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hmmio));
-  std::lock_guard<std::mutex> lock(g_mmio_mtx);
-  auto it = g_mmio_objs.find(hid);
-  if (it == g_mmio_objs.end() || !pch || cch < 0) return -1;
-  MmioObj32* m = it->second;
-  if (m->mem_ptr) {
-    size_t avail = (m->mem_pos < m->mem_len) ? (m->mem_len - m->mem_pos) : 0;
-    size_t n = std::min<size_t>(static_cast<size_t>(cch), avail);
-    if (n > 0) std::memcpy(pch, m->mem_ptr + m->mem_pos, n);
-    m->mem_pos += n;
-    return static_cast<int32_t>(n);
+  uint64_t io_proc = 0;
+  uint8_t* info_cp = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_mmio_mtx);
+    auto it = g_mmio_objs.find(hid);
+    if (it == g_mmio_objs.end() || !pch || cch < 0) return -1;
+    MmioObj32* m = it->second;
+    if (m->io_proc64) {
+      io_proc = m->io_proc64;
+      info_cp = m->info64_copy;
+    } else if (m->mem_ptr) {
+      size_t avail = (m->mem_pos < m->mem_len) ? (m->mem_len - m->mem_pos) : 0;
+      size_t n = std::min<size_t>(static_cast<size_t>(cch), avail);
+      if (n > 0) std::memcpy(pch, m->mem_ptr + m->mem_pos, n);
+      m->mem_pos += n;
+      return static_cast<int32_t>(n);
+    } else {
+      ssize_t r = ::read(m->fd, pch, static_cast<size_t>(cch));
+      return (r < 0) ? -1 : static_cast<int32_t>(r);
+    }
   }
-  ssize_t r = ::read(m->fd, pch, static_cast<size_t>(cch));
-  return (r < 0) ? -1 : static_cast<int32_t>(r);
+  return static_cast<int32_t>(cpu::backend().call_guest64(
+      io_proc, reinterpret_cast<uint64_t>(info_cp), 0ULL /*MMIOM_READ*/,
+      reinterpret_cast<uint64_t>(pch), static_cast<uint64_t>(cch)));
 }
 URN_MS_ABI int32_t mm_mmioSeek(HANDLE hmmio, int32_t off, int32_t origin) {
   uint32_t hid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hmmio));
-  std::lock_guard<std::mutex> lock(g_mmio_mtx);
-  auto it = g_mmio_objs.find(hid);
-  if (it == g_mmio_objs.end()) return -1;
-  MmioObj32* m = it->second;
-  if (m->mem_ptr) {
-    int64_t base = (origin == 1) ? static_cast<int64_t>(m->mem_pos)
-                 : (origin == 2) ? static_cast<int64_t>(m->mem_len) : 0;
-    int64_t np = std::clamp<int64_t>(base + off, 0, static_cast<int64_t>(m->mem_len));
-    m->mem_pos = static_cast<size_t>(np);
-    return static_cast<int32_t>(np);
+  uint64_t io_proc = 0;
+  uint8_t* info_cp = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_mmio_mtx);
+    auto it = g_mmio_objs.find(hid);
+    if (it == g_mmio_objs.end()) return -1;
+    MmioObj32* m = it->second;
+    if (m->io_proc64) {
+      io_proc = m->io_proc64;
+      info_cp = m->info64_copy;
+    } else if (m->mem_ptr) {
+      int64_t base = (origin == 1) ? static_cast<int64_t>(m->mem_pos)
+                   : (origin == 2) ? static_cast<int64_t>(m->mem_len) : 0;
+      int64_t np = std::clamp<int64_t>(base + off, 0, static_cast<int64_t>(m->mem_len));
+      m->mem_pos = static_cast<size_t>(np);
+      return static_cast<int32_t>(np);
+    } else {
+      off_t r = ::lseek(m->fd, off, (origin == 1) ? SEEK_CUR : (origin == 2) ? SEEK_END : SEEK_SET);
+      return (r < 0) ? -1 : static_cast<int32_t>(r);
+    }
   }
-  off_t r = ::lseek(m->fd, off, (origin == 1) ? SEEK_CUR : (origin == 2) ? SEEK_END : SEEK_SET);
-  return (r < 0) ? -1 : static_cast<int32_t>(r);
+  return static_cast<int32_t>(cpu::backend().call_guest64(
+      io_proc, reinterpret_cast<uint64_t>(info_cp), 2ULL /*MMIOM_SEEK*/,
+      static_cast<uint64_t>(static_cast<int64_t>(off)),
+      static_cast<uint64_t>(static_cast<int64_t>(origin))));
 }
 URN_MS_ABI uint32_t mm_mmioDescend(HANDLE hmmio, uint32_t* ck, const uint32_t* par, uint32_t flags) {
   if (!ck) return 256u;

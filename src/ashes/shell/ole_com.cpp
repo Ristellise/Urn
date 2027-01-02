@@ -1,17 +1,24 @@
 #include "runtime/win32_types.hpp"
+#include "omg64/bridge.hpp"
+#include "omg64/com.hpp"
 #include "omg64/lowmem32.hpp"
+#include "ashes/gpu/gdi_internal.hpp"
+#include "ashes/gpu/wow32_wic.hpp"
 #include "cpu/exec_backend.hpp"
 #include "runtime/runtime.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace urn::win32 {
 
@@ -69,49 +76,49 @@ URN_MS_ABI int32_t ole_CoSetProxyBlanket(void*, DWORD, DWORD, LPCWSTR, DWORD, DW
   return 0; // S_OK
 }
 
-struct FreeThreadedMarshaler64 {
-  void** vtbl;
+struct FreeThreadedMarshaler {
+  omg64::ComHeader vt{};
   std::atomic<uint32_t> refs{1};
 };
-URN_MS_ABI int32_t ftm_QI(FreeThreadedMarshaler64* self, const void*, void** ppv) {
+URN_MS_ABI int32_t ftm_QI(FreeThreadedMarshaler* self, const void*, void** ppv) {
   if (!ppv) return static_cast<int32_t>(0x80004003u);
   self->refs.fetch_add(1);
   *ppv = self;
   return 0;
 }
-URN_MS_ABI uint32_t ftm_AddRef(FreeThreadedMarshaler64* self) { return self->refs.fetch_add(1) + 1; }
-URN_MS_ABI uint32_t ftm_Release(FreeThreadedMarshaler64* self) {
+URN_MS_ABI uint32_t ftm_AddRef(FreeThreadedMarshaler* self) { return self->refs.fetch_add(1) + 1; }
+URN_MS_ABI uint32_t ftm_Release(FreeThreadedMarshaler* self) {
   uint32_t r = self->refs.fetch_sub(1) - 1;
-  if (r == 0) delete self;
+  if (r == 0) { self->~FreeThreadedMarshaler(); low32_free(self); }
   return r;
 }
-URN_MS_ABI int32_t ftm_NotImpl(FreeThreadedMarshaler64*) { return static_cast<int32_t>(0x80004001u); }
 
 URN_MS_ABI int32_t ole_CoCreateFreeThreadedMarshaler(void*, void** ppunk) {
   if (!ppunk) return static_cast<int32_t>(0x80004003u);
-  static void* s_noop = ::urn::cpu::wrap_com64_slot(&ftm_NotImpl);
-  static void* s_vtbl[9] = {
-    ::urn::cpu::wrap_com64_slot(&ftm_QI),
-    ::urn::cpu::wrap_com64_slot(&ftm_AddRef),
-    ::urn::cpu::wrap_com64_slot(&ftm_Release),
-    s_noop, s_noop, s_noop, s_noop, s_noop, s_noop,
-  };
-  *ppunk = new FreeThreadedMarshaler64{s_vtbl};
+  static omg64::ComVtblDual s_vt = omg64::build_com_vtbl_dual("ole32.dll", "IMarshal_FTM", 9, {
+    {0, omg64::com_slot_dual<&ftm_QI>()},
+    {1, omg64::com_slot_dual<&ftm_AddRef>()},
+    {2, omg64::com_slot_dual<&ftm_Release>()},
+  }, 0x80004001u);
+  auto* m = new (low32_calloc(1, sizeof(FreeThreadedMarshaler))) FreeThreadedMarshaler();
+  s_vt.bind(&m->vt, Runtime::instance().is_32bit_process());
+  *ppunk = m;
   return 0;
 }
 
 // ---------------------------------------------------------------------------
-// 64-bit oleaut32.dll BSTR / VARIANT / SAFEARRAY (15 ordinals + named exports)
+// Dual-ABI oleaut32.dll BSTR / VARIANT / SAFEARRAY
 // ---------------------------------------------------------------------------
 // Real Windows BSTR layout: [uint32_t byte_len][char16_t chars...][0x0000]
 URN_MS_ABI char16_t* oa_SysAllocStringLen(const char16_t* src, uint32_t cch) {
   uint32_t bytes = cch * 2u;
-  auto* raw = static_cast<uint8_t*>(std::malloc(4u + bytes + 2u));
+  size_t total = 4u + bytes + 2u;
+  auto* raw = static_cast<uint8_t*>(
+      Runtime::instance().is_32bit_process() ? low32_calloc(1, total) : std::calloc(1, total));
   if (!raw) return nullptr;
   std::memcpy(raw, &bytes, 4);
   auto* str = reinterpret_cast<char16_t*>(raw + 4);
   if (src && cch > 0) std::memcpy(str, src, bytes);
-  else if (cch > 0) std::memset(str, 0, bytes);
   str[cch] = 0;
   return str;
 }
@@ -123,7 +130,9 @@ URN_MS_ABI char16_t* oa_SysAllocString(const char16_t* src) {
 
 URN_MS_ABI void oa_SysFreeString(char16_t* bstr) {
   if (!bstr) return;
-  std::free(reinterpret_cast<uint8_t*>(bstr) - 4);
+  uint8_t* raw = reinterpret_cast<uint8_t*>(bstr) - 4;
+  if (is_low32_ptr(raw)) low32_free(raw);
+  else std::free(raw);
 }
 
 URN_MS_ABI uint32_t oa_SysStringLen(const char16_t* bstr) {
@@ -355,7 +364,9 @@ URN_MS_ABI uint32_t oa_SysStringByteLen(const char16_t* bstr) {
   return bytes;
 }
 URN_MS_ABI char16_t* oa_SysAllocStringByteLen(const char* psz, uint32_t len) {
-  auto* raw = static_cast<uint8_t*>(low32_calloc(1, len + 6));
+  size_t total = 6u + len;
+  auto* raw = static_cast<uint8_t*>(
+      Runtime::instance().is_32bit_process() ? low32_calloc(1, total) : std::calloc(1, total));
   if (!raw) return nullptr;
   std::memcpy(raw, &len, 4);
   if (psz && len > 0) std::memcpy(raw + 4, psz, len);
@@ -403,9 +414,366 @@ URN_MS_ABI LONG oa_LoadRegTypeLib(const void*, uint16_t, uint16_t, DWORD, void**
   if (pptlib) *pptlib = nullptr;
   return static_cast<LONG>(0x80004001u);
 }
-URN_MS_ABI LONG oa_OleLoadPicture(void*, int32_t, BOOL, const void*, void** ppv) {
-  if (ppv) *ppv = nullptr;
-  return static_cast<LONG>(0x80004001u);
+// ---------------------------------------------------------------------------
+// Dual-ABI COM IPicture (oleaut32!OleLoadPicture / ord_418)
+// ---------------------------------------------------------------------------
+struct OlePicture {
+  omg64::ComHeader vt{};
+  std::atomic<uint32_t> refs{1};
+  int32_t  w = 0;
+  int32_t  h = 0;
+  uint32_t hbm = 0;
+  std::vector<uint8_t> bgra;
+};
+
+URN_MS_ABI int32_t ipic_QI(OlePicture* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(0x80004003u);
+  self->refs.fetch_add(1);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI uint32_t ipic_AddRef(OlePicture* self) {
+  return self->refs.fetch_add(1) + 1;
+}
+URN_MS_ABI uint32_t ipic_Release(OlePicture* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) {
+    if (self->hbm) gdi32_impl::gdi_delete_object_core(self->hbm);
+    self->~OlePicture();
+    low32_free(self);
+  }
+  return r;
+}
+URN_MS_ABI int32_t ipic_get_Handle(OlePicture* self, uint32_t* ph) {
+  if (ph) *ph = self->hbm;
+  return 0;
+}
+URN_MS_ABI int32_t ipic_get_hPal(OlePicture*, uint32_t* ph) {
+  if (ph) *ph = 0;
+  return 0;
+}
+URN_MS_ABI int32_t ipic_get_Type(OlePicture*, int16_t* pt) {
+  if (pt) *pt = 1; // PICTYPE_BITMAP
+  return 0;
+}
+URN_MS_ABI int32_t ipic_get_Width(OlePicture* self, int32_t* pw) {
+  if (pw) *pw = static_cast<int32_t>((static_cast<int64_t>(self->w) * 2540 + 48) / 96);
+  return 0;
+}
+URN_MS_ABI int32_t ipic_get_Height(OlePicture* self, int32_t* ph) {
+  if (ph) *ph = static_cast<int32_t>((static_cast<int64_t>(self->h) * 2540 + 48) / 96);
+  return 0;
+}
+URN_MS_ABI int32_t ipic_Render(OlePicture* pic, HANDLE hdc, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                               int32_t /*xSrc*/, int32_t /*ySrc*/, int32_t /*cxSrc*/, int32_t /*cySrc*/, const void*) {
+  if (!pic || pic->bgra.empty() || pic->w <= 0 || pic->h <= 0 || dw == 0 || dh == 0) return 0;
+  uint32_t hdc32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hdc));
+  std::lock_guard<std::mutex> glock(gdi32_impl::gdi_mutex());
+  auto* dc = gdi32_impl::find_gdi_dc_locked(hdc32);
+  if (!dc || !dc->selected_bmp) return 0;
+  auto* bo = gdi32_impl::find_gdi_obj_locked(dc->selected_bmp);
+  if (!bo || bo->kind != gdi32_impl::GdiObjKind::Bitmap || !bo->bmp.bits) return 0;
+  const auto& dst = bo->bmp;
+  int32_t abs_dw = std::abs(dw), abs_dh = std::abs(dh);
+  for (int32_t py = 0; py < abs_dh; ++py) {
+    int32_t ty = dy + py;
+    if (ty < 0 || ty >= dst.height) continue;
+    int32_t sy = std::clamp(static_cast<int32_t>((static_cast<int64_t>(py) * pic->h) / abs_dh), 0, pic->h - 1);
+    int32_t dst_row_idx = dst.bottom_up ? (dst.height - 1 - ty) : ty;
+    uint8_t* drow = dst.bits + static_cast<size_t>(dst_row_idx) * dst.stride;
+    const uint8_t* srow = pic->bgra.data() + static_cast<size_t>(sy) * pic->w * 4;
+    for (int32_t px = 0; px < abs_dw; ++px) {
+      int32_t tx = dx + px;
+      if (tx < 0 || tx >= dst.width) continue;
+      int32_t sx = std::clamp(static_cast<int32_t>((static_cast<int64_t>(px) * pic->w) / abs_dw), 0, pic->w - 1);
+      const uint8_t* sp = srow + sx * 4;
+      if (dst.bpp == 32) std::memcpy(drow + tx * 4, sp, 4);
+      else if (dst.bpp == 24) { drow[tx * 3 + 0] = sp[0]; drow[tx * 3 + 1] = sp[1]; drow[tx * 3 + 2] = sp[2]; }
+    }
+  }
+  return 0;
+}
+URN_MS_ABI int32_t ipic_set_hPal(OlePicture*, uint32_t) { return 0; }
+URN_MS_ABI int32_t ipic_get_CurDC(OlePicture*, void** phdc) { if (phdc) *phdc = nullptr; return 0; }
+URN_MS_ABI int32_t ipic_SelectPicture(OlePicture* pic, void* hdc, void** phdc_out, uint32_t* phbmp_out) {
+  if (phdc_out) *phdc_out = hdc;
+  if (phbmp_out) *phbmp_out = pic->hbm;
+  return 0;
+}
+URN_MS_ABI int32_t ipic_get_KeepOriginalFormat(OlePicture*, int32_t* pf) { if (pf) *pf = 0; return 0; }
+URN_MS_ABI int32_t ipic_put_KeepOriginalFormat(OlePicture*, int32_t) { return 0; }
+URN_MS_ABI int32_t ipic_PictureChanged(OlePicture*) { return 0; }
+URN_MS_ABI int32_t ipic_SaveAsFile(OlePicture*, void*, int32_t, int32_t*) { return static_cast<int32_t>(0x80004001u); }
+URN_MS_ABI int32_t ipic_get_Attributes(OlePicture*, uint32_t* pattr) { if (pattr) *pattr = 0; return 0; }
+
+const omg64::ComVtblDual& get_vtbl_ipicture() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("oleaut32.dll", "IPicture", 17, {
+    {0,  omg64::com_slot_dual<&ipic_QI>()},
+    {1,  omg64::com_slot_dual<&ipic_AddRef>()},
+    {2,  omg64::com_slot_dual<&ipic_Release>()},
+    {3,  omg64::com_slot_dual<&ipic_get_Handle>()},
+    {4,  omg64::com_slot_dual<&ipic_get_hPal>()},
+    {5,  omg64::com_slot_dual<&ipic_get_Type>()},
+    {6,  omg64::com_slot_dual<&ipic_get_Width>()},
+    {7,  omg64::com_slot_dual<&ipic_get_Height>()},
+    {8,  omg64::com_slot_dual<&ipic_Render>()},
+    {9,  omg64::com_slot_dual<&ipic_set_hPal>()},
+    {10, omg64::com_slot_dual<&ipic_get_CurDC>()},
+    {11, omg64::com_slot_dual<&ipic_SelectPicture>()},
+    {12, omg64::com_slot_dual<&ipic_get_KeepOriginalFormat>()},
+    {13, omg64::com_slot_dual<&ipic_put_KeepOriginalFormat>()},
+    {14, omg64::com_slot_dual<&ipic_PictureChanged>()},
+    {15, omg64::com_slot_dual<&ipic_SaveAsFile>()},
+    {16, omg64::com_slot_dual<&ipic_get_Attributes>()},
+  });
+  return s_v;
+}
+
+URN_MS_ABI LONG oa_OleLoadPicture(void* lpstream, int32_t lSize, BOOL, const void*, void** ppv) {
+  if (!ppv) return static_cast<LONG>(0x80004003u);
+  *ppv = nullptr;
+  if (!lpstream) return static_cast<LONG>(0x80070057u);
+  std::vector<uint8_t> raw;
+  size_t max_b = (lSize > 0) ? static_cast<size_t>(lSize) : 0;
+  if (!omg64::read_com_istream(lpstream, raw, max_b, /*seek_start=*/false)) {
+    return static_cast<LONG>(0x800A01E1u); // CTL_E_INVALIDPICTURE
+  }
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> bgra;
+  if (!wic_decode_bytes_bgra(raw.data(), raw.size(), w, h, bgra) || w == 0 || h == 0) {
+    return static_cast<LONG>(0x800A01E1u);
+  }
+  auto* pic = new (low32_calloc(1, sizeof(OlePicture))) OlePicture();
+  get_vtbl_ipicture().bind(&pic->vt, Runtime::instance().is_32bit_process());
+  pic->w = static_cast<int32_t>(w);
+  pic->h = static_cast<int32_t>(h);
+  pic->bgra = std::move(bgra);
+  uint32_t bmi[10]{};
+  bmi[0] = 40; bmi[1] = w; bmi[2] = static_cast<uint32_t>(-pic->h); bmi[3] = (32u << 16) | 1u;
+  uint8_t* dib_bits = nullptr;
+  pic->hbm = gdi32_impl::gdi_create_dib_section_core(bmi, &dib_bits);
+  if (dib_bits) std::memcpy(dib_bits, pic->bgra.data(), pic->bgra.size());
+  *ppv = pic;
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Dual-ABI COM IStream on HGLOBAL (ole32!CreateStreamOnHGlobal + GetHGlobalFromStream)
+// ---------------------------------------------------------------------------
+void* hg_alloc(size_t sz) {
+  if (Runtime::instance().is_32bit_process()) return low32_calloc(1, sz ? sz : 1);
+  using Fn = void* (URN_MS_ABI *)(DWORD, SIZE_T);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GlobalAlloc"));
+  return fn ? fn(0x0040u /*GPTR*/, sz ? sz : 1) : std::calloc(1, sz ? sz : 1);
+}
+void* hg_realloc(void* p, size_t old_sz, size_t new_sz) {
+  if (!p) return hg_alloc(new_sz);
+  if (Runtime::instance().is_32bit_process()) {
+    auto* nb = static_cast<uint8_t*>(low32_realloc(p, new_sz));
+    if (nb && new_sz > old_sz) std::memset(nb + old_sz, 0, new_sz - old_sz);
+    return nb;
+  }
+  using Fn = void* (URN_MS_ABI *)(HANDLE, SIZE_T, DWORD);
+  auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GlobalReAlloc"));
+  return fn ? fn(p, new_sz, 0x0040u) : std::realloc(p, new_sz);
+}
+void hg_free(void* p) {
+  if (!p) return;
+  if (is_low32_ptr(p)) { low32_free(p); return; }
+  using Fn = HANDLE (URN_MS_ABI *)(HANDLE);
+  if (auto fn = reinterpret_cast<Fn>(dll_host64("kernel32.dll", "GlobalFree"))) fn(p);
+  else std::free(p);
+}
+size_t hg_size(void* p) {
+  if (!p) return 0;
+  if (is_low32_ptr(p)) return low32_msize(p);
+  using HeapFn = HANDLE (URN_MS_ABI *)();
+  using SzFn   = SIZE_T (URN_MS_ABI *)(HANDLE, DWORD, const void*);
+  auto hfn  = reinterpret_cast<HeapFn>(dll_host64("kernel32.dll", "GetProcessHeap"));
+  auto szfn = reinterpret_cast<SzFn>(dll_host64("kernel32.dll", "HeapSize"));
+  if (hfn && szfn) {
+    SIZE_T s = szfn(hfn(), 0, p);
+    if (s != static_cast<SIZE_T>(-1)) return s;
+  }
+  return 0;
+}
+
+struct HGlobalStream {
+  omg64::ComHeader vt{};
+  std::atomic<uint32_t> refs{1};
+  std::mutex mtx;
+  uint8_t* buf = nullptr;
+  size_t   size = 0;
+  size_t   capacity = 0;
+  size_t   pos = 0;
+  bool     delete_on_release = true;
+};
+
+const omg64::ComVtblDual& get_vtbl_hglobal_stream();
+
+URN_MS_ABI int32_t hgs_QI(HGlobalStream* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(0x80004003u);
+  self->refs.fetch_add(1);
+  *ppv = self;
+  return 0;
+}
+URN_MS_ABI uint32_t hgs_AddRef(HGlobalStream* self) {
+  return self->refs.fetch_add(1) + 1;
+}
+URN_MS_ABI uint32_t hgs_Release(HGlobalStream* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) {
+    if (self->delete_on_release && self->buf) hg_free(self->buf);
+    self->~HGlobalStream();
+    low32_free(self);
+  }
+  return r;
+}
+URN_MS_ABI int32_t hgs_Read(HGlobalStream* s, void* pv, uint32_t cb, uint32_t* pcbRead) {
+  std::lock_guard<std::mutex> lock(s->mtx);
+  size_t avail = (s->pos < s->size) ? (s->size - s->pos) : 0;
+  uint32_t n = static_cast<uint32_t>(std::min<size_t>(cb, avail));
+  if (n > 0 && pv && s->buf) {
+    std::memcpy(pv, s->buf + s->pos, n);
+    s->pos += n;
+  }
+  if (pcbRead) *pcbRead = n;
+  return (n < cb) ? 1 : 0;
+}
+URN_MS_ABI int32_t hgs_Write(HGlobalStream* s, const void* pv, uint32_t cb, uint32_t* pcbWritten) {
+  std::lock_guard<std::mutex> lock(s->mtx);
+  size_t end = s->pos + cb;
+  if (end > s->capacity) {
+    size_t new_cap = std::max<size_t>(end, std::max<size_t>(s->capacity * 2, 4096));
+    auto* nb = static_cast<uint8_t*>(hg_realloc(s->buf, s->capacity, new_cap));
+    if (!nb) return static_cast<int32_t>(0x8007000Eu);
+    s->buf = nb;
+    s->capacity = new_cap;
+  }
+  if (cb > 0 && pv && s->buf) {
+    std::memcpy(s->buf + s->pos, pv, cb);
+    s->pos += cb;
+    if (s->pos > s->size) s->size = s->pos;
+  }
+  if (pcbWritten) *pcbWritten = cb;
+  return 0;
+}
+URN_MS_ABI int32_t hgs_Seek(HGlobalStream* s, int64_t move, uint32_t origin, uint64_t* pnew) {
+  std::lock_guard<std::mutex> lock(s->mtx);
+  int64_t base = 0;
+  if (origin == 0) base = 0;
+  else if (origin == 1) base = static_cast<int64_t>(s->pos);
+  else if (origin == 2) base = static_cast<int64_t>(s->size);
+  else return static_cast<int32_t>(0x80030001u);
+  int64_t np = base + move;
+  if (np < 0) return static_cast<int32_t>(0x80030019u);
+  s->pos = static_cast<size_t>(np);
+  if (pnew) *pnew = static_cast<uint64_t>(s->pos);
+  return 0;
+}
+URN_MS_ABI int32_t hgs_SetSize(HGlobalStream* s, uint64_t nsz) {
+  std::lock_guard<std::mutex> lock(s->mtx);
+  if (nsz > s->capacity) {
+    auto* nb = static_cast<uint8_t*>(hg_realloc(s->buf, s->capacity, static_cast<size_t>(nsz)));
+    if (!nb) return static_cast<int32_t>(0x8007000Eu);
+    s->buf = nb;
+    s->capacity = static_cast<size_t>(nsz);
+  }
+  s->size = static_cast<size_t>(nsz);
+  return 0;
+}
+URN_MS_ABI int32_t hgs_CopyTo(HGlobalStream* s, void* pstm, uint64_t cb, uint64_t* pcbR, uint64_t* pcbW) {
+  if (!pstm) return static_cast<int32_t>(0x80030009u);
+  std::vector<uint8_t> tmp;
+  {
+    std::lock_guard<std::mutex> lock(s->mtx);
+    size_t avail = (s->pos < s->size) ? (s->size - s->pos) : 0;
+    size_t n = static_cast<size_t>(std::min<uint64_t>(cb, avail));
+    if (n > 0 && s->buf) tmp.assign(s->buf + s->pos, s->buf + s->pos + n);
+    s->pos += n;
+  }
+  uint32_t written = 0;
+  if (!tmp.empty()) {
+    if (Runtime::instance().is_32bit_process()) {
+      void* low = low32_malloc(tmp.size());
+      std::memcpy(low, tmp.data(), tmp.size());
+      auto* wout = static_cast<uint32_t*>(low32_calloc(1, 4));
+      uint32_t vt32 = *static_cast<const uint32_t*>(pstm);
+      uint32_t wfn  = static_cast<const uint32_t*>(p32(vt32))[4];
+      uint32_t wa[4] = {to32(pstm), to32(low), static_cast<uint32_t>(tmp.size()), to32(wout)};
+      cpu::call_guest32(wfn, wa, 4);
+      written = *wout;
+      low32_free(wout);
+      low32_free(low);
+    } else {
+      const auto* vt64 = *static_cast<void* const* const*>(pstm);
+      if (vt64 && vt64[4]) {
+        cpu::backend().call_guest64(reinterpret_cast<uint64_t>(vt64[4]),
+                                    reinterpret_cast<uint64_t>(pstm),
+                                    reinterpret_cast<uint64_t>(tmp.data()),
+                                    tmp.size(),
+                                    reinterpret_cast<uint64_t>(&written));
+      }
+    }
+  }
+  if (pcbR) *pcbR = tmp.size();
+  if (pcbW) *pcbW = written;
+  return 0;
+}
+URN_MS_ABI int32_t hgs_Commit(HGlobalStream*, uint32_t) { return 0; }
+URN_MS_ABI int32_t hgs_Revert(HGlobalStream*) { return 0; }
+URN_MS_ABI int32_t hgs_LockRegion(HGlobalStream*, uint64_t, uint64_t, uint32_t) { return static_cast<int32_t>(0x80030001u); }
+URN_MS_ABI int32_t hgs_UnlockRegion(HGlobalStream*, uint64_t, uint64_t, uint32_t) { return static_cast<int32_t>(0x80030001u); }
+URN_MS_ABI int32_t hgs_Stat(HGlobalStream* s, uint8_t* st, uint32_t) {
+  if (!st) return static_cast<int32_t>(0x80030009u);
+  std::lock_guard<std::mutex> lock(s->mtx);
+  uint64_t sz = s->size;
+  if (Runtime::instance().is_32bit_process()) {
+    std::memset(st, 0, 72);
+    *reinterpret_cast<uint32_t*>(st + 4) = 2;
+    std::memcpy(st + 8, &sz, 8);
+  } else {
+    std::memset(st, 0, 80);
+    *reinterpret_cast<uint32_t*>(st + 8) = 2;
+    std::memcpy(st + 16, &sz, 8);
+  }
+  return 0;
+}
+URN_MS_ABI int32_t hgs_Clone(HGlobalStream* s, void** ppstm) {
+  if (!ppstm) return static_cast<int32_t>(0x80030009u);
+  std::lock_guard<std::mutex> lock(s->mtx);
+  auto* c = new (low32_calloc(1, sizeof(HGlobalStream))) HGlobalStream();
+  get_vtbl_hglobal_stream().bind(&c->vt, Runtime::instance().is_32bit_process());
+  if (s->size > 0 && s->buf) {
+    c->buf = static_cast<uint8_t*>(hg_alloc(s->size));
+    std::memcpy(c->buf, s->buf, s->size);
+    c->size = s->size;
+    c->capacity = s->size;
+  }
+  c->pos = s->pos;
+  c->delete_on_release = true;
+  *ppstm = c;
+  return 0;
+}
+
+const omg64::ComVtblDual& get_vtbl_hglobal_stream() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("ole32.dll", "IStream", 14, {
+    {0,  omg64::com_slot_dual<&hgs_QI>()},
+    {1,  omg64::com_slot_dual<&hgs_AddRef>()},
+    {2,  omg64::com_slot_dual<&hgs_Release>()},
+    {3,  omg64::com_slot_dual<&hgs_Read>()},
+    {4,  omg64::com_slot_dual<&hgs_Write>()},
+    {5,  omg64::com_slot_dual<&hgs_Seek>()},
+    {6,  omg64::com_slot_dual<&hgs_SetSize>()},
+    {7,  omg64::com_slot_dual<&hgs_CopyTo>()},
+    {8,  omg64::com_slot_dual<&hgs_Commit>()},
+    {9,  omg64::com_slot_dual<&hgs_Revert>()},
+    {10, omg64::com_slot_dual<&hgs_LockRegion>()},
+    {11, omg64::com_slot_dual<&hgs_UnlockRegion>()},
+    {12, omg64::com_slot_dual<&hgs_Stat>()},
+    {13, omg64::com_slot_dual<&hgs_Clone>()},
+  });
+  return s_v;
 }
 URN_MS_ABI LONG oa_SafeArrayGetElement(void* psa_raw, const int32_t* indices, void* out) {
   if (!psa_raw || !indices || !out) return static_cast<LONG>(0x80070057u);
@@ -453,8 +821,16 @@ URN_MS_ABI LONG ole_CLSIDFromString(LPCWSTR str, GUID_W* out) {
   }
   return static_cast<LONG>(0x800401F3u); // CO_E_CLASSSTRING
 }
-URN_MS_ABI LONG ole_CLSIDFromProgID(LPCWSTR, GUID_W* out) {
+URN_MS_ABI LONG ole_CLSIDFromProgID(LPCWSTR prog_w, GUID_W* out) {
   if (out) std::memset(out, 0, sizeof(*out));
+  if (!prog_w || !out) return static_cast<LONG>(0x80070057u);
+  std::string prog = utf::ascii_lower(utf::wstr_to_utf8(prog_w));
+  if (prog == "jscript" || prog == "jscript.encode" || prog == "javascript" || prog == "ecmascript") {
+    const uint32_t clsid[4] = {0xf414c260u, 0x11cf6ac0u, 0xaa00d1b6u, 0x58bbbb00u};
+    std::memcpy(out, clsid, 16);
+    return 0;
+  }
+  URN_INFO("ole32", "CLSIDFromProgID(%s) -> CO_E_CLASSSTRING", prog.c_str());
   return static_cast<LONG>(0x800401F3u);
 }
 URN_MS_ABI HMODULE ole_CoLoadLibrary(LPCWSTR lib, BOOL) {
@@ -477,13 +853,26 @@ URN_MS_ABI LONG ole_GetRunningObjectTable(DWORD, void** pprot) {
   if (pprot) *pprot = nullptr;
   return static_cast<LONG>(0x80004001u);
 }
-URN_MS_ABI LONG ole_CreateStreamOnHGlobal(HANDLE, BOOL, void** ppstm) {
-  if (ppstm) *ppstm = nullptr;
-  return static_cast<LONG>(0x80004001u);
+URN_MS_ABI LONG ole_CreateStreamOnHGlobal(HANDLE hGlobal, BOOL fDeleteOnRelease, void** ppstm) {
+  if (!ppstm) return static_cast<LONG>(0x80070057u);
+  auto* s = new (low32_calloc(1, sizeof(HGlobalStream))) HGlobalStream();
+  get_vtbl_hglobal_stream().bind(&s->vt, Runtime::instance().is_32bit_process());
+  s->delete_on_release = (fDeleteOnRelease != 0);
+  if (hGlobal) {
+    size_t sz = hg_size(hGlobal);
+    s->buf = static_cast<uint8_t*>(hGlobal);
+    s->size = sz;
+    s->capacity = sz;
+  }
+  *ppstm = s;
+  return 0;
 }
-URN_MS_ABI LONG ole_GetHGlobalFromStream(void*, HANDLE* phglobal) {
-  if (phglobal) *phglobal = nullptr;
-  return static_cast<LONG>(0x80004001u);
+URN_MS_ABI LONG ole_GetHGlobalFromStream(void* pstm, HANDLE* phglobal) {
+  if (!pstm || !phglobal) return static_cast<LONG>(0x80070057u);
+  auto* s = static_cast<HGlobalStream*>(pstm);
+  std::lock_guard<std::mutex> lock(s->mtx);
+  *phglobal = s->buf;
+  return 0;
 }
 
 URN_MS_ABI BOOL ole_IsEqualGUID(const void* g1, const void* g2) {
@@ -494,33 +883,38 @@ URN_MS_ABI BOOL ole_IsEqualGUID(const void* g1, const void* g2) {
 } // namespace
 
 void register_oleaut_com(Runtime& rt) {
-  rt.register_api("ole32.dll", "IsEqualGUID",                   &ole_IsEqualGUID);
-  rt.register_api("ole32.dll", "StringFromGUID2",               &ole_StringFromGUID2);
+  rt.register_api_both<&ole_IsEqualGUID>("ole32.dll",           "IsEqualGUID");
+  rt.register_api_both<&ole_StringFromGUID2>("ole32.dll",       "StringFromGUID2");
   rt.register_api_both<&ole_PropVariantCopy>("ole32.dll",       "PropVariantCopy");
-  rt.register_api("ole32.dll", "CoSetProxyBlanket",             &ole_CoSetProxyBlanket);
+  rt.register_api_both<&ole_CoSetProxyBlanket>("ole32.dll",     "CoSetProxyBlanket");
   rt.register_api_both<&ole_CoCreateFreeThreadedMarshaler>("ole32.dll", "CoCreateFreeThreadedMarshaler");
-  rt.register_api("ole32.dll", "CLSIDFromString",               &ole_CLSIDFromString);
+  rt.register_api_both<&ole_CLSIDFromString>("ole32.dll",       "CLSIDFromString");
   rt.register_api_both<&ole_CLSIDFromString>("ole32.dll",       "IIDFromString");
-  rt.register_api("ole32.dll", "CLSIDFromProgID",               &ole_CLSIDFromProgID);
-  rt.register_api("ole32.dll", "CoLoadLibrary",                 &ole_CoLoadLibrary);
+  rt.register_api_both<&ole_CLSIDFromProgID>("ole32.dll",       "CLSIDFromProgID");
+  rt.register_api_both<&ole_CoLoadLibrary>("ole32.dll",         "CoLoadLibrary");
   rt.register_api_both("ole32.dll", "CoFreeLibrary",            &ole_CoFreeLibrary);
   rt.register_api_both("ole32.dll", "CoFreeUnusedLibraries",    &ole_CoFreeUnusedLibraries);
   rt.register_api_both("ole32.dll", "OleLockRunning",           &ole_OleLockRunning);
-  rt.register_api("ole32.dll", "CoGetClassObject",              &ole_CoGetClassObject);
-  rt.register_api("ole32.dll", "CreateItemMoniker",             &ole_CreateItemMoniker);
-  rt.register_api("ole32.dll", "GetRunningObjectTable",         &ole_GetRunningObjectTable);
-  rt.register_api("ole32.dll", "CreateStreamOnHGlobal",         &ole_CreateStreamOnHGlobal);
-  rt.register_api("ole32.dll", "GetHGlobalFromStream",          &ole_GetHGlobalFromStream);
+  rt.register_api_both<&ole_CoGetClassObject>("ole32.dll",      "CoGetClassObject");
+  rt.register_api_both<&ole_CreateItemMoniker>("ole32.dll",     "CreateItemMoniker");
+  rt.register_api_both<&ole_GetRunningObjectTable>("ole32.dll", "GetRunningObjectTable");
+  rt.register_api_both<&ole_CreateStreamOnHGlobal>("ole32.dll", "CreateStreamOnHGlobal");
+  rt.register_api_both<&ole_GetHGlobalFromStream>("ole32.dll",  "GetHGlobalFromStream");
 
   auto reg_oa = [&](const char* name, const char* ord, void* fn) {
     rt.register_api("oleaut32.dll", name, fn);
     rt.register_api("oleaut32.dll", ord,  fn);
   };
-  reg_oa("SysAllocString",        "ord_2",  reinterpret_cast<void*>(&oa_SysAllocString));
-  reg_oa("SysAllocStringLen",     "ord_4",  reinterpret_cast<void*>(&oa_SysAllocStringLen));
-  reg_oa("SysReAllocStringLen",   "ord_5",  reinterpret_cast<void*>(&oa_SysReAllocStringLen));
-  reg_oa("SysFreeString",         "ord_6",  reinterpret_cast<void*>(&oa_SysFreeString));
-  reg_oa("SysStringLen",          "ord_7",  reinterpret_cast<void*>(&oa_SysStringLen));
+  rt.register_api_both<&oa_SysAllocString>("oleaut32.dll",        "SysAllocString");
+  rt.register_api_both<&oa_SysAllocString>("oleaut32.dll",        "ord_2");
+  rt.register_api_both<&oa_SysAllocStringLen>("oleaut32.dll",     "SysAllocStringLen");
+  rt.register_api_both<&oa_SysAllocStringLen>("oleaut32.dll",     "ord_4");
+  rt.register_api_both<&oa_SysReAllocStringLen>("oleaut32.dll",   "SysReAllocStringLen");
+  rt.register_api_both<&oa_SysReAllocStringLen>("oleaut32.dll",   "ord_5");
+  rt.register_api_both<&oa_SysFreeString>("oleaut32.dll",         "SysFreeString");
+  rt.register_api_both<&oa_SysFreeString>("oleaut32.dll",         "ord_6");
+  rt.register_api_both<&oa_SysStringLen>("oleaut32.dll",          "SysStringLen");
+  rt.register_api_both<&oa_SysStringLen>("oleaut32.dll",          "ord_7");
   reg_oa("VariantInit",           "ord_8",  reinterpret_cast<void*>(&oa_VariantInit));
   reg_oa("VariantClear",          "ord_9",  reinterpret_cast<void*>(&oa_VariantClear));
   reg_oa("VariantCopy",           "ord_10", reinterpret_cast<void*>(&oa_VariantCopy));
@@ -542,14 +936,18 @@ void register_oleaut_com(Runtime& rt) {
   reg_oa("SafeArrayPtrOfIndex",   "ord_148",reinterpret_cast<void*>(&oa_SafeArrayPtrOfIndex));
   rt.register_api_both<&oa_SafeArrayGetVartype>("oleaut32.dll",    "SafeArrayGetVartype");
   rt.register_api_both<&oa_SafeArrayGetVartype>("oleaut32.dll",    "ord_77");
-  reg_oa("SysStringByteLen",      "ord_149",reinterpret_cast<void*>(&oa_SysStringByteLen));
+  rt.register_api_both<&oa_SysStringByteLen>("oleaut32.dll",       "SysStringByteLen");
+  rt.register_api_both<&oa_SysStringByteLen>("oleaut32.dll",       "ord_149");
   rt.register_api_both<&oa_SysAllocStringByteLen>("oleaut32.dll",  "SysAllocStringByteLen");
   rt.register_api_both<&oa_SysAllocStringByteLen>("oleaut32.dll",  "ord_150");
   reg_oa("LoadTypeLib",           "ord_161",reinterpret_cast<void*>(&oa_LoadTypeLib));
-  reg_oa("LoadRegTypeLib",        "ord_162",reinterpret_cast<void*>(&oa_LoadRegTypeLib));
+  rt.register_api_both<&oa_LoadRegTypeLib>("oleaut32.dll",         "LoadRegTypeLib");
+  rt.register_api_both<&oa_LoadRegTypeLib>("oleaut32.dll",         "ord_162");
   reg_oa("VarCmp",                "ord_176",reinterpret_cast<void*>(&oa_VarCmp));
-  reg_oa("VariantTimeToSystemTime","ord_185",reinterpret_cast<void*>(&oa_VariantTimeToSystemTime));
-  reg_oa("GetErrorInfo",          "ord_200",reinterpret_cast<void*>(&oa_GetErrorInfo));
+  rt.register_api_both<&oa_VariantTimeToSystemTime>("oleaut32.dll","VariantTimeToSystemTime");
+  rt.register_api_both<&oa_VariantTimeToSystemTime>("oleaut32.dll","ord_185");
+  rt.register_api_both<&oa_GetErrorInfo>("oleaut32.dll",           "GetErrorInfo");
+  rt.register_api_both<&oa_GetErrorInfo>("oleaut32.dll",           "ord_200");
   rt.register_api_both<&oa_SetErrorInfo>("oleaut32.dll",           "SetErrorInfo");
   rt.register_api_both<&oa_SetErrorInfo>("oleaut32.dll",           "ord_201");
   rt.register_api_both<&oa_CreateErrorInfo>("oleaut32.dll",        "CreateErrorInfo");
@@ -557,7 +955,8 @@ void register_oleaut_com(Runtime& rt) {
   rt.register_api_both("oleaut32.dll", "VarUI4FromStr", &oa_VarUI4FromStr);
   rt.register_api_both("oleaut32.dll", "ord_277",       &oa_VarUI4FromStr);
   reg_oa("SafeArrayCreateVector", "ord_411",reinterpret_cast<void*>(&oa_SafeArrayCreateVector));
-  reg_oa("OleLoadPicture",        "ord_418",reinterpret_cast<void*>(&oa_OleLoadPicture));
+  rt.register_api_both<&oa_OleLoadPicture>("oleaut32.dll",         "OleLoadPicture");
+  rt.register_api_both<&oa_OleLoadPicture>("oleaut32.dll",         "ord_418");
   rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "OleCreatePictureIndirect");
   rt.register_api_both<&oa_OleCreatePictureIndirect>("oleaut32.dll", "ord_419");
 }

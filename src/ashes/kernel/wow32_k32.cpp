@@ -315,9 +315,9 @@ uint32_t w32_GetModuleHandleExA(const uint32_t* a, cpu::Guest32Regs*) {
 
 } // namespace
 
-bool find_pe_rsrc_data(uint32_t hmod32, uint32_t type_id, uint32_t name_id,
+bool find_pe_rsrc_data(void* hmod, uint32_t type_id, uint32_t name_id,
                        const uint8_t** out_data, uint32_t* out_size) {
-  auto* mod = Runtime::instance().find_module_by_handle(p32(hmod32));
+  auto* mod = hmod ? Runtime::instance().find_module_by_handle(hmod) : Runtime::instance().main_module();
   if (!mod || mod->is_synthetic || !mod->base) return false;
   uint32_t pe_off = 0;
   std::memcpy(&pe_off, mod->base + 0x3C, 4);

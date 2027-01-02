@@ -343,19 +343,25 @@ URN_MS_ABI LPWSTR u32_CharUpperW(LPWSTR s) {
   return s;
 }
 URN_MS_ABI HANDLE u32_BeginPaint(HANDLE hwnd, void* lpPaint) {
+  uint32_t hdc32 = make_window_dc32(wm::handle_to_hwnd(hwnd));
   if (lpPaint) {
     std::memset(lpPaint, 0, 72);
     int32_t w = 1280, h = 720;
     wm::get_client_rect(wm::handle_to_hwnd(hwnd), &w, &h);
     auto* p = static_cast<uint8_t*>(lpPaint);
-    uint64_t hdc = 0x00DC0001ULL;
-    std::memcpy(p + 0, &hdc, 8);
-    int32_t rc[4] = {0, 0, w, h};
+    uint64_t hdc64 = static_cast<uint64_t>(hdc32);
+    uint32_t erase = 1u;
+    std::memcpy(p + 0, &hdc64, 8);
+    std::memcpy(p + 8, &erase, 4);
+    int32_t rc[4] = {0, 0, std::max(1, w), std::max(1, h)};
     std::memcpy(p + 12, rc, 16);
   }
-  return reinterpret_cast<HANDLE>(0x00DC0001ULL);
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(hdc32));
 }
-URN_MS_ABI BOOL u32_EndPaint(HANDLE, const void*) { return 1; }
+URN_MS_ABI BOOL u32_EndPaint(HANDLE, const void*) {
+  flush_pending_gdi_present();
+  return 1;
+}
 
 } // namespace
 
