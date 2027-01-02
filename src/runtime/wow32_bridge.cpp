@@ -815,6 +815,21 @@ void set_guest32_edx(cpu::Guest32Regs* regs, uint32_t hi) {
   if (regs) regs->edx = hi;
 }
 
+uint32_t intern_low32_cstr(const char* s) {
+  if (!s) return 0u;
+  static std::mutex s_mtx;
+  static std::unordered_map<std::string, uint32_t> s_cache;
+  std::string key(s);
+  std::lock_guard<std::mutex> lk(s_mtx);
+  if (auto it = s_cache.find(key); it != s_cache.end()) return it->second;
+  auto* p = static_cast<char*>(low32_malloc(key.size() + 1));
+  if (!p) return 0u;
+  std::memcpy(p, key.c_str(), key.size() + 1);
+  uint32_t va = to32(p);
+  s_cache.emplace(std::move(key), va);
+  return va;
+}
+
 void reg32_data(std::string_view dll, std::string_view fn, uint32_t data_va32) {
   g_specs[make_key(dll, fn)] = Reg32Spec{0, false, nullptr, data_va32};
 }

@@ -862,8 +862,8 @@ def count_cpp_params(param_str: str) -> int:
     parts.append(s[start:].strip())
     total = 0
     for p in parts:
-        # `double` (non-pointer) occupies 2 DWORDs on x86-32 stdcall stack
-        if re.search(r'\bdouble\b', p) and '*' not in p:
+        # `double` / 64-bit integers (non-pointer) occupy 2 DWORDs on x86-32 stdcall stack
+        if re.search(r'\b(double|uint64_t|int64_t|ULONGLONG|LONGLONG)\b', p) and '*' not in p:
             total += 2
         else:
             total += 1

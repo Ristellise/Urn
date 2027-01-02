@@ -192,9 +192,6 @@ uint32_t sus32_GetAchievementAndUnlockTime(const uint32_t* a, cpu::Guest32Regs* 
 uint32_t sus32_StoreStats(const uint32_t*, cpu::Guest32Regs*) {
   return steam_detail::stats_store() ? 1 : 0;
 }
-uint32_t sus32_ResetAllStats(const uint32_t* a, cpu::Guest32Regs*) {
-  return steam_detail::stats_reset_all((a[0] & 0xFFu) != 0) ? 1 : 0;
-}
 uint32_t sus32_GetAchievementDisplayAttr(const uint32_t* a, cpu::Guest32Regs*) {
   const char* key = static_cast<const char*>(p32(a[1]));
   if (key && std::strcmp(key, "hidden") == 0) return intern_low32_str("0");
@@ -558,18 +555,6 @@ uint32_t s32_SteamInput(const uint32_t*, cpu::Guest32Regs*) { return find_or_cre
 uint32_t s32_SteamScreenshots(const uint32_t*, cpu::Guest32Regs*) { return find_or_create_interface32("SteamScreenshots"); }
 uint32_t s32_SteamGeneric(const uint32_t*, cpu::Guest32Regs*) { return find_or_create_interface32("Generic"); }
 
-// Flat C API (__cdecl) adapter: shifts past leading `ISteamFoo* self` (a[0]) into __thiscall method args (a + 1).
-template <Custom32Fn MethodFn>
-uint32_t s32_flat(const uint32_t* a, cpu::Guest32Regs* r) {
-  return MethodFn(a + 1, r);
-}
-uint32_t s32_flat_GetSteamID(const uint32_t*, cpu::Guest32Regs* r) {
-  uint64_t sid = steam_detail::get_steam_id();
-  if (r) r->edx = static_cast<uint32_t>(sid >> 32);
-  return static_cast<uint32_t>(sid & 0xFFFFFFFFu);
-}
-uint32_t s32_flat_ret24k(const uint32_t*, cpu::Guest32Regs*) { return 24000u; }
-
 } // namespace
 
 void register_wow32_steam() {
@@ -639,137 +624,8 @@ void register_wow32_steam() {
                          "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamMatchmaking_v009", "SteamAPI_SteamHTTP_v003", "SteamAPI_SteamInventory_v003",
                          "SteamAPI_SteamMusic_v001", "SteamAPI_SteamVideo_v002", "SteamAPI_SteamRemotePlay_v001"})
     reg32_custom(dll, nm, 0, s32_SteamGeneric);
-
-  // Flat C API: ISteamApps
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsSubscribed",                    0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsLowViolence",                   0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsCybercafe",                     0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsVACBanned",                     0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetCurrentGameLanguage",           0, sa32_GetCurrentGameLanguage);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetAvailableGameLanguages",        0, sa32_GetAvailableGameLanguages);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsSubscribedApp",                 0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsDlcInstalled",                  0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetEarliestPurchaseUnixTime",      0, sa32_GetEarliestPurchaseUnixTime);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsSubscribedFromFreeWeekend",     0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetDLCCount",                      0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BGetDLCDataByIndex",               0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetAppInstallDir",                 0, s32_flat<sa32_GetAppInstallDir>);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsAppInstalled",                  0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetAppOwner",                      0, s32_flat_GetSteamID);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetAppBuildId",                    0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamApps_BIsSubscribedFromFamilySharing",   0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamApps_GetLaunchQueryParam",              0, steam32_ret_empty_str);
-
-  // Flat C API: ISteamUser
-  reg32_custom(dll, "SteamAPI_ISteamUser_BLoggedOn",                        0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamUser_GetSteamID",                       0, s32_flat_GetSteamID);
-  reg32_custom(dll, "SteamAPI_ISteamUser_GetUserDataFolder",                0, s32_flat<su32_GetUserDataFolder>);
-  reg32_custom(dll, "SteamAPI_ISteamUser_GetPlayerSteamLevel",              0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamUser_GetVoiceOptimalSampleRate",        0, s32_flat_ret24k);
-
-  // Flat C API: ISteamUtils
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetSecondsSinceAppActive",        0, sut32_GetSecondsSinceAppActive);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetSecondsSinceComputerActive",   0, sut32_GetSecondsSinceComputerActive);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetConnectedUniverse",            0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetServerRealTime",               0, sut32_GetServerRealTime);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetIPCountry",                    0, sut32_GetIPCountry);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetImageSize",                    0, s32_flat<sut32_GetImageSize>);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetImageRGBA",                    0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetCurrentBatteryPower",          0, sut32_GetCurrentBatteryPower);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetAppID",                        0, sut32_GetAppID);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_SetOverlayNotificationPosition",  0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_IsAPICallCompleted",              0, s32_flat<sut32_IsAPICallCompleted>);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetAPICallResult",                0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_IsOverlayEnabled",                0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_BOverlayNeedsPresent",            0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_GetSteamUILanguage",              0, sut32_GetSteamUILanguage);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_IsSteamRunningInVR",              0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_IsSteamInBigPictureMode",         0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUtils_IsSteamRunningOnSteamDeck",       0, steam32_ret0);
-
-  // Flat C API: ISteamFriends
-  reg32_custom(dll, "SteamAPI_ISteamFriends_GetPersonaName",                0, sf32_GetPersonaName);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_GetPersonaState",               0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_GetFriendCount",                0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_SetRichPresence",               0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_ClearRichPresence",             0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_ActivateGameOverlay",           0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToUser",     0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage",  0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToStore",    0, steam32_ret0);
-
-  // Flat C API: ISteamUserStats (persistent local stats + achievements!)
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_RequestCurrentStats",         0, s32_flat<sus32_RequestCurrentStats>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetStatInt32",                0, s32_flat<sus32_GetStatInt>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetStatFloat",                0, s32_flat<sus32_GetStatFloat>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_SetStatInt32",                0, s32_flat<sus32_SetStatInt>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_SetStatFloat",                0, s32_flat<sus32_SetStatFloat>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_UpdateAvgRateStat",           0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievement",              0, s32_flat<sus32_GetAchievement>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_SetAchievement",              0, s32_flat<sus32_SetAchievement>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_ClearAchievement",            0, s32_flat<sus32_ClearAchievement>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementAndUnlockTime", 0, s32_flat<sus32_GetAchievementAndUnlockTime>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_StoreStats",                  0, s32_flat<sus32_StoreStats>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_ResetAllStats",               0, s32_flat<sus32_ResetAllStats>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementIcon",          0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute", 0, s32_flat<sus32_GetAchievementDisplayAttr>);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_IndicateAchievementProgress", 0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetNumAchievements",          0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementName",          0, steam32_ret_empty_str);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_RequestUserStats",            0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetUserStatInt32",            0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetUserStatFloat",            0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetUserAchievement",          0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetUserAchievementAndUnlockTime", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_FindOrCreateLeaderboard",     0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_FindLeaderboard",             0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetLeaderboardName",          0, steam32_ret_empty_str);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetLeaderboardEntryCount",    0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetLeaderboardSortMethod",    0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetLeaderboardDisplayType",   0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_DownloadLeaderboardEntries",  0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_DownloadLeaderboardEntriesForUsers", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_UploadLeaderboardScore",      0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_AttachLeaderboardUGCHandle",  0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetNumberOfCurrentPlayers",   0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_RequestGlobalAchievementPercentages", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetMostAchievedAchievementInfo", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetNextMostAchievedAchievementInfo", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementAchievedPercent", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_RequestGlobalStats",          0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetGlobalStatInt64",          0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetGlobalStatDouble",         0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetGlobalStatHistoryInt64",   0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetGlobalStatHistoryDouble",  0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementProgressLimitsInt32", 0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUserStats_GetAchievementProgressLimitsFloat", 0, steam32_ret0);
-
-  // Flat C API: ISteamRemoteStorage
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_FileWrite",               0, s32_flat<srs32_FileWrite>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_FileRead",                0, s32_flat<srs32_FileRead>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_FileForget",              0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_FileDelete",              0, s32_flat<srs32_FileDelete>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_FileExists",              0, s32_flat<srs32_FileExists>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_FilePersisted",           0, s32_flat<srs32_FileExists>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_GetFileSize",             0, s32_flat<srs32_GetFileSize>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_GetFileTimestamp",        0, s32_flat<srs32_GetFileTimestamp>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_GetFileCount",            0, s32_flat<srs32_GetFileCount>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_GetFileNameAndSize",      0, s32_flat<srs32_GetFileNameAndSize>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_GetQuota",                0, s32_flat<srs32_GetQuota>);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount",0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp",    0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamRemoteStorage_SetCloudEnabledForApp",   0, steam32_ret0);
-
-  // Flat C API: ISteamUGC
-  reg32_custom(dll, "SteamAPI_ISteamUGC_GetNumSubscribedItems",             0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_GetSubscribedItems",                0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_GetItemState",                      0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_GetItemInstallInfo",                0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest",      0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_SendQueryUGCRequest",               0, steam32_ret0);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_ReleaseQueryUGCRequest",            0, steam32_ret1);
-  reg32_custom(dll, "SteamAPI_ISteamUGC_Init",                              0, steam32_ret1);
+  // Note: all SteamAPI_ISteam*_... flat C API exports are registered once for both
+  // steam_api64.dll and steam_api.dll via register_api_both_cdecl in steam_interfaces.cpp!
 }
 
 } // namespace urn::win32

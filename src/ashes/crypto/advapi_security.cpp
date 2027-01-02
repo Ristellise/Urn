@@ -310,10 +310,6 @@ URN_MS_ABI BOOL adv_CryptExportKey(HANDLE, HANDLE, DWORD, DWORD, void*, DWORD* c
 URN_MS_ABI BOOL adv_CryptSetHashParam(HANDLE, DWORD, const void*, DWORD) { return 1; }
 URN_MS_ABI BOOL adv_CryptSignHashW(HANDLE, DWORD, LPCWSTR, DWORD, void*, DWORD* cb) { if (cb) *cb = 0; return 0; }
 
-// Thin 32-bit wrappers for T** out-params & 64-bit REGHANDLE params
-uint32_t w32_adv_EventUnregister(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t w32_adv_EventWrite(const uint32_t*, cpu::Guest32Regs*)      { return 0; }
-
 // Promoted dual-ABI advapi32 Security / Account / SCM APIs
 URN_MS_ABI BOOL adv_ConvertSidToStringSidA(void*, LPSTR* out_str) {
   if (!out_str) return 0;
@@ -547,8 +543,8 @@ void register_advapi_security_apis(Runtime& rt) {
   rt.register_api_both<&adv_CreateRestrictedToken>("advapi32.dll",     "CreateRestrictedToken");
   rt.register_api_both<&adv_CryptGetUserKey>("advapi32.dll",           "CryptGetUserKey");
   rt.register_api_both<&adv_EventRegister>("advapi32.dll",             "EventRegister");
-  rt.register_api_with_32("advapi32.dll", "EventUnregister",           &adv_EventUnregister, 2, w32_adv_EventUnregister);
-  rt.register_api_with_32("advapi32.dll", "EventWrite",                &adv_EventWrite,      5, w32_adv_EventWrite);
+  rt.register_api_both<&adv_EventUnregister>("advapi32.dll",           "EventUnregister");
+  rt.register_api_both<&adv_EventWrite>("advapi32.dll",                "EventWrite");
   rt.register_api_both("advapi32.dll",    "LookupAccountNameA",        &adv_LookupAccountNameA);
   rt.register_api_both("advapi32.dll",    "LookupAccountNameW",        &adv_LookupAccountNameW);
   rt.register_api_both("advapi32.dll",    "LookupAccountSidA",         &adv_LookupAccountSidA);
@@ -561,26 +557,10 @@ void register_advapi_security_apis(Runtime& rt) {
   rt.register_api_both("advapi32.dll",    "EnumServicesStatusW",       &adv_EnumServicesStatusW);
   rt.register_api_both("advapi32.dll",    "CloseServiceHandle",        &adv_CloseServiceHandle);
   rt.register_api_both<&adv_RegisterTraceGuidsW>("advapi32.dll",       "RegisterTraceGuidsW");
-  rt.register_api_with_32("advapi32.dll", "UnregisterTraceGuids",      &adv_UnregisterTraceGuids, 2,
-      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
-        return adv_UnregisterTraceGuids(h);
-      });
-  rt.register_api_with_32("advapi32.dll", "TraceEvent",                &adv_TraceEvent, 3,
-      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
-        return adv_TraceEvent(h, p32(a[2]));
-      });
-  rt.register_api_with_32("advapi32.dll", "GetTraceEnableFlags",       &adv_GetTraceEnableFlags, 2,
-      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
-        return adv_GetTraceEnableFlags(h);
-      });
-  rt.register_api_with_32("advapi32.dll", "GetTraceEnableLevel",       &adv_GetTraceEnableLevel, 2,
-      [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-        uint64_t h = static_cast<uint64_t>(a[0]) | (static_cast<uint64_t>(a[1]) << 32);
-        return adv_GetTraceEnableLevel(h);
-      });
+  rt.register_api_both<&adv_UnregisterTraceGuids>("advapi32.dll",      "UnregisterTraceGuids");
+  rt.register_api_both<&adv_TraceEvent>("advapi32.dll",                "TraceEvent");
+  rt.register_api_both<&adv_GetTraceEnableFlags>("advapi32.dll",       "GetTraceEnableFlags");
+  rt.register_api_both<&adv_GetTraceEnableLevel>("advapi32.dll",       "GetTraceEnableLevel");
   rt.register_api_both<&adv_GetTraceLoggerHandle>("advapi32.dll",      "GetTraceLoggerHandle");
   rt.register_api_both<&adv_AllocateLocallyUniqueId>("advapi32.dll",   "AllocateLocallyUniqueId");
   rt.register_api_both<&adv_InitializeAcl>("advapi32.dll",             "InitializeAcl");
