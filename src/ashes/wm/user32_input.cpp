@@ -210,7 +210,67 @@ URN_MS_ABI DWORD u32_GetRawInputData(HANDLE hRawInput, DWORD uiCommand, void* pD
                                uiCommand == 0x10000005u, pData, pcbSize);
 }
 
-URN_MS_ABI uint32_t u32_SendInput(uint32_t cInputs, void*, int32_t) {
+URN_MS_ABI void u32_keybd_event(uint8_t bVk, uint8_t /*bScan*/, DWORD dwFlags, void* /*dwExtraInfo*/) {
+  bool down = (dwFlags & 0x0002u /*KEYEVENTF_KEYUP*/) == 0;
+  auto& inp = live_input();
+  if (down) {
+    if ((inp.keys[bVk] & 0x80u) == 0) inp.keys[bVk] ^= 0x01u;
+    inp.keys[bVk] |= 0x80u;
+    inp.async_pressed[bVk] = 1;
+  } else {
+    inp.keys[bVk] &= static_cast<uint8_t>(~0x80u);
+  }
+  inject_virtual_key(bVk, down);
+}
+
+URN_MS_ABI void u32_mouse_event(DWORD dwFlags, int32_t dx, int32_t dy, int32_t dwData, void* /*dwExtraInfo*/) {
+  if (dwFlags & 0x0001u /*MOUSEEVENTF_MOVE*/) {
+    if (dwFlags & 0x8000u /*MOUSEEVENTF_ABSOLUTE*/) {
+      auto dm = wm::query_display_metrics();
+      int32_t x = static_cast<int32_t>((static_cast<int64_t>(dx) * dm.mon_w) / 65535);
+      int32_t y = static_cast<int32_t>((static_cast<int64_t>(dy) * dm.mon_h) / 65535);
+      auto& inp = live_input();
+      inp.mouse_x = x;
+      inp.mouse_y = y;
+      wm::set_cursor_screen_pos(x, y);
+    } else if (dx != 0 || dy != 0) {
+      inject_virtual_mouse_delta(dx, dy);
+    }
+  }
+  if (dwFlags & 0x0002u /*LEFTDOWN*/)   inject_virtual_mouse_button(1, true);
+  if (dwFlags & 0x0004u /*LEFTUP*/)     inject_virtual_mouse_button(1, false);
+  if (dwFlags & 0x0008u /*RIGHTDOWN*/)  inject_virtual_mouse_button(2, true);
+  if (dwFlags & 0x0010u /*RIGHTUP*/)    inject_virtual_mouse_button(2, false);
+  if (dwFlags & 0x0020u /*MIDDLEDOWN*/) inject_virtual_mouse_button(3, true);
+  if (dwFlags & 0x0040u /*MIDDLEUP*/)   inject_virtual_mouse_button(3, false);
+  if (dwFlags & 0x0800u /*WHEEL*/)      inject_virtual_mouse_wheel(static_cast<int16_t>(dwData));
+}
+
+URN_MS_ABI uint32_t u32_SendInput(uint32_t cInputs, const uint8_t* pInputs, int32_t cbSize) {
+  if (!pInputs || cInputs == 0 || cbSize < 16) return 0;
+  size_t union_off = (cbSize >= 40) ? 8u : 4u; // PE64 INPUT=40B (union @ +8), PE32 INPUT=28B (union @ +4)
+  for (uint32_t i = 0; i < cInputs; ++i) {
+    const uint8_t* ent = pInputs + static_cast<size_t>(i) * static_cast<size_t>(cbSize);
+    uint32_t type = 0;
+    std::memcpy(&type, ent, 4);
+    const uint8_t* u = ent + union_off;
+    if (type == 0u /*INPUT_MOUSE*/ && static_cast<size_t>(cbSize) >= union_off + 16u) {
+      int32_t dx = 0, dy = 0, data = 0;
+      uint32_t flags = 0;
+      std::memcpy(&dx,    u + 0,  4);
+      std::memcpy(&dy,    u + 4,  4);
+      std::memcpy(&data,  u + 8,  4);
+      std::memcpy(&flags, u + 12, 4);
+      u32_mouse_event(flags, dx, dy, data, nullptr);
+    } else if (type == 1u /*INPUT_KEYBOARD*/ && static_cast<size_t>(cbSize) >= union_off + 8u) {
+      uint16_t vk = 0, scan = 0;
+      uint32_t flags = 0;
+      std::memcpy(&vk,    u + 0, 2);
+      std::memcpy(&scan,  u + 2, 2);
+      std::memcpy(&flags, u + 4, 4);
+      u32_keybd_event(static_cast<uint8_t>(vk & 0xFFu), static_cast<uint8_t>(scan & 0xFFu), flags, nullptr);
+    }
+  }
   return cInputs;
 }
 
@@ -447,7 +507,9 @@ URN_MS_ABI LONG   imm_GetCompositionStringA(HANDLE, DWORD, void*, DWORD) { retur
 
 void register_user32_input_apis(Runtime& rt) {
   auto reg = [&](const char* name, auto fn) { rt.register_api("user32.dll", name, fn); };
-  reg("SendInput",                  &u32_SendInput);
+  rt.register_api_both<&u32_SendInput>("user32.dll",   "SendInput");
+  rt.register_api_both<&u32_keybd_event>("user32.dll", "keybd_event");
+  rt.register_api_both<&u32_mouse_event>("user32.dll", "mouse_event");
   reg("EnumDisplayDevicesA",        &u32_EnumDisplayDevicesA);
   reg("EnumDisplayDevicesW",        &u32_EnumDisplayDevicesW);
   reg("GetGuiResources",            &u32_GetGuiResources);

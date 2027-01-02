@@ -659,9 +659,6 @@ void register_wow32_user32_extra() {
   reg32_custom("user32.dll", "CreateDialogParamA",         5, u32_ret0);
   reg32_custom("user32.dll", "CreateDialogIndirectParamW", 5, u32_ret0);
   reg32_custom("user32.dll", "CreateDialogIndirectParamA", 5, u32_ret0);
-  reg32_custom("user32.dll", "SendInput",                  3, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
-    return a[0];
-  });
   reg32_custom("user32.dll", "DialogBoxParamW",            5, [](const uint32_t* a, cpu::Guest32Regs*) -> uint32_t {
     return static_cast<uint32_t>(wm::run_modal_dialog(a[2], a[3], static_cast<int32_t>(a[4]), true));
   });
