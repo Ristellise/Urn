@@ -1,8 +1,8 @@
 #pragma once
 
 #include "ashes/wm/wm_core.hpp"
-#include "runtime/lowmem32.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/lowmem32.hpp"
+#include "omg64/bridge.hpp"
 
 #include <SDL3/SDL.h>
 

@@ -1,5 +1,5 @@
 #include "runtime/win32_types.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/audio/xaudio2_sdl.hpp"
 #include "ashes/gpu/dxvk_bridge.hpp"
 #include "ashes/input/input_sdl.hpp"

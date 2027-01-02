@@ -1,5 +1,5 @@
-#include "runtime/wow32_bridge.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/bridge.hpp"
+#include "omg64/lowmem32.hpp"
 #include "ashes/gpu/dxvk_d3d_common.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "cpu/x86_fast_stubs.hpp"

@@ -1,5 +1,5 @@
 #include "ashes/input/input_sdl.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"
 #include "cpu/win64_ctx.hpp"

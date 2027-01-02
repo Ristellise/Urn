@@ -7,7 +7,7 @@
 #include "common/log.hpp"
 #include "cpu/exec_backend.hpp"
 #include "runtime/runtime.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 
 #include <atomic>
 #include <cstdint>

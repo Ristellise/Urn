@@ -1,7 +1,7 @@
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "runtime/win32_types.hpp"
 #include "runtime/runtime.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "ashes/gpu/d3d9_internal.hpp"
 
 #include <SDL3/SDL.h>

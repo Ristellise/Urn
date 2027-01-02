@@ -1,7 +1,7 @@
 #pragma once
 
-#include "runtime/wow32_bridge.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/bridge.hpp"
+#include "omg64/lowmem32.hpp"
 #include "ashes/gpu/surface_upload.hpp"
 
 #include <SDL3/SDL.h>

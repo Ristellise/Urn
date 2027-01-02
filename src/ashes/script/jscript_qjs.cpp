@@ -17,8 +17,8 @@ uint32_t create_jscript_instance32(uint32_t /*riid32*/, uint32_t ppv32) {
 
 #else
 
-#include "runtime/lowmem32.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/lowmem32.hpp"
+#include "omg64/bridge.hpp"
 #include "runtime/win32_types.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "ashes/gpu/wow32_d2d1_internal.hpp"

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "ashes/gpu/dxvk_d3d_common.hpp"
-#include "runtime/wow32_bridge.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/bridge.hpp"
+#include "omg64/lowmem32.hpp"
 
 #ifndef DXVK_NATIVE
 #define DXVK_NATIVE 1

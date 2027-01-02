@@ -1,5 +1,5 @@
 #include "runtime/win32_types.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win32_thunk.hpp"

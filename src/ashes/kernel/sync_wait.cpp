@@ -1,5 +1,5 @@
 #include "runtime/win32_types.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "ashes/kernel/thread_mgr.hpp"
 #include "common/utf.hpp"

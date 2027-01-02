@@ -1,6 +1,6 @@
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "common/log.hpp"
 

@@ -4,7 +4,7 @@
 #include "redist/redist_manager.hpp"
 #include "scanner/game_scanner.hpp"
 #include "runtime/runtime.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 
 #include <argparse/argparse.hpp>
 

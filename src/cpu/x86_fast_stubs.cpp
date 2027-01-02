@@ -1,7 +1,7 @@
 #include "cpu/x86_fast_stubs.hpp"
 #include "cpu/exec_backend.hpp"
 #include "cpu/win32_ctx.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 
 #include <cstring>
 #include <mutex>

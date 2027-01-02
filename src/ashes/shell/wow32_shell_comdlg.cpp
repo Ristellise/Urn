@@ -1,6 +1,6 @@
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/wm/wm_core.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"
 #include "common/log.hpp"

@@ -1,5 +1,5 @@
-#include "runtime/wow32_bridge.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/bridge.hpp"
+#include "omg64/lowmem32.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"
 #include "cpu/exec_backend.hpp"

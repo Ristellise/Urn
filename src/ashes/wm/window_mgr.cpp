@@ -2,7 +2,7 @@
 #include "ashes/kernel/object_table.hpp"
 
 #include "cpu/exec_backend.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "ashes/wm/sdl_icon_cursor.hpp"
 #include "common/log.hpp"
 

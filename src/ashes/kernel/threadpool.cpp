@@ -5,8 +5,8 @@
 // Works cleanly on both PE64 (via `call_guest64`) and PE32 (via `call_guest32`), initializing real
 // guest TEB state on every pooled worker pthread so callbacks can freely use TLS, SEH, and Win32 APIs.
 #include "runtime/win32_types.hpp"
-#include "runtime/lowmem32.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/lowmem32.hpp"
+#include "omg64/bridge.hpp"
 #include "common/log.hpp"
 #include "cpu/exec_backend.hpp"
 #include "ashes/kernel/object_table.hpp"

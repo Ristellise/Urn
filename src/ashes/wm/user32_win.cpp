@@ -1,4 +1,4 @@
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/wm/user32_win.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "ashes/input/input_sdl.hpp"

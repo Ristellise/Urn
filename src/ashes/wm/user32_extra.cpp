@@ -1,6 +1,6 @@
 #include "runtime/win32_types.hpp"
 #include "runtime/runtime.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/wm/user32_win.hpp"
 #include "ashes/input/input_sdl.hpp"
 #include "ashes/wm/wm_core.hpp"

@@ -1,8 +1,8 @@
 #include "ashes/steam/steam_condenser.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "cpu/x86_fast_stubs.hpp"
-#include "runtime/lowmem32.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/lowmem32.hpp"
+#include "omg64/bridge.hpp"
 #include "common/log.hpp"
 
 #include <algorithm>

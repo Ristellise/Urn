@@ -1,6 +1,6 @@
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "pe/pe_image.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"

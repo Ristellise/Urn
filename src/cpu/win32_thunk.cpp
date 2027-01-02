@@ -2,7 +2,7 @@
 #include "cpu/win32_thunk.hpp"
 #include "cpu/win32_ctx.hpp"
 #include "cpu/win64_ctx.hpp"
-#include "runtime/lowmem32.hpp"
+#include "omg64/lowmem32.hpp"
 #include "common/log.hpp"
 #include "common/perf_stats.hpp"
 

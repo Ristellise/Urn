@@ -1,5 +1,5 @@
 #include "runtime/win32_types.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "common/log.hpp"
 #include "common/utf.hpp"

@@ -1,6 +1,6 @@
 #include "ashes/script/typelib_msft.hpp"
-#include "runtime/lowmem32.hpp"
-#include "runtime/wow32_bridge.hpp"
+#include "omg64/lowmem32.hpp"
+#include "omg64/bridge.hpp"
 #include "ashes/gpu/wow32_d2d1_internal.hpp"
 #include "cpu/win32_thunk.hpp"
 #include "runtime/runtime.hpp"
