@@ -1,4 +1,5 @@
 #include "omg64/bridge.hpp"
+#include "omg64/com.hpp"
 #include "ashes/kernel/object_table.hpp"
 #include "omg64/lowmem32.hpp"
 #include "runtime/runtime.hpp"
@@ -1357,3 +1358,104 @@ void wow32_cs_leave(void* cs32_raw) {
 }
 
 } // namespace urn::win32
+
+namespace urn::omg64 {
+
+namespace {
+URN_MS_ABI uint32_t default_com64_ok()      { return 0u; }
+URN_MS_ABI uint32_t default_com64_notimpl() { return 0x80004001u; }
+} // namespace
+
+ComVtblDual build_com_vtbl_dual(const char* dll, const char* iface, int num_slots,
+                                const std::vector<std::pair<int, ComSlotDualSpec>>& methods,
+                                uint32_t default_hr) {
+  auto** v64 = new const void*[static_cast<size_t>(num_slots)];
+  void* def64 = (default_hr == 0u)
+      ? ::urn::cpu::wrap_com64_slot(&default_com64_ok)
+      : ::urn::cpu::wrap_com64_slot(&default_com64_notimpl);
+  for (int i = 0; i < num_slots; ++i) {
+    v64[i] = def64;
+  }
+
+  auto* v32 = static_cast<uint32_t*>(win32::low32_calloc(static_cast<size_t>(num_slots), sizeof(uint32_t)));
+  for (int i = 0; i < num_slots; ++i) {
+    std::string nm = std::string("__") + iface + "_slot" + std::to_string(i);
+    v32[i] = win32::to32(win32::resolve_wow32_import(dll, nm, 0, false, true));
+  }
+
+  for (const auto& [slot, spec] : methods) {
+    if (slot < 0 || slot >= num_slots) continue;
+    v64[slot] = spec.slot64;
+    std::string nm = std::string("__") + iface + "_m" + std::to_string(slot);
+    win32::reg32_custom(dll, nm, spec.nargs_dwords, spec.fn32);
+    v32[slot] = win32::to32(win32::resolve_wow32_import(dll, nm, 0, false, true));
+  }
+
+  return ComVtblDual{v64, win32::to32(v32)};
+}
+
+bool read_com_istream(void* istream, std::vector<uint8_t>& out,
+                      size_t max_bytes, bool seek_start) {
+  out.clear();
+  if (!istream) return false;
+  auto& rt = win32::Runtime::instance();
+  constexpr size_t kChunk = 65536;
+
+  if (rt.is_32bit_process()) {
+    uint32_t stm32 = win32::to32(istream);
+    uint32_t vt32_va = *static_cast<const uint32_t*>(win32::p32(stm32));
+    if (!vt32_va) return false;
+    const auto* vt32 = static_cast<const uint32_t*>(win32::p32(vt32_va));
+    if (seek_start && vt32[5]) {
+      uint32_t sargs[5] = {stm32, 0u, 0u, 0u /*STREAM_SEEK_SET*/, 0u};
+      cpu::call_guest32(vt32[5], sargs, 5);
+    }
+    if (!vt32[3]) return false;
+    auto* scratch = static_cast<uint8_t*>(win32::low32_calloc(1, kChunk + 16));
+    if (!scratch) return false;
+    auto* pcb = reinterpret_cast<uint32_t*>(scratch + kChunk);
+    uint32_t buf32 = win32::to32(scratch);
+    uint32_t pcb32 = win32::to32(pcb);
+    while (max_bytes == 0 || out.size() < max_bytes) {
+      size_t want = kChunk;
+      if (max_bytes != 0 && max_bytes - out.size() < want) want = max_bytes - out.size();
+      *pcb = 0;
+      uint32_t rargs[4] = {stm32, buf32, static_cast<uint32_t>(want), pcb32};
+      int32_t hr = static_cast<int32_t>(cpu::call_guest32(vt32[3], rargs, 4));
+      if (hr < 0 || *pcb == 0) break;
+      uint32_t got = std::min<uint32_t>(*pcb, static_cast<uint32_t>(want));
+      out.insert(out.end(), scratch, scratch + got);
+      if (got < want) break;
+    }
+    win32::low32_free(scratch);
+    return !out.empty();
+  }
+
+  const auto* vt64 = *static_cast<void* const* const*>(istream);
+  if (!vt64) return false;
+  auto& be = cpu::backend();
+  if (seek_start && vt64[5]) {
+    be.call_guest64(reinterpret_cast<uint64_t>(vt64[5]),
+                    reinterpret_cast<uint64_t>(istream), 0, 0 /*STREAM_SEEK_SET*/, 0);
+  }
+  if (!vt64[3]) return false;
+  std::vector<uint8_t> chunk(kChunk);
+  while (max_bytes == 0 || out.size() < max_bytes) {
+    size_t want = kChunk;
+    if (max_bytes != 0 && max_bytes - out.size() < want) want = max_bytes - out.size();
+    uint32_t got = 0;
+    int32_t hr = static_cast<int32_t>(be.call_guest64(
+        reinterpret_cast<uint64_t>(vt64[3]),
+        reinterpret_cast<uint64_t>(istream),
+        reinterpret_cast<uint64_t>(chunk.data()),
+        static_cast<uint64_t>(want),
+        reinterpret_cast<uint64_t>(&got)));
+    if (hr < 0 || got == 0) break;
+    got = std::min<uint32_t>(got, static_cast<uint32_t>(want));
+    out.insert(out.end(), chunk.data(), chunk.data() + got);
+    if (got < want) break;
+  }
+  return !out.empty();
+}
+
+} // namespace urn::omg64

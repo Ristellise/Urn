@@ -1920,12 +1920,19 @@ void register_wow32_x3daudio() {
   };
   for (const char* dll : {"xaudio2_9.dll", "xaudio2_9redist.dll", "xaudio2_8.dll"}) {
     reg32_custom(dll, "XAudio2Create",                3, xa28_create32);
+    reg32_custom(dll, "ord_1",                        3, xa28_create32);
     reg32_custom(dll, "CreateAudioReverb",            1, xa28_reverb32);
+    reg32_custom(dll, "ord_2",                        1, xa28_reverb32);
     reg32_custom(dll, "CreateAudioVolumeMeter",       1, xa28_volmeter32);
+    reg32_custom(dll, "ord_3",                        1, xa28_volmeter32);
     reg32_custom(dll, "CreateFX",                     4, xa28_createfx32);
+    reg32_custom(dll, "ord_4",                        4, xa28_createfx32);
     reg32_custom(dll, "X3DAudioCalculate",            0, x3d_calc32);
+    reg32_custom(dll, "ord_5",                        0, x3d_calc32);
     reg32_custom(dll, "X3DAudioInitialize",           0, x3d_init32);
+    reg32_custom(dll, "ord_6",                        0, x3d_init32);
     reg32_custom(dll, "XAudio2CreateWithVersionInfo", 4, xa28_create32);
+    reg32_custom(dll, "ord_7",                        4, xa28_create32);
   }
 }
 

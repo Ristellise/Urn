@@ -141,24 +141,35 @@ int main(int argc, char** argv) {
   int  max_64_only  = program.get<int>("--max-64-only");
   int  max_32_only  = program.get<int>("--max-32-only");
   if (audit_parity) {
+    auto is_internal = [](const std::string& fn) {
+      return fn.starts_with("__");
+    };
+    auto canon_dll = [](const std::string& d) -> std::string {
+      if (d == "steam_api64.dll" || d == "steam_api.dll") return "steam_api[64].dll";
+      return d;
+    };
+
     auto& rt = urn::win32::Runtime::instance();
     rt.init_for_audit();
+    // Snapshot 64-bit registrations BEFORE init_wow32_for_audit() so 64-bit APIs
+    // accidentally placed inside register_all_wow32_apis() are caught immediately!
+    std::set<std::pair<std::string, std::string>> s64, s32;
+    for (const auto& [d, f] : rt.list_registered_apis()) {
+      if (!is_internal(f)) s64.emplace(canon_dll(d), f);
+    }
+
     urn::win32::init_wow32_for_audit();
+    for (const auto& [d, f] : urn::win32::list_wow32_apis()) {
+      if (!is_internal(f)) s32.emplace(canon_dll(d), f);
+    }
 
     auto is_exempt_dll_64 = [](const std::string& d) {
-      // Generated GL/Steam64 or 64-bit-only CRT libraries
-      return d == "opengl32.dll" || d == "steam_api64.dll" ||
-             d == "ucrtbase.dll" || d == "msvcrt.dll" || d.starts_with("api-ms-win-crt-");
+      return d == "ucrtbase.dll" || d == "msvcrt.dll" || d.starts_with("api-ms-win-crt-");
     };
     auto is_exempt_dll_32 = [](const std::string& d) {
-      // Legacy 32-bit-only DLLs & 32-bit-named Steam/CRT/D3DX9 libraries
-      return d == "ddraw.dll" || d == "d3d8.dll" || d == "msvfw32.dll" || d == "steam_api.dll" ||
-             d.starts_with("d3dx9_") || d == "msvcrt.dll" ||
+      return d == "ddraw.dll" || d == "d3d8.dll" || d == "msvcrt.dll" ||
              d == "ucrtbase.dll" || d.starts_with("msvcr") || d.starts_with("msvcp") ||
              d.starts_with("vcruntime");
-    };
-    auto is_internal = [](const std::string& fn) {
-      return fn.starts_with("__") || fn.starts_with("ord_");
     };
     // Genuinely single-architecture Windows SEH/unwind exports that do not exist on the other arch.
     auto is_arch_inherent_64 = [](const std::string& d, const std::string& fn) {
@@ -172,14 +183,6 @@ int main(int argc, char** argv) {
     auto is_arch_inherent_32 = [](const std::string& d, const std::string& fn) {
       return d == "ntdll.dll" && fn == "KiUserExceptionDispatcher";
     };
-
-    std::set<std::pair<std::string, std::string>> s64, s32;
-    for (const auto& [d, f] : rt.list_registered_apis()) {
-      if (!is_internal(f)) s64.emplace(d, f);
-    }
-    for (const auto& [d, f] : urn::win32::list_wow32_apis()) {
-      if (!is_internal(f)) s32.emplace(d, f);
-    }
 
     std::map<std::string, std::vector<std::string>> only64, only32;
     size_t n_both = 0, n_only64 = 0, n_only32 = 0;

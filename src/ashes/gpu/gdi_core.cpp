@@ -729,26 +729,33 @@ uint32_t gdi32_StretchBlt(const uint32_t* a, cpu::Guest32Regs*) {
   return 1;
 }
 
-uint32_t vfw_DrawDibOpen(const uint32_t*, cpu::Guest32Regs*) { return 0x00D1B001u; }
-uint32_t vfw_DrawDibClose(const uint32_t*, cpu::Guest32Regs*) { return 1; }
-uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
-  // BOOL DrawDibDraw(hdd, hdc, xDst, yDst, dxDst, dyDst, lpbi, lpBits, xSrc, ySrc, dxSrc, dySrc, wFlags)
-  if (!a[6]) return 1;
+URN_MS_ABI HANDLE vfw64_DrawDibOpen() {
+  return reinterpret_cast<HANDLE>(0x00D1B001ULL);
+}
+URN_MS_ABI BOOL vfw64_DrawDibClose(HANDLE) { return 1; }
+URN_MS_ABI BOOL vfw64_DrawDibBegin(HANDLE, HANDLE, int32_t, int32_t, const void*, int32_t, int32_t, uint32_t) {
+  return 1;
+}
+URN_MS_ABI BOOL vfw64_DrawDibEnd(HANDLE) { return 1; }
+URN_MS_ABI HANDLE vfw64_MCIWndCreate() { return nullptr; }
+URN_MS_ABI BOOL vfw64_DrawDibDraw(HANDLE /*hdd*/, HANDLE hdc, int32_t xDst, int32_t yDst,
+                                  int32_t /*dxDst*/, int32_t /*dyDst*/, const uint32_t* bmi,
+                                  const void* lpBits, int32_t xSrc, int32_t ySrc,
+                                  int32_t dxSrc, int32_t dySrc, uint32_t /*wFlags*/) {
+  if (!bmi) return 1;
   uint32_t dst_hwnd = 0;
-  if (!is_window_dc32(a[1], &dst_hwnd)) dst_hwnd = wm::primary_hwnd();
-  const auto* bmi = static_cast<const uint32_t*>(p32(a[6]));
+  if (!is_window_dc32(gdi_h32(hdc), &dst_hwnd)) dst_hwnd = wm::primary_hwnd();
   int32_t bw = static_cast<int32_t>(bmi[1]), raw_h = static_cast<int32_t>(bmi[2]), bh = std::abs(raw_h);
   uint16_t bpp = static_cast<uint16_t>(bmi[3] >> 16);
-  const auto* bits = a[7] ? static_cast<const uint8_t*>(p32(a[7]))
-                          : (static_cast<const uint8_t*>(p32(a[6])) + bmi[0]);
+  const auto* bits = lpBits ? static_cast<const uint8_t*>(lpBits)
+                            : (reinterpret_cast<const uint8_t*>(bmi) + bmi[0]);
   if (bw <= 0 || bh <= 0 || !bits) return 1;
-  int32_t sx = static_cast<int32_t>(a[8]), sy = static_cast<int32_t>(a[9]);
-  int32_t sw = static_cast<int32_t>(a[10]), sh = static_cast<int32_t>(a[11]);
+  int32_t sx = xSrc, sy = ySrc;
+  int32_t sw = dxSrc, sh = dySrc;
   if (sw <= 0) sw = bw;
   if (sh <= 0) sh = bh;
   if (bpp == 32) {
-    present_bgra32_to_window(dst_hwnd, bits, bw, bh, bw * 4, sx, sy,
-                             static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]), sw, sh, raw_h > 0);
+    present_bgra32_to_window(dst_hwnd, bits, bw, bh, bw * 4, sx, sy, xDst, yDst, sw, sh, raw_h > 0);
   } else if (bpp == 24) {
     int32_t src_stride = ((bw * 3) + 3) & ~3;
     std::vector<uint8_t> tmp(static_cast<size_t>(bw) * bh * 4);
@@ -762,8 +769,7 @@ uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
         dr[x * 4 + 3] = 0xFF;
       }
     }
-    present_bgra32_to_window(dst_hwnd, tmp.data(), bw, bh, bw * 4, sx, sy,
-                             static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]), sw, sh, raw_h > 0);
+    present_bgra32_to_window(dst_hwnd, tmp.data(), bw, bh, bw * 4, sx, sy, xDst, yDst, sw, sh, raw_h > 0);
   } else if (bpp == 16) {
     int32_t src_stride = ((bw * 2) + 3) & ~3;
     std::vector<uint8_t> tmp(static_cast<size_t>(bw) * bh * 4);
@@ -778,8 +784,7 @@ uint32_t vfw_DrawDibDraw(const uint32_t* a, cpu::Guest32Regs*) {
         dr[x * 4 + 3] = 0xFF;
       }
     }
-    present_bgra32_to_window(dst_hwnd, tmp.data(), bw, bh, bw * 4, sx, sy,
-                             static_cast<int32_t>(a[2]), static_cast<int32_t>(a[3]), sw, sh, raw_h > 0);
+    present_bgra32_to_window(dst_hwnd, tmp.data(), bw, bh, bw * 4, sx, sy, xDst, yDst, sw, sh, raw_h > 0);
   }
   return 1;
 }
@@ -922,6 +927,14 @@ void register_gdi32_core_extra(Runtime& rt) {
   rt.register_api_with_32("gdi32.dll", "GetObjectW",        &g64_GetObjectW, 3, gdi32_GetObjectW);
   rt.register_api_both<&g64_SetDIBitsToDevice>("gdi32.dll", "SetDIBitsToDevice");
   rt.register_api_both<&g64_StretchDIBits>("gdi32.dll",     "StretchDIBits");
+
+  rt.register_api_both<&vfw64_DrawDibOpen>("msvfw32.dll",        "DrawDibOpen");
+  rt.register_api_both<&vfw64_DrawDibClose>("msvfw32.dll",       "DrawDibClose");
+  rt.register_api_both<&vfw64_DrawDibBegin>("msvfw32.dll",       "DrawDibBegin");
+  rt.register_api_both<&vfw64_DrawDibEnd>("msvfw32.dll",         "DrawDibEnd");
+  rt.register_api_both<&vfw64_DrawDibDraw>("msvfw32.dll",        "DrawDibDraw");
+  rt.register_api_both_cdecl<&vfw64_MCIWndCreate>("msvfw32.dll", "MCIWndCreateA");
+  rt.register_api_both_cdecl<&vfw64_MCIWndCreate>("msvfw32.dll", "MCIWndCreateW");
 }
 
 bool gdi_bitblt_core(uint32_t hdc_dst, int32_t dx, int32_t dy, int32_t w, int32_t h,
@@ -1183,11 +1196,6 @@ void register_wow32_gdi32() {
   reg32_fwd("msimg32.dll",     "AlphaBlend",             11);
   reg32_fwd("msimg32.dll",     "TransparentBlt",         11);
   reg32_fwd("msimg32.dll",     "GradientFill",            6);
-
-  reg32_custom("msvfw32.dll", "DrawDibOpen",           0, vfw_DrawDibOpen);
-  reg32_custom("msvfw32.dll", "DrawDibClose",          1, vfw_DrawDibClose);
-  reg32_custom("msvfw32.dll", "DrawDibDraw",          13, vfw_DrawDibDraw);
-  reg32_custom("msvfw32.dll", "MCIWndCreateA",         0, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 0u; }); // WINAPIV (__cdecl)
 }
 
 } // namespace urn::win32

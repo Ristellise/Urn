@@ -529,6 +529,7 @@ void register_steam_condenser(Runtime& rt) {
   rt.register_api(dll, "SteamUserStats", &sc_SteamUserStats);
   rt.register_api(dll, "SteamRemoteStorage", &sc_SteamRemoteStorage);
   rt.register_api(dll, "SteamInput", &sc_SteamInput);
+  rt.register_api(dll, "SteamController", &sc_SteamInput);
   rt.register_api(dll, "SteamScreenshots", &sc_SteamScreenshots);
   rt.register_api(dll, "SteamNetworking", &sc_SteamNetworking);
   rt.register_api(dll, "SteamMatchmaking", &sc_SteamMatchmaking);

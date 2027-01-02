@@ -620,9 +620,18 @@ void register_wow32_steam() {
     reg32_custom(dll, nm, 0, s32_SteamScreenshots);
   for (const char* nm : {"SteamAPI_SteamClient_v017", "SteamAPI_SteamClient_v018", "SteamAPI_SteamClient_v019", "SteamAPI_SteamClient_v020", "SteamAPI_SteamClient_v021"})
     reg32_custom(dll, nm, 0, s32_SteamClient);
-  for (const char* nm : {"SteamAPI_SteamUGC_v014", "SteamAPI_SteamUGC_v015", "SteamAPI_SteamUGC_v016", "SteamAPI_SteamUGC_v017", "SteamAPI_SteamUGC_v018", "SteamAPI_SteamUGC_v020",
-                         "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamMatchmaking_v009", "SteamAPI_SteamHTTP_v003", "SteamAPI_SteamInventory_v003",
-                         "SteamAPI_SteamMusic_v001", "SteamAPI_SteamVideo_v002", "SteamAPI_SteamRemotePlay_v001"})
+  for (const char* nm : {
+           "SteamAPI_SteamUGC_v014", "SteamAPI_SteamUGC_v015", "SteamAPI_SteamUGC_v016", "SteamAPI_SteamUGC_v017", "SteamAPI_SteamUGC_v018", "SteamAPI_SteamUGC_v020",
+           "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamNetworkingUtils_v004", "SteamAPI_SteamNetworkingUtils_SteamAPI_v004",
+           "SteamAPI_SteamNetworkingSockets_v012", "SteamAPI_SteamNetworkingSockets_SteamAPI_v012",
+           "SteamAPI_SteamNetworkingMessages_SteamAPI_v002", "SteamAPI_SteamMatchmaking_v009", "SteamAPI_SteamMatchmakingServers_v002",
+           "SteamAPI_SteamHTTP_v003", "SteamAPI_SteamInventory_v003", "SteamAPI_SteamMusic_v001",
+           "SteamAPI_SteamMusicRemote_v001", "SteamAPI_SteamHTMLSurface_v005", "SteamAPI_SteamVideo_v002", "SteamAPI_SteamParties_v002",
+           "SteamAPI_SteamRemotePlay_v001", "SteamAPI_SteamParentalSettings_v001", "SteamAPI_SteamAppList_v001", "SteamAPI_SteamGameSearch_v001",
+           "SteamAPI_SteamGameServer_v014", "SteamAPI_SteamGameServerHTTP_v003", "SteamAPI_SteamGameServerInventory_v003",
+           "SteamAPI_SteamGameServerNetworking_v006", "SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002",
+           "SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012", "SteamAPI_SteamGameServerStats_v001",
+           "SteamAPI_SteamGameServerUGC_v016", "SteamAPI_SteamGameServerUtils_v010"})
     reg32_custom(dll, nm, 0, s32_SteamGeneric);
   // Note: all SteamAPI_ISteam*_... flat C API exports are registered once for both
   // steam_api64.dll and steam_api.dll via register_api_both_cdecl in steam_interfaces.cpp!

@@ -1079,8 +1079,7 @@ bool try_create_dsound_instance64(const void* clsid_guid, void** ppv) {
   return false;
 }
 
-void register_wow32_dsound() {
-  auto& rt = Runtime::instance();
+void register_dsound_apis(Runtime& rt) {
   rt.register_api_with_32("dsound.dll", "DirectSoundCreate",     &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
   rt.register_api_with_32("dsound.dll", "ord_1",                 &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
   rt.register_api_with_32("dsound.dll", "DirectSoundCreate8",    &ds64_DirectSoundCreate,     3, w32_DirectSoundCreate);
@@ -1088,7 +1087,9 @@ void register_wow32_dsound() {
   rt.register_api_with_32("dsound.dll", "GetDeviceID",           &ds64_GetDeviceID,           2, w32_GetDeviceID);
   rt.register_api_with_32("dsound.dll", "DirectSoundEnumerateW", &ds64_DirectSoundEnumerateW, 2, w32_DirectSoundEnumerateW);
   rt.register_api_with_32("dsound.dll", "DirectSoundEnumerateA", &ds64_DirectSoundEnumerateA, 2, w32_DirectSoundEnumerateA);
+}
 
+void register_wow32_dsound() {
   reg32_custom("dsound.dll", "__ds_QI",                  3, ds_QueryInterface);
   reg32_custom("dsound.dll", "__ds_AddRef",              1, ds_AddRef);
   reg32_custom("dsound.dll", "__ds_Release",             1, ds_Release);

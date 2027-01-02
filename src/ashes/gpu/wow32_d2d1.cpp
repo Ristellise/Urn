@@ -1759,10 +1759,7 @@ URN_MS_ABI int32_t d2d64_InvertMatrix(Matrix3x2F* m) {
 
 } // namespace
 
-void register_wow32_d2d1() {
-  d2d32::register_wow32_d3d11_dxgi();
-  register_wow32_dwrite();
-  auto& rt = Runtime::instance();
+void register_d2d1_apis(Runtime& rt) {
   rt.register_api_with_32("d2d1.dll", "D2D1CreateFactory",       &d2d64_CreateFactory,       4, w32_D2D1CreateFactory);
   rt.register_api_with_32("d2d1.dll", "D2D1CreateDevice",        &d2d64_CreateDevice,        3, w32_D2D1CreateDevice);
   rt.register_api_with_32("d2d1.dll", "D2D1CreateDeviceContext", &d2d64_CreateDeviceContext, 3, w32_D2D1CreateDeviceContext);
@@ -1770,6 +1767,11 @@ void register_wow32_d2d1() {
   rt.register_api_with_32("d2d1.dll", "D2D1MakeSkewMatrix",      &d2d64_MakeSkewMatrix,      5, w32_D2D1MakeSkewMatrix);
   rt.register_api_both<&d2d64_IsMatrixInvertible>("d2d1.dll",    "D2D1IsMatrixInvertible");
   rt.register_api_both<&d2d64_InvertMatrix>("d2d1.dll",          "D2D1InvertMatrix");
+}
+
+void register_wow32_d2d1() {
+  d2d32::register_wow32_d3d11_dxgi();
+  register_wow32_dwrite();
 }
 
 } // namespace urn::win32

@@ -870,9 +870,11 @@ def count_cpp_params(param_str: str) -> int:
     return total
 
 VTBL_START_RE = re.compile(
-    r'\b(?:build_com_vtbl32|build_d3d9_vtbl32)\s*\(\s*(?:"([^"]+)"\s*,\s*)?"([^"]+)"\s*,\s*(\d+)\s*,\s*\{'
+    r'\b(?:build_com_vtbl32|build_com_vtbl_dual|build_d3d9_vtbl32)\s*\(\s*(?:"([^"]+)"\s*,\s*)?"([^"]+)"\s*,\s*(\d+)\s*,\s*\{'
 )
 SLOT_ENTRY_RE = re.compile(r'\{\s*(\d+)\s*,\s*\{\s*(\d+)\s*,\s*([A-Za-z0-9_]+)\s*\}\s*\}')
+SLOT_DUAL_RE = re.compile(r'\{\s*(\d+)\s*,\s*(?:[\w:]+::)?com_slot_dual\s*<\s*&?\s*([A-Za-z0-9_:]+)\s*>\s*\(\s*\)\s*\}')
+SLOT_DUAL_CUSTOM_RE = re.compile(r'\{\s*(\d+)\s*,\s*(?:[\w:]+::)?com_slot_dual_custom\s*<\s*&?\s*[A-Za-z0-9_:]+\s*>\s*\(\s*(\d+)\s*,\s*([A-Za-z0-9_]+)\s*\)\s*\}')
 
 
 def strip_comments(text: str) -> str:
@@ -979,11 +981,12 @@ def verify_vtables(md: WinMD, src_dir: Path) -> Tuple[int, int, List[str]]:
     for cpp in sorted(src_dir.rglob("*.cpp")):
         raw = cpp.read_text(errors="replace")
         clean = strip_comments(raw)
+        fn_params: Dict[str, int] = {}
+        for fm in URN_FN_DEF_RE.finditer(clean):
+            fn_params[fm.group(1)] = count_cpp_params(fm.group(2))
         for m in VTBL_START_RE.finditer(clean):
             _, short_name, num_slots_s = m.groups()
-            iface = VTBL_NAME_MAP.get(short_name)
-            if not iface:
-                continue
+            iface = VTBL_NAME_MAP.get(short_name, short_name)
             vtable = md.get_com_vtable(iface)
             if not vtable:
                 continue
@@ -1001,6 +1004,13 @@ def verify_vtables(md: WinMD, src_dir: Path) -> Tuple[int, int, List[str]]:
             body = clean[start:pos - 1]
             rel = cpp.relative_to(REPO_ROOT)
             entries = [(int(sm.group(1)), int(sm.group(2)), sm.group(3)) for sm in SLOT_ENTRY_RE.finditer(body)]
+            for sm in SLOT_DUAL_RE.finditer(body):
+                slot = int(sm.group(1))
+                base_fn = sm.group(2).rsplit("::", 1)[-1]
+                if base_fn in fn_params:
+                    entries.append((slot, fn_params[base_fn], base_fn))
+            for sm in SLOT_DUAL_CUSTOM_RE.finditer(body):
+                entries.append((int(sm.group(1)), int(sm.group(2)), sm.group(3)))
             registered_slots = {s for s, _, _ in entries}
             for slot, nargs, handler in entries:
                 if slot >= len(vtable):

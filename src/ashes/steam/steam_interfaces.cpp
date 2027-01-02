@@ -445,6 +445,8 @@ URN_MS_ABI void* sf_acc_Friends()       { return find_or_create_interface("Steam
 URN_MS_ABI void* sf_acc_UserStats()     { return find_or_create_interface("SteamUserStats012"); }
 URN_MS_ABI void* sf_acc_RemoteStorage() { return find_or_create_interface("SteamRemoteStorage"); }
 URN_MS_ABI void* sf_acc_Input()         { return find_or_create_interface("SteamInput"); }
+URN_MS_ABI void* sf_acc_Screenshots()   { return find_or_create_interface("SteamScreenshots"); }
+URN_MS_ABI void* sf_acc_Client()        { return find_or_create_interface("SteamClient"); }
 URN_MS_ABI void* sf_acc_Noop()          { return find_or_create_interface("Noop"); }
 URN_MS_ABI uint64_t sf_flat_GetSteamID(void*) { return get_steam_id(); }
 URN_MS_ABI uint32_t sf_ret24k(void*)    { return 24000u; }
@@ -455,13 +457,13 @@ URN_MS_ABI uint8_t  sf_ret_true(void*)  { return 1; }
 
 void register_steam_flat_apis(Runtime& rt, const char* dll) {
   // Versioned flat interface accessors
-  for (const char* nm : {"SteamAPI_SteamUser_v020", "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v023"})
+  for (const char* nm : {"SteamAPI_SteamUser_v019", "SteamAPI_SteamUser_v020", "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v023"})
     rt.register_api(dll, nm, &sf_acc_User);
   for (const char* nm : {"SteamAPI_SteamApps_v008"})
     rt.register_api(dll, nm, &sf_acc_Apps);
   for (const char* nm : {"SteamAPI_SteamUtils_v009", "SteamAPI_SteamUtils_v010"})
     rt.register_api(dll, nm, &sf_acc_Utils);
-  for (const char* nm : {"SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v018"})
+  for (const char* nm : {"SteamAPI_SteamFriends_v015", "SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v018"})
     rt.register_api(dll, nm, &sf_acc_Friends);
   for (const char* nm : {"SteamAPI_SteamUserStats_v011", "SteamAPI_SteamUserStats_v012", "SteamAPI_SteamUserStats_v013"})
     rt.register_api(dll, nm, &sf_acc_UserStats);
@@ -469,12 +471,16 @@ void register_steam_flat_apis(Runtime& rt, const char* dll) {
     rt.register_api(dll, nm, &sf_acc_RemoteStorage);
   for (const char* nm : {"SteamAPI_SteamInput_v001", "SteamAPI_SteamInput_v002", "SteamAPI_SteamInput_v005", "SteamAPI_SteamInput_v006", "SteamAPI_SteamController_v008"})
     rt.register_api(dll, nm, &sf_acc_Input);
+  for (const char* nm : {"SteamAPI_SteamScreenshots_v003"})
+    rt.register_api(dll, nm, &sf_acc_Screenshots);
+  for (const char* nm : {"SteamAPI_SteamClient_v017", "SteamAPI_SteamClient_v018", "SteamAPI_SteamClient_v019", "SteamAPI_SteamClient_v020", "SteamAPI_SteamClient_v021"})
+    rt.register_api(dll, nm, &sf_acc_Client);
   for (const char* nm : {
-           "SteamAPI_SteamUGC_v015", "SteamAPI_SteamUGC_v016", "SteamAPI_SteamUGC_v017", "SteamAPI_SteamUGC_v018", "SteamAPI_SteamUGC_v020",
+           "SteamAPI_SteamUGC_v014", "SteamAPI_SteamUGC_v015", "SteamAPI_SteamUGC_v016", "SteamAPI_SteamUGC_v017", "SteamAPI_SteamUGC_v018", "SteamAPI_SteamUGC_v020",
            "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamNetworkingUtils_v004", "SteamAPI_SteamNetworkingUtils_SteamAPI_v004",
            "SteamAPI_SteamNetworkingSockets_v012", "SteamAPI_SteamNetworkingSockets_SteamAPI_v012",
            "SteamAPI_SteamNetworkingMessages_SteamAPI_v002", "SteamAPI_SteamMatchmaking_v009", "SteamAPI_SteamMatchmakingServers_v002",
-           "SteamAPI_SteamScreenshots_v003", "SteamAPI_SteamHTTP_v003", "SteamAPI_SteamInventory_v003", "SteamAPI_SteamMusic_v001",
+           "SteamAPI_SteamHTTP_v003", "SteamAPI_SteamInventory_v003", "SteamAPI_SteamMusic_v001",
            "SteamAPI_SteamMusicRemote_v001", "SteamAPI_SteamHTMLSurface_v005", "SteamAPI_SteamVideo_v002", "SteamAPI_SteamParties_v002",
            "SteamAPI_SteamRemotePlay_v001", "SteamAPI_SteamParentalSettings_v001", "SteamAPI_SteamAppList_v001", "SteamAPI_SteamGameSearch_v001",
            "SteamAPI_SteamGameServer_v014", "SteamAPI_SteamGameServerHTTP_v003", "SteamAPI_SteamGameServerInventory_v003",

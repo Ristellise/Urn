@@ -1,12 +1,15 @@
 #include "omg64/bridge.hpp"
+#include "omg64/com.hpp"
+#include "omg64/lowmem32.hpp"
 #include "runtime/win32_types.hpp"
 #include "runtime/runtime.hpp"
-#include "omg64/lowmem32.hpp"
 #include "ashes/gpu/d3d9_internal.hpp"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace urn::win32 {
@@ -40,7 +43,6 @@ void mat_transpose(Mat4* out, const Mat4* in) {
 }
 
 void mat_look_at_lh(Mat4* out, const Vec3* eye, const Vec3* at, const Vec3* up) {
-  // Left-handed Direct3D view matrix: zaxis = normal(At - Eye), xaxis = normal(cross(Up, zaxis)), yaxis = cross(zaxis, xaxis)
   auto norm = [](Vec3 v) -> Vec3 {
     float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     return (l > 1e-8f) ? Vec3{v.x / l, v.y / l, v.z / l} : Vec3{0, 0, 1};
@@ -88,84 +90,95 @@ void vec3_project(Vec3* out, const Vec3* v, const Viewport9* vp,
   }
 }
 
-uint32_t w32_D3DXMatrixMultiply(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[0] && a[1] && a[2]) mat_mul(static_cast<Mat4*>(p32(a[0])), static_cast<const Mat4*>(p32(a[1])), static_cast<const Mat4*>(p32(a[2])));
-  return a[0];
+URN_MS_ABI BOOL d3dx_CheckVersion(uint32_t, uint32_t) { return 1; }
+
+URN_MS_ABI Mat4* d3dx_MatrixMultiply(Mat4* out, const Mat4* a, const Mat4* b) {
+  if (out && a && b) mat_mul(out, a, b);
+  return out;
 }
-uint32_t w32_D3DXMatrixTranspose(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[0] && a[1]) mat_transpose(static_cast<Mat4*>(p32(a[0])), static_cast<const Mat4*>(p32(a[1])));
-  return a[0];
+URN_MS_ABI Mat4* d3dx_MatrixTranspose(Mat4* out, const Mat4* in) {
+  if (out && in) mat_transpose(out, in);
+  return out;
 }
-uint32_t w32_D3DXMatrixLookAtLH(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[0] && a[1] && a[2] && a[3]) {
-    mat_look_at_lh(static_cast<Mat4*>(p32(a[0])), static_cast<const Vec3*>(p32(a[1])),
-                   static_cast<const Vec3*>(p32(a[2])), static_cast<const Vec3*>(p32(a[3])));
-  }
-  return a[0];
+URN_MS_ABI Mat4* d3dx_MatrixLookAtLH(Mat4* out, const Vec3* eye, const Vec3* at, const Vec3* up) {
+  if (out && eye && at && up) mat_look_at_lh(out, eye, at, up);
+  return out;
 }
-uint32_t w32_D3DXVec3Project(const uint32_t* a, cpu::Guest32Regs*) {
-  if (a[0] && a[1]) {
-    vec3_project(static_cast<Vec3*>(p32(a[0])), static_cast<const Vec3*>(p32(a[1])),
-                 static_cast<const Viewport9*>(p32(a[2])), static_cast<const Mat4*>(p32(a[3])),
-                 static_cast<const Mat4*>(p32(a[4])), static_cast<const Mat4*>(p32(a[5])));
-  }
-  return a[0];
+URN_MS_ABI Vec3* d3dx_Vec3Project(Vec3* out, const Vec3* v, const Viewport9* vp,
+                                  const Mat4* proj, const Mat4* view, const Mat4* world) {
+  if (out && v) vec3_project(out, v, vp, proj, view, world);
+  return out;
 }
 
-struct D3DXFontObj32 {
-  uint32_t vtbl32 = 0;
+struct D3DXFontObj {
+  omg64::ComHeader vt{};
   std::atomic<uint32_t> refs{1};
   int32_t height = 16;
 };
 
-uint32_t d3dxf_QI(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return 0x80004003u;
-  static_cast<D3DXFontObj32*>(p32(a[0]))->refs.fetch_add(1);
-  *static_cast<uint32_t*>(p32(a[2])) = a[0];
+URN_MS_ABI int32_t d3dxf_QI(D3DXFontObj* self, const void*, void** ppv) {
+  if (!ppv) return static_cast<int32_t>(0x80004003u);
+  self->refs.fetch_add(1);
+  *ppv = self;
   return 0;
 }
-uint32_t d3dxf_AddRef(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<D3DXFontObj32*>(p32(a[0]))->refs.fetch_add(1) + 1;
+URN_MS_ABI uint32_t d3dxf_AddRef(D3DXFontObj* self) {
+  return self->refs.fetch_add(1) + 1;
 }
-uint32_t d3dxf_Release(const uint32_t* a, cpu::Guest32Regs*) {
-  auto* f = static_cast<D3DXFontObj32*>(p32(a[0]));
-  uint32_t r = f->refs.fetch_sub(1) - 1;
-  if (r == 0) { f->~D3DXFontObj32(); low32_free(f); }
+URN_MS_ABI uint32_t d3dxf_Release(D3DXFontObj* self) {
+  uint32_t r = self->refs.fetch_sub(1) - 1;
+  if (r == 0) { self->~D3DXFontObj(); low32_free(self); }
   return r;
 }
-uint32_t d3dxf_Ok(const uint32_t*, cpu::Guest32Regs*) { return 0; }
-uint32_t d3dxf_DrawText(const uint32_t* a, cpu::Guest32Regs*) {
-  return static_cast<uint32_t>(static_cast<D3DXFontObj32*>(p32(a[0]))->height);
+URN_MS_ABI int32_t d3dxf_Ok1(D3DXFontObj*) { return 0; }
+URN_MS_ABI int32_t d3dxf_Ok2(D3DXFontObj*, void*) { return 0; }
+URN_MS_ABI int32_t d3dxf_Ok3(D3DXFontObj*, uint32_t, uint32_t) { return 0; }
+URN_MS_ABI int32_t d3dxf_Ok4(D3DXFontObj*, uint32_t, uint32_t, void*) { return 0; }
+URN_MS_ABI int32_t d3dxf_DrawText(D3DXFontObj* self, void*, const void*, int32_t, void*, uint32_t, uint32_t) {
+  return self->height;
 }
-uint32_t get_vtbl_d3dx_font32() {
-  static uint32_t s_v = 0;
-  if (!s_v) {
-    s_v = d3d9_impl::build_d3d9_vtbl("d3dxfont", 18, {
-      {0, {3, d3dxf_QI}}, {1, {1, d3dxf_AddRef}}, {2, {1, d3dxf_Release}},
-      {3, {2, d3dxf_Ok}}, {4, {2, d3dxf_Ok}},     {5, {2, d3dxf_Ok}},
-      {6, {2, d3dxf_Ok}}, {7, {2, d3dxf_Ok}},     {8, {1, d3dxf_Ok}},
-      {9, {4, d3dxf_Ok}}, {10,{3, d3dxf_Ok}},     {11,{3, d3dxf_Ok}},
-      {12,{3, d3dxf_Ok}}, {13,{3, d3dxf_Ok}},     {14,{7, d3dxf_DrawText}},
-      {15,{7, d3dxf_DrawText}}, {16,{1, d3dxf_Ok}}, {17,{1, d3dxf_Ok}},
-    });
-  }
+
+const omg64::ComVtblDual& get_vtbl_d3dx_font() {
+  static omg64::ComVtblDual s_v = omg64::build_com_vtbl_dual("d3dx9_43.dll", "ID3DXFont", 18, {
+    {0,  omg64::com_slot_dual<&d3dxf_QI>()},
+    {1,  omg64::com_slot_dual<&d3dxf_AddRef>()},
+    {2,  omg64::com_slot_dual<&d3dxf_Release>()},
+    {3,  omg64::com_slot_dual<&d3dxf_Ok2>()},
+    {4,  omg64::com_slot_dual<&d3dxf_Ok2>()},
+    {5,  omg64::com_slot_dual<&d3dxf_Ok2>()},
+    {6,  omg64::com_slot_dual<&d3dxf_Ok2>()},
+    {7,  omg64::com_slot_dual<&d3dxf_Ok2>()},
+    {8,  omg64::com_slot_dual<&d3dxf_Ok1>()},
+    {9,  omg64::com_slot_dual<&d3dxf_Ok4>()},
+    {10, omg64::com_slot_dual<&d3dxf_Ok3>()},
+    {11, omg64::com_slot_dual<&d3dxf_Ok3>()},
+    {12, omg64::com_slot_dual<&d3dxf_Ok3>()},
+    {13, omg64::com_slot_dual<&d3dxf_Ok3>()},
+    {14, omg64::com_slot_dual<&d3dxf_DrawText>()},
+    {15, omg64::com_slot_dual<&d3dxf_DrawText>()},
+    {16, omg64::com_slot_dual<&d3dxf_Ok1>()},
+    {17, omg64::com_slot_dual<&d3dxf_Ok1>()},
+  });
   return s_v;
 }
 
-uint32_t w32_D3DXCreateFontA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[11]) return 0x80070057u;
-  auto* f = new (low32_calloc(1, sizeof(D3DXFontObj32))) D3DXFontObj32();
-  f->vtbl32 = get_vtbl_d3dx_font32();
-  f->height = std::max(8, std::abs(static_cast<int32_t>(a[1])));
-  *static_cast<uint32_t*>(p32(a[11])) = to32(f);
+URN_MS_ABI int32_t d3dx_CreateFont(void* /*dev*/, int32_t height, uint32_t /*width*/, uint32_t /*weight*/,
+                                   uint32_t /*mips*/, BOOL /*italic*/, uint32_t /*charset*/, uint32_t /*outprec*/,
+                                   uint32_t /*qual*/, uint32_t /*pitch*/, const void* /*face*/, D3DXFontObj** ppFont) {
+  if (!ppFont) return static_cast<int32_t>(0x80070057u);
+  auto* f = new (low32_calloc(1, sizeof(D3DXFontObj))) D3DXFontObj();
+  get_vtbl_d3dx_font().bind(&f->vt, Runtime::instance().is_32bit_process());
+  f->height = std::max(8, std::abs(height));
+  *ppFont = f;
   return 0;
 }
-uint32_t w32_D3DXCreateFontIndirectA(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[2]) return 0x80070057u;
-  auto* f = new (low32_calloc(1, sizeof(D3DXFontObj32))) D3DXFontObj32();
-  f->vtbl32 = get_vtbl_d3dx_font32();
-  if (a[1]) f->height = std::max(8, std::abs(*static_cast<const int32_t*>(p32(a[1]))));
-  *static_cast<uint32_t*>(p32(a[2])) = to32(f);
+
+URN_MS_ABI int32_t d3dx_CreateFontIndirect(void* /*dev*/, const int32_t* desc, D3DXFontObj** ppFont) {
+  if (!ppFont) return static_cast<int32_t>(0x80070057u);
+  auto* f = new (low32_calloc(1, sizeof(D3DXFontObj))) D3DXFontObj();
+  get_vtbl_d3dx_font().bind(&f->vt, Runtime::instance().is_32bit_process());
+  if (desc) f->height = std::max(8, std::abs(desc[0]));
+  *ppFont = f;
   return 0;
 }
 
@@ -178,11 +191,10 @@ SDL_Surface* decode_sdl_image_mem(const void* data, size_t sz) {
   return SDL_LoadBMP_IO(io, true);
 }
 
-uint32_t w32_D3DXGetImageInfoFromFileInMemory(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || !a[1] || !a[2]) return 0x8876086Cu;
-  SDL_Surface* s = decode_sdl_image_mem(p32(a[0]), a[1]);
-  if (!s) return 0x8876086Cu;
-  auto* inf = static_cast<uint32_t*>(p32(a[2]));
+URN_MS_ABI int32_t d3dx_GetImageInfoFromFileInMemory(const void* data, uint32_t data_sz, uint32_t* inf) {
+  if (!data || !data_sz || !inf) return static_cast<int32_t>(0x8876086Cu);
+  SDL_Surface* s = decode_sdl_image_mem(data, data_sz);
+  if (!s) return static_cast<int32_t>(0x8876086Cu);
   inf[0] = static_cast<uint32_t>(s->w);
   inf[1] = static_cast<uint32_t>(s->h);
   inf[2] = 1; inf[3] = 1; inf[4] = 21 /*D3DFMT_A8R8G8B8*/; inf[5] = 3 /*D3DRTYPE_TEXTURE*/; inf[6] = 3;
@@ -190,31 +202,36 @@ uint32_t w32_D3DXGetImageInfoFromFileInMemory(const uint32_t* a, cpu::Guest32Reg
   return 0;
 }
 
-uint32_t w32_D3DXLoadSurfaceFromFileInMemory(const uint32_t* a, cpu::Guest32Regs*) {
-  if (!a[0] || !a[3] || !a[4]) return 0x8876086Cu;
-  SDL_Surface* raw = decode_sdl_image_mem(p32(a[3]), a[4]);
-  if (!raw) return 0x8876086Cu;
+URN_MS_ABI int32_t d3dx_LoadSurfaceFromFileInMemory(void* dst_surface, const void* /*dst_pal*/, const void* /*dst_rect*/,
+                                                    const void* src_data, uint32_t src_sz, const void* /*src_rect*/,
+                                                    uint32_t /*filter*/, uint32_t /*colorkey*/, uint32_t* src_info) {
+  if (!dst_surface || !src_data || !src_sz) return static_cast<int32_t>(0x8876086Cu);
+  SDL_Surface* raw = decode_sdl_image_mem(src_data, src_sz);
+  if (!raw) return static_cast<int32_t>(0x8876086Cu);
   SDL_Surface* argb = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_ARGB8888);
   SDL_DestroySurface(raw);
-  if (!argb) return 0x8876086Cu;
-  if (a[8]) {
-    auto* inf = static_cast<uint32_t*>(p32(a[8]));
-    inf[0] = static_cast<uint32_t>(argb->w); inf[1] = static_cast<uint32_t>(argb->h);
-    inf[2] = 1; inf[3] = 1; inf[4] = 21; inf[5] = 3; inf[6] = 3;
+  if (!argb) return static_cast<int32_t>(0x8876086Cu);
+  if (src_info) {
+    src_info[0] = static_cast<uint32_t>(argb->w); src_info[1] = static_cast<uint32_t>(argb->h);
+    src_info[2] = 1; src_info[3] = 1; src_info[4] = 21; src_info[5] = 3; src_info[6] = 3;
   }
-  auto* surf = static_cast<IDirect3DSurface9*>(static_cast<d3d9_impl::ComProxy32*>(p32(a[0]))->real);
-  D3DSURFACE_DESC desc{};
-  surf->GetDesc(&desc);
-  D3DLOCKED_RECT lr{};
-  if (surf->LockRect(&lr, nullptr, 0) >= 0 && lr.pBits) {
-    int cw = std::min<int>(argb->w, static_cast<int>(desc.Width));
-    int ch = std::min<int>(argb->h, static_cast<int>(desc.Height));
-    for (int y = 0; y < ch; ++y) {
-      std::memcpy(static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch,
-                  static_cast<const uint8_t*>(argb->pixels) + y * argb->pitch,
-                  static_cast<size_t>(cw) * 4);
+  auto* surf = Runtime::instance().is_32bit_process()
+      ? static_cast<IDirect3DSurface9*>(static_cast<d3d9_impl::ComProxy32*>(dst_surface)->real)
+      : static_cast<IDirect3DSurface9*>(dst_surface);
+  if (surf) {
+    D3DSURFACE_DESC desc{};
+    surf->GetDesc(&desc);
+    D3DLOCKED_RECT lr{};
+    if (surf->LockRect(&lr, nullptr, 0) >= 0 && lr.pBits) {
+      int cw = std::min<int>(argb->w, static_cast<int>(desc.Width));
+      int ch = std::min<int>(argb->h, static_cast<int>(desc.Height));
+      for (int y = 0; y < ch; ++y) {
+        std::memcpy(static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch,
+                    static_cast<const uint8_t*>(argb->pixels) + y * argb->pitch,
+                    static_cast<size_t>(cw) * 4);
+      }
+      surf->UnlockRect();
     }
-    surf->UnlockRect();
   }
   SDL_DestroySurface(argb);
   return 0;
@@ -222,20 +239,25 @@ uint32_t w32_D3DXLoadSurfaceFromFileInMemory(const uint32_t* a, cpu::Guest32Regs
 
 } // namespace
 
-void register_wow32_d3dx9() {
-  for (const char* dll : {"d3dx9_43.dll", "d3dx9_42.dll", "d3dx9_36.dll"}) {
-    reg32_custom(dll, "D3DXCheckVersion",                 2, [](const uint32_t*, cpu::Guest32Regs*) -> uint32_t { return 1u; });
-    reg32_custom(dll, "D3DXMatrixMultiply",               3, w32_D3DXMatrixMultiply);
-    reg32_custom(dll, "D3DXMatrixTranspose",              2, w32_D3DXMatrixTranspose);
-    reg32_custom(dll, "D3DXMatrixLookAtLH",               4, w32_D3DXMatrixLookAtLH);
-    reg32_custom(dll, "D3DXVec3Project",                  6, w32_D3DXVec3Project);
-    reg32_custom(dll, "D3DXCreateFontA",                 12, w32_D3DXCreateFontA);
-    reg32_custom(dll, "D3DXCreateFontW",                 12, w32_D3DXCreateFontA);
-    reg32_custom(dll, "D3DXCreateFontIndirectA",          3, w32_D3DXCreateFontIndirectA);
-    reg32_custom(dll, "D3DXCreateFontIndirectW",          3, w32_D3DXCreateFontIndirectA);
-    reg32_custom(dll, "D3DXGetImageInfoFromFileInMemory", 3, w32_D3DXGetImageInfoFromFileInMemory);
-    reg32_custom(dll, "D3DXLoadSurfaceFromFileInMemory",  9, w32_D3DXLoadSurfaceFromFileInMemory);
+void register_d3dx9_apis(Runtime& rt) {
+  for (const char* dll : {"d3dx9_43.dll", "d3dx9_42.dll", "d3dx9_41.dll", "d3dx9_40.dll",
+                          "d3dx9_39.dll", "d3dx9_38.dll", "d3dx9_36.dll", "d3dx9_30.dll"}) {
+    rt.register_api_both<&d3dx_CheckVersion>(dll,                 "D3DXCheckVersion");
+    rt.register_api_both<&d3dx_MatrixMultiply>(dll,               "D3DXMatrixMultiply");
+    rt.register_api_both<&d3dx_MatrixTranspose>(dll,              "D3DXMatrixTranspose");
+    rt.register_api_both<&d3dx_MatrixLookAtLH>(dll,               "D3DXMatrixLookAtLH");
+    rt.register_api_both<&d3dx_Vec3Project>(dll,                  "D3DXVec3Project");
+    rt.register_api_both<&d3dx_CreateFont>(dll,                   "D3DXCreateFontA");
+    rt.register_api_both<&d3dx_CreateFont>(dll,                   "D3DXCreateFontW");
+    rt.register_api_both<&d3dx_CreateFontIndirect>(dll,           "D3DXCreateFontIndirectA");
+    rt.register_api_both<&d3dx_CreateFontIndirect>(dll,           "D3DXCreateFontIndirectW");
+    rt.register_api_both<&d3dx_GetImageInfoFromFileInMemory>(dll, "D3DXGetImageInfoFromFileInMemory");
+    rt.register_api_both<&d3dx_LoadSurfaceFromFileInMemory>(dll,  "D3DXLoadSurfaceFromFileInMemory");
   }
+}
+
+void register_wow32_d3dx9() {
+  // All d3dx9_*.dll exports are registered dual-ABI via register_d3dx9_apis(rt).
 }
 
 } // namespace urn::win32

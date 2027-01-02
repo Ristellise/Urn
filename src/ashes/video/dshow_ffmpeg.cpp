@@ -1892,10 +1892,12 @@ URN_MS_ABI DWORD qz_AMGetErrorTextW(uint32_t hr, LPWSTR dst, DWORD max_len) {
 
 } // namespace
 
-void register_wow32_dshow() {
-  Runtime::instance().register_api_both<&qz_AMGetErrorTextA>("quartz.dll", "AMGetErrorTextA");
-  Runtime::instance().register_api_both<&qz_AMGetErrorTextW>("quartz.dll", "AMGetErrorTextW");
+void register_dshow_apis(Runtime& rt) {
+  rt.register_api_both<&qz_AMGetErrorTextA>("quartz.dll", "AMGetErrorTextA");
+  rt.register_api_both<&qz_AMGetErrorTextW>("quartz.dll", "AMGetErrorTextW");
 }
+
+void register_wow32_dshow() {}
 
 uint32_t create_dshow_filter_graph32(uint32_t riid32, uint32_t ppv32) {
   auto* g = new (low32_calloc(1, sizeof(DShowGraph32))) DShowGraph32();

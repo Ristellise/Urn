@@ -160,9 +160,12 @@ uint32_t invoke_auto32_impl(const uint32_t* a, cpu::Guest32Regs* regs,
   } else {
     Ret r = Fn64(std::get<Is>(holders).get()...);
     (std::get<Is>(holders).write_back(), ...);
-    if constexpr (std::is_same_v<std::remove_cv_t<Ret>, const char*>) {
+    if constexpr (std::is_same_v<std::remove_cv_t<Ret>, const char*> ||
+                  std::is_same_v<std::remove_cv_t<Ret>, const unsigned char*>) {
       uintptr_t p = reinterpret_cast<uintptr_t>(r);
-      return (p >= 0x80000000ULL) ? win32::intern_low32_cstr(r) : static_cast<uint32_t>(p);
+      return (p >= 0x80000000ULL)
+          ? win32::intern_low32_cstr(reinterpret_cast<const char*>(r))
+          : static_cast<uint32_t>(p);
     } else if constexpr (std::is_pointer_v<std::remove_cv_t<Ret>>) {
       return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(r));
     } else if constexpr (sizeof(Ret) == 8) {

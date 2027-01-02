@@ -1,5 +1,7 @@
 #include "runtime/runtime.hpp"
 #include "runtime/win32_types.hpp"
+#include "omg64/bridge.hpp"
+#include "omg64/marshal.hpp"
 #include "cpu/exec_backend.hpp"
 #include "ashes/wm/wm_core.hpp"
 #include "tools/tas_driver.hpp"
@@ -12,21 +14,41 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace urn::win32 {
 
-// Implemented in src/generated/opengl_bridge_gen.cpp
+// Implemented in src/ashes/generated/opengl_bridge_gen.cpp
 void  register_opengl32_static_exports(Runtime& rt);
-void* lookup_opengl_guest_proc(const char* name);
+void* lookup_opengl_guest_proc(const char* name, bool is_32bit);
 
 namespace {
 
 thread_local HANDLE      g_cur_wgl_dc  = nullptr;
+thread_local HANDLE      g_cur_wgl_ctx = nullptr;
 thread_local SDL_Window* g_cur_wgl_win = nullptr;
 std::mutex               g_wgl_mtx;
 SDL_Window*              g_gl_window   = nullptr;
 std::atomic<uint64_t>    g_gl_frame_count{0};
+uint32_t                 g_next_glrc_id = 1;
+std::unordered_map<uint32_t, SDL_GLContext> g_glrc_map;
+
+HANDLE wrap_glrc(SDL_GLContext ctx) {
+  if (!ctx) return nullptr;
+  std::lock_guard<std::mutex> lk(g_wgl_mtx);
+  uint32_t id = 0x006C0000u + (g_next_glrc_id++);
+  g_glrc_map[id] = ctx;
+  return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(id));
+}
+
+SDL_GLContext unwrap_glrc(HANDLE h) {
+  if (!h) return nullptr;
+  uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(h));
+  std::lock_guard<std::mutex> lk(g_wgl_mtx);
+  auto it = g_glrc_map.find(id);
+  return (it != g_glrc_map.end()) ? it->second : nullptr;
+}
 
 constexpr uint32_t kPfdDrawToWindow = 0x00000004u;
 constexpr uint32_t kPfdSupportOpengl = 0x00000020u;
@@ -141,10 +163,11 @@ URN_MS_ABI HANDLE wgl_CreateContext(HANDLE) {
   SDL_GLContext ctx = SDL_GL_CreateContext(w);
   if (!ctx) {
     URN_WARN("wgl", "wglCreateContext failed: %s", SDL_GetError());
-  } else {
-    URN_INFO("wgl", "wglCreateContext -> %p (win=%p)", static_cast<void*>(ctx), static_cast<void*>(w));
+    return nullptr;
   }
-  return ctx;
+  HANDLE h = wrap_glrc(ctx);
+  URN_INFO("wgl", "wglCreateContext -> %p (sdl=%p win=%p)", h, static_cast<void*>(ctx), static_cast<void*>(w));
+  return h;
 }
 
 URN_MS_ABI HANDLE wgl_CreateContextAttribsARB(HANDLE /*hdc*/, HANDLE share_ctx, const int32_t* attribs) {
@@ -164,6 +187,7 @@ URN_MS_ABI HANDLE wgl_CreateContextAttribsARB(HANDLE /*hdc*/, HANDLE share_ctx, 
   if (!w) w = get_or_create_gl_window();
   if (!w) return nullptr;
 
+  SDL_GLContext share_sdl = unwrap_glrc(share_ctx);
 #ifdef __ANDROID__
   (void)flags;
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -182,12 +206,12 @@ URN_MS_ABI HANDLE wgl_CreateContextAttribsARB(HANDLE /*hdc*/, HANDLE share_ctx, 
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, share_ctx ? 1 : 0);
+  SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, share_sdl ? 1 : 0);
 
   SDL_GLContext prev_ctx = SDL_GL_GetCurrentContext();
   SDL_Window*   prev_win = SDL_GL_GetCurrentWindow();
-  if (share_ctx) {
-    SDL_GL_MakeCurrent(w, static_cast<SDL_GLContext>(share_ctx));
+  if (share_sdl) {
+    SDL_GL_MakeCurrent(w, share_sdl);
   }
   SDL_GLContext ctx = SDL_GL_CreateContext(w);
   if (!ctx && major >= 4) {
@@ -196,37 +220,54 @@ URN_MS_ABI HANDLE wgl_CreateContextAttribsARB(HANDLE /*hdc*/, HANDLE share_ctx, 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     ctx = SDL_GL_CreateContext(w);
   }
-  if (share_ctx && prev_ctx && prev_win) {
+  if (share_sdl && prev_ctx && prev_win) {
     SDL_GL_MakeCurrent(prev_win, prev_ctx);
   }
-  if (ctx) {
+  if (!ctx) {
+    URN_WARN("wgl", "wglCreateContextAttribsARB(%d.%d) failed: %s", major, minor, SDL_GetError());
+    return nullptr;
+  }
+  {
     std::lock_guard<std::mutex> lk(g_wgl_mtx);
     g_gl_window = w;
-    URN_INFO("wgl", "wglCreateContextAttribsARB(%d.%d prof=0x%x share=%p) -> %p",
-             major, minor, profile_mask, share_ctx, static_cast<void*>(ctx));
-  } else {
-    URN_WARN("wgl", "wglCreateContextAttribsARB(%d.%d) failed: %s", major, minor, SDL_GetError());
   }
-  return ctx;
+  HANDLE h = wrap_glrc(ctx);
+  URN_INFO("wgl", "wglCreateContextAttribsARB(%d.%d prof=0x%x share=%p) -> %p",
+           major, minor, profile_mask, share_ctx, h);
+  return h;
 }
 
 URN_MS_ABI BOOL wgl_DeleteContext(HANDLE hglrc) {
-  return hglrc ? (SDL_GL_DestroyContext(static_cast<SDL_GLContext>(hglrc)) ? 1 : 0) : 0;
+  if (!hglrc) return 0;
+  SDL_GLContext ctx = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_wgl_mtx);
+    uint32_t id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(hglrc));
+    auto it = g_glrc_map.find(id);
+    if (it == g_glrc_map.end()) return 0;
+    ctx = it->second;
+    g_glrc_map.erase(it);
+  }
+  if (g_cur_wgl_ctx == hglrc) g_cur_wgl_ctx = nullptr;
+  return SDL_GL_DestroyContext(ctx) ? 1 : 0;
 }
 
 URN_MS_ABI BOOL wgl_MakeCurrent(HANDLE hdc, HANDLE hglrc) {
   if (!hglrc) {
     g_cur_wgl_dc = nullptr;
+    g_cur_wgl_ctx = nullptr;
     g_cur_wgl_win = nullptr;
     SDL_GL_MakeCurrent(nullptr, nullptr);
     return 1;
   }
+  SDL_GLContext ctx = unwrap_glrc(hglrc);
+  if (!ctx) return 0;
   SDL_Window* w = wm::ensure_sdl_window_for_gl(wm::primary_hwnd());
   if (!w) w = g_gl_window;
   if (!w) return 0;
-  if (!SDL_GL_MakeCurrent(w, static_cast<SDL_GLContext>(hglrc))) {
+  if (!SDL_GL_MakeCurrent(w, ctx)) {
     // Try existing GL probe window if primary window was just created/upgraded
-    if (g_gl_window && g_gl_window != w && SDL_GL_MakeCurrent(g_gl_window, static_cast<SDL_GLContext>(hglrc))) {
+    if (g_gl_window && g_gl_window != w && SDL_GL_MakeCurrent(g_gl_window, ctx)) {
       w = g_gl_window;
     } else {
       URN_WARN("wgl", "wglMakeCurrent(%p) failed: %s", hglrc, SDL_GetError());
@@ -234,11 +275,12 @@ URN_MS_ABI BOOL wgl_MakeCurrent(HANDLE hdc, HANDLE hglrc) {
     }
   }
   g_cur_wgl_dc = hdc;
+  g_cur_wgl_ctx = hglrc;
   g_cur_wgl_win = w;
   return 1;
 }
 
-URN_MS_ABI HANDLE wgl_GetCurrentContext() { return SDL_GL_GetCurrentContext(); }
+URN_MS_ABI HANDLE wgl_GetCurrentContext() { return g_cur_wgl_ctx; }
 URN_MS_ABI HANDLE wgl_GetCurrentDC()      { return g_cur_wgl_dc; }
 URN_MS_ABI BOOL   wgl_ShareLists(HANDLE, HANDLE) { return 1; }
 
@@ -293,27 +335,36 @@ URN_MS_ABI int32_t wgl_GetSwapIntervalEXT() {
 
 URN_MS_ABI void gl_DebugMessageCallback_noop(void*, const void*) {}
 
+template <auto Fn64>
+void* wrap_wgl_ext_proc(const char* sym, bool is_32bit) {
+  if (!is_32bit) return ::urn::cpu::wrap_com64_slot(Fn64);
+  constexpr auto s = ::urn::omg64::com_slot32<Fn64>();
+  reg32_custom("__gl_ext__", sym, s.nargs_dwords, s.fn32);
+  return resolve_wow32_import("__gl_ext__", sym, 0, false, true);
+}
+
 URN_MS_ABI void* wgl_GetProcAddress(LPCSTR name) {
   if (!name || !name[0]) return nullptr;
+  bool is_32bit = Runtime::instance().is_32bit_process();
   if (std::strcmp(name, "wglCreateContextAttribsARB") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_CreateContextAttribsARB);
+    return wrap_wgl_ext_proc<&wgl_CreateContextAttribsARB>(name, is_32bit);
   if (std::strcmp(name, "wglGetExtensionsStringARB") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_GetExtensionsStringARB);
+    return wrap_wgl_ext_proc<&wgl_GetExtensionsStringARB>(name, is_32bit);
   if (std::strcmp(name, "wglGetExtensionsStringEXT") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_GetExtensionsStringEXT);
+    return wrap_wgl_ext_proc<&wgl_GetExtensionsStringEXT>(name, is_32bit);
   if (std::strcmp(name, "wglChoosePixelFormatARB") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_ChoosePixelFormatARB);
+    return wrap_wgl_ext_proc<&wgl_ChoosePixelFormatARB>(name, is_32bit);
   if (std::strcmp(name, "wglGetPixelFormatAttribivARB") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_GetPixelFormatAttribivARB);
+    return wrap_wgl_ext_proc<&wgl_GetPixelFormatAttribivARB>(name, is_32bit);
   if (std::strcmp(name, "wglSwapIntervalEXT") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_SwapIntervalEXT);
+    return wrap_wgl_ext_proc<&wgl_SwapIntervalEXT>(name, is_32bit);
   if (std::strcmp(name, "wglGetSwapIntervalEXT") == 0)
-    return ::urn::cpu::wrap_com64_slot(&wgl_GetSwapIntervalEXT);
+    return wrap_wgl_ext_proc<&wgl_GetSwapIntervalEXT>(name, is_32bit);
   if (std::strcmp(name, "glDebugMessageCallback") == 0 ||
       std::strcmp(name, "glDebugMessageCallbackARB") == 0 ||
       std::strcmp(name, "glDebugMessageCallbackKHR") == 0)
-    return ::urn::cpu::wrap_com64_slot(&gl_DebugMessageCallback_noop);
-  return lookup_opengl_guest_proc(name);
+    return wrap_wgl_ext_proc<&gl_DebugMessageCallback_noop>(name, is_32bit);
+  return lookup_opengl_guest_proc(name, is_32bit);
 }
 
 } // namespace
@@ -324,16 +375,14 @@ void register_wgl_opengl(Runtime& rt) {
   rt.register_api_both("gdi32.dll", "DescribePixelFormat", &gdi_DescribePixelFormat);
   rt.register_api_both("gdi32.dll", "SetPixelFormat",      &gdi_SetPixelFormat);
   rt.register_api_both("gdi32.dll", "SwapBuffers",         &gdi_SwapBuffers);
-  rt.register_api("opengl32.dll", "wglCreateContext",     &wgl_CreateContext);
-  rt.register_api("opengl32.dll", "wglDeleteContext",     &wgl_DeleteContext);
-  rt.register_api("opengl32.dll", "wglMakeCurrent",       &wgl_MakeCurrent);
-  rt.register_api("opengl32.dll", "wglGetCurrentContext", &wgl_GetCurrentContext);
-  rt.register_api("opengl32.dll", "wglGetCurrentDC",      &wgl_GetCurrentDC);
-  rt.register_api("opengl32.dll", "wglShareLists",        &wgl_ShareLists);
-  rt.register_api("opengl32.dll", "wglGetProcAddress",    &wgl_GetProcAddress);
+  rt.register_api_both<&wgl_CreateContext>("opengl32.dll",     "wglCreateContext");
+  rt.register_api_both<&wgl_DeleteContext>("opengl32.dll",     "wglDeleteContext");
+  rt.register_api_both<&wgl_MakeCurrent>("opengl32.dll",       "wglMakeCurrent");
+  rt.register_api_both<&wgl_GetCurrentContext>("opengl32.dll", "wglGetCurrentContext");
+  rt.register_api_both<&wgl_GetCurrentDC>("opengl32.dll",      "wglGetCurrentDC");
+  rt.register_api_both<&wgl_ShareLists>("opengl32.dll",        "wglShareLists");
+  rt.register_api_both<&wgl_GetProcAddress>("opengl32.dll",    "wglGetProcAddress");
   register_opengl32_static_exports(rt);
-  rt.register_soft_stub("d2d1.dll",    "D2D1CreateFactory", StubBehavior::ReturnZero);
-  rt.register_soft_stub("gdiplus.dll", "GdiplusStartup",    StubBehavior::ReturnZero);
 }
 
 } // namespace urn::win32

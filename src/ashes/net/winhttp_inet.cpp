@@ -256,7 +256,7 @@ URN_MS_ABI void* ws_getprotobyname(const char* name) {
 URN_MS_ABI HANDLE ws_WSAAsyncGetHostByName(HANDLE, uint32_t, const char*, char*, int) {
   return nullptr;
 }
-URN_MS_ABI int32_t ws_WSAAsyncSelect(uintptr_t, HANDLE, uint32_t, int32_t) {
+URN_MS_ABI int32_t ws_WSAAsyncSelect(void*, HANDLE, uint32_t, int32_t) {
   return 0;
 }
 
@@ -517,7 +517,9 @@ void register_net_extra(Runtime& rt) {
   rt.register_api_with_32("ws2_32.dll", "WSAWaitForMultipleEvents", &ws_WSAWaitForMultipleEvents, 5, w32_WSAWaitForMultipleEvents);
   rt.register_api_both("ws2_32.dll", "WSASendDisconnect",    &ws_WSASendDisconnect);
   rt.register_api_both("ws2_32.dll", "WSACancelBlockingCall",&ws_WSACancelBlockingCall);
+  rt.register_api_both("ws2_32.dll", "ord_113",              &ws_WSACancelBlockingCall);
   rt.register_api_both("ws2_32.dll", "WSAIsBlocking",        &ws_WSAIsBlocking);
+  rt.register_api_both("ws2_32.dll", "ord_114",              &ws_WSAIsBlocking);
   rt.register_api_both("ws2_32.dll", "WSAGetOverlappedResult",&ws_WSAGetOverlappedResult);
   rt.register_api("ws2_32.dll",      "WSASendTo",            &ws_WSASendTo64);
   rt.register_api("ws2_32.dll",      "WSARecvFrom",          &ws_WSARecvFrom64);
@@ -533,8 +535,10 @@ void register_net_extra(Runtime& rt) {
   rt.register_api("ws2_32.dll",      "getservbyname",        &ws_getservbyname);
   rt.register_api("ws2_32.dll",      "ord_56",               &ws_getservbyport);
   rt.register_api("ws2_32.dll",      "getservbyport",        &ws_getservbyport);
-  rt.register_api("ws2_32.dll",      "ord_103",              &ws_WSAAsyncGetHostByName);
-  rt.register_api("ws2_32.dll",      "ord_108",              &ws_WSAAsyncSelect);
+  rt.register_api_both<&ws_WSAAsyncGetHostByName>("ws2_32.dll", "WSAAsyncGetHostByName");
+  rt.register_api_both<&ws_WSAAsyncGetHostByName>("ws2_32.dll", "ord_103");
+  rt.register_api_both<&ws_WSAAsyncSelect>("ws2_32.dll",        "WSAAsyncSelect");
+  rt.register_api_both<&ws_WSAAsyncSelect>("ws2_32.dll",        "ord_108");
   rt.register_api_both("iphlpapi.dll",    "GetIfEntry",      &ip_GetIfEntry);
   rt.register_api_with_32("iphlpapi.dll", "GetNetworkParams",&ip_GetNetworkParams, 2, w32_GetNetworkParams);
   rt.register_api_both("wininet.dll","InternetAttemptConnect",     &inet_AttemptConnect);
